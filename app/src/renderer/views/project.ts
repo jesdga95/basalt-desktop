@@ -34,7 +34,6 @@ class Project {
   /** Attach a file of the folder to the next question. */
   attach: (name: string, text: string) => void = () => {};
   /** The user picked a folder for the chat. */
-  pick: (path: string) => Promise<void> = async () => {};
   /** The changed-file count changed, so the title bar's Changes button can say it. */
   changed: () => void = () => {};
 
@@ -120,7 +119,7 @@ class Project {
   }
 
   private openFolder(): string {
-    return `<p class="empty">No project folder yet<br><button type="button" class="btn" data-openf>Open folder</button></p>`;
+    return `<p class="empty">Pick the chat's folder first</p>`;
   }
 
   draw(): void {
@@ -175,7 +174,6 @@ class Project {
 
   private clickFiles(e: Event): void {
     const t = e.target as HTMLElement;
-    if (t.closest("[data-openf]")) { void this.choose(); return; }
     if (t.closest("[data-fback]")) { this.viewing = null; this.draw(); return; }
     if (t.closest("[data-fadd]") && this.viewing) { this.attach(this.viewing.path.split("/").pop() || this.viewing.path, this.viewing.text); return; }
     const d = t.closest<HTMLElement>("[data-dir]");
@@ -193,15 +191,8 @@ class Project {
     }
   }
 
-  /** The native folder picker; the folder becomes the chat's project. */
-  private async choose(): Promise<void> {
-    const p = await api.pickFolder();
-    if (p) await this.pick(p).catch((x) => { this.note = errText(x); this.draw(); });
-  }
-
   private clickChanges(e: Event): void {
     const t = e.target as HTMLElement;
-    if (t.closest("[data-openf]")) { void this.choose(); return; }
     const cf = t.closest<HTMLElement>("[data-cf]");
     if (cf) {
       const p = cf.dataset.cf as string;

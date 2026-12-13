@@ -22,6 +22,13 @@ pub struct Folder {
     /// Command prefixes the user allowed always in this folder: a command they start runs without asking.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
+    /// When a chat last picked it, in Unix milliseconds: the new-chat picker lists the most recent first.
+    #[serde(default)]
+    pub used: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// A write or a command the model asked for, held until the user approves or denies it.
@@ -70,8 +77,11 @@ impl Work {
         write_atomic(&self.file, serde_json::to_string_pretty(list).map_err(|e| e.to_string())?.as_bytes())
     }
 
+    /// The open folders, the most recently picked first.
     pub fn folders(&self) -> Vec<Folder> {
-        self.folders.lock().unwrap().clone()
+        let mut v = self.folders.lock().unwrap().clone();
+        v.sort_by_key(|f| std::cmp::Reverse(f.used));
+        v
     }
 
     /// Open an existing folder (by absolute path); opening it again answers the same entry.
@@ -85,8 +95,11 @@ impl Work {
             return Err(format!("{path} is not a folder"));
         }
         let mut list = self.folders.lock().unwrap();
-        if let Some(f) = list.iter().find(|f| f.path == real) {
-            return Ok(f.clone());
+        if let Some(f) = list.iter_mut().find(|f| f.path == real) {
+            f.used = now_ms();
+            let f = f.clone();
+            self.save(&list)?;
+            return Ok(f);
         }
         let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
         let f = Folder {
@@ -94,6 +107,7 @@ impl Work {
             path: real,
             name,
             allow: Vec::new(),
+            used: now_ms(),
         };
         list.push(f.clone());
         self.save(&list)?;
@@ -246,6 +260,23 @@ fn edited(e: &fs::Edit) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_list_the_last_picked_first() {
+        let data = tempfile::tempdir().unwrap();
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let w = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
+        let fa = w.add(a.path().to_str().unwrap()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let fb = w.add(b.path().to_str().unwrap()).unwrap();
+        assert_eq!(w.folders()[0].id, fb.id);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.add(a.path().to_str().unwrap()).unwrap();
+        assert_eq!(w.folders().iter().map(|f| f.id.clone()).collect::<Vec<_>>(), vec![fa.id, fb.id]);
+        // kept across a restart
+        let again = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
+        assert_eq!(again.folders()[0].path, a.path().canonicalize().unwrap());
+    }
 
     #[tokio::test]
     async fn writes_wait_for_approval_and_are_decided_once() {

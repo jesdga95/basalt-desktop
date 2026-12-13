@@ -25,8 +25,8 @@ module.exports = async (h) => {
 
   await require("./onb.cjs").pairBox(h);
   await nav("chat");
-  await until(`document.querySelector("${C} .hello [data-start]")`, "Start in the chat", 30000);
-  await click(`${C} .hello [data-start]`);
+  await until(`document.querySelector("${C} .pick [data-start]")`, "Start in the chat", 30000);
+  await click(`${C} .pick [data-start]`);
   await until(`document.querySelector("#machine .hs.ready")`, "the engine ready", 90000);
   await wait(800);
   await shot("app-empty");
@@ -48,10 +48,13 @@ module.exports = async (h) => {
   await h.zoom(2); await h.hover(`${C} .msg.a:last-of-type .acts [data-act=regen]`); await shot("icons-acts-2x", row, 16); await h.zoom(1);
   await js(`document.querySelector("${row}").classList.remove("show")`);
 
-  // a new chat in a folder: tool steps, an edit waiting, the edit applied
+  // a new chat in a folder: the picker with the recent folder, tool steps, an edit waiting, the edit applied
   await nav("chat");
+  await until(`document.querySelector("${C} .pick .fold[data-fold]")`, "the recent folder", 20000);
+  await shot("folder-recent");
+  await click(`${C} .pick .fold[data-fold]`);
+  await until(`document.querySelector("${C} .fold[aria-current=true]") && !document.querySelector("${C} textarea").disabled`, "the recent folder picked", 20000);
   await click('[data-p="files"]');
-  await click("#p-files [data-openf]");
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
   await wait(300);
   await shot("app-p-files");

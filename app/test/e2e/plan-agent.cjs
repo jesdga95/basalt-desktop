@@ -26,7 +26,7 @@ module.exports = async (h) => {
   await until(`document.querySelector("${C} .msg.a .think")`, "the folded thought");
   await until(`document.querySelector("${C} .msg.a .meta")?.textContent.includes("tok/s")`, "the meta line");
   await until(`document.querySelector("#chats [data-chat]")?.textContent === "Fake engine greeting"`, "the title", 15000);
-  if (await js(`document.querySelector("#ttl").textContent !== "Fake engine greeting"`)) throw new Error("the title bar does not show the chat's title");
+  if (await js(`document.querySelector("#ttl .tt")?.textContent !== "Fake engine greeting"`)) throw new Error("the title bar does not show the chat's title");
   await shot("agent-01-reply");
 
   // regenerate asks again; edit and resend replaces the question and its answer
@@ -110,7 +110,6 @@ module.exports = async (h) => {
 
   // in a folder: reads run together and a helper reports back, as live steps folded into "Worked for"
   await click('[data-p="files"]');
-  await click("#p-files [data-openf]");
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
   await click('#p-files [data-x]');
   await ask(C, "[reads] look");

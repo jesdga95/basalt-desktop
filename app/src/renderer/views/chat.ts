@@ -1,9 +1,10 @@
-// The chat: one conversation at a time, kept on this computer by the agent. A chat may have a project folder (opened
-// from the Files panel); then the model gets the folder's tools, and edits and commands go by the composer's mode.
+// The chat: one conversation at a time, kept on this computer by the agent. Every chat works in a folder, picked before
+// its first message (a recent one or the system's folder dialog) and fixed after it; the model gets the folder's tools,
+// and edits and commands go by the composer's mode.
 // The chat is made once and kept, so the conversation stays as it was while pages come and go.
 import type { ChatFolder, ChatSummary } from "../../shared/api";
 import { Convo } from "../convo";
-import { errText, esc } from "../dom";
+import { errText, esc, ic } from "../dom";
 import type { Mode } from "../rows";
 import { api, loadedModel, modelComing, req, S } from "../store";
 import type { Turn } from "../turns";
@@ -56,6 +57,8 @@ function makeChat(): Chat {
   const el = page("view chatv");
   let chats: ChatSummary[] = [];
   let cur: Open = { title: "", folder: null, turns: [] };
+  /** The folders chats worked in, the most recent first, as the agent keeps them (folders.json); never a scan. */
+  let recent: ChatFolder[] = [];
 
   const convo = new Convo(el, {
     kind: () => (cur.folder ? "work" : "none"),
@@ -72,19 +75,32 @@ function makeChat(): Chat {
     titled: (title) => { cur.title = title; cur.named = true; void loadList(); },
     placeholder: () => (loadedModel() ? `Message ${shortName(loadedModel())}` : modelComing() ? "Type now; it sends when the model is ready" : "Message"),
     empty,
+    blocked: () => (cur.folder ? null : "Pick a folder to start"),
+    gate: () => (cur.folder ? "" : `<div class="pick in">${picker()}</div>`),
     changed: () => { shell.chrome(); if (!convo.streaming) void loadList(); void project.refresh(); },
     branch: (turns) => { void api.agent.request("POST", "/a/v1/chats", { folder: cur.folder, turns }).then((r) => { show(r as Open); void loadList(); shell.toast("Branched into a new chat.", true); }); },
   });
   convo.turns = cur.turns;
 
+  /** The recent folders (up to five) and "Choose another folder"; the chat's folder, once picked, is marked. */
+  function picker(): string {
+    const rows = recent.slice(0, 5).map((f) => `<button type="button" class="fold" data-fold="${esc(f.path)}"${cur.folder?.path === f.path ? ' aria-current="true"' : ""} title="${esc(f.path)}">${ic("folder")}<b>${esc(f.name)}</b><span>${esc(home(f.path))}</span></button>`);
+    // a folder picked from the dialog that is not among the five still shows, marked
+    if (cur.folder && !recent.slice(0, 5).some((f) => f.path === cur.folder?.path)) {
+      rows.unshift(`<button type="button" class="fold" data-fold="${esc(cur.folder.path)}" aria-current="true" title="${esc(cur.folder.path)}">${ic("folder")}<b>${esc(cur.folder.name)}</b><span>${esc(home(cur.folder.path))}</span></button>`);
+    }
+    return `<div class="recent">${rows.join("")}<button type="button" class="fold other" data-fold-other>${ic("plus")}<b>Choose another folder</b></button></div>`;
+  }
+
   function empty(): string {
     const model = loadedModel();
-    const where = `${esc(shortName(model))} on ${esc(S.machine?.name ?? "this PC")}`;
-    if (model) return `<div class="hello"><h2>What are we working on?</h2><p>${cur.folder ? `${where} · in <code>${esc(cur.folder.name)}</code>` : `${where} · nothing leaves your network`}</p></div>`;
     const coming = modelComing();
-    if (coming) return `<div class="hello"><h2>${esc(coming.name || "The model")} is loading${coming.percent != null ? `, ${Math.round(coming.percent)}%` : ""}</h2><p>Type your first message now; it goes as soon as the model is ready.</p></div>`;
-    if (S.server.state === "running") return `<div class="hello"><h2>No model is loaded</h2><p>The engine runs without a model. Pick one in Models.</p><button type="button" class="btn" data-go="models">Open Models</button></div>`;
-    return `<div class="hello"><h2>The engine is not running</h2><p>Start it here; you can type your first message while the model loads.</p><button type="button" class="btn primary" data-start>Start the engine</button></div>`;
+    const who = shortName(model || coming?.name || "") || "the model";
+    let state = "";
+    if (coming && !model) state = `<p class="note">${esc(coming.name || "The model")} is loading${coming.percent != null ? `, ${Math.round(coming.percent)}%` : ""}. Your first message goes as soon as it is ready.</p>`;
+    else if (!model && S.server.state === "running") state = `<p class="note">The engine runs without a model. Pick one in Models.</p><div class="acts2"><button type="button" class="btn" data-go="models">Open Models</button></div>`;
+    else if (!model) state = `<p class="note">The engine is not running. Start it here; you can type your first message while the model loads.</p><div class="acts2"><button type="button" class="btn primary" data-start>Start the engine</button></div>`;
+    return `<div class="pick"><h2>What are we working on?</h2><p class="sub">Pick the folder ${esc(who)} works in. It reads and edits files only there.</p>${picker()}${state}</div>`;
   }
 
   /** The loaded model's short title for a chat saved before titles were written; the agent saves it and says so. */
@@ -100,8 +116,21 @@ function makeChat(): Chat {
     shell.chrome();
   }
 
+  async function loadRecent(): Promise<void> {
+    recent = ((await api.agent.request("GET", "/a/v1/folders")) as { folders: ChatFolder[] }).folders;
+    if (!cur.folder) { if (!convo.turns.length) convo.draw(); convo.chrome(); }
+  }
+
+  /** A folder for the chat, from a recent row or the system dialog: fixed once the first message is sent. */
+  async function pickFolder(path: string | null): Promise<void> {
+    if (cur.turns.length && cur.folder) return;
+    const p = path ?? (await api.pickFolder());
+    if (p) await self.setFolder(p).catch((x) => shell.toast(errText(x)));
+  }
+
   function show(o: Open): void {
     cur = o;
+    if (!o.folder) void loadRecent().catch(() => undefined);
     convo.load(o.id ?? null, cur.turns, !!o.streaming);
     void project.show(cur.folder);
     shell.chrome();
@@ -118,6 +147,9 @@ function makeChat(): Chat {
 
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
+    const fold = t.closest<HTMLElement>("[data-fold]");
+    if (fold) { void pickFolder(fold.dataset.fold as string).then(() => convo.focus()); return; }
+    if (t.closest("[data-fold-other]")) { void pickFolder(null).then(() => convo.focus()); return; }
     const goEl = t.closest<HTMLElement>("[data-go]");
     if (goEl) { shell.go(goEl.dataset.go as "models"); return; }
     const start = t.closest<HTMLButtonElement>("[data-start]");
@@ -161,6 +193,7 @@ function makeChat(): Chat {
       const f = (await api.agent.request("POST", "/a/v1/folders", { path })) as ChatFolder;
       cur.folder = { id: f.id, name: f.name, path: f.path };
       if (cur.id) await api.agent.request("PATCH", `/a/v1/chats/${cur.id}`, { folder: { path: f.path } });
+      if (!recent.some((x) => x.path === f.path)) recent.unshift(f);
       await project.show(cur.folder);
       convo.chrome(); if (!convo.turns.length) convo.draw();
       shell.chrome();
@@ -168,6 +201,11 @@ function makeChat(): Chat {
     loadList,
   };
   return self;
+}
+
+/** A path with the user's home folder as "~" (/home/x, /Users/x or C:\\Users\\x). */
+export function home(p: string): string {
+  return p.replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=$|[/\\])/, "~");
 }
 
 /** A model's name as the composer says it: "Qwen4" for "Qwen4 35B A3B" or "qwen4-35b-a3b". */

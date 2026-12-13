@@ -79,7 +79,10 @@ function toast(message: string, ok = false): void {
 /* ---- the title bar and the sidebar ---- */
 function chrome(): void {
   const c = chat();
-  $("#ttl").textContent = page === "chat" ? c.title() : "";
+  // a chat's title, then its folder in the quiet colour
+  const folder = page === "chat" ? c.cur().folder?.name ?? "" : "", title = page === "chat" ? c.title() : "";
+  $("#ttl").innerHTML = `${title ? `<span class="tt">${esc(title)}</span>` : ""}${folder ? `<span class="in">${esc(folder)}</span>` : ""}`;
+  $("#ttl").title = [title, c.cur().folder?.path].filter(Boolean).join(" · ");
   // the Changes button holds its count only when there is one: with none it is a square icon button
   const n = project.count(), cb = $("#tools").querySelector<HTMLElement>('[data-p="changes"]') as HTMLElement;
   const num = cb.querySelector(".cnum");
@@ -336,7 +339,6 @@ async function refreshServer(): Promise<void> {
 }
 
 project.attach = (name, text) => { chat().convo.attachText(name, text); if (page !== "chat") go("chat"); };
-project.pick = (path) => chat().setFolder(path);
 project.changed = () => chrome();
 
 bindShell({ go, toast, selectMachine, loadMachines, refreshServer, salty: () => { setPanel("salty"); return salty as Convo; }, panel: setPanel, chrome });

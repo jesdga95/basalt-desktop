@@ -15,11 +15,11 @@ module.exports = async (h) => {
   await require("./onb.cjs").nav(h, "chat");
 
   // 35: stopped engine, a Start button in the chat itself
-  await until(`document.querySelector("${C} .hello [data-start]")`, "Start the engine in the chat", 30000);
-  if (!(await js(`document.querySelector("${C} .hello h2").textContent === "The engine is not running"`))) throw new Error("no 'The engine is not running'");
+  await until(`document.querySelector("${C} .pick [data-start]")`, "Start the engine in the chat", 30000);
+  if (!(await js(`document.querySelector("${C} .pick .note").textContent.startsWith("The engine is not running")`))) throw new Error("no 'The engine is not running'");
   await shot("parity-01-stopped");
   // 32: a question typed before the model is loaded goes by itself once it is
-  await click(`${C} .hello [data-start]`);
+  await click(`${C} .pick [data-start]`);
   await until(`document.querySelector("#machine .hs.starting, #machine .hs.ready")`, "the engine starting", 60000);
   await ask(C, "hello there");
   await until(`${lastAnswer(C)}.includes("Hello from the fake engine.")`, "the question that waited for the model", 90000);
@@ -50,7 +50,6 @@ module.exports = async (h) => {
 
   // 33 and 17: an edit that creates a file waits for the user (no caret, no red row), then lands without an error
   await click('[data-p="files"]');
-  await click("#p-files [data-openf]");
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
   await click("#p-files [data-x]");
   await ask(C, "[create] a file");

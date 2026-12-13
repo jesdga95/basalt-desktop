@@ -28,10 +28,21 @@ exports.prepare = () => {
 };
 
 exports.drivers = ({ js, click, until, wait }, work) => {
-  const ask = (box, text) => js(`(() => { const t = document.querySelector("${box} textarea"); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
+  /** The chat's folder through "Choose another folder" (the system dialog answers E2E_PICK_FOLDER). */
+  const folder = async (box) => {
+    await until(`document.querySelector("${box} [data-fold-other]")`, "the folder picker", 30000);
+    await click(`${box} [data-fold-other]`);
+    await until(`document.querySelector("#ttl .in")`, "the folder in the title bar", 20000);
+  };
+  // a chat still waiting for its folder gets the stand-in one first
+  const send = (box, text) => js(`(() => { const t = document.querySelector("${box} textarea"); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
+  const ask = async (box, text) => {
+    if (await js(`!!document.querySelector("${box} textarea")?.disabled && !!document.querySelector("${box} [data-fold-other]")`)) await folder(box);
+    return send(box, text);
+  };
   const key = (box, k) => js(`document.querySelector("${box} textarea").dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true }))`);
   const idle = (box, what) => until(`!document.querySelector("${box} .caret") && !document.querySelector("${box} .send.stop") && !document.querySelector("${box} .spin")`, what, 30000);
   const lastAnswer = (box) => `([...document.querySelectorAll("${box} .msg.a")].pop()?.textContent || "")`;
   const exists = (f) => fs.existsSync(path.join(work, f));
-  return { ask, key, idle, lastAnswer, exists };
+  return { ask, key, idle, lastAnswer, exists, folder };
 };

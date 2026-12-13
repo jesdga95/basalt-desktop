@@ -270,6 +270,25 @@ body.wc-on .win:not(.panel-on) .top, body.wc-on .win.panel-on .ptop { padding-ri
 .hello p { color: var(--fg2); margin: 10px 0 0; }
 .hello .btn { margin-top: 22px; }
 .hello code { background: var(--card); padding: 1px 6px; border-radius: 5px; }
+/* a new chat asks for its folder: the recent ones (folders.json), then the system's folder dialog */
+.pick { max-width: 520px; margin: 14vh auto 0; padding: 0 28px; box-sizing: content-box; }
+.pick h2 { font: 600 30px/1.1 var(--sans); letter-spacing: -.03em; text-align: center; margin: 0; }
+.pick .sub { color: var(--fg2); margin: 10px 0 28px; text-align: center; }
+.pick .note { color: var(--fg3); font-size: 14px; margin: 22px 0 0; text-align: center; }
+.pick .acts2 { display: flex; justify-content: center; margin-top: 12px; }
+.recent { display: flex; flex-direction: column; gap: 6px; }
+.fold { display: flex; align-items: center; gap: 12px; background: var(--card); border-radius: 10px; padding: 13px 16px; color: var(--fg); text-align: left; min-width: 0; }
+.fold:hover { background: var(--card2); }
+.fold .ic { width: 16px; height: 16px; color: var(--icon); }
+.fold b { font-weight: 500; white-space: nowrap; flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
+.fold span { margin-left: auto; font: 13px var(--mono); color: var(--fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fold.other b { font-weight: 400; color: var(--fg2); }
+.fold[aria-current=true] { background: var(--card2); box-shadow: inset 0 0 0 1px rgba(255, 122, 61, .45); }
+/* an older chat without a folder asks the same way, above the composer */
+.gate { margin-bottom: 8px; }
+.pick.in { margin: 0; padding: 0; max-width: none; }
+#ttl .in { color: var(--fg3); font-weight: 400; }
+#ttl .tt + .in { margin-left: 8px; }
 .chatv { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pnote { color: var(--fg3); font-size: 13px; padding: 10px 6px 0; }
 

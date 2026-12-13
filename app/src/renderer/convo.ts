@@ -29,6 +29,10 @@ export interface ConvoOptions {
   placeholder: () => string;
   /** Markup shown while the conversation is empty. */
   empty: () => string;
+  /** Why nothing can be sent yet (the composer is off with it as its placeholder), or null. */
+  blocked?: () => string | null;
+  /** Markup docked above the composer while there are turns (a choice to make before the next message), or "". */
+  gate?: () => string;
   /** Called when a turn starts or ends, so the owner can redraw what depends on it. */
   changed?: () => void;
   /** Start a new conversation from these turns (Branch from here); without it the action is not offered. */
@@ -86,10 +90,11 @@ export class Convo {
   // a question typed while a reply streams, sent when it ends
   private queued: { text: string; files: Attachment[] } | null = null;
   private modeOpen = false;
+  private gateEl: HTMLElement;
 
   constructor(readonly root: HTMLElement, private readonly opts: ConvoOptions) {
     root.innerHTML = `<div class="${opts.tools ? "scroll" : "pbody"}"><div class="thread"></div></div>`
-      + `<div class="comp"><div class="dock" hidden></div><div class="box"><div class="queued" hidden></div><div class="atts"></div><textarea rows="1" aria-label="Message"></textarea>`
+      + `<div class="comp"><div class="gate" hidden></div><div class="dock" hidden></div><div class="box"><div class="queued" hidden></div><div class="atts"></div><textarea rows="1" aria-label="Message"></textarea>`
       + `<div class="row"><div class="left"></div><span class="cnote"></span><button type="button" class="send" aria-label="Send"></button></div></div>`
       + `<input type="file" multiple hidden></div>`;
     this.scroller = root.firstElementChild as HTMLElement;
@@ -101,6 +106,7 @@ export class Convo {
     this.queuedEl = root.querySelector(".queued") as HTMLElement;
     this.att = root.querySelector(".atts") as HTMLElement;
     this.dock = root.querySelector(".dock") as HTMLElement;
+    this.gateEl = root.querySelector(".gate") as HTMLElement;
     this.dock.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-allow]");
       if (b && !b.disabled) this.answer1(b.dataset.allow as string);
@@ -264,7 +270,7 @@ export class Convo {
     const model = loadedModel();
     // a message typed while the model loads waits for it, like one typed during a reply
     const can = !!model || !!this.opts.own || !!modelComing();
-    this.sendBtn.disabled = !this.streaming && (!can || !this.dock.hidden || (!this.ta.value.trim() && !this.attached.length));
+    this.sendBtn.disabled = !this.streaming && (!can || !this.dock.hidden || !!this.opts.blocked?.() || (!this.ta.value.trim() && !this.attached.length));
   }
 
   /** Redraw what depends on the machine: the placeholder, the composer's controls and the context used. */
@@ -279,9 +285,12 @@ export class Convo {
 
   chrome(): void {
     const model = loadedModel();
-    const held = !this.dock.hidden;
-    this.ta.disabled = held;
-    this.ta.placeholder = held ? "Answer the request above first" : this.opts.placeholder();
+    const held = !this.dock.hidden, blocked = held ? null : this.opts.blocked?.() ?? null;
+    this.ta.disabled = held || !!blocked;
+    this.ta.placeholder = held ? "Answer the request above first" : blocked ?? this.opts.placeholder();
+    const gate = this.turns.length ? this.opts.gate?.() ?? "" : "";
+    if (this.gateEl.innerHTML !== gate) this.gateEl.innerHTML = gate;
+    this.gateEl.hidden = !gate;
     this.sendBtn.classList.toggle("stop", this.streaming);
     this.sendBtn.setAttribute("aria-label", this.streaming ? "Stop" : "Send");
     this.sendBtn.innerHTML = this.streaming ? ic("stop") : `${ic("up")}<span>Ask</span>`;
@@ -438,6 +447,7 @@ export class Convo {
   /** Ask a question: `from` is the turn an edited or regenerated question starts at (it and what follows go). */
   async send(text = this.ta.value.trim(), files: Attachment[] = this.attached, from?: number): Promise<void> {
     if (!text && !files.length) return;
+    if (this.opts.blocked?.()) return;
     if (this.streaming || (!loadedModel() && !this.opts.own && modelComing())) {
       // typing never waits on the model: the question goes as soon as this reply ends, or the model is in
       this.queued = { text, files };
