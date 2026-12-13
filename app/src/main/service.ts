@@ -3,18 +3,16 @@
 import os from "node:os";
 import type { ChatBody, ChatEvent, InstallProgress, MachineInfo, StreamMessage, StreamStatus } from "../shared/api";
 import { ManagerClient, type StreamHandle } from "./client";
-import { downloadedManager, LocalManager } from "./local";
+import { LocalManager, managerBinary } from "./local";
 import { MachineStore, type Machine, type TokenCodec } from "./machines";
 import { pairLan } from "./pair";
-import { installOverSsh, openTunnel, type RemoteSystem, type Tunnel } from "./ssh";
+import { installOverSsh, openTunnel, type Tunnel } from "./ssh";
 
 export interface ServiceOptions {
   userData: string;
   codec: TokenCodec;
   env?: NodeJS.ProcessEnv;
   hostname?: string;
-  /** The local path of the Manager binary for a remote system (default: the verified download). */
-  binaryFor?: (system: RemoteSystem) => Promise<string>;
 }
 
 interface Connection {
@@ -30,6 +28,8 @@ export class Service {
   private readonly local: LocalManager;
   private readonly hostname: string;
   private readonly connections = new Map<string, Connection>();
+  /** Connections being opened, so concurrent callers share one tunnel. */
+  private readonly opening = new Map<string, Promise<Connection>>();
   private readonly chats = new Map<number, AbortController>();
   private readonly subscribers = new Set<{ onMessage: (m: StreamMessage) => void; onStatus: (s: StreamStatus) => void }>();
   private upstream: { id: string; handle: StreamHandle } | null = null;
@@ -80,7 +80,7 @@ export class Service {
       target,
       args: sshArgs,
       name: this.hostname,
-      binary: this.opts.binaryFor ?? ((s) => downloadedManager(this.opts.userData, s.os, s.arch, (text) => onProgress({ step: "Fetch the Manager", output: text }))),
+      binary: (s) => managerBinary(this.opts.env ?? process.env, this.opts.userData, s.os, s.arch, (text) => onProgress({ step: "Fetch the Manager", output: text })),
       onProgress,
     });
     return this.adopt({ name: r.name, kind: "ssh", host: hostOf(target), port: r.port, fingerprint: r.fingerprint, token: r.token, sshTarget: target, sshArgs });
@@ -170,6 +170,15 @@ export class Service {
     if (!machineId) throw new Error("No machine is selected. Pair a machine first.");
     const existing = this.connections.get(machineId);
     if (existing && (!existing.tunnel || existing.tunnel.isOpen())) return existing;
+    let open = this.opening.get(machineId);
+    if (!open) {
+      open = this.open(machineId).finally(() => this.opening.delete(machineId));
+      this.opening.set(machineId, open);
+    }
+    return open;
+  }
+
+  private async open(machineId: string): Promise<Connection> {
     this.drop(machineId);
     const m = this.store.get(machineId);
     let host = m.host;

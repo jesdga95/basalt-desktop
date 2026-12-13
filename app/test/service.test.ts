@@ -104,4 +104,13 @@ describe("Service", () => {
     service.shutdown();
     expect(tunnels[0]!.closed).toBe(true);
   });
+
+  it("opens one tunnel for requests that start together", async () => {
+    tunnels.length = 0;
+    tunnelTo = await fakeManager("t");
+    const m = service.store.add({ name: "t", kind: "ssh", host: "far.example", port: 7443, fingerprint: cert.fingerprint, token: "tok-t", sshTarget: "me@far.example", sshArgs: [] });
+    service.selectMachine(m.id);
+    await Promise.all([service.request("GET", "/a"), service.request("GET", "/b"), service.request("GET", "/c")]);
+    expect(tunnels).toHaveLength(1);
+  });
 });
