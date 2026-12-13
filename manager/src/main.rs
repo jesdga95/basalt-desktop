@@ -3,6 +3,7 @@
 mod api;
 mod auth;
 mod config;
+mod discover;
 mod docs;
 mod engine;
 mod events;
@@ -107,6 +108,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
     let hub = Arc::new(events::Hub::default());
     let sup = server::Supervisor::new(s.engine_port, auth::random_token(), hub.clone());
     let addrs = bind_addrs(s.port, s.lan);
+    let (name, port, lan) = (s.name.clone(), s.port, s.lan);
     let app = Arc::new(api::App {
         paths: paths.clone(),
         fingerprint: id.fingerprint.clone(),
@@ -137,6 +139,14 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
     let list = addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ");
     hub.log("manager", &format!("basalt-manager {} listening on {list}", env!("CARGO_PKG_VERSION")));
     eprintln!("basalt-manager {} listening on {list}\nfingerprint {}", env!("CARGO_PKG_VERSION"), id.fingerprint);
+    let lan_ips: Vec<IpAddr> = addrs.iter().map(|a| a.ip()).filter(|ip| !ip.is_loopback()).collect();
+    let _mdns = if lan && !lan_ips.is_empty() {
+        let d = discover::announce(&name, &lan_ips, port, &id.fingerprint)?;
+        hub.log("manager", &format!("announcing {name} on the network (mDNS)"));
+        Some(d)
+    } else {
+        None
+    };
     let shutdown = async {
         #[cfg(unix)]
         {
