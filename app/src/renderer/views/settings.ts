@@ -9,7 +9,7 @@ type Section = "config" | "folders" | "service" | "devices" | "versions";
 interface Problem { at: string; message: string }
 interface Check { valid: boolean; problems: Problem[]; diff: string }
 interface Saved { id: string; time: number; size: number }
-interface Settings { name: string; port: number; lan: boolean; engine_port: number; engine_wrapper: string[]; model_dirs: { path: string; writable: boolean }[] }
+interface Settings { name: string; port: number; lan: boolean; engine_port: number; engine_keep: number; engine_wrapper: string[]; model_dirs: { path: string; writable: boolean }[] }
 
 export function settingsView(): View {
   const el = page("settings", `<nav class="snav"></nav><section class="editor"></section><aside class="side"></aside>`);
@@ -108,7 +108,10 @@ export function settingsView(): View {
         + devices.map((d) => `<div><span>${esc(d.name)}</span><span class="dim">paired ${esc(ago(d.created))} · seen ${esc(ago(d.last_seen))}</span><span class="r"></span><button type="button" class="btn q" data-revoke="${esc(d.id)}">Revoke</button></div>`).join("")
         + `</div><p class="note">A revoked device needs a new pairing code to come back.</p><div><button type="button" class="btn q" data-machines>Open Machines</button></div>`);
     } else {
-      html(ed, `<div class="eh"><b>Versions</b></div><div class="facts"><span class="k">Basalt Desktop</span><span>0.1.0</span><span class="k">Manager</span><span id="v-mgr">${esc(S.machine?.name ?? "")}</span><span class="k">Engine</span><span>${esc(S.frame?.engine?.version ?? "see the Engine page")}</span></div>`);
+      html(ed, `<div class="eh"><b>Versions</b></div><div class="facts"><span class="k">Basalt Desktop</span><span>0.1.0</span><span class="k">Manager</span><span id="v-mgr">${esc(S.machine?.name ?? "")}</span><span class="k">Engine</span><span>${esc(S.frame?.engine?.version ?? "see the Engine page")}</span></div>`
+        + `<div class="eh" style="margin-top:28px"><b>Engine versions kept</b><span>manager.json</span></div>`
+        + `<div class="keep"><input type="number" min="0" max="50" data-keep value="${esc(s?.engine_keep ?? 3)}"><button type="button" class="btn q" data-keep-save>Save</button></div>`
+        + `<p class="note">Besides the current version, the Manager keeps this many of the most recent ones, so switching back needs no download. The previous version and the running one are always kept.</p>`);
     }
   }
 
@@ -137,6 +140,11 @@ export function settingsView(): View {
     const sec = t.closest<HTMLElement>("[data-sec]");
     if (sec) { section = sec.dataset.sec as Section; if (section !== "config") void act(loadOther); draw(); return; }
     if (t.closest("[data-save]")) { void save(); return; }
+    if (t.closest("[data-keep-save]")) {
+      const n = Number((el.querySelector("[data-keep]") as HTMLInputElement).value);
+      void act(async () => { settings = await req<Settings>("PATCH", "/m/v1/settings", { engine_keep: Math.max(0, Math.round(n)) }); shell.toast(`Keeping ${settings.engine_keep} engine versions besides the current one.`); draw(); });
+      return;
+    }
     if (t.closest("[data-discard]")) { draft = saved; mode = "edit"; void runCheck().then(draw); return; }
     if (t.closest("[data-mode]")) { mode = mode === "diff" ? "edit" : "diff"; void runCheck().then(draw); return; }
     if (t.closest("[data-unview]")) { viewing = null; draw(); return; }

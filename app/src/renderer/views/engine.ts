@@ -1,7 +1,7 @@
 // Engine: the console's numbers live from the state stream (decode, prefill, the experts map), the cards, the logs, and the
 // engine's versions and doctor.
 import { area, honeycomb, type ExpertMap } from "../charts";
-import { esc, fmt, gib, hero, html, num, pos, short, size } from "../dom";
+import { errText, esc, fmt, gib, hero, html, num, pos, short, size } from "../dom";
 import { tiers } from "../salty";
 import { req, S, type StateFrame } from "../store";
 import { act, page, shell, type View } from "./view";
@@ -9,14 +9,35 @@ import { act, page, shell, type View } from "./view";
 type Tab = "req" | "slots" | "hw" | "versions";
 interface DoctorLine { level: string; what: string; fix: string; text: string }
 interface Doctor { ok: boolean; source: string; lines: DoctorLine[] }
-interface Release { tag: string; date?: string; pick?: { name: string; size: number } | null; problems?: string[] }
-interface EngineInfo { active: string | null; installed: { tag: string; python: boolean }[] }
+interface Release { tag: string; date?: string; notes?: string; pick?: { name: string; size: number } | null; problems?: string[] }
+interface EngineInfo { active: string | null; previous: string | null; running: string | null; keep: number; switching: boolean; installed: { tag: string; python: boolean }[] }
+/** What the current config means to a version, from the Manager. */
+interface Fit { kind: "reads" | "migrate" | "unreadable" | "unknown"; keys?: string[]; from?: number; to?: number }
+
+/** Compares two version tags such as v0.7.3 by their numbers: positive when `a` is newer. */
+export function newer(a: string, b: string): number {
+  const n = (t: string) => t.replace(/^v/, "").split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const x = n(a), y = n(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+  return 0;
+}
+
+/** The confirm row's words for a switch to `tag`, given what the config means to it. */
+export function switchWords(tag: string, installed: boolean, running: boolean, fit: Fit | null): { ask: string; copy: boolean } {
+  const steps = [installed ? "" : "download it", running ? "restart the engine on it" : "", "go back by itself if it fails to start"].filter(Boolean).join(", ");
+  if (fit?.kind === "unreadable") return { ask: `${tag} cannot read ${fit.keys?.join(", ")} in your config. Keep a copy without them for ${tag}? Your config stays as it is.`, copy: true };
+  if (fit?.kind === "migrate") return { ask: `Switch to ${tag}? Its migration tool moves your config from v${fit.from} to v${fit.to}, and the current file is kept. It will ${steps}.`, copy: false };
+  return { ask: `Switch to ${tag}? It will ${steps}.`, copy: false };
+}
 
 export function engineView(): View {
   const el = page("engine", `<div class="heroes"></div><div class="lower"><div style="display:flex;flex-direction:column;min-height:0"><div class="views" id="tabs"></div><div class="tabpane"></div></div><div class="log"></div></div>`);
   let tab: Tab = S.server.state === "running" ? "req" : "versions";
   let doctor: Doctor | null = null, releases: Release[] | null = null, info: EngineInfo | null = null;
   let builtFor = "";
+  // the one switch being confirmed: its tag, the words and whether it keeps a config copy
+  let confirm: { tag: string; ask: string; copy: boolean } | null = null;
+  let switchError = "";
   const logEl = el.querySelector(".log") as HTMLElement;
   let follow = true;
   logEl.addEventListener("scroll", () => { follow = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 30; });
@@ -125,18 +146,56 @@ export function engineView(): View {
   function versions(): string {
     if (!info) return `<div class="note" style="padding:18px 0">Reading the installed engines...</div>`;
     const jobs = [...S.jobs.values()];
-    const rows = (releases || []).slice(0, 8).map((r) => {
-      const inst = info?.installed.find((i) => i.tag === r.tag);
-      const job = jobs.find((j) => j.id === `engine-${r.tag}` && j.state === "running");
-      const right = job ? `<span class="acc">${esc(job.step || "")} ${job.total ? `${Math.floor((job.done / job.total) * 100)}%` : ""}</span>`
-        : info?.active === r.tag ? `<span class="ok">active</span>`
-        : inst ? `<button type="button" class="btn q" data-activate="${esc(r.tag)}">Use this version</button>`
-        : r.pick ? `<button type="button" class="btn" data-install="${esc(r.tag)}">Install · ${esc(size(r.pick.size))}</button>` : `<span class="dim">${esc((r.problems || ["no build for this platform"])[0])}</span>`;
-      return `<div class="mrow" style="cursor:default"><div><div class="nm">Basalt ${esc(r.tag)}</div><div class="fx">${esc([r.pick?.name, r.date?.slice(0, 10)].filter(Boolean).join(" · "))}</div></div><div class="r">${right}</div></div>`;
+    const busy = info.switching || jobs.some((j) => j.id.startsWith("switch-") && j.state === "running");
+    // every release, and any installed version GitHub no longer lists (or that was installed by hand)
+    const list = [...(releases || []), ...info.installed.filter((i) => !releases?.some((r) => r.tag === i.tag)).map((i) => ({ tag: i.tag } as Release))]
+      .sort((a, b) => newer(b.tag, a.tag));
+    const rows = list.map((r) => {
+      const inst = info?.installed.some((i) => i.tag === r.tag);
+      const sw = jobs.find((j) => j.id === `switch-${r.tag}` && j.state === "running");
+      const dl = jobs.find((j) => j.id === `engine-${r.tag}` && j.state === "running");
+      let right: string;
+      if (confirm?.tag === r.tag) {
+        right = `<span class="ask">${esc(confirm.ask)}</span><button type="button" class="btn" data-switch-yes="${esc(r.tag)}">${confirm.copy ? "Keep a copy and switch" : "Switch"}</button><button type="button" class="btn q" data-switch-no>Cancel</button>`;
+      } else if (sw || dl) {
+        const step = dl && dl.step === "download" && dl.total ? `downloading ${Math.floor((dl.done / dl.total) * 100)}%` : (dl?.step === "python" ? "setting up Python" : sw?.step || dl?.step || "");
+        right = `<span class="acc">${esc(step)}</span>`;
+      } else if (info?.active === r.tag) {
+        right = `<span class="ok">current${info.running === r.tag ? " · running" : ""}</span>`;
+      } else if (inst || r.pick) {
+        right = `<button type="button" class="btn q" data-switch="${esc(r.tag)}" ${busy ? "disabled" : ""}>Switch to this version</button>`;
+      } else {
+        right = `<span class="dim">${esc((r.problems || ["no build for this machine"])[0])}</span>`;
+      }
+      const facts = [r.date?.slice(0, 10), inst ? "installed" : r.pick ? size(r.pick.size) : "", info?.previous === r.tag ? "previous" : ""].filter(Boolean).join(" · ");
+      return `<div class="mrow vrow" style="cursor:default"><div class="vl"><div class="nm">Basalt ${esc(r.tag)}</div><div class="fx">${esc(facts)}</div>${r.notes ? `<div class="vn">${esc(r.notes)}</div>` : ""}</div><div class="r">${right}</div></div>`;
     });
-    const fails = jobs.filter((j) => j.state === "failed").map((j) => `<div class="err-line">${esc(j.id)}: ${esc(j.error || "failed")}</div>`).join("");
-    return `<div style="padding-top:10px">${fails}${rows.join("") || '<div class="note" style="padding:14px 0">Asking GitHub for releases...</div>'}</div>`
+    const prev = info.previous && !busy ? `<button type="button" class="btn q" data-previous>Previous version · ${esc(info.previous)}</button>` : "";
+    const head = `<div class="vhead"><span class="note">${esc(`${info.installed.length} installed. Switching to one of them needs no download; the current one and the ${info.keep} most recent others are kept.`)}</span>${prev}</div>`;
+    return `<div style="padding-top:10px">${head}${switchError ? `<div class="err-line">${esc(switchError)}</div>` : ""}${rows.join("") || '<div class="note" style="padding:14px 0">Asking GitHub for releases...</div>'}</div>`
       + (doctor && S.server.state === "running" ? `<div class="lbl" style="margin:22px 0 10px">Doctor</div><div class="doctor">${doctor.lines.map((l) => `<div><span class="${l.level === "ok" ? "ok" : l.level === "warn" ? "warn" : "err"}">${esc(l.level)}</span> ${esc(l.what)}</div>`).join("")}</div>` : "");
+  }
+
+  async function askSwitch(tag: string): Promise<void> {
+    const installed = !!info?.installed.some((i) => i.tag === tag);
+    const fit = installed ? await req<Fit>("GET", `/m/v1/engine/fit?tag=${encodeURIComponent(tag)}`).catch(() => null) : null;
+    confirm = { tag, ...switchWords(tag, installed, S.server.state === "running", fit) };
+    switchError = "";
+    drawPane();
+  }
+
+  async function doSwitch(path: string, body?: unknown): Promise<void> {
+    confirm = null; switchError = "";
+    try {
+      await req("POST", path, body);
+    } catch (e) {
+      // a config the target cannot read comes back as a question, not a failure
+      const keys = /cannot read these keys of your config: (.+)$/.exec(errText(e))?.[1]?.split(", ");
+      const tag = (body as { tag?: string } | undefined)?.tag;
+      if (keys && tag) confirm = { tag, ...switchWords(tag, true, S.server.state === "running", { kind: "unreadable", keys }) };
+      else switchError = errText(e);
+    }
+    await loadVersions();
   }
 
   let logCount = -1;
@@ -157,10 +216,12 @@ export function engineView(): View {
     const srv = t.closest<HTMLElement>("[data-srv]");
     if (srv) { void act(() => req("POST", `/m/v1/server/${srv.dataset.srv}`)).then(() => shell.refreshServer()); return; }
     if (t.closest("[data-config]")) { shell.go("settings"); return; }
-    const ins = t.closest<HTMLElement>("[data-install]");
-    if (ins) { void act(() => req("POST", "/m/v1/engine/install", { tag: ins.dataset.install })); return; }
-    const a = t.closest<HTMLElement>("[data-activate]");
-    if (a) void act(() => req("POST", "/m/v1/engine/activate", { tag: a.dataset.activate })).then(loadVersions);
+    const sw = t.closest<HTMLElement>("[data-switch]");
+    if (sw) { void askSwitch(sw.dataset.switch as string); return; }
+    const yes = t.closest<HTMLElement>("[data-switch-yes]");
+    if (yes) { const copy = confirm?.copy; void doSwitch("/m/v1/engine/switch", { tag: yes.dataset.switchYes, config: copy ? "copy" : "ask" }); return; }
+    if (t.closest("[data-switch-no]")) { confirm = null; drawPane(); return; }
+    if (t.closest("[data-previous]")) { void doSwitch("/m/v1/engine/previous"); return; }
   });
 
   const ro = new ResizeObserver(() => drawHeroes());
@@ -179,8 +240,9 @@ export function engineView(): View {
       }
       if (why === "log") drawLog();
       if (why === "job") {
-        const ended = [...S.jobs.values()].filter((x) => x.state === "done" && !seen.has(x.id));
-        ended.forEach((x) => seen.add(x.id));
+        // each finished job once: a failed switch or install says why above the list
+        const ended = [...S.jobs.values()].filter((x) => (x.state === "done" || x.state === "failed") && !seen.has(`${x.id}:${x.state}:${x.error ?? ""}`));
+        ended.forEach((x) => { seen.add(`${x.id}:${x.state}:${x.error ?? ""}`); if (x.state === "failed" && (x.id.startsWith("switch-") || x.id.startsWith("engine-"))) switchError = x.error || `${x.id} failed`; });
         if (ended.length) void loadVersions(); else drawPane();
       }
     },

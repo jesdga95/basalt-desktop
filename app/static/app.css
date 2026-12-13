@@ -309,3 +309,11 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .card { border: 1px solid var(--line); border-radius: 6px; background: #090B0D; padding: 16px 16px 14px; display: grid; gap: 12px; max-width: 440px; }
 .steps { display: grid; gap: 4px; font: 400 12px/1.5 var(--mono); color: var(--fg-2); user-select: text; }
 .steps .o { color: var(--fg-3); white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 14px; }
+.vhead { display: flex; align-items: center; gap: 16px; padding: 4px 0 12px; border-bottom: 1px solid var(--line-soft); }
+.vhead .btn { margin-left: auto; flex: none; }
+.vrow .vl { min-width: 0; flex: 1; }
+.vrow .vn { font: 400 12px/1.4 var(--sans); color: var(--fg-3); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vrow .r { display: flex; align-items: center; gap: 10px; flex: none; max-width: 60%; }
+.vrow .r .ask { font: 400 12.5px/1.4 var(--sans); color: var(--fg-2); text-align: right; white-space: normal; }
+.keep { display: flex; gap: 10px; align-items: center; margin: 4px 0 10px; }
+.keep input { width: 80px; height: 32px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; color: var(--fg); font: 400 13px/1 var(--mono); padding: 0 10px; }

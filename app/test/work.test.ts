@@ -138,3 +138,17 @@ describe("context", async () => {
     expect(compact(t, 8000)).toBe(0);
   });
 });
+
+describe("engine versions", async () => {
+  const { newer, switchWords } = await import("../src/renderer/views/engine");
+  it("orders versions by their numbers", () => {
+    expect(["v0.7.3", "v0.10.0", "v0.7.10", "v0.6.2"].sort((a, b) => newer(b, a))).toEqual(["v0.10.0", "v0.7.10", "v0.7.3", "v0.6.2"]);
+  });
+  it("says what a switch will do in one row", () => {
+    expect(switchWords("v0.7.4", false, true, null).ask).toBe("Switch to v0.7.4? It will download it, restart the engine on it, go back by itself if it fails to start.");
+    expect(switchWords("v0.7.2", true, false, { kind: "reads" }).ask).toBe("Switch to v0.7.2? It will go back by itself if it fails to start.");
+    expect(switchWords("v0.8.0", true, false, { kind: "migrate", from: 2, to: 3 }).ask).toContain("from v2 to v3, and the current file is kept");
+    const old = switchWords("v0.6.0", true, true, { kind: "unreadable", keys: ["models.0.kv"] });
+    expect(old).toEqual({ ask: "v0.6.0 cannot read models.0.kv in your config. Keep a copy without them for v0.6.0? Your config stays as it is.", copy: true });
+  });
+});

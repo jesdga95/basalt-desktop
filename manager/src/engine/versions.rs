@@ -80,12 +80,9 @@ pub fn prune_plan(
     keep: usize,
 ) -> Vec<String> {
     let pinned = |t: &str| Some(t) == active || Some(t) == previous || Some(t) == running;
-    let mut kept: Vec<&str> = Vec::new();
-    for t in recent.iter().filter(|t| Some(t.as_str()) != active && installed.contains(t)) {
-        if kept.len() < keep {
-            kept.push(t);
-        }
-    }
+    // the recent list first; versions it does not know (put there by hand) come after it, newest tag first
+    let order = recent.iter().filter(|t| installed.contains(t)).chain(installed.iter().filter(|t| !recent.contains(t)));
+    let kept: Vec<&str> = order.filter(|t| Some(t.as_str()) != active).take(keep).map(String::as_str).collect();
     installed.iter().filter(|t| !pinned(t) && !kept.contains(&t.as_str())).cloned().collect()
 }
 
@@ -130,8 +127,9 @@ pub mod tests {
         assert_eq!(prune_plan(&installed, &recent, Some("v5"), Some("v4"), Some("v5"), 1), s(&["v3", "v2", "v1"]));
         // keep 0 still keeps the previous version and the one running
         assert_eq!(prune_plan(&installed, &recent, Some("v5"), Some("v1"), Some("v2"), 0), s(&["v4", "v3"]));
-        // a version not in the recent list (installed by hand) goes first
-        assert_eq!(prune_plan(&s(&["v9", "v5"]), &s(&["v5"]), Some("v5"), None, None, 3), s(&["v9"]));
+        // a version not in the recent list (put there by hand) counts as the least recent
+        assert!(prune_plan(&s(&["v9", "v5"]), &s(&["v5"]), Some("v5"), None, None, 3).is_empty());
+        assert_eq!(prune_plan(&s(&["v9", "v8", "v5"]), &s(&["v8", "v5"]), Some("v5"), None, None, 1), s(&["v9"]));
     }
 
     #[test]
