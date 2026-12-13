@@ -7,30 +7,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 module.exports = async ({ js, click, until, wait, shot }) => {
-  const data = process.env.E2E_MANAGER_DATA, engine = process.env.E2E_FAKE_ENGINE, work = process.env.E2E_WORK_DIR;
-  if (!data || !engine || !work) throw new Error("set E2E_MANAGER_DATA, E2E_FAKE_ENGINE and E2E_WORK_DIR");
-  const exe = process.platform === "win32" ? "basalt.exe" : "basalt";
-  fs.mkdirSync(path.join(data, "engines", "v9.0.1", "bin"), { recursive: true });
-  fs.copyFileSync(engine, path.join(data, "engines", "v9.0.1", "bin", exe));
-  fs.chmodSync(path.join(data, "engines", "v9.0.1", "bin", exe), 0o755);
-  fs.writeFileSync(path.join(data, "engines", "active"), "v9.0.1");
-  // the CUDA libraries are already "fetched"
-  fs.mkdirSync(path.join(data, "cuda", "13.1.0.3"), { recursive: true });
-  fs.writeFileSync(path.join(data, "cuda", "13.1.0.3", ".complete"), "");
-  fs.mkdirSync(path.join(data, "models"), { recursive: true });
-  const pack = path.join(data, "models", "fake.basalt");
-  fs.writeFileSync(pack, "");
-  fs.writeFileSync(path.join(data, "basalt_config.json"), JSON.stringify({ models: [{ alias: "fake", model: pack }] }));
-  fs.writeFileSync(path.join(data, "manager.json"), JSON.stringify({ engine_port: Number(process.env.E2E_ENGINE_PORT || 18172) }));
-  fs.rmSync(work, { recursive: true, force: true });
-  fs.mkdirSync(work, { recursive: true });
-  fs.writeFileSync(path.join(work, "greet.txt"), "Hello world\n");
-
-  const ask = (box, text) => js(`(() => { const t = document.querySelector("${box} textarea"); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
-  const key = (box, k) => js(`document.querySelector("${box} textarea").dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true }))`);
-  const idle = (box, what) => until(`!document.querySelector("${box} .caret") && !document.querySelector("${box} .cin .btn")?.textContent.includes("Stop")`, what, 30000);
-  const lastAnswer = (box) => `[...document.querySelectorAll("${box} .cm.a")].pop()?.textContent || ""`;
-  const exists = (f) => fs.existsSync(path.join(work, f));
+  const { work } = require("./fake-setup.cjs").prepare();
+  const { ask, key, idle, lastAnswer, exists } = require("./fake-setup.cjs").drivers({ js, click, until, wait }, work);
 
   await until(`document.querySelector("[data-local], #mdl .stx")`, "the app", 60000);
   if (await js(`!document.querySelector("#mdl .stx")`)) await click("[data-local]");

@@ -1,6 +1,6 @@
 //! A stand-in for the Basalt engine, for the end-to-end tests that run without a GPU: `basalt serve --config C
 //! --api-key-file K --host H --port P`. It reports one loaded model and answers chat completions by the markers in the
-//! last question: [slow], [cut], [edit], [run], [reads], [task], [salty]; anything else gets a short greeting.
+//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [salty]; anything else gets a short greeting.
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -93,6 +93,13 @@ fn decide(b: &Value) -> Step {
         return say("All done.");
     }
     let q = msgs.iter().rev().find(|m| m["role"] == "user").map(text_of).unwrap_or_default();
+    if tools > 0 && q.contains("[create]") {
+        // a model that writes a whole new file calls edit with no text to replace
+        return Step::Call(vec![("edit", json!({"path": "fresh.txt", "old": "", "new": "fresh\n"}).to_string())]);
+    }
+    if q.contains("[diff]") {
+        return say("Here is the change:\n\n```diff\n-old line\n+new line\n```\n\nDone.");
+    }
     if tools > 0 && q.contains("[edit]") {
         return Step::Call(vec![("edit", json!({"path": "greet.txt", "old": "Hello", "new": "Hi"}).to_string())]);
     }

@@ -195,6 +195,15 @@ jobs:
           BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_ARGS="--data-dir $data/manager --port 18170" \
             E2E_MANAGER_DATA="$data/manager" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18172 E2E_WORK_DIR="$data/work" \
             timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-agent.cjs "$data/shots"
+      - name: The rest of the chat's fixes (stopped engine, book mode, diff, dropped file, leaving a chat, creating a file)
+        if: runner.os != 'macOS'
+        run: |
+          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
+          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
+          data="$RUNNER_TEMP/parity"
+          BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_ARGS="--data-dir $data/manager --port 18170" \
+            E2E_MANAGER_DATA="$data/manager" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18172 E2E_WORK_DIR="$data/work" \
+            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-parity.cjs "$data/shots"
       # macOS has no engine to run here: the app must open with its bundled agent and show its pages
       - name: Open the app with the bundled agent (macOS)
         if: runner.os == 'macOS'
@@ -239,3 +248,4 @@ jobs:
           path: |
             ${{ runner.temp }}/smoke/shots
             ${{ runner.temp }}/agent/shots
+            ${{ runner.temp }}/parity/shots
