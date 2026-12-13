@@ -1,6 +1,7 @@
 // What a page is, and the shell functions pages call (bound once by the entry point, so pages do not import it).
 import type { Convo } from "../convo";
 import { errText } from "../dom";
+import places from "../../shared/places.json";
 
 export type Page = "first" | "chat" | "models" | "engine" | "machines" | "settings";
 
@@ -14,6 +15,10 @@ export interface View {
 
 /** The right panel's three panes; one shows at a time. */
 export type Panel = "files" | "changes" | "salty";
+
+/** The places a person can go, by the names the app shows; Salty's prompt is written from the same list. */
+export interface Place { id: Page | Panel; kind: "page" | "panel"; name: string; reach: string; says: string }
+export const PLACES = places as Place[];
 
 export interface Shell {
   go(p: Page, arg?: unknown): void;

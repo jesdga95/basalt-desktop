@@ -270,6 +270,13 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// `main` is the chat itself (it compacts and measures speed); a helper's turns are its own.
 pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent>, main: bool) -> Boxed<'a, Outcome> {
     Box::pin(async move {
+        // Salty reads the live state at the start of each question; the block is rebuilt per question, never stacked
+        let state = match agent.map(|a| &a.kind) {
+            Some(crate::agents::Kind::Salty) if main => {
+                Some(crate::salty::state_block(&ctx.app, &ctx.model.ep, &ctx.model.name, ctx.model.tz_min).await)
+            }
+            _ => None,
+        };
         for round in 0.. {
             if main && compact(turns, ctx.model.max_context) > 0 {
                 turns.flush();
@@ -278,6 +285,9 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
             turns.flush();
             let last = agent.is_some_and(|a| round >= a.max_rounds);
             let mut sent = turns.read(|t| messages(&t[..m], agent));
+            if let (Some(st), Some(sys)) = (&state, sent.first_mut()) {
+                sys["content"] = json!(format!("{}\n\n{st}", s(sys, "content")));
+            }
             if let (Some(a), true) = (agent, last) {
                 sent.push(json!({"role": "system", "content": a.last_round}));
             }
@@ -349,6 +359,7 @@ async fn stream(
     *ctx.request.lock().unwrap() = Some(rid.clone());
     if let Some(a) = agent {
         body["tools"] = json!(a.tools);
+        body["tool_choice"] = json!("auto");
     }
     let client = ctx.app.clients.get(&model.ep).map_err(Fail::Error)?;
     let t0 = Instant::now();

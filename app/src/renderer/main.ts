@@ -12,21 +12,23 @@ import { modelsView } from "./views/models";
 import { project } from "./views/project";
 import { confirmDialog, formDialog } from "./dialog";
 import { settingsView } from "./views/settings";
-import { bindShell, type Page, type Panel, type View } from "./views/view";
+import { bindShell, PLACES, type Page, type Panel, type View } from "./views/view";
 import { openSwitcher } from "./views/switcher";
 
 const PAGES: Record<Page, () => View> = { first: firstView, chat: chatView, models: modelsView, engine: engineView, machines: machinesView, settings: settingsView };
 
+/** A place's name as the app and Salty both call it (shared/places.json). */
+const place = (id: Page | Panel): string => PLACES.find((p) => p.id === id)?.name ?? id;
 const app = $("#app");
 const mac = api.window.platform === "darwin";
 const close = `<button type="button" class="icon" data-x aria-label="Close" title="Close">${ic("x")}</button>`;
 app.innerHTML = `<div class="win">`
   + `<aside class="side"><div class="drag"></div><button type="button" class="new" id="new">${ic("plus")}New chat</button><div class="grow" id="chats"></div>`
   + `<div class="mwrap"><div class="mmenu" id="mmenu" hidden></div><button type="button" class="machine" id="machine" aria-haspopup="true" aria-expanded="false"></button>`
-  + `<button type="button" class="icon" id="cog" aria-label="Settings" title="Settings">${ic("gear")}</button></div></aside>`
+  + `<button type="button" class="icon" id="cog" aria-label="${place("settings")}" title="${place("settings")}">${ic("gear")}</button></div></aside>`
   + `<section class="main"><div class="top"><button type="button" class="btn bare" id="skip">Skip for now</button><div class="title" id="ttl"></div><div class="tools" id="tools">`
-  + `<button type="button" class="icon" data-p="files" aria-label="Files" title="Files">${ic("folder")}</button>`
-  + `<button type="button" class="icon" data-p="changes" aria-label="Changes" title="Changes">${ic("branch")}<span id="cnum"></span></button>`
+  + `<button type="button" class="icon" data-p="files" aria-label="${place("files")}" title="${place("files")}">${ic("folder")}</button>`
+  + `<button type="button" class="icon" data-p="changes" aria-label="${place("changes")}" title="${place("changes")}">${ic("branch")}<span id="cnum"></span></button>`
   + `<button type="button" class="icon" data-p="salty" aria-label="Salty" title="Salty">${ic("hex")}</button></div></div>`
   + `<div class="view" id="view"></div></section>`
   + `<aside class="panel">`
@@ -115,7 +117,7 @@ function drawMenu(): void {
     return `<button type="button" data-machine="${esc(m.id)}"><div><b>${esc(m.name)}${hs(st)}</b><span>${esc(what || (st === "offline" ? "Not reachable" : "No model loaded"))}</span></div>${cur ? `<em>${ic("check")}</em>` : ""}</button>`;
   }).join("");
   html($("#mmenu"), `<div class="lab">${esc(model || "No model loaded")}</div>`
-    + `<button type="button" data-go="models">${ic("cube")}Models</button><button type="button" data-go="engine">${ic("gauge")}Engine</button>`
+    + `<button type="button" data-go="models">${ic("cube")}${place("models")}</button><button type="button" data-go="engine">${ic("gauge")}${place("engine")}</button>`
     + `<div class="lab">Servers</div>${servers}`
     + (gpuHere && !S.machines.some((m) => m.kind === "local") ? `<button type="button" data-local>${ic("laptop")}Use this PC</button>` : "")
     + `<button type="button" data-add>${ic("plus")}Add a server</button>`);

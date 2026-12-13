@@ -30,6 +30,8 @@ pub struct Status {
     pub engine: Option<String>,
     pub error: Option<String>,
     pub health: Option<Value>,
+    /// The command line the running engine was started with (Salty's live state shows it).
+    pub command: Option<Vec<String>>,
 }
 
 pub struct Supervisor {
@@ -75,6 +77,7 @@ impl Supervisor {
                 engine: None,
                 error: None,
                 health: None,
+                command: None,
             }),
             hub,
             http,
@@ -93,6 +96,7 @@ impl Supervisor {
             if matches!(st.state, State::Stopped | State::Failed) {
                 st.pid = None;
                 st.health = None;
+                st.command = None;
             }
             st.clone()
         };
@@ -140,6 +144,7 @@ impl Supervisor {
             st.pid = child.id();
             st.engine = Some(launch.engine_tag.clone());
             st.health = None;
+            st.command = Some(argv.clone());
         }
         self.set(State::Starting, None);
         for pipe in [

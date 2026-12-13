@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::extract::State;
 use axum::response::IntoResponse;
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::Json;
 use serde_json::{json, Value};
 
@@ -31,11 +31,43 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
         let body = g.0.pop().unwrap_or_else(|| "data: [DONE]\n\n".into());
         ([("content-type", "text/event-stream")], body).into_response()
     }
-    let app = axum::Router::new().route("/v1/chat/completions", post(chat)).with_state(script.clone());
+    // the machine's Manager answers on the same endpoint, as the stand-in for Salty's live state
+    let app = axum::Router::new()
+        .route("/v1/chat/completions", post(chat))
+        .route("/m/v1/state", get(|| async { Json(manager_fixture()["state"].clone()) }))
+        .route("/m/v1/machine", get(|| async { Json(manager_fixture()["machine"].clone()) }))
+        .route("/m/v1/config", get(|| async { Json(manager_fixture()["config"].clone()) }))
+        .route("/m/v1/models", get(|| async { Json(manager_fixture()["models"].clone()) }))
+        .route("/m/v1/server", get(|| async { Json(manager_fixture()["server"].clone()) }))
+        .with_state(script.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     (Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() }, script)
+}
+
+/// A box with two cards where the loaded model uses one, two configured models and a pack the config does not name.
+fn manager_fixture() -> Value {
+    let config = "{\n  \"version\": 2,\n  \"models\": [\n    {\"alias\": \"qwen4\", \"model\": \"/m/Qwen4-35B-A3B.basalt\", \"gpu\": \"0\"},\n    {\"alias\": \"coder\", \"model\": \"/m/Coder-30B.basalt\"}\n  ]\n}\n";
+    json!({
+        "state": {
+            "engine": {"version": "0.7.3", "model": "qwen4", "max_context": 131072},
+            "hardware": {"gpus": [{"index": 0, "mem_total": 34190917632u64, "mem_used": 28991029248u64}]},
+            "hardware_static": {"gpus": [{"name": "NVIDIA GeForce RTX 5090"}]},
+            "models": [{"id": "qwen4", "status": {"value": "loaded"}}, {"id": "coder", "status": {"value": "unloaded"}}],
+        },
+        "machine": {"gpus": [
+            {"index": 0, "name": "NVIDIA GeForce RTX 5090", "sm": "12.0", "vram_mib": 32607, "used_mib": 27648},
+            {"index": 1, "name": "NVIDIA GeForce RTX 5060 Ti", "sm": "12.0", "vram_mib": 16311, "used_mib": 0},
+        ]},
+        "config": {"path": "/d/basalt_config.json", "text": config, "valid": true},
+        "models": {"local": [
+            {"file": "Qwen4-35B-A3B.basalt", "path": "/m/Qwen4-35B-A3B.basalt", "size": 21474836480u64},
+            {"file": "Coder-30B.basalt", "path": "/m/Coder-30B.basalt", "size": 17179869184u64},
+            {"file": "Spare-8B.basalt", "path": "/m/Spare-8B.basalt", "size": 5368709120u64},
+        ]},
+        "server": {"state": "running", "command": ["/e/bin/basalt", "serve", "--config", "/d/basalt_config.json"]},
+    })
 }
 
 fn frame(v: Value) -> String {
@@ -404,4 +436,59 @@ async fn the_api_runs_a_chat_end_to_end() {
     assert_eq!(hits["chats"].as_array().unwrap().len(), 1);
     assert!(call(reqwest::Method::DELETE, &format!("/a/v1/chats/{id}")).send().await.unwrap().status().is_success());
     assert_eq!(app.chats.list().len(), 0);
+}
+
+#[tokio::test]
+async fn salty_reads_the_live_state_with_every_question_and_needs_no_tool_for_it() {
+    let r = rig(vec![&text_reply("qwen4 is running on the RTX 5090."), &text_reply("Still qwen4.")]).await;
+    let agent = agents::salty();
+    r.turns.edit(0, |t| t["content"] = json!("what's running"));
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
+    r.turns.push(json!({"role": "user", "content": "and now?"}));
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
+    let sent = r.script.lock().unwrap().1.clone();
+    assert_eq!(sent.len(), 2, "no tool round was needed");
+    for b in &sent {
+        assert_eq!(b["tool_choice"], "auto");
+        assert!(b["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "live_state"));
+        let sys = b["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(sys.matches("Live server state (as of").count(), 1, "one block, replaced each question");
+        for want in [
+            "GPUs (2): GPU 0 RTX 5090 (27.0 of 31.8 GiB used, used by qwen4); GPU 1 RTX 5060 Ti (0.0 of 15.9 GiB used, not used by qwen4)",
+            "Configured models (2, from the config file):",
+            "- qwen4: pack /m/Qwen4-35B-A3B.basalt, loaded, cards: 0",
+            "- coder: pack /m/Coder-30B.basalt, unloaded, cards: engine default",
+            "On disk, not in the config (1):\n- Spare-8B.basalt (/m/Spare-8B.basalt, 5.0 GiB)",
+            "Loaded model: qwen4",
+        ] {
+            assert!(sys.contains(want), "{want}\n{sys}");
+        }
+        // the config file stays in the tool
+        assert!(!sys.contains("\"version\": 2"), "{sys}");
+        assert!(!sys.contains("Command line"), "{sys}");
+    }
+}
+
+#[tokio::test]
+async fn live_state_reads_the_config_and_command_line_from_the_manager() {
+    let r = rig(vec![&call_reply(&[("s1", "live_state", "{}")]), &text_reply("ok")]).await;
+    let agent = agents::salty();
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
+    let out = r.turns.snapshot()[2]["content"].as_str().unwrap().to_string();
+    assert!(out.contains("Config file /d/basalt_config.json, as written:\n{\n  \"version\": 2,"), "{out}");
+    assert!(out.contains("{\"alias\": \"coder\", \"model\": \"/m/Coder-30B.basalt\"}"), "{out}");
+    assert!(out.contains("Command line: /e/bin/basalt serve --config /d/basalt_config.json"), "{out}");
+    assert!(out.contains("GPU 1 RTX 5060 Ti"), "{out}");
+}
+
+#[test]
+fn saltys_prompt_names_every_place_of_the_app_and_no_other() {
+    let prompt = agents::salty().prompt;
+    let places: Vec<Value> = serde_json::from_str(include_str!("../../app/src/shared/places.json")).unwrap();
+    for p in &places {
+        assert!(prompt.contains(&format!("- The {} ", p["name"].as_str().unwrap())), "{p}\n{prompt}");
+    }
+    for gone in ["Benchmark", "Requests page", "console.md", "Call live_state before"] {
+        assert!(!prompt.contains(gone), "{gone}");
+    }
 }

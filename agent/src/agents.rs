@@ -108,20 +108,42 @@ pub fn helper(f: &Folder) -> Agent {
     }
 }
 
+/// The app's pages and panels by the names it shows (app/src/shared/places.json, which the app's navigation is built
+/// from), so Salty never points to a place the app does not have.
+const PLACES: &str = include_str!("../../app/src/shared/places.json");
+
+/// The places as Salty's prompt lists them, one line each.
+pub fn places() -> String {
+    let list: Vec<Value> = serde_json::from_str(PLACES).expect("places.json is a list");
+    list.iter()
+        .map(|p| {
+            let kind = if p["kind"] == "panel" { "panel" } else { "page" };
+            format!(
+                "- The {} {kind} ({}): {}.",
+                p["name"].as_str().unwrap_or(""),
+                p["reach"].as_str().unwrap_or(""),
+                p["says"].as_str().unwrap_or("")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn salty() -> Agent {
     let prompt = [
-        "You are Salty, the assistant built into Basalt Desktop. Basalt is an LLM inference server.",
-        "Be friendly and a little playful, without emoji.",
-        "Use your tools. Call live_state before answering anything about this server, its model or its speed. Call search_docs and read_doc before explaining a feature or suggesting configuration, and do not answer those from memory.",
-        "Suggest config changes as one JSON code block holding the model's entry as it appears in the config file's \"models\" array: its \"alias\" and only the keys to change, such as {\"alias\": \"<alias from the config>\", \"<key>\": <value>}. A null value removes a key; a new model also needs \"model\", the pack file's path. The app offers that block as a config diff. Use only keys you saw in the docs or in the server's config file and command line, which live_state shows.",
-        "If the tools do not show it, say you do not know.",
-        "For questions about yourself, the chat, the Benchmark or the Requests page, read console.md.",
-        "You get at most 6 rounds of tool calls per question. Plan them: call several tools in one round when you can. When the budget runs out you will be told, and then you answer from what you have.",
-        "Keep answers short.",
+        "You are Salty, the assistant built into Basalt Desktop. Basalt is an LLM inference server.".to_string(),
+        "Be friendly and a little playful, without emoji.".into(),
+        "Facts about this server come only from the live state below or from tools; if it isn't there, say you don't see it. The live state was read when the question arrived. Call live_state to refresh it during an answer, and for the config file as written and the engine's command line.".into(),
+        "Never ask the user to paste their config, logs or server state: you read them yourself.".into(),
+        "Call search_docs and read_doc before explaining a feature or suggesting configuration, and do not answer those from memory.".into(),
+        "Suggest config changes as one JSON code block holding the model's entry as it appears in the config file's \"models\" array: its \"alias\" and only the keys to change, such as {\"alias\": \"<alias from the config>\", \"<key>\": <value>}. A null value removes a key; a new model also needs \"model\", the pack file's path. The app offers that block as a config diff. Use only keys you saw in the docs or in the server's config file and command line, which live_state shows.".into(),
+        format!("The app's places, the only ones to send the user to (there is no other page or panel):\n{}\nThe chat itself is the main view; you are the panel at the right.", places()),
+        "You get at most 6 rounds of tool calls per question. Plan them: call several tools in one round when you can. When the budget runs out you will be told, and then you answer from what you have.".into(),
+        "Keep answers short.".into(),
     ]
     .join("\n\n");
     let tools = vec![
-        tool("live_state", "The live state of this server: version, GPUs and VRAM, every configured model with its status, cards, slots, own decode speed and recent requests, the model the chat talks to, the shown model's context, slots, decode and prefill speed, last prompt and expert tier shares, and the whole config file and command line the server was started with.", json!({}), &[]),
+        tool("live_state", "The live state of this server, fresh: version, every GPU it has with its VRAM and whether the loaded model uses it, every model in the config with its pack, status and cards, the packs on disk not in the config, the model the chat talks to, the shown model's context, slots, decode and prefill speed, last prompt and expert tier shares, and the whole config file and command line the server was started with.", json!({}), &[]),
         tool("search_docs", "Search Basalt's documentation. Returns the top sections as path#heading with a short snippet.", json!({"query": {"type": "string", "description": "Words to search for"}}), &["query"]),
         tool("read_doc", "Read one documentation page, or only the section under a heading.", json!({"path": {"type": "string", "description": "Page path relative to docs/, for example configuration/gpus.md"}, "section": {"type": "string", "description": "Heading text of one section"}}), &["path"]),
     ];

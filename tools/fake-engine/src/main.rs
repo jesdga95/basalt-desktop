@@ -148,6 +148,18 @@ fn decide(b: &Value) -> Step {
         };
     }
     let q = msgs.iter().rev().find(|m| m["role"] == "user").map(text_of).unwrap_or_default();
+    // Salty's checks: [state] answers with the live state his prompt carries, [config] with what live_state returns
+    if system.starts_with("You are Salty") && q.contains("[state]") {
+        let block = system.find("Live server state").map_or("no live state in the prompt", |i| &system[i..]);
+        return say(&format!("From the live state:\n\n```\n{block}\n```"));
+    }
+    if tools > 0 && system.starts_with("You are Salty") && q.contains("[config]") {
+        return if last["role"] == "tool" {
+            say(&format!("From live_state:\n\n```\n{}\n```", text_of(&last)))
+        } else {
+            Step::Call(vec![("live_state", "{}".into())])
+        };
+    }
     if tools > 0 && q.contains("[code]") {
         // a small coding task in rounds: search, read, edit, run the tests, then answer
         let done = msgs.iter().rev().take_while(|m| m["role"] != "user").filter(|m| m["role"] == "tool").count();
