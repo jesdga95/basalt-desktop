@@ -133,6 +133,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/models/download", post(download_start))
         .route("/m/v1/models/download/{id}", delete(download_pause))
         .route("/m/v1/models/file", delete(model_delete))
+        .route("/m/v1/models/partial", delete(partial_delete))
         .route("/m/v1/config", get(config_get).put(config_put))
         .route("/m/v1/config/check", post(config_check))
         .route("/m/v1/config/history", get(config_history))
@@ -503,6 +504,13 @@ async fn model_delete(State(app): S, Json(b): Json<FileReq>) -> R {
     Ok(Json(json!({"deleted": b.file})))
 }
 
+/// Cancel a paused download: its partial files go, and Get starts it over.
+async fn partial_delete(State(app): S, Json(b): Json<FileReq>) -> R {
+    let dirs = app.settings.read().unwrap().model_dirs.clone();
+    models::discard_partial(&dirs, &b.file).map_err(bad)?;
+    Ok(Json(json!({"discarded": b.file})))
+}
+
 pub(crate) fn store(app: &App) -> config::Store {
     config::Store::new(app.paths.config(), app.paths.config_history())
 }
@@ -713,9 +721,14 @@ pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
             return v.clone();
         }
     }
-    let runs = if let Some(dir) = active_dir(app) {
-        crate::runs::read_dir(&dir.join("docs").join("community").join("runs"))
-    } else {
+    // the installed engine's own run files when its archive ships them; release archives may not, so then the runs
+    // of that engine's tag (or the newest release before one is installed) are fetched as plain data
+    let installed = install::active(&app.paths);
+    let mut runs = installed
+        .as_ref()
+        .map(|(_, d)| crate::runs::read_dir(&d.join("docs").join("community").join("runs")))
+        .unwrap_or_default();
+    if runs.is_empty() {
         // every model the catalog lists, so Models has a speed for each, not only the ones the welcome offers
         let mut slugs: Vec<String> = crate::recommend::model_ids().iter().map(|m| m.to_lowercase()).collect();
         for m in catalog(app).await["models"].as_array().into_iter().flatten() {
@@ -725,27 +738,33 @@ pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
         }
         let repo = app.settings.read().unwrap().engine_repo.clone();
         let root = app.paths.root.join("community-runs");
-        match release_list(app).await.ok().and_then(|l| l.first().map(|r| r.tag.clone())) {
-            Some(tag) => match crate::runs::fetch(
-                &app.http,
-                crate::runs::GITHUB_API,
-                crate::runs::GITHUB_RAW,
-                &repo,
-                &tag,
-                &root,
-                &slugs,
-            )
-            .await
-            {
-                Ok(dir) => crate::runs::read_dir(&dir),
-                Err(e) => {
-                    app.hub.log("manager", &format!("community runs: {e}"));
-                    Vec::new()
+        let tag = match installed {
+            Some((t, _)) => Some(t),
+            None => release_list(app).await.ok().and_then(|l| l.first().map(|r| r.tag.clone())),
+        };
+        match tag {
+            Some(tag) => {
+                match crate::runs::fetch(
+                    &app.http,
+                    crate::runs::GITHUB_API,
+                    crate::runs::GITHUB_RAW,
+                    &repo,
+                    &tag,
+                    &root,
+                    &slugs,
+                )
+                .await
+                {
+                    Ok(dir) => runs = crate::runs::read_dir(&dir),
+                    Err(e) => app.hub.log("manager", &format!("community runs: {e}")),
                 }
-            },
-            None => Vec::new(),
+            }
+            None => app.hub.log("manager", "community runs: no engine release to read them from"),
         }
-    };
+        if runs.is_empty() {
+            app.hub.log("manager", "community runs: none found, so no model shows a speed");
+        }
+    }
     let v = Arc::new(crate::runs::aggregate(&runs));
     *app.speeds.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
     v

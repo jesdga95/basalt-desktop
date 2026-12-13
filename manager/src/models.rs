@@ -265,6 +265,14 @@ pub fn partials(dir: &Path) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// Throw away a paused download of `file` (its partial files), only inside the writable folder.
+pub fn discard_partial(dirs: &[ModelDir], file: &str) -> Result<(), String> {
+    let dir = writable_dir(dirs).ok_or("no writable models folder")?;
+    let name = safe_name(file).ok_or(format!("{file} is not a .basalt file name"))?;
+    basalt_common::fetch::discard(&dir.path.join(name));
+    Ok(())
+}
+
 /// Delete a pack, only inside the writable folder.
 pub fn delete(dirs: &[ModelDir], file: &str) -> Result<(), String> {
     let dir = writable_dir(dirs).ok_or("no writable models folder")?;

@@ -117,6 +117,35 @@ module.exports = async (h) => {
   await shot("app-model-settings");
   await click(".dlg [data-dno]");
 
+  // the loaded row: its live speed, the benchmark and the cog, no "Loaded"; a paused download: Resume and Cancel
+  const models = path.join(data, "models"), part = path.join(models, "Qwen3.8-Flash-Next-NVFP4.basalt");
+  fs.writeFileSync(`${part}.part`, Buffer.alloc(1 << 20));
+  fs.writeFileSync(`${part}.part.ranges`, `20000000000\n0 7400000000 20000000000\n`);
+  await nav("engine"); await nav("models");
+  await until(`document.querySelector("[data-cancel]")`, "the paused download", 20000);
+  if (await js(`document.querySelector(".mrow.cur").textContent.includes("Loaded")`)) throw new Error("the loaded row still says Loaded");
+  await js(`document.querySelector("#view .scroll").scrollTop = 0`);
+  await shot("models-rows");
+  // Cancel asks in the dialog first; keeping it leaves the partial file
+  await click("[data-cancel]");
+  await until(`document.querySelector(".dlg [data-dyes]")?.textContent === "Cancel the download"`, "the cancel question");
+  await shot("models-cancel");
+  await click(".dlg [data-dno]");
+  if (!fs.existsSync(`${part}.part`)) throw new Error("keeping the download deleted it");
+  // the benchmark: four fixtures against the engine through the Manager, then the dashboard's card
+  await click("[data-bench]");
+  await until(`document.querySelector(".dlg [data-dyes]")?.textContent === "Run it"`, "the benchmark question");
+  await click(".dlg [data-dyes]");
+  await until(`document.querySelector(".bench .br")`, "the benchmark running");
+  await wait(500);
+  await shot("bench-running");
+  await until(`document.querySelector(".bench canvas")`, "the benchmark card", 60000);
+  await wait(800);
+  await shot("bench-card");
+  await click(".bench [data-bstyle]"); await wait(800);
+  await shot("bench-card-salty");
+  await click(".bench [data-bx]");
+
   // every server page fits its column with Salty's panel open, down to a 1000 px window: no sideways scroll, nothing
   // past the column's right edge
   await click('[data-p="salty"]');

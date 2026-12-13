@@ -32,6 +32,10 @@ const api: BasaltApi = {
     discover: () => call("machines:discover") as ReturnType<BasaltApi["machines"]["discover"]>,
   },
   pickFolder: () => call("dialog:folder") as ReturnType<BasaltApi["pickFolder"]>,
+  image: {
+    copy: (url) => call("image:copy", url) as Promise<void>,
+    save: (url, name) => call("image:save", url, name) as Promise<string | null>,
+  },
   pair: {
     local: () => call("pair:local") as ReturnType<BasaltApi["pair"]["local"]>,
     gpu: () => call("pair:gpu") as ReturnType<BasaltApi["pair"]["gpu"]>,

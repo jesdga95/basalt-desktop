@@ -517,3 +517,15 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 .req.facts { table-layout: fixed; }
 .req.facts td:first-child { width: 34%; }
 .req.facts td:last-child { overflow: hidden; text-overflow: ellipsis; }
+
+/* the benchmark: its four rows while it runs, then the dashboard's card with Copy image and Save */
+.bench .bt { display: grid; gap: 6px; margin-top: 8px; }
+.bench .br { display: flex; justify-content: space-between; background: var(--card2); border-radius: 8px; padding: 10px 14px; font-size: 14px; font-variant-numeric: tabular-nums; min-height: 20px; }
+.bench .br span { color: var(--fg2); }
+.bench .br b { font-weight: 500; }
+.bench .br small { color: var(--fg3); font-size: 13px; }
+.bench .shr { width: min(860px, 92vw); }
+.bench .shr canvas { width: 100%; height: auto; aspect-ratio: 1200 / 630; border-radius: 8px; display: block; }
+.bench .shr .note { color: var(--fg3); font-size: 13px; min-height: 18px; }
+.bench .dlg-acts .grow { flex: 1; }
+.bench .dlg-h .icon { margin: -8px -8px 0 0; }

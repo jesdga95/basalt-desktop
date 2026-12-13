@@ -1,5 +1,6 @@
 // Wires the Service to the renderer: every call answers with a Reply, pushes go to the window that asked.
-import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { writeFile } from "node:fs/promises";
+import { BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { InstallProgress } from "../shared/api";
 import { PUSH, type Invocations, type Reply } from "../shared/channels";
 import type { AgentProcess } from "./agent";
@@ -33,6 +34,22 @@ export function registerIpc(service: Service, agent: AgentProcess): void {
     const win = BrowserWindow.fromWebContents(e.sender);
     const r = await (win ? dialog.showOpenDialog(win, { properties: ["openDirectory"] }) : dialog.showOpenDialog({ properties: ["openDirectory"] }));
     return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
+  // a PNG made in the page (the benchmark card), as a data URL: to the clipboard, or to a file the person names
+  handle("image:copy", async (_e, url) => {
+    const m = /^data:image\/png;base64,(.+)$/.exec(String(url));
+    if (!m) throw new Error("not a PNG");
+    await clipboard.write([new ClipboardItem({ "image/png": new Blob([Buffer.from(m[1], "base64")], { type: "image/png" }) })]);
+  });
+  handle("image:save", async (e, url, name) => {
+    const m = /^data:image\/png;base64,(.+)$/.exec(String(url));
+    if (!m) throw new Error("not a PNG");
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const opts = { defaultPath: String(name || "basalt-card.png").replace(/[^\w.-]+/g, "-"), filters: [{ name: "PNG image", extensions: ["png"] }] };
+    const r = await (win ? dialog.showSaveDialog(win, opts) : dialog.showSaveDialog(opts));
+    if (r.canceled || !r.filePath) return null;
+    await writeFile(r.filePath, Buffer.from(m[1], "base64"));
+    return r.filePath;
   });
   handle("pair:local", () => service.pairLocal());
   handle("pair:gpu", () => localGpu());

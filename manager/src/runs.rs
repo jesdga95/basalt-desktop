@@ -39,9 +39,13 @@ pub struct Speed {
 }
 
 /// A card name as runs and `nvidia-smi` write it, compared the same way: "NVIDIA GeForce RTX 5060 Ti" is "rtx 5060 ti".
+/// Lower case, runs of spaces collapsed, and the vendor words (NVIDIA, GeForce, AMD Radeon) dropped from the front.
 pub fn card_key(name: &str) -> String {
-    let n = name.trim().to_lowercase();
-    n.trim_start_matches("nvidia ").trim_start_matches("geforce ").to_string()
+    let mut n = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    for v in ["nvidia ", "geforce ", "amd ", "radeon "] {
+        n = n.strip_prefix(v).map(str::to_string).unwrap_or(n);
+    }
+    n
 }
 
 /// A run file as a `Run`, under its main card (the first of `gpus`, also on a multi-card run); None unless it measured a
@@ -226,6 +230,9 @@ mod tests {
         assert!(parse(&conv_only.to_string()).is_none(), "the speed is the prose decode, not the chat one");
         assert!(parse("not json").is_none());
         assert_eq!(card_key("NVIDIA GeForce RTX 5060 Ti"), card_key("RTX 5060 Ti"));
+        assert_eq!(card_key("NVIDIA GeForce RTX 5090"), "rtx 5090");
+        assert_eq!(card_key("  nvidia  geforce   RTX  5090 "), card_key("RTX 5090"));
+        assert_eq!(card_key("AMD Radeon RX 9070 XT"), "rx 9070 xt");
         assert_ne!(card_key("RTX 5090"), card_key("RTX 5090 Laptop GPU"));
     }
 

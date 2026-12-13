@@ -12,6 +12,8 @@ export interface Invocations {
   "machines:current": [[], unknown];
   "machines:discover": [[], unknown];
   "dialog:folder": [[], unknown];
+  "image:copy": [[url: string], unknown];
+  "image:save": [[url: string, name: string], unknown];
   "pair:local": [[], unknown];
   "pair:gpu": [[], unknown];
   "pair:lan": [[host: string, port: number, code: string], unknown];

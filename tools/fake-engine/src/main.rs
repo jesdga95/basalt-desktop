@@ -78,7 +78,7 @@ fn frame() -> Value {
     let (id, file) = MODEL.lock().unwrap().clone();
     let reqs: Vec<Value> = REQUESTS.lock().unwrap().iter().take(20).cloned().collect();
     let mut f = json!({"engine": {"model": file, "version": "fake", "max_context": 8192}, "live": {"state": "idle", "slots": {"total": 1, "active": 0}, "tok_s": 0},
-           "models": [{"id": id, "status": {"value": "loaded"}}], "slots": [{"is_processing": false}], "requests": reqs});
+           "models": [{"id": id, "status": {"value": "loaded"}, "reasoning": {"supported_efforts": ["xhigh", "high", "low", "none"]}}], "slots": [{"is_processing": false}], "requests": reqs});
     if id != "fake" {
         let best = reqs.iter().filter_map(|r| r["decode_tok_s"].as_f64()).fold(0.0, f64::max);
         f["engine"]["max_context"] = json!(131072);
@@ -246,7 +246,15 @@ async fn chat(headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Response 
     if b["stream"] != true {
         let commit = b["messages"][0]["content"].as_str().is_some_and(|s| s.contains("commit message"));
         let text = if commit { "Say Hi instead of Hello in greet.txt" } else { "Fake engine greeting" };
-        return Json(json!({"choices": [{"message": {"role": "assistant", "content": text}}]})).into_response();
+        // the server's figures, as the benchmark reads them: fixed numbers, a short prompt read at 10.4K tok/s
+        let prompt_n = b["messages"].as_array().map_or(0, |m| m.iter().map(|x| text_of(x).len()).sum::<usize>()) / 2;
+        let n = b["max_tokens"].as_u64().unwrap_or(64).min(600);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        return Json(json!({"choices": [{"message": {"role": "assistant", "content": text}}],
+            "usage": {"prompt_tokens": prompt_n, "completion_tokens": n},
+            "timings": {"prompt_n": prompt_n, "prompt_per_second": 10412.0, "predicted_n": n, "predicted_per_second": 548.6,
+                        "draft_n": n / 2, "draft_n_accepted": n / 3}}))
+        .into_response();
     }
     let prompt: usize = b["messages"].as_array().map_or(0, |m| m.iter().map(|x| text_of(x).len()).sum()) / 4;
     let chunk = |d: Value| format!("data: {}\n\n", json!({"choices": [{"delta": d}]}));

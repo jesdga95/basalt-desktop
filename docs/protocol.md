@@ -35,6 +35,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | POST /m/v1/models/download | `{repo, file}` | `{id}`; progress on the stream (`download`) |
 | DELETE /m/v1/models/download/{id} | | pauses (the partial file is kept and resumes) |
 | DELETE /m/v1/models/file | `{file}` | deletes a pack, only inside the writable models dir |
+| DELETE /m/v1/models/partial | `{file}` | cancels a paused download: its partial files go (only inside the writable models dir), so Get starts over |
 | GET /m/v1/hardware | | the box's hardware now, from the Manager's own sampler (every 2 s, engine running or not): `{gpus[{index, name, vram_mib, used_mib, util, power_w, temp_c, engine_mib}], cpu, cores, cpu_load, ram_total_mib, ram_used_mib, engine_ram_mib, disk{path, total_mib, free_mib}, problems[]}`; `engine_mib` is the VRAM the engine's processes hold on that card (null: not on it) |
 | GET /m/v1/state | | the engine's latest state frame (what the stream carries), or null while it is not running; the agent reads it for Salty |
 | GET /m/v1/storage | | `drives[{mount,total_mib,free_mib,holds}]` for the models folders, the data dir and the conversation folders; `conversations[{path,bytes,files}]` (each model's `~/.cache/basalt/<model>/conversations` and any `conversation-cache-dir` in the config); `hardware{gpus[{index,name,vram_mib,used_mib,util_pct,temp_c}],ram_mib,ram_free_mib,cpu,cores,cpu_pct}` |
@@ -79,7 +80,7 @@ carries `Authorization: Bearer <token>`.
 | POST /a/v1/chats | `{title?, folder?, turns?, ephemeral?}` | a new conversation (`ephemeral`: not saved, Salty's); answers it |
 | GET /a/v1/chats/{id}, DELETE | | the conversation: `{id, title, named, folder, turns[], streaming}` |
 | PATCH /a/v1/chats/{id} | `{folder?, title?}` | moves a chat to a folder, or renames it |
-| POST /a/v1/chats/{id}/send | `{text, files?, agent: work/salty/none, think?, from?, model, max_context, tz_min, mode, endpoint}` | starts the reply; `from` drops that turn and all after it first; `think` is `"off"`, `{"effort": level}` or `{"budget": tokens}` (absent: the template's default, as Salty asks); `endpoint` is the machine that runs the model `{host, port, fingerprint, token}`, for Salty too |
+| POST /a/v1/chats/{id}/send | `{text, files?, agent: work/salty/none, think?, from?, model, max_context, tz_min, mode, endpoint}` | starts the reply; `from` drops that turn and all after it first; `think` is `"off"`, `"on"` (a model that reports no tiers) or `{"effort": tier}`, a tier from the model row's `reasoning.supported_efforts` (absent until the user picks one, and for Salty: the template's default); `endpoint` is the machine that runs the model `{host, port, fingerprint, token}`, for Salty too |
 | POST /a/v1/chats/{id}/stop | | stops every stream and denies every held action |
 | POST /a/v1/chats/{id}/answer_now | | ends the running reply's thinking (the engine's `POST /v1/answer_now`, by the request id the agent sent) |
 | POST /a/v1/chats/{id}/decide | `{id, approve, prefix?, reason?}` | answers a held edit or command; `prefix` allows commands that start with it in the folder from now on, `reason` goes to the model with a denial |

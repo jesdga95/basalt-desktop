@@ -1,8 +1,10 @@
 // Models: every Basalt pack in the catalog against this server, fastest first, with resumable, hash-checked downloads.
-// A row says what the model reads, its context and its size, the speed to expect, and one action: Get, Pause or
-// Resume while it downloads, Use once it is here (a config entry to review and save), or Loaded. A model on the server
-// also has its settings (its entry in basalt_config.json: context length, KV cache, cards), edited in the dialog.
-import { formDialog } from "../dialog";
+// A row says what the model reads, its context and its size, the speed to expect, and its actions as icons: Get, then
+// Pause and Cancel while it downloads (Resume and Cancel once paused), Use once it is here (a config entry to review and
+// save). The loaded model shows its live speed and has the benchmark. A model on the server also has its
+// settings (its entry in basalt_config.json: context length, KV cache, cards), edited in the dialog.
+import { benchmark } from "../bench";
+import { confirmDialog, formDialog } from "../dialog";
 import { esc, ic, size } from "../dom";
 import { applyEntry, entryFor } from "../entry";
 import { loadedModel, req, S, type Transfer } from "../store";
@@ -55,12 +57,18 @@ export function modelsView(): View {
     else if (best) spd = `<b>${Math.round(best)}</b> tok/s`;
     else if (speedOf(m)) spd = `up to <b>${speedOf(m)}</b> tok/s`;
     else spd = "";
-    const paused = pausedOf(m);
-    const gear = l ? `<button type="button" class="icon" data-msettings="${esc(m.id)}" aria-label="Settings for ${esc(m.name)}" title="Settings">${ic("gear")}</button>` : "";
-    const action = loaded ? `<span class="tag">Loaded</span>${gear}`
-      : t ? `<button type="button" class="btn" data-pause="${esc(t.id)}">Pause</button>`
+    const paused = t ? undefined : pausedOf(m);
+    if (paused && !t) {
+      const total = s?.pack_gib ? s.pack_gib * 1024 ** 3 : 0;
+      spd = total ? `Paused at ${Math.floor((paused.done / total) * 100)}%` : `Paused, ${size(paused.done)} here`;
+    }
+    const btn = (attr: string, icon: Parameters<typeof ic>[0], label: string) => `<button type="button" class="icon" ${attr} aria-label="${esc(label)}" title="${esc(label)}">${ic(icon)}</button>`;
+    const gear = l ? btn(`data-msettings="${esc(m.id)}"`, "gear", `Settings for ${m.name}`) : "";
+    const action = loaded ? `${btn(`data-bench="${esc(m.id)}"`, "bench", `Benchmark ${m.name}`)}${gear}`
+      : t ? `${t.state === "running" ? btn(`data-pause="${esc(t.id)}"`, "pause", "Pause") : ""}${btn(`data-cancel="${esc(t.file)}" data-cancel-id="${esc(t.id)}"`, "x", "Cancel the download")}`
         : l ? `<button type="button" class="btn" data-use="${esc(m.id)}">Use</button>${gear}`
-          : m.repo ? `<button type="button" class="btn" data-get="${esc(m.id)}">${paused ? "Resume" : "Get"}</button>` : `<span class="tag dim">Not published</span>`;
+          : paused ? `${btn(`data-get="${esc(m.id)}"`, "play", "Resume")}${btn(`data-cancel="${esc(paused.file)}"`, "x", "Cancel the download")}`
+            : m.repo ? btn(`data-get="${esc(m.id)}"`, "down", `Get ${m.name}`) : `<span class="tag dim">Not published</span>`;
     return `<div class="mrow${loaded ? " cur" : ""}"><div><b>${esc(m.name)}</b><span>${esc(what)}</span></div><div class="spd">${spd}</div><span class="macts">${action}</span></div>`;
   }
 
@@ -86,6 +94,20 @@ export function modelsView(): View {
       }).finally(load);
       return;
     }
+    const cancel = t.closest<HTMLElement>("[data-cancel]");
+    if (cancel) {
+      const file = cancel.dataset.cancel as string, id = cancel.dataset.cancelId;
+      void confirmDialog({ title: "Cancel the download?", text: `What is downloaded of ${file} is deleted. Get starts it over.`, yes: "Cancel the download", no: "Keep it", danger: true }).then((yes) => {
+        if (!yes) return;
+        void act(async () => {
+          if (id) await req("DELETE", `/m/v1/models/download/${encodeURIComponent(id)}`).catch(() => undefined);
+          await req("DELETE", "/m/v1/models/partial", { file });
+        }).then(load);
+      });
+      return;
+    }
+    const bench = t.closest<HTMLElement>("[data-bench]");
+    if (bench) { void benchmark(); return; }
     const p = t.closest<HTMLElement>("[data-pause]");
     if (p) { void act(() => req("DELETE", `/m/v1/models/download/${encodeURIComponent(p.dataset.pause as string)}`)).then(load); return; }
     const ms = t.closest<HTMLElement>("[data-msettings]");

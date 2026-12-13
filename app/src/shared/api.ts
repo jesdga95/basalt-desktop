@@ -89,6 +89,8 @@ export interface BasaltApi {
   };
   /** A folder picked in the system dialog, or null when cancelled. */
   pickFolder(): Promise<string | null>;
+  /** A PNG data URL to the clipboard, or saved where the person picks (its path, null when cancelled). */
+  image: { copy(url: string): Promise<void>; save(url: string, name: string): Promise<string | null> };
   pair: {
     local(): Promise<MachineInfo>;
     /** Whether this computer can run the engine itself: Linux or Windows with an NVIDIA GPU that nvidia-smi lists. */
