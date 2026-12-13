@@ -186,3 +186,17 @@ describe("chat titles", async () => {
     expect(cleanTitle("what is vLLM")).toBe("What is vLLM");
   });
 });
+
+describe("book mode", async () => {
+  const { bookQuery, bookRank } = await import("../src/renderer/convo");
+  it("searches the words that carry the question", () => {
+    expect(bookQuery("how do I change the kv cache type")).toBe("kv cache type");
+    expect(bookQuery("my model is slow, what can I do?")).toBe("model slow");
+    expect(bookQuery("how?")).toBe("how");
+  });
+  it("puts changelog sections after the guides unless versions are asked about", () => {
+    const hits = [{ path: "changelog/0.7.2.md" }, { path: "configuration/index.md" }];
+    expect(bookRank("kv cache type", hits).map((h) => h.path)).toEqual(["configuration/index.md", "changelog/0.7.2.md"]);
+    expect(bookRank("what changed in 0.7.2", hits)).toBe(hits);
+  });
+});

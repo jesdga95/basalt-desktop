@@ -160,9 +160,10 @@ export class Convo {
     const ctx = num(S.frame?.engine?.max_context) ? S.frame?.engine?.max_context : 0;
     const counted = usedTokens(this.turns);
     const used = counted || Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
-    this.tgl.innerHTML = `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`
+    // book mode searches the docs; no model thinks, so there is nothing to toggle
+    this.tgl.innerHTML = (this.opts.book ? "" : `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`)
       + (this.queued ? `<span class="acc">Sends when this reply ends: ${esc(this.queued.text.slice(0, 40))}${this.queued.text.length > 40 ? "..." : ""}</span>` : "")
-      + (this.opts.book ? `<span class="acc">Salty</span>` : `${this.opts.agent()?.mode ? `<span>${esc(this.opts.agent()?.mode as string)}</span>` : ""}<span>Sampling: the model's own</span>`)
+      + (this.opts.book ? `<span>Answers come from Basalt's docs</span>` : `${this.opts.agent()?.mode ? `<span>${esc(this.opts.agent()?.mode as string)}</span>` : ""}<span>Sampling: the model's own</span>`)
       + (ctx ? `<span class="r">${counted ? "" : "~"}${used >= 1000 ? `${(used / 1000).toFixed(1)}K` : used} / ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}</span>` : "");
   }
 
@@ -289,8 +290,8 @@ export class Convo {
     const m: Turn = { role: "assistant", content: "", query: q, alone: true };
     this.turns.push(m);
     try {
-      const r = await req<{ results?: DocHit[] }>("GET", `/m/v1/docs/search?q=${encodeURIComponent(q)}`);
-      m.hits = (r.results || []).slice(0, 6);
+      const r = await req<{ results?: DocHit[] }>("GET", `/m/v1/docs/search?q=${encodeURIComponent(bookQuery(q))}`);
+      m.hits = bookRank(q, r.results || []).slice(0, 6);
     } catch (e) {
       m.error = (e as Error).message;
     }
@@ -562,4 +563,22 @@ export function shortTitle(turns: Turn[]): Promise<string> {
       resolve(ev.type === "done" ? cleanTitle(text) : "");
     }).catch(() => resolve(""));
   });
+}
+
+// the words of a question that say nothing about what it asks
+const FILLER = new Set("a an the i my me we our you your it its is are was be do does did can could should would how what why where when which who to of in on for with about there this that please want need help change set use make get any some".split(" "));
+
+/** A question as the docs search wants it: the words that carry its meaning ("how do I change the kv cache type" is
+ * searched as "kv cache type"), or the question itself when every word is filler. */
+export function bookQuery(q: string): string {
+  const words = q.toLowerCase().replace(/[^\p{L}\p{N}_.\- ]+/gu, " ").split(/\s+/).filter(Boolean);
+  const kept = words.filter((w) => !FILLER.has(w));
+  return (kept.length ? kept : words).join(" ");
+}
+
+/** Changelog sections answer "what changed", so they follow the guides unless the question asks about versions. */
+export function bookRank<T extends { path?: string }>(q: string, hits: T[]): T[] {
+  if (/version|release|changelog|changed|new in|\d+\.\d+/i.test(q)) return hits;
+  const log = (h: T) => (h.path ?? "").startsWith("changelog/");
+  return [...hits.filter((h) => !log(h)), ...hits.filter(log)];
 }
