@@ -566,11 +566,22 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 .bench .br span { color: var(--fg2); }
 .bench .br b { font-weight: 500; }
 .bench .br small { color: var(--fg3); font-size: 13px; }
-.bench .shr { width: min(860px, 92vw); }
-.bench .shr canvas { width: 100%; height: auto; aspect-ratio: 1200 / 630; border-radius: 8px; display: block; }
-.bench .shr .note { color: var(--fg3); font-size: 13px; min-height: 18px; }
-.bench .dlg-acts .grow { flex: 1; }
-.bench .dlg-h .icon { margin: -8px -8px 0 0; }
+/* the card view is a lightbox for an image, as the server's (serve/web/app.css .scrim, .shr): the card fills the dialog */
+.scrim { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: rgba(8, 10, 12, .82); backdrop-filter: blur(6px); }
+.shr { width: min(860px, 62vw); outline: none; }
+.shr .cv { position: relative; }
+.shr canvas { display: block; width: 100%; height: auto; outline: 1px solid rgba(255, 255, 255, .07); }
+.shr .sc1 { position: absolute; top: 0; right: 0; width: 22%; height: 20%; background: radial-gradient(ellipse at 100% 0, rgba(8, 10, 12, .85), rgba(8, 10, 12, 0) 70%); pointer-events: none; }
+.shr .xb { position: absolute; top: 14px; right: 14px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--fg3); }
+.shr .xb:hover { color: var(--fg); }
+.shr .xb .ic { width: 16px; height: 16px; }
+/* the buttons rest on a shade that fades out to the left and upward, so they stay clear of the card's footer text */
+.shr .bs { position: absolute; right: 0; bottom: 0; z-index: 1; display: flex; gap: 10px; padding: 34px 16px 10px 96px; }
+.shr .bs::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(to left, #0C0F12 0, #0C0F12 calc(100% - 96px), rgba(12, 15, 18, 0) 100%);
+  -webkit-mask-image: linear-gradient(to top, #000 60%, transparent); mask-image: linear-gradient(to top, #000 60%, transparent); }
+.shr .bs .btn { background: #090B0D; min-height: 34px; padding: 0 14px; font-size: 14px; }
+.shr .note { margin: 12px 0 0; min-height: 18px; text-align: center; font: 400 12.5px/1.4 var(--sans); color: var(--fg3); }
+@media (max-width: 900px) { .shr { width: min(860px, calc(100vw - 40px)); } .shr .bs { padding: 28px 8px 8px 56px; gap: 6px; } .shr .bs .btn { padding: 0 10px; } }
 /* the files panel's image viewer: the picture fitted and centred over a quiet checkerboard (for transparency), its
    pixel and file size under it; a click opens it full size */
 .imgv { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 12px; }

@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 module.exports = async (h) => {
-  const { js, click, until, wait, shot, hover } = h;
+  const { js, click, until, wait, shot, hover, press } = h;
   const { data, work } = require("./fake-setup.cjs").prepare();
   // the catalog and the community runs the engine release ships, under the stand-in engine
   const docs = path.join(data, "engines", "v9.0.1", "docs");
@@ -260,6 +260,7 @@ module.exports = async (h) => {
   await click(".dlg [data-dno]");
   if (!fs.existsSync(`${part}.part`)) throw new Error("keeping the download deleted it");
   // the benchmark: four fixtures against the engine through the Manager, then the dashboard's card
+  await js(`document.querySelector("[data-bench]").focus()`); // a real click focuses the button; the card gives focus back to it
   await click("[data-bench]");
   await until(`document.querySelector(".dlg [data-dyes]")?.textContent === "Run it"`, "the benchmark question");
   await click(".dlg [data-dyes]");
@@ -271,7 +272,17 @@ module.exports = async (h) => {
   await shot("bench-card");
   await click(".bench [data-bstyle]"); await wait(800);
   await shot("bench-card-salty");
-  await click(".bench [data-bx]");
+  await click(".bench [data-bcopy]");
+  await until(`document.querySelector(".bench [data-bcopy]")?.textContent === "Copied"`, "the Copy image button's Copied state");
+  if (await js(`document.querySelector(".bench .note").textContent`)) throw new Error("a note shows under the card after a good copy");
+  await shot("bench-card-copied");
+  await until(`document.querySelector(".bench [data-bcopy]")?.textContent === "Copy image"`, "the Copy image button back after 1.5 s", 3000);
+  await h.resize(900, 800); await wait(400);
+  await shot("bench-card-900");
+  await h.resize(1440, 900); await wait(300);
+  await press("Escape");
+  await until(`!document.querySelector(".bench")`, "Escape closing the card");
+  await until(`document.activeElement?.matches("[data-bench]")`, "focus back on the benchmark button");
 
   // every server page fits its column with Salty's panel open, down to a 1000 px window: no sideways scroll, nothing
   // past the column's right edge
