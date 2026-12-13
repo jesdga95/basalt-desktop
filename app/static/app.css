@@ -89,7 +89,7 @@ body.mac:not(.fs) .drag { height: 52px; }
 
 /* main column */
 .main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.top { height: 52px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 12px 0 28px; -webkit-app-region: drag; }
+.top { height: 52px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 12px 0 28px; -webkit-app-region: drag; box-shadow: inset 0 -1px 0 #1c1d20; }
 .top button { -webkit-app-region: no-drag; }
 .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { display: flex; gap: 2px; flex: none; }
