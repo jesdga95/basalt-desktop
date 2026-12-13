@@ -48,10 +48,10 @@ module.exports = async (h) => {
   await click(".chat [data-openf]");
   await until(`document.querySelector(".chat .wp:not([hidden]) .tree .fr")`, "the folder's files", 20000);
   await ask(C, "Read greet.txt, then change the word Hello to Goodbye in it using the edit tool.");
-  await until(`document.querySelector(".dlg [data-dyes]")`, "the edit to wait for approval", 240000);
+  await until(`document.querySelector(".dock [data-allow=once]")`, "the edit to wait for approval", 240000);
   if (fs.readFileSync(path.join(work, "greet.txt"), "utf8") !== "Hello world\n") throw new Error("the edit applied before approval");
   await shot("live-03-approval");
-  await js(`document.querySelector("${C} textarea").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+  await click(".dock [data-allow=once]");
   await done(C, "the turn after the edit", 240000);
   if (!fs.readFileSync(path.join(work, "greet.txt"), "utf8").startsWith("Goodbye")) throw new Error("the approved edit did not land: " + fs.readFileSync(path.join(work, "greet.txt"), "utf8"));
   await shot("live-04-edited");

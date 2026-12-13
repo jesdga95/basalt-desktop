@@ -1,5 +1,5 @@
 // The app's screens beside the prototype's (shots/app-proto), on the stand-in engine with a real-looking model and two
-// cards: new chat, conversation, tool steps, an edit waiting (the dialog over the chat), the edit applied, the Explorer,
+// cards: new chat, conversation, tool steps, an edit waiting (the card docked above the composer), the edit applied, the Explorer,
 // Git changes, Salty, the server menu, the mode and thinking pickers, Models (and a model's settings), Engine, Settings.
 // Needs the same variables as plan-agent.cjs.
 const { execFileSync } = require("node:child_process");
@@ -54,10 +54,10 @@ module.exports = async (h) => {
   await idle(C, "the reads to end");
   await shot("app-tools");
   await ask(C, "[edit] say hi");
-  await until(`document.querySelector(".dlg [data-dyes]")`, "the edit waiting", 20000);
+  await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the edit waiting", 20000);
   await wait(300);
   await shot("app-approve");
-  await click(".dlg [data-dyes]");
+  await click(`${C} .dock [data-allow=once]`);
   await until(`${lastAnswer(C)}.includes("All done.")`, "the edit applied", 20000);
   await idle(C, "the edit to end");
   await shot("app-done");

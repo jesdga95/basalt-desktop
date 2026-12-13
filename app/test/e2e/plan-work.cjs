@@ -36,9 +36,9 @@ module.exports = async ({ js, click, until, wait, shot }) => {
   let shotApproval = false, approvals = 0;
   const end = Date.now() + 600000;
   while (Date.now() < end) {
-    if (await js(`!!document.querySelector(".dlg [data-dyes]")`)) {
+    if (await js(`!!document.querySelector(".dock [data-allow=once]")`)) {
       if (!shotApproval) { await wait(500); await shot("work-01-approval"); shotApproval = true; }
-      await click(".dlg [data-dyes]"); approvals++;
+      await click(".dock [data-allow=once]"); approvals++;
     }
     if (await js(`!document.querySelector(".chat .caret") && !document.querySelector(".chat .to.run") && !!document.querySelector(".chat .cm.a .st")`)) break;
     await wait(300);

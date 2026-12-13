@@ -54,11 +54,12 @@ module.exports = async (h) => {
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
   await click("#p-files [data-x]");
   await ask(C, "[create] a file");
-  await until(`document.querySelector(".dlg [data-dyes]")`, "the creation to wait in the dialog");
+  await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the creation to wait in the docked card");
+  if (!(await js(`document.querySelector("${C} .dock .phead").textContent.includes("Wants to create a file")`))) throw new Error("the creation card does not say so");
   await until(`[...document.querySelectorAll("${C} .srow em.wait")].some((e) => e.textContent === "Waiting for you")`, "Waiting for you on the step");
   if (await js(`!!document.querySelector("${C} .caret")`)) throw new Error("a caret shows while an action waits");
   await shot("parity-03-waiting");
-  await click(".dlg [data-dyes]");
+  await click(`${C} .dock [data-allow=once]`);
   await until(`${lastAnswer(C)}.includes("All done.")`, "the answer after the creation");
   await idle(C, "the creation turn to end");
   if (!exists("fresh.txt") || fs.readFileSync(path.join(work, "fresh.txt"), "utf8") !== "fresh\n") throw new Error("the file was not created");

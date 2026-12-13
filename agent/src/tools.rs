@@ -153,17 +153,26 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             let (tx, rx) = oneshot::channel();
             ctx.waiting.lock().unwrap().insert(id.clone(), tx);
             if ctx.cancel.is_cancelled() {
-                ctx.decide(&id, Decision { yes: false });
+                ctx.decide(&id, Decision::no());
             }
             turns.edit(t, |x| x["pending"] = p.clone());
             turns.flush();
-            let d = rx.await.unwrap_or(Decision { yes: false });
+            let d = rx.await.unwrap_or_else(|_| Decision::no());
             // the held edit or command stays on the turn, so its card still shows what was applied or skipped
             turns.edit(t, |x| x["decided"] = json!(if d.yes { "approved" } else { "denied" }));
             turns.flush();
             let r = ctx.app.work.decide(&folder.id, &id, d.yes, &out).await?;
             if !d.yes {
-                return Ok(format!("The user denied this {}.", if name == "edit" { "edit" } else { "command" }));
+                let what = if name == "edit" { "edit" } else { "command" };
+                let why = d.reason.trim();
+                return Ok(if why.is_empty() {
+                    format!("The user denied this {what}.")
+                } else {
+                    format!("The user denied this {what}: {why}")
+                });
+            }
+            if let Some(p) = &d.prefix {
+                ctx.app.work.allow(&folder.id, p)?;
             }
             r
         }

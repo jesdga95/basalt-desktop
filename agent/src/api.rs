@@ -371,12 +371,21 @@ async fn stop(State(app): S, Path(id): Path<String>) -> R {
 struct Decide {
     id: String,
     approve: bool,
+    /// Allow always, for a command: the prefix that runs without asking from now on (it must start the command).
+    #[serde(default)]
+    prefix: Option<String>,
+    #[serde(default)]
+    reason: String,
 }
 
 async fn decide(State(app): S, Path(id): Path<String>, Json(b): Json<Decide>) -> R {
     let s = session(&app, &id)?;
     let c = s.running.lock().unwrap().clone();
-    let known = c.is_some_and(|c| c.decide(&b.id, Decision { yes: b.approve }));
+    let prefix = match b.prefix.as_deref() {
+        Some(p) if b.approve => Some(app.work.check_prefix(&b.id, p)?),
+        _ => None,
+    };
+    let known = c.is_some_and(|c| c.decide(&b.id, Decision { yes: b.approve, prefix, reason: b.reason }));
     if !known {
         return Err(format!("no waiting action {}", b.id).into());
     }

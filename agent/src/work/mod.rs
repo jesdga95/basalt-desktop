@@ -19,6 +19,9 @@ pub struct Folder {
     pub id: String,
     pub path: PathBuf,
     pub name: String,
+    /// Command prefixes the user allowed always in this folder: a command they start runs without asking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
 }
 
 /// A write or a command the model asked for, held until the user approves or denies it.
@@ -32,6 +35,9 @@ impl Action {
         match self {
             Action::Edit(e) => json!({"id": id, "kind": "edit", "path": e.rel, "diff": e.diff,
                                       "added": e.added, "removed": e.removed, "create": e.before.is_none()}),
+            // a command that chains no other can be allowed always; its first two words are the prefix offered
+            Action::Run(c) if !chains(c) => json!({"id": id, "kind": "run", "command": c,
+                "prefix": c.split_whitespace().take(2).collect::<Vec<_>>().join(" ")}),
             Action::Run(c) => json!({"id": id, "kind": "run", "command": c}),
         }
     }
@@ -83,7 +89,12 @@ impl Work {
             return Ok(f.clone());
         }
         let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
-        let f = Folder { id: format!("f_{}", &basalt_common::util::random_token()[..12]), path: real, name };
+        let f = Folder {
+            id: format!("f_{}", &basalt_common::util::random_token()[..12]),
+            path: real,
+            name,
+            allow: Vec::new(),
+        };
         list.push(f.clone());
         self.save(&list)?;
         Ok(f)
@@ -132,13 +143,42 @@ impl Work {
             }
             "run" => {
                 let command = need("command")?.trim().to_string();
-                if auto {
+                if auto || allowed(&f.allow, &command) {
                     return Ok(Answer::Done(json!(run::run(&f.path, &command, run::TIMEOUT, out).await?)));
                 }
                 Ok(Answer::Pending(self.hold(folder, Action::Run(command))))
             }
             _ => Err(format!("no tool {name}: the tools are read, search, list, edit and run")),
         }
+    }
+
+    /// Allow always: commands starting with `prefix` run without asking in the folder from now on.
+    pub fn allow(&self, folder: &str, prefix: &str) -> Result<(), String> {
+        let p = words(prefix);
+        let mut list = self.folders.lock().unwrap();
+        let f = list.iter_mut().find(|f| f.id == folder).ok_or_else(|| format!("no folder {folder}"))?;
+        if p.is_empty() || f.allow.contains(&p) {
+            return Ok(());
+        }
+        f.allow.push(p);
+        self.save(&list)
+    }
+
+    /// The prefix the user wants to allow always for held command `id`, checked against it: it must start the
+    /// command at a word boundary, and a command that chains others is never allowed always.
+    pub fn check_prefix(&self, id: &str, prefix: &str) -> Result<String, String> {
+        let pending = self.pending.lock().unwrap();
+        let Some((_, Action::Run(c))) = pending.get(id) else {
+            return Err(format!("{id} is not a command waiting for you"));
+        };
+        let p = words(prefix);
+        if p.is_empty() {
+            return Err("Type the start of the command to allow".into());
+        }
+        if chains(c) || !allowed(std::slice::from_ref(&p), c) {
+            return Err(format!("\"{p}\" does not start this command: edit it, or allow once"));
+        }
+        Ok(p)
     }
 
     fn hold(&self, folder: &str, a: Action) -> Value {
@@ -176,6 +216,26 @@ impl Work {
             Action::Run(c) => Ok(json!(run::run(&self.folder(folder)?.path, &c, run::TIMEOUT, out).await?)),
         }
     }
+}
+
+/// The command with its whitespace collapsed to single spaces.
+fn words(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Shell operators that let one command start another or redirect it: such a command always asks.
+fn chains(c: &str) -> bool {
+    [";", "&", "|", ">", "<", "`", "$(", "\n", "\r"].iter().any(|op| c.contains(op))
+}
+
+/// Whether one of the allowed prefixes covers `command`, at a word boundary ("git status" never covers
+/// "git statusx").
+fn allowed(list: &[String], command: &str) -> bool {
+    if chains(command) {
+        return false;
+    }
+    let c = words(command);
+    list.iter().any(|p| !p.is_empty() && (c == *p || c.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with(' '))))
 }
 
 /// An applied edit as its result: the path, its counts and its diff (the chat shows it on the step).
@@ -224,6 +284,46 @@ mod tests {
         assert_eq!(v["text"], "1\tnew");
         assert!(w.tool(&f.id, "delete", &json!({}), false, &|_| {}).await.is_err());
         assert_eq!(Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap().folders(), vec![f]);
+    }
+
+    #[tokio::test]
+    async fn an_allowed_prefix_runs_its_commands_without_asking_and_is_kept() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let w = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
+        let f = w.add(dir.path().to_str().unwrap()).unwrap();
+        let held = |c: &'static str| {
+            let w = &w;
+            let id = f.id.clone();
+            async move {
+                matches!(w.tool(&id, "run", &json!({"command": c}), false, &|_| {}).await.unwrap(), Answer::Pending(_))
+            }
+        };
+        let Answer::Pending(p) =
+            w.tool(&f.id, "run", &json!({"command": "echo  hi there"}), false, &|_| {}).await.unwrap()
+        else {
+            panic!("a command must wait")
+        };
+        assert_eq!(p["prefix"], "echo hi");
+        let id = p["id"].as_str().unwrap();
+        assert!(w.check_prefix(id, "ls").is_err());
+        assert!(w.check_prefix(id, "ech").is_err());
+        assert_eq!(w.check_prefix(id, " echo   hi ").unwrap(), "echo hi");
+        w.allow(&f.id, "echo hi").unwrap();
+        assert!(!held("echo hi again").await);
+        assert!(!held("echo hi").await);
+        assert!(held("echo hiya").await);
+        assert!(held("echo hi; rm x").await);
+        assert!(held("echo hi > out.txt").await);
+        let again = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
+        assert_eq!(again.folders()[0].allow, vec!["echo hi".to_string()]);
+        let Answer::Pending(p) =
+            w.tool(&f.id, "run", &json!({"command": "echo a | cat"}), false, &|_| {}).await.unwrap()
+        else {
+            panic!("a chained command must wait")
+        };
+        assert!(p.get("prefix").is_none());
+        assert!(w.check_prefix(p["id"].as_str().unwrap(), "echo a").is_err());
     }
 
     #[tokio::test]

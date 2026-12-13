@@ -179,8 +179,8 @@ async fn an_edit_waits_for_the_user_and_is_decided_once() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(std::fs::read_to_string(r.dir.path().join("a.txt")).unwrap(), "old\n");
-    assert!(r.ctx.decide(&id, Decision { yes: true }));
-    assert!(!r.ctx.decide(&id, Decision { yes: true }));
+    assert!(r.ctx.decide(&id, Decision { yes: true, prefix: None, reason: String::new() }));
+    assert!(!r.ctx.decide(&id, Decision { yes: true, prefix: None, reason: String::new() }));
     assert_eq!(task.await.unwrap(), Outcome::Done);
     assert_eq!(std::fs::read_to_string(r.dir.path().join("a.txt")).unwrap(), "new\n");
     let t = r.turns.snapshot();

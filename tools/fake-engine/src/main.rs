@@ -176,6 +176,10 @@ fn decide(b: &Value) -> Step {
     if tools > 0 && q.contains("[run]") {
         return Step::Call(vec![("run", json!({"command": "echo ran > ran.txt"}).to_string())]);
     }
+    if tools > 0 && q.contains("[cmd]") {
+        // a plain command that can be allowed always
+        return Step::Call(vec![("run", json!({"command": "echo hello there"}).to_string())]);
+    }
     if tools > 0 && q.contains("[docs]") {
         // Salty looking something up: a docs search, then a whole page
         return Step::Call(vec![

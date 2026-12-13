@@ -11,7 +11,9 @@ export interface Turn extends ChatMessage {
   /** A tool turn's short outcome for its row, such as "6 hits" or "exit 0 · 4.2 s". */
   note?: string;
   /** A tool turn waiting for the user: the edit (with its diff) or the command, until approved or denied. */
-  pending?: { id: string; kind: "edit" | "run"; path?: string; diff?: string; added?: number; removed?: number; command?: string };
+  pending?: { id: string; kind: "edit" | "run"; path?: string; diff?: string; added?: number; removed?: number; create?: boolean; command?: string;
+    /** A command that can be allowed always: the prefix offered (its first two words). */
+    prefix?: string };
   /** A run step's command, and its output as it comes (the tail, for a long one) and its exit code once it ends. */
   command?: string;
   output?: string;

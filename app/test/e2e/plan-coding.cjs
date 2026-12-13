@@ -1,4 +1,5 @@
-// Coding in a folder on the stand-in engine: tool steps render as rows, Ask holds an edit in the dialog until Apply,
+// Coding in a folder on the stand-in engine: tool steps render as rows, Ask holds an edit in a card docked above the
+// composer until Allow once (the field waits meanwhile), a command is denied with a reason and then allowed always,
 // Auto applies at once, Changes shows the diff, and Commit makes a real commit in the (temporary) git repository.
 // Needs the same variables as plan-agent.cjs; E2E_WORK_DIR becomes a fresh repository.
 const { execFileSync } = require("node:child_process");
@@ -25,20 +26,53 @@ module.exports = async (h) => {
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
   await click("#p-files [data-x]");
 
-  // Ask: the edit waits in the dialog, its step says so, and the file is untouched until Apply
+  // Ask: the edit waits in the card above the composer, its step says so, and the file is untouched until Allow once
+  const card = `${C} .dock .pcard:not(.later)`;
   await until(`document.querySelector("${C} [data-mode]")?.textContent.includes("Ask for edits")`, "Ask mode");
   await ask(C, "[edit] say hi");
-  await until(`document.querySelector(".dlg [data-dyes]")`, "the edit waiting in the dialog", 20000);
+  await until(`document.querySelector("${card} [data-allow=once]")`, "the edit waiting in the docked card", 20000);
   await until(`[...document.querySelectorAll("${C} .srow em.wait")].some((e) => e.textContent === "Waiting for you")`, "Waiting for you on the step");
+  if (await js(`!!document.querySelector(".dlg")`)) throw new Error("an approval opened the dialog");
+  if (!(await js(`document.querySelector("${card} .phead").textContent.includes("Wants to change a file") && !!document.querySelector("${card} .diff .a")`))) throw new Error("the card has no title or diff");
+  if (!(await js(`document.querySelector("${C} textarea").disabled && document.querySelector("${C} textarea").placeholder === "Answer the request above first"`))) throw new Error("the field takes questions while a card waits");
+  if (await js(`!!document.querySelector("${C} .thread .pcard")`)) throw new Error("a card in the transcript");
   await wait(800);
-  if (read("greet.txt") !== "Hello world\n") throw new Error("Ask applied the edit before Apply");
+  if (read("greet.txt") !== "Hello world\n") throw new Error("Ask applied the edit before Allow once");
   await shot("coding-01-edit-waiting");
-  await click(".dlg [data-dyes]");
+  await click(`${card} [data-allow=once]`);
   await until(`${lastAnswer(C)}.includes("All done.")`, "the answer after the edit", 20000);
   await idle(C, "the edit turn to end");
   if (read("greet.txt") !== "Hi world\n") throw new Error(`the applied edit did not land: ${read("greet.txt")}`);
-  if (!(await js(`document.querySelectorAll("${C} .srow").length >= 1`))) throw new Error("no tool step rows");
+  if (!(await js(`document.querySelector("${C} .dock").hidden && !document.querySelector("${C} textarea").disabled`))) throw new Error("the card stayed after its answer");
+  // the finished turn folds its steps into one line above the answer
+  const lastMsg = `[...document.querySelectorAll("${C} .msg.a")].pop()`;
+  if (!(await js(`${lastMsg}.firstElementChild.classList.contains("steps") && !${lastMsg}.querySelector(".steps.open") && ${lastMsg}.querySelector(".ghead").textContent.includes("1 step")`))) throw new Error("the finished steps are not one folded line on top");
+  await js(`${lastMsg}.querySelector(".ghead").click()`);
+  await until(`${lastMsg}.querySelector(".steps.open .srow")`, "the steps opened");
   await shot("coding-02-edit-applied");
+
+  // a command: Deny asks for a reason in the card, and the step says Denied
+  await ask(C, "[cmd] say hello");
+  await until(`document.querySelector("${card} [data-allow=always]")`, "the command waiting with Allow always", 20000);
+  if (!(await js(`document.querySelector("${card} .phead").textContent.includes("Wants to run a command") && document.querySelector("${card} .term").textContent === "echo hello there" && document.querySelector("${card} [data-prefix]").value === "echo hello"`))) throw new Error("the command card is missing its command or prefix");
+  await shot("coding-02b-command-waiting");
+  await click(`${card} [data-allow=deny]`);
+  await until(`document.querySelector("${card} [data-reason]")`, "the reason field");
+  await js(`document.querySelector("${card} [data-reason]").value = "not now"`);
+  await shot("coding-02c-deny-reason");
+  await click(`${card} [data-allow=send]`);
+  await idle(C, "the denied turn to end");
+  await js(`(() => { const m = ${lastMsg}; if (!m.querySelector(".steps.open")) m.querySelector(".ghead").click(); })()`);
+  await until(`[...${lastMsg}.querySelectorAll(".srow em")].some((e) => e.textContent === "Denied")`, "Denied on the step");
+  // Allow always: the next run of a command with that start goes without asking
+  await ask(C, "[cmd] say hello");
+  await until(`document.querySelector("${card} [data-allow=always]")`, "the command waiting again", 20000);
+  await click(`${card} [data-allow=always]`);
+  await idle(C, "the allowed turn to end");
+  await ask(C, "[cmd] say hello");
+  await until(`${lastAnswer(C)}.includes("All done.")`, "the answer after the allowed command", 20000);
+  await idle(C, "the third command turn to end");
+  if (await js(`!document.querySelector("${C} .dock").hidden`)) throw new Error("an allowed command asked again");
 
   // Auto: the next change lands without asking
   await click(`${C} [data-mode]`);
@@ -46,7 +80,7 @@ module.exports = async (h) => {
   await ask(C, "[create] a file");
   await until(`${lastAnswer(C)}.includes("All done.")`, "the answer after the creation", 20000);
   await idle(C, "the creation turn to end");
-  if (await js(`!!document.querySelector(".dlg")`)) throw new Error("Auto asked first");
+  if (await js(`!!document.querySelector(".dlg") || !document.querySelector("${C} .dock").hidden`)) throw new Error("Auto asked first");
   if (!exists("fresh.txt")) throw new Error("Auto did not create the file");
   await shot("coding-03-auto");
 

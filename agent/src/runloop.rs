@@ -64,6 +64,16 @@ pub fn think_fields(body: &mut Value, think: Option<&Think>) {
 
 pub struct Decision {
     pub yes: bool,
+    /// Allow always: commands that start with this prefix run without asking in this folder from now on.
+    pub prefix: Option<String>,
+    /// Why the user denied it, for the model; may be empty.
+    pub reason: String,
+}
+
+impl Decision {
+    pub fn no() -> Self {
+        Decision { yes: false, prefix: None, reason: String::new() }
+    }
 }
 
 /// What a running question can ask of the world around it, and how it is stopped.
@@ -102,7 +112,7 @@ impl Ctx {
         self.cancel.cancel();
         let held: Vec<_> = self.waiting.lock().unwrap().drain().collect();
         for (_, tx) in held {
-            let _ = tx.send(Decision { yes: false });
+            let _ = tx.send(Decision::no());
         }
     }
 }

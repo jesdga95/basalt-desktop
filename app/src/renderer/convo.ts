@@ -2,7 +2,7 @@
 // which streams the model's reply, runs the tools and keeps the chat; this pane sends questions, decisions and stops,
 // and draws the patches of turns the agent sends back. The chat and Salty's panel each hold one.
 import type { AgentEvent, ToolCall } from "../shared/api";
-import { asking, confirmDialog, drop, formDialog } from "./dialog";
+import { formDialog } from "./dialog";
 import { chatLevel, fit, levels, rememberLevel, think } from "./thinking";
 import { counts, diffRows, esc, ic, lightbox, num } from "./dom";
 import { render, split } from "./markdown";
@@ -48,8 +48,7 @@ export class Convo {
   private thinkOpenMenu = false;
   /** The conversation in the agent that this pane shows. */
   chatId: string | null = null;
-  // step groups the user folded by hand, by turn index
-  /** Step groups toggled away from their default: open in the chat, folded in Salty's narrow panel. */
+  /** Finished turns whose steps the reader opened, by turn index. */
   private foldWork = new Set<number>();
   /** When each answer's thought started and ended on screen, for "Thought for N s". */
   private thinkClock = new Map<number, { from: number; to?: number }>();
@@ -68,6 +67,12 @@ export class Convo {
   private readonly note: HTMLElement;
   private readonly queuedEl: HTMLElement;
   private readonly att: HTMLElement;
+  /** Held edits and commands, as cards docked above the composer (the first one is answered). */
+  private readonly dock: HTMLElement;
+  private dockKey = "";
+  /** Cards whose Deny asks for a reason, and cards answered but not yet withdrawn by the agent. */
+  private denying = new Set<string>();
+  private sentIds = new Set<string>();
   private readonly picker: HTMLInputElement;
   // files pasted, dropped or picked, sent with the next question
   private attached: Attachment[] = [];
@@ -82,7 +87,7 @@ export class Convo {
 
   constructor(readonly root: HTMLElement, private readonly opts: ConvoOptions) {
     root.innerHTML = `<div class="${opts.tools ? "scroll" : "pbody"}"><div class="thread"></div></div>`
-      + `<div class="comp"><div class="box"><div class="queued" hidden></div><div class="atts"></div><textarea rows="1" aria-label="Message"></textarea>`
+      + `<div class="comp"><div class="dock" hidden></div><div class="box"><div class="queued" hidden></div><div class="atts"></div><textarea rows="1" aria-label="Message"></textarea>`
       + `<div class="row"><div class="left"></div><span class="cnote"></span><button type="button" class="send" aria-label="Send"></button></div></div>`
       + `<input type="file" multiple hidden></div>`;
     this.scroller = root.firstElementChild as HTMLElement;
@@ -93,6 +98,24 @@ export class Convo {
     this.note = root.querySelector(".cnote") as HTMLElement;
     this.queuedEl = root.querySelector(".queued") as HTMLElement;
     this.att = root.querySelector(".atts") as HTMLElement;
+    this.dock = root.querySelector(".dock") as HTMLElement;
+    this.dock.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-allow]");
+      if (b && !b.disabled) this.answer1(b.dataset.allow as string);
+    });
+    this.dock.addEventListener("keydown", (e) => {
+      const t = e.target as HTMLElement;
+      if (e.key === "Enter" && t.matches("[data-reason]")) { e.preventDefault(); this.answer1("send"); }
+      else if (e.key === "Enter" && t.matches("[data-prefix]")) { e.preventDefault(); this.answer1("always"); }
+    });
+    // Enter allows the first card and Escape denies it, unless a field or a dialog has the keys
+    document.addEventListener("keydown", (e) => {
+      if ((e.key !== "Enter" && e.key !== "Escape") || this.dock.hidden || !this.visible() || document.querySelector(".dlg")) return;
+      const t = e.target as HTMLElement;
+      if (t.closest("input, textarea, select, [contenteditable]") || (t.closest("button") && e.key === "Enter")) return;
+      e.preventDefault();
+      this.answer1(e.key === "Enter" ? "once" : "send");
+    });
     this.picker = root.querySelector("input[type=file]") as HTMLInputElement;
     this.ta.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -216,7 +239,7 @@ export class Convo {
   /** Show a conversation of the agent: its turns, with this pane's per-conversation state reset. */
   load(id: string | null, turns: Turn[], streaming = false): void {
     this.chatId = id; this.level = chatLevel(id);
-    this.turns = turns; this.streaming = streaming; this.foldWork.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear();
+    this.turns = turns; this.streaming = streaming; this.foldWork.clear(); this.denying.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear();
     this.draw(); this.chrome();
   }
 
@@ -239,7 +262,7 @@ export class Convo {
     const model = loadedModel();
     // a message typed while the model loads waits for it, like one typed during a reply
     const can = !!model || !!this.opts.own || !!modelComing();
-    this.sendBtn.disabled = !this.streaming && (!can || (!this.ta.value.trim() && !this.attached.length));
+    this.sendBtn.disabled = !this.streaming && (!can || !this.dock.hidden || (!this.ta.value.trim() && !this.attached.length));
   }
 
   /** Redraw what depends on the machine: the placeholder, the composer's controls and the context used. */
@@ -254,7 +277,9 @@ export class Convo {
 
   chrome(): void {
     const model = loadedModel();
-    this.ta.placeholder = this.opts.placeholder();
+    const held = !this.dock.hidden;
+    this.ta.disabled = held;
+    this.ta.placeholder = held ? "Answer the request above first" : this.opts.placeholder();
     this.sendBtn.classList.toggle("stop", this.streaming);
     this.sendBtn.setAttribute("aria-label", this.streaming ? "Stop" : "Send");
     this.sendBtn.innerHTML = this.streaming ? ic("stop") : `${ic("up")}<span>Ask</span>`;
@@ -308,22 +333,63 @@ export class Convo {
     }
   }
 
-  /** Held edits and commands are asked in the dialog, one at a time; one decided elsewhere or stopped is withdrawn. */
-  private askHeld(): void {
-    const held = this.turns.filter((t) => t.role === "tool" && t.pending && !t.decided);
-    const ids = new Set(held.map((t) => `held:${t.pending?.id}`));
-    for (const k of asking()) if (k.startsWith("held:") && !ids.has(k)) drop(k);
-    if (!this.chatId || !this.visible()) return;
-    for (const t of held) {
-      const p = t.pending as NonNullable<Turn["pending"]>, edit = p.kind === "edit";
-      void confirmDialog({
-        key: `held:${p.id}`,
-        title: edit ? `Edit ${p.path || "a file"}` : "Run a command",
-        text: edit ? `Apply this change (${p.added ?? 0} added, ${p.removed ?? 0} removed)?` : "Run this command in the project folder?",
-        preview: edit ? `<div class="diff">${diffRows(p.diff || "")}</div>` : `<div class="term">${esc(`$ ${p.command || ""}`)}</div>`,
-        yes: edit ? "Apply" : "Run", no: "Skip",
-      }).then((yes) => { if (yes !== null) this.decide(p.id, yes); });
-    }
+  /** The held edits and commands, oldest first. */
+  private held(): NonNullable<Turn["pending"]>[] {
+    return this.turns.filter((t) => t.role === "tool" && t.pending && !t.decided).map((t) => t.pending as NonNullable<Turn["pending"]>);
+  }
+
+  /** Held edits and commands dock above the composer as cards, the first one active, the rest queued behind it as
+   * one line each. The field waits until they are answered. Redrawn only when the cards change, so a typed reason or
+   * prefix stays. */
+  private drawDock(): void {
+    const held = this.held();
+    for (const id of [...this.sentIds]) if (!held.some((p) => p.id === id)) this.sentIds.delete(id);
+    const key = held.map((p) => `${p.id}:${this.denying.has(p.id) ? 1 : 0}:${this.sentIds.has(p.id) ? 1 : 0}`).join(",");
+    const was = this.dock.hidden;
+    this.dock.hidden = !held.length;
+    if (was !== this.dock.hidden) this.chrome();
+    if (key === this.dockKey) return;
+    const focused = (document.activeElement as HTMLElement | null)?.closest?.(".dock [data-reason]") ? "reason" : "";
+    this.dockKey = key;
+    this.dock.innerHTML = held.map((p, k) => {
+      const edit = p.kind === "edit";
+      const title = edit ? (p.create ? "Wants to create a file" : "Wants to change a file") : "Wants to run a command";
+      if (k > 0) {
+        return `<div class="pcard later">${ic("hand")}<b>${title}</b><code>${esc(edit ? p.path || "" : p.command || "")}</code></div>`;
+      }
+      const off = this.sentIds.has(p.id) ? " disabled" : "";
+      const target = edit
+        ? `<div class="pfile"><code>${esc(p.path || "")}</code><em>${counts(p.added ?? 0, p.removed ?? 0)}</em></div><div class="diff">${diffRows(p.diff || "")}</div>`
+        : `<div class="term">${esc(p.command || "")}</div>`;
+      const always = !edit && p.prefix
+        ? `<button type="button" class="btn" data-allow="always"${off}>Allow always</button><input class="pin mono" data-prefix value="${esc(p.prefix)}" aria-label="Commands that start with this run without asking" title="Commands that start with this run without asking in this folder"${off}>`
+        : "";
+      const reason = this.denying.has(p.id)
+        ? `<div class="pacts"><input class="pin" data-reason placeholder="Reason, optional" aria-label="Why you deny it"${off}><button type="button" class="btn" data-allow="send"${off}>Deny</button></div>`
+        : "";
+      return `<div class="pcard" data-pid="${esc(p.id)}"><div class="phead">${ic("hand")}<b>${title}</b>${held.length > 1 ? `<span>1 of ${held.length}</span>` : ""}</div>${target}`
+        + `<div class="pacts"><button type="button" class="btn primary" data-allow="once"${off}>Allow once</button>${always}`
+        + `${this.denying.has(p.id) ? "" : `<button type="button" class="btn bare deny" data-allow="deny"${off}>Deny</button>`}</div>${reason}</div>`;
+    }).join("");
+    if (focused || this.denying.size) (this.dock.querySelector("[data-reason]") as HTMLInputElement | null)?.focus();
+  }
+
+  /** Answer the first card: allow once, allow always (with its prefix), open Deny's reason, or send the denial. */
+  private answer1(how: string): void {
+    const p = this.held()[0];
+    if (!p || this.sentIds.has(p.id) || !this.chatId) return;
+    if (how === "deny") { this.denying.add(p.id); this.drawDock(); return; }
+    const card = this.dock.querySelector(".pcard:not(.later)");
+    const body: Record<string, unknown> = { id: p.id, approve: how !== "send" };
+    if (how === "always") body.prefix = (card?.querySelector("[data-prefix]") as HTMLInputElement | null)?.value ?? p.prefix;
+    if (how === "send") body.reason = ((card?.querySelector("[data-reason]") as HTMLInputElement | null)?.value ?? "").trim();
+    this.sentIds.add(p.id);
+    this.drawDock();
+    void api.agent.request("POST", `/a/v1/chats/${this.chatId}/decide`, body).then(() => { this.denying.delete(p.id); }, (e) => {
+      this.sentIds.delete(p.id);
+      this.drawDock();
+      shell.toast((e as Error).message);
+    });
   }
 
   /** Whether this pane is on screen (a dialog for a chat that is not shown would be out of place). */
@@ -347,12 +413,6 @@ export class Convo {
   stop(): void {
     if (!this.streaming || !this.chatId) return;
     void api.agent.request("POST", `/a/v1/chats/${this.chatId}/stop`).catch((e) => shell.toast((e as Error).message));
-  }
-
-  /** The user's decision on a held edit or command. */
-  private decide(id: string, yes: boolean): void {
-    if (!this.chatId) return;
-    void api.agent.request("POST", `/a/v1/chats/${this.chatId}/decide`, { id, approve: yes }).catch((e) => shell.toast((e as Error).message));
   }
 
   /** Read pasted, dropped or picked files: text files by content, images as data URLs when the model reads images. */
@@ -423,7 +483,7 @@ export class Convo {
     const waits = !!res?.pending && !res.decided;
     const running = !res?.content && !waits;
     const failed = !!res?.content.startsWith("Error");
-    const meta = waits ? "Waiting for you" : running ? "" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
+    const meta = waits ? "Waiting for you" : running ? "" : res?.decided === "denied" ? "Denied" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
       : esc([res?.note, res?.compacted ? "shortened" : ""].filter(Boolean).join(" · "));
     const detail = res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
       : c.function.name === "run" && res?.output != null ? `<div class="term">${esc(`$ ${res.command ?? r.arg}\n${res.output}`.trimEnd())}</div>`
@@ -466,7 +526,7 @@ export class Convo {
     }
     this.reconcile(out);
     this.thread.classList.toggle("streaming", this.streaming);
-    this.askHeld();
+    this.drawDock();
     this.fillLive();
     // follow the bottom only while the reader is there
     if (stick) this.scroller.scrollTop = this.scroller.scrollHeight;
@@ -509,35 +569,37 @@ export class Convo {
       + (`<div class="acts"><button type="button" data-act="edit" data-i="${i}" aria-label="Edit" title="Edit">${ic("edit")}</button><button type="button" data-act="copy" data-i="${i}" aria-label="Copy" title="Copy">${ic("copy")}</button></div>`) + `</div>`;
   }
 
-  /** An answer: the text before its first step, its steps under "Working" (then "Worked for"), held actions as cards,
-   * the answer itself with its meta line, and the files it changed. */
+  /** An answer: its steps on top (one line each while it works, folded into "Worked for" once it ends), then the
+   * answer itself with its meta line. Held actions are cards docked above the composer. */
   private answer(i: number, j: number): string {
     const group = this.turns.slice(i, j);
     const answer = group.filter((x) => x.role === "assistant").pop() as Turn;
     const live = this.streaming && j === this.turns.length;
     const result = (c: ToolCall) => group.find((y) => y.role === "tool" && y.tool_call_id === c.id);
-    let intro = "", steps = 0;
+    let steps = 0;
     const rows: string[] = [];
     for (const x of group) {
       if (x.role !== "assistant" || !x.tool_calls?.length) continue;
+      // what the model says before or between its steps sits among them, in order
       const said = split(x.reasoning || "", x.content || "").body;
-      // what the model says before its first step leads the answer; what it says between steps sits among them
-      if (said && !steps) intro = `<div class="ai">${render(said)}</div>`;
-      else if (said) rows.push(`<div class="ai gsay">${render(said)}</div>`);
+      if (said) rows.push(`<div class="ai gsay">${render(said)}</div>`);
       for (const c of x.tool_calls) {
-        const res = result(c);
         steps++;
-        rows.push(this.stepRow(c, res));
+        rows.push(this.stepRow(c, result(c)));
       }
     }
     const waiting = group.some((x) => x.pending && !x.decided);
     const last = answer.tool_calls?.length ? null : answer;
     const sp = last ? split(last.reasoning || "", last.content || "") : { think: "", body: "" };
-    let h = intro;
-    if (rows.length) {
+    let h = "";
+    if (rows.length && (live || waiting)) {
+      // a turn at work shows its steps as they come, one line each, above the answer
+      h += `<div class="steps open flat"><div class="glist">${rows.join("")}</div></div>`;
+    } else if (rows.length) {
+      // a finished turn folds them into one line that opens
       const took = group.find((x) => num(x.took))?.took;
-      const head = live || waiting ? "Working" : `Worked${took ? ` for ${Math.max(1, Math.round(took))} s` : ""} · ${steps} step${steps === 1 ? "" : "s"}`;
-      const open = this.foldWork.has(i) === !!this.opts.own;
+      const head = `Worked${took ? ` for ${Math.max(1, Math.round(took))} s` : ""} · ${steps} step${steps === 1 ? "" : "s"}`;
+      const open = this.foldWork.has(i);
       h += `<div class="steps${open ? " open" : ""}"><button type="button" class="ghead" data-fold="${i}" aria-expanded="${open}">${ic("chev")}<span>${esc(head)}</span></button><div class="glist">${rows.join("")}</div></div>`;
     }
     const thinking = live && !sp.body;
