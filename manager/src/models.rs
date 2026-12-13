@@ -74,10 +74,12 @@ pub struct RemoteFile {
     pub file: String,
     pub size: u64,
     pub sha256: String,
+    /// The commit the size and hash come from; the file is downloaded at that same commit.
+    pub revision: String,
 }
 
 /// The `.basalt` files of a Hugging Face tree listing, with their LFS sha256.
-pub fn parse_tree(tree: &Value) -> Vec<RemoteFile> {
+pub fn parse_tree(tree: &Value, revision: &str) -> Vec<RemoteFile> {
     tree.as_array()
         .into_iter()
         .flatten()
@@ -91,6 +93,7 @@ pub fn parse_tree(tree: &Value) -> Vec<RemoteFile> {
                 file: path.to_string(),
                 size: lfs["size"].as_u64().or_else(|| e["size"].as_u64())?,
                 sha256: lfs["oid"].as_str()?.to_string(),
+                revision: revision.to_string(),
             })
         })
         .collect()
@@ -106,12 +109,25 @@ pub fn pick_file(files: &[RemoteFile], model: &str) -> Option<RemoteFile> {
 }
 
 pub async fn remote_files(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
-    let url = format!("https://huggingface.co/api/models/{repo}/tree/main?recursive=true");
+    // Resolve main to its commit once: the hashes of the listing and the bytes of the download must be of the same
+    // commit, even if the repo is pushed to while the file comes in.
+    let url = format!("https://huggingface.co/api/models/{repo}/revision/main");
     let resp = http.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("{url}: HTTP {}", resp.status()));
     }
-    Ok(parse_tree(&resp.json().await.map_err(|e| format!("{url}: {e}"))?))
+    let info: Value = resp.json().await.map_err(|e| format!("{url}: {e}"))?;
+    let revision = info["sha"]
+        .as_str()
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(format!("{url}: no commit"))?
+        .to_string();
+    let url = format!("https://huggingface.co/api/models/{repo}/tree/{revision}?recursive=true");
+    let resp = http.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("{url}: HTTP {}", resp.status()));
+    }
+    Ok(parse_tree(&resp.json().await.map_err(|e| format!("{url}: {e}"))?, &revision))
 }
 
 struct Download {
@@ -162,7 +178,7 @@ impl Downloads {
             running.insert(id.clone(), Download { stop: stop.clone() });
         }
         let me = self.clone();
-        let url = format!("https://huggingface.co/{repo}/resolve/main/{}", remote.file);
+        let url = format!("https://huggingface.co/{repo}/resolve/{}/{}", remote.revision, remote.file);
         let id2 = id.clone();
         tokio::spawn(async move {
             let ev = |done: u64, rate: f64, state: &str, error: Option<String>| {
@@ -185,6 +201,17 @@ impl Downloads {
             match result {
                 Ok(fetch::Outcome::Done) => hub.send(ev(remote.size, 0.0, "done", None)),
                 Ok(fetch::Outcome::Paused) => hub.send(ev(last_done, 0.0, "paused", None)),
+                Err(e) if e == fetch::DAMAGED => {
+                    let what = name.trim_end_matches(".basalt");
+                    let mut event = ev(
+                        last_done,
+                        0.0,
+                        "failed",
+                        Some(format!("The download of {what} was damaged, so I removed it. Try again.")),
+                    );
+                    event["damaged"] = json!(true);
+                    hub.send(event);
+                }
                 Err(e) => hub.send(ev(last_done, 0.0, "failed", Some(e))),
             }
         });
@@ -237,7 +264,7 @@ pub fn delete(dirs: &[ModelDir], file: &str) -> Result<(), String> {
 mod tests {
     #[test]
     fn the_pack_of_a_model_is_picked_by_its_id() {
-        let f = |n: &str| RemoteFile { file: n.into(), size: 1, sha256: String::new() };
+        let f = |n: &str| RemoteFile { file: n.into(), size: 1, sha256: String::new(), revision: String::new() };
         let gemma = [
             f("Gemma-4-12B-it-F8.basalt"),
             f("Gemma-4-26B-A4B-it-NVFP4-F8.basalt"),
@@ -299,8 +326,13 @@ mod tests {
             {"type": "file", "path": "Qwen4-35B-A3B-NVFP4.basalt", "size": 1, "lfs": {"oid": "abc", "size": 22000000000u64}}
         ]);
         assert_eq!(
-            parse_tree(&tree),
-            vec![RemoteFile { file: "Qwen4-35B-A3B-NVFP4.basalt".into(), size: 22000000000, sha256: "abc".into() }]
+            parse_tree(&tree, &"c".repeat(40)),
+            vec![RemoteFile {
+                file: "Qwen4-35B-A3B-NVFP4.basalt".into(),
+                size: 22000000000,
+                sha256: "abc".into(),
+                revision: "c".repeat(40)
+            }]
         );
         assert_eq!(
             repo_of("https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt").as_deref(),
