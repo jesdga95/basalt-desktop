@@ -1,7 +1,9 @@
 // Model text to markup: marked with raw HTML shown as text, links only http(s), images as their alt text, headings as one
-// bold line, code blocks in the console's copyable frame. The same rules as the console's chat.
+// bold line, code blocks in the console's copyable frame (a model entry also opens as a config diff). The same rules
+// as the console's chat.
 import { Marked, type Tokens } from "marked";
 import { esc, ICON } from "./dom";
+import { modelEntry } from "./entry";
 
 const md = new Marked({ gfm: true, breaks: true, async: false });
 md.use({
@@ -15,7 +17,8 @@ md.use({
     },
     code(tok: Tokens.Code) {
       const lang = (tok.lang || "").split(/\s/)[0];
-      return `<div class="cc"><div class="cch"><span>${esc(lang)}</span><span class="r"><button type="button" class="copy" data-copy title="Copy">${ICON.copy}</button></span></div><pre><code>${esc(tok.text)}</code></pre></div>`;
+      const entry = modelEntry(tok.text) ? `<button type="button" class="btn" data-entry>Open as config diff</button>` : "";
+      return `<div class="cc"><div class="cch"><span>${esc(lang)}</span><span class="r">${entry}<button type="button" class="copy" data-copy title="Copy">${ICON.copy}</button></span></div><pre><code>${esc(tok.text)}</code></pre></div>`;
     },
   },
 });

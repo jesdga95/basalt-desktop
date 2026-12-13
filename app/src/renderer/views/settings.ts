@@ -1,6 +1,7 @@
 // Settings: the engine's basalt_config.json with a diff before every save, the checks, and the earlier saves to roll
 // back to; plus the machine's folders, service and paired devices.
-import { ago, esc, html, midCut, size } from "../dom";
+import { ago, errText, esc, html, midCut, size } from "../dom";
+import { addPack, applyEntry, type Entry } from "../entry";
 import { req, S } from "../store";
 import { act, page, shell, type View } from "./view";
 
@@ -25,7 +26,8 @@ export function settingsView(): View {
   let mode: "edit" | "diff" = "edit", viewing: { id: string; diff: string } | null = null, busy = false;
   let settings: Settings | null = null, devices: { id: string; name: string; created: number; last_seen: number }[] = [];
   let checkTimer = 0;
-  const pendingAdd: { model: string; alias: string }[] = [];
+  /** Edits asked for on the way here (a pack to add, Salty's entry), applied to the draft once the file is loaded. */
+  const pending: ((text: string) => string)[] = [];
 
   async function load(): Promise<void> {
     const [c, h] = await Promise.all([
@@ -34,21 +36,12 @@ export function settingsView(): View {
     ]);
     path = c.path; saved = c.text; schema = c.schema; history = h.slice().reverse();
     if (!draft || draft === saved) draft = saved;
-    while (pendingAdd.length) draft = addEntry(draft, pendingAdd.shift() as { model: string; alias: string });
+    for (const f of pending.splice(0)) {
+      try { draft = f(draft); } catch (e) { shell.toast(errText(e)); }
+    }
     if (draft !== saved) mode = "diff";
     await runCheck();
     draw();
-  }
-
-  function addEntry(text: string, entry: { model: string; alias: string }): string {
-    try {
-      const v = JSON.parse(text.replace(/^\s*\/\/.*$/gm, ""));
-      v.models = Array.isArray(v.models) ? v.models : [];
-      if (!v.models.some((m: { model?: string }) => m.model === entry.model)) v.models.push(entry);
-      return `${JSON.stringify(v, null, 2)}\n`;
-    } catch {
-      return text;
-    }
   }
 
   async function runCheck(): Promise<void> {
@@ -176,8 +169,9 @@ export function settingsView(): View {
   return {
     el,
     mount(arg) {
-      const a = (arg as { add?: { model: string; alias: string } } | undefined)?.add;
-      if (a) pendingAdd.push(a);
+      const { add, entry } = (arg ?? {}) as { add?: { model: string; alias: string }; entry?: Entry };
+      if (add) pending.push((t) => addPack(t, add));
+      if (entry) pending.push((t) => applyEntry(t, entry));
       void act(load);
     },
     update(why) {

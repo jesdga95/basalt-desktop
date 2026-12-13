@@ -103,7 +103,8 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .bar4.e i { background: var(--accent); }
 .cc { border: 1px solid var(--line); border-radius: 6px; background: #0A0D10; overflow: hidden; }
 .cc .cch { display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line-soft); font: 400 11px/1 var(--mono); color: var(--fg-3); }
-.cc .cch .r { margin-left: auto; }
+.cc .cch .r { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.cc .cch .btn { height: 20px; padding: 0 8px; font: 500 11px/1 var(--sans); }
 .cc pre { margin: 0; padding: 12px 14px; font: 400 12.5px/1.65 var(--mono); color: var(--fg-2); white-space: pre; overflow: auto; user-select: text; }
 .cc .k1 { color: #C9D1D7; } .cc .s1 { color: #FFB98C; } .cc .n1 { color: #9FC0E0; } .cc .c1 { color: #56616C; }
 .cc .add { display: block; margin: 0 -14px; padding: 0 14px; background: rgba(163,184,75,.09); color: #C6D27E; }

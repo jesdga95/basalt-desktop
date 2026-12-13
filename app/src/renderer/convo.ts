@@ -5,6 +5,8 @@ import { esc, ICON, num } from "./dom";
 import { render, split } from "./markdown";
 import { bestHeading, calls, callLine, liveState, plainLine, run, SALTY_TOOLS, searchText, snapshot, toolArgs, toolDeltas, type DocHit, type Round, type Turn } from "./salty";
 import { api, req, S, type StateFrame } from "./store";
+import { modelEntry } from "./entry";
+import { shell } from "./views/view";
 
 export interface ConvoOptions {
   salty: boolean;
@@ -57,6 +59,7 @@ export class Convo {
       const t = e.target as HTMLElement;
       const copy = t.closest<HTMLElement>("[data-copy]");
       if (copy) { void navigator.clipboard.writeText(copy.closest(".cc")?.querySelector("pre")?.textContent || ""); return; }
+      if (t.closest("[data-entry]")) { const entry = modelEntry(t.closest(".cc")?.querySelector("pre")?.textContent || ""); if (entry) shell.go("settings", { entry }); return; }
       const w = t.closest<HTMLElement>("[data-work]");
       if (w) { const i = Number(w.dataset.work); if (this.openWork.has(i)) this.openWork.delete(i); else this.openWork.add(i); this.draw(); }
       const doc = t.closest<HTMLElement>("[data-doc]");
