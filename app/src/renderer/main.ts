@@ -103,7 +103,7 @@ function drawPop(): void {
   if (popover === "dots") {
     const r = $("[data-dots]").getBoundingClientRect();
     pop.innerHTML = `<div class="pp" style="top:${r.bottom + 8}px;right:${innerWidth - r.right}px;min-width:240px">`
-      + `<button class="mi" data-go="settings">Settings</button><button class="mi" data-go="engine">Engine and versions</button><button class="mi" data-go="machines">Machines</button>`
+      + `<button class="mi" data-go="settings">Settings</button><button class="mi" data-go="settings" data-open="storage">Storage and caches</button><button class="mi" data-go="engine">Engine and versions</button><button class="mi" data-go="machines">Machines</button>`
       + `<div class="hr"></div><div class="lab">Basalt Desktop 0.1.0</div></div>`;
     return;
   }
@@ -144,7 +144,7 @@ async function refreshServer(): Promise<void> {
 document.addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
   const goEl = t.closest<HTMLElement>("[data-go]");
-  if (goEl && (goEl.closest(".top") || goEl.closest("#pop"))) { go(goEl.dataset.go as Page); return; }
+  if (goEl && (goEl.closest(".top") || goEl.closest("#pop"))) { go(goEl.dataset.go as Page, goEl.dataset.open ? { open: goEl.dataset.open } : undefined); return; }
   if (t.closest("#mdl")) { popover = popover === "mdl" ? null : "mdl"; confirmOp = ""; drawPop(); return; }
   if (t.closest("[data-dots]")) { popover = popover === "dots" ? null : "dots"; drawPop(); drawTop(); return; }
   if (t.closest("[data-salty]")) { toggleDrawer(); return; }

@@ -14,6 +14,7 @@ mod pair;
 mod recommend;
 mod server;
 mod settings;
+mod storage;
 mod work;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

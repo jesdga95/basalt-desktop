@@ -356,3 +356,10 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .att { padding: 0 16px 8px; }
 .cin .btn { height: 40px; flex: none; }
 .first pre { overflow-x: auto; }
+.editor .stl { margin: 26px 0 6px; } .editor .stl:first-of-type { margin-top: 18px; }
+.lims { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+.lims label { display: grid; gap: 6px; font: 400 11.5px/1 var(--sans); color: var(--fg-3); }
+.lims input { width: 120px; height: 32px; padding: 0 10px; background: #06080A; border: 1px solid var(--line); border-radius: 4px; font: 400 13px/1 var(--mono); color: var(--fg); outline: 0; }
+.lims input:focus { border-color: var(--b500); }
+.lims .note { flex-basis: 100%; margin: 0; }
+.files .ask { font: 400 12.5px/1.3 var(--sans); color: var(--fg-2); }

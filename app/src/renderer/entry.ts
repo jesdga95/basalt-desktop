@@ -44,3 +44,21 @@ export function addPack(text: string, pack: { model: string; alias: string }): s
   if (!c.models.some((m) => m.model === pack.model)) c.models.push(pack);
   return print(c);
 }
+
+/** Set keys of the top-level `engine` block, which applies to every model; a null value removes the key. */
+export function applyEngine(text: string, keys: Record<string, number | string | boolean | null>): string {
+  const c = parse(text);
+  const engine: Record<string, unknown> = isObject(c.engine) ? { ...c.engine } : {};
+  for (const [k, v] of Object.entries(keys)) { if (v === null) delete engine[k]; else engine[k] = v; }
+  const next: Config = { ...c };
+  if (Object.keys(engine).length) next.engine = engine; else delete next.engine;
+  return print(next);
+}
+
+/** A setting's value for every model: the top-level `engine` value, and the entries that set their own. */
+export function engineSetting(text: string, key: string): { value: unknown; own: { alias: string; value: unknown }[] } {
+  let c: Config;
+  try { c = parse(text); } catch { return { value: undefined, own: [] }; }
+  const own = c.models.filter((m) => key in m).map((m) => ({ alias: String(m.alias ?? m.model ?? ""), value: m[key] }));
+  return { value: isObject(c.engine) ? c.engine[key] : undefined, own };
+}

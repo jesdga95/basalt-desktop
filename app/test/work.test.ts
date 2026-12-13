@@ -187,3 +187,28 @@ describe("chat titles", async () => {
   });
 });
 
+
+describe("storage and caches", async () => {
+  const { limitWords, cacheUse, folders } = await import("../src/renderer/views/storage");
+  it("groups each model's conversation folder under its cache folder", () => {
+    const d = (path: string) => ({ path, bytes: 0, files: 0 });
+    expect(folders([d("/h/.cache/basalt/a1/conversations"), d("/h/.cache/basalt/b2/conversations"), d("/srv/conv")]).map(([k, n]) => [k, n])).toEqual([["/h/.cache/basalt", 2], ["/srv/conv", 1]]);
+  });
+  const { applyEngine, engineSetting } = await import("../src/renderer/entry");
+  it("says a limit in words", () => {
+    expect(limitWords(undefined)).toBe("off");
+    expect(limitWords(0)).toBe("off");
+    expect(limitWords(8192)).toBe("8.6 GB");
+  });
+  it("reads the engine's cache figures", () => {
+    expect(cacheUse(undefined)).toEqual({ ram: "", disk: "" });
+    expect(cacheUse({ parked: 2, bytes: 3e9, evictions: 1, disk_files: 4, disk_bytes: 2e9 })).toEqual({ ram: "3.0 GB in use, 2 conversations parked, 1 evicted", disk: "2.0 GB for this model, 4 conversations" });
+  });
+  it("writes limits into the engine block and finds entries that set their own", () => {
+    const text = '{"version": 2, "models": [{"alias": "q", "model": "q.basalt", "conversation-cache-mib": 1024}]}';
+    const next = applyEngine(text, { "conversation-cache-mib": 8192, "conversation-cache-disk-mib": null });
+    expect(JSON.parse(next).engine).toEqual({ "conversation-cache-mib": 8192 });
+    expect(engineSetting(next, "conversation-cache-mib")).toEqual({ value: 8192, own: [{ alias: "q", value: 1024 }] });
+    expect(JSON.parse(applyEngine(next, { "conversation-cache-mib": null })).engine).toBeUndefined();
+  });
+});

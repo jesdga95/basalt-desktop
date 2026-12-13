@@ -1,11 +1,12 @@
 // Settings: the engine's basalt_config.json with a diff before every save, the checks, and the earlier saves to roll
 // back to; plus the machine's folders, service and paired devices.
 import { ago, diffLines, errText, esc, html, midCut, size } from "../dom";
-import { addPack, applyEntry, type Entry } from "../entry";
+import { addPack, applyEngine, applyEntry, type Entry } from "../entry";
 import { req, S } from "../store";
+import { storagePane } from "./storage";
 import { act, page, shell, type View } from "./view";
 
-type Section = "config" | "folders" | "service" | "devices" | "versions";
+type Section = "config" | "storage" | "folders" | "service" | "devices" | "versions";
 interface Problem { at: string; message: string }
 interface Check { valid: boolean; problems: Problem[]; diff: string }
 interface Saved { id: string; time: number; size: number }
@@ -20,6 +21,16 @@ export function settingsView(): View {
   let checkTimer = 0;
   /** Edits asked for on the way here (a pack to add, Salty's entry), applied to the draft once the file is loaded. */
   const pending: ((text: string) => string)[] = [];
+  const storage = storagePane((keys) => { pending.push((t) => applyEngine(t, keys)); go("config"); void act(load); }, () => draw());
+
+  /** Show a section; the storage figures refresh only while theirs shows. */
+  function go(s: Section): void {
+    section = s;
+    storage.stop();
+    if (s === "storage") void act(storage.load);
+    else if (s !== "config") void act(loadOther);
+    draw();
+  }
 
   async function load(): Promise<void> {
     const [c, h] = await Promise.all([
@@ -42,13 +53,14 @@ export function settingsView(): View {
 
   function nav(): string {
     const a = (s: Section, label: string) => `<a data-sec="${s}" class="${section === s ? "on" : ""}">${label}</a>`;
-    return `<div class="lbl">${esc(S.machine?.name ?? "")}</div>${a("config", "Engine config")}${a("folders", "Models folders")}${a("service", "Service")}`
+    return `<div class="lbl">${esc(S.machine?.name ?? "")}</div>${a("config", "Engine config")}${a("storage", "Storage and caches")}${a("folders", "Models folders")}${a("service", "Service")}`
       + `<div class="lbl">App</div>${a("devices", "Machines and devices")}${a("versions", "Versions")}`;
   }
 
   function draw(): void {
     html(el.querySelector(".snav") as HTMLElement, nav());
     const ed = el.querySelector(".editor") as HTMLElement;
+    if (section === "storage") { storage.draw(ed, el.querySelector(".side") as HTMLElement); return; }
     if (section !== "config") { drawOther(ed, el.querySelector(".side") as HTMLElement); return; }
     const changes = check?.diff ? check.diff.split("\n").filter((l) => /^[+-][^+-]/.test(l) || l === "+" || l === "-").length : 0;
     const dirty = draft !== saved;
@@ -138,7 +150,8 @@ export function settingsView(): View {
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
     const sec = t.closest<HTMLElement>("[data-sec]");
-    if (sec) { section = sec.dataset.sec as Section; if (section !== "config") void act(loadOther); draw(); return; }
+    if (sec) { go(sec.dataset.sec as Section); return; }
+    if (section === "storage" && storage.click(t)) return;
     if (t.closest("[data-save]")) { void save(); return; }
     if (t.closest("[data-keep-save]")) {
       const n = Number((el.querySelector("[data-keep]") as HTMLInputElement).value);
@@ -169,14 +182,18 @@ export function settingsView(): View {
   return {
     el,
     mount(arg) {
-      const { add, entry } = (arg ?? {}) as { add?: { model: string; alias: string }; entry?: Entry };
+      const { add, entry, open } = (arg ?? {}) as { add?: { model: string; alias: string }; entry?: Entry; open?: Section };
       if (add) pending.push((t) => addPack(t, add));
       if (entry) pending.push((t) => applyEntry(t, entry));
+      if (add || entry) section = "config";
       void act(load);
+      if (open) go(open);
+      else if (section === "storage") void act(storage.load);
     },
+    unmount() { storage.stop(); },
     update(why) {
       if (why === "config") void act(load);
-      if (why === "server") drawSide();
+      if (why === "server") { if (section === "storage") draw(); else drawSide(); }
     },
     foot: () => `<span>${esc(S.machine?.name ?? "")}</span><span>config v2</span><span>schema <b>${schema ? "basalt_config.schema.json" : "not shipped with this engine"}</b></span><span class="r">${esc(S.frame?.engine?.version ? `Engine ${S.frame.engine.version}` : `engine ${S.server.state}`)}</span>`,
   };

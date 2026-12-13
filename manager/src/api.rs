@@ -144,6 +144,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/logs", get(logs))
         .route("/m/v1/stream", get(stream))
         .merge(crate::work::api::routes())
+        .merge(crate::storage::routes())
         .route("/v1/{*rest}", any(proxy))
         .route("/api/salty/config", get(proxy))
         .route("/health", get(proxy))
