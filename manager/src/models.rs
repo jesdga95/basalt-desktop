@@ -21,6 +21,9 @@ pub struct LocalPack {
     pub writable: bool,
     /// The catalog id this pack belongs to, when its name says so.
     pub model: Option<String>,
+    /// The model name from the pack's header, read for the packs the config names from elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Catalog id for a pack file name: the longest id the file name starts with.
@@ -45,6 +48,7 @@ pub fn local(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
             let size = e.metadata().map(|m| m.len()).unwrap_or(0);
             out.push(LocalPack {
                 model: match_model(&file, catalog),
+                name: None,
                 path: e.path(),
                 dir: d.path.clone(),
                 size,
@@ -73,6 +77,35 @@ pub fn local_found(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
         .collect();
     out.sort_by(|a, b| a.file.cmp(&b.file));
     out
+}
+
+/// Adds the packs the config names to `local`: one outside the models folders (added from the file picker) joins
+/// the list, and each gets the model name from its header (or its file name when the header has none). Only the
+/// files the config names are looked at.
+pub fn add_configured(config: &str, config_dir: &Path, catalog: &Value, local: &mut Vec<LocalPack>) {
+    let v: Value = serde_json::from_str(&crate::config::strip_comments(config)).unwrap_or(Value::Null);
+    for m in v["models"].as_array().into_iter().flatten() {
+        let Some(path) = m["model"].as_str().filter(|p| p.ends_with(".basalt")).map(|p| config_dir.join(p)) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let name =
+            || basalt_common::browse::pack_name(&path).unwrap_or_else(|| file.trim_end_matches(".basalt").to_string());
+        match local.iter_mut().find(|p| p.path == path) {
+            Some(p) if p.name.is_none() => p.name = Some(name()),
+            Some(_) => {}
+            None => local.push(LocalPack {
+                model: match_model(&file, catalog),
+                name: Some(name()),
+                dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+                size: meta.len(),
+                writable: false,
+                file: file.clone(),
+                path: path.clone(),
+            }),
+        }
+    }
 }
 
 pub fn writable_dir(dirs: &[ModelDir]) -> Option<&ModelDir> {
@@ -344,6 +377,28 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].model.as_deref(), Some(id));
         assert!(found[0].path.starts_with(picked.path()) && !found[0].writable);
+    }
+
+    #[test]
+    fn a_pack_added_from_elsewhere_counts_once_the_config_names_it() {
+        let own = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        pack(own.path(), "Qwen4-35B-A3B", 10);
+        pack(elsewhere.path(), "Gemma-4-31B", 20);
+        let dirs = vec![ModelDir { path: own.path().to_path_buf(), writable: true }];
+        let mut have = local(&dirs, &catalog());
+        let added = elsewhere.path().join("Gemma-4-31B-NVFP4.basalt");
+        let inside = own.path().join("Qwen4-35B-A3B-NVFP4.basalt");
+        let cfg = format!(
+            "{{\"models\": [{{\"alias\": \"q\", \"model\": {inside:?}}}, // ours\n {{\"alias\": \"g\", \"model\": {added:?}}}, {{\"alias\": \"x\", \"model\": \"/gone.basalt\"}}]}}"
+        );
+        add_configured(&cfg, Path::new("/"), &catalog(), &mut have);
+        assert_eq!(have.len(), 2, "the pack in the models folder is not listed twice, a missing one not at all");
+        assert_eq!(have[0].name.as_deref(), Some("Qwen4-35B-A3B-NVFP4"), "a configured pack gets its name");
+        let extra = &have[1..];
+        assert_eq!((extra[0].path.as_path(), extra[0].model.as_deref()), (added.as_path(), Some("Gemma-4-31B")));
+        assert_eq!(extra[0].size, 20);
+        assert_eq!(extra[0].name.as_deref(), Some("Gemma-4-31B-NVFP4"), "an empty pack has no header name");
     }
 
     #[test]

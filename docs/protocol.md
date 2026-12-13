@@ -30,7 +30,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | GET /m/v1/engine/fit?tag= | | `{kind: reads\|migrate\|unreadable\|unknown, keys?, from?, to?}`: what the current config means to an installed version |
 | PATCH /m/v1/settings | `{engine_keep?, model_dir?}` | `engine_keep`: versions kept besides the current one (the previous and the running one are always kept). `model_dir`: a folder on the machine that holds packs, added read-only |
 | GET /m/v1/engine/doctor | | `{ok, source, lines[{level,what,fix,text,label,value,detail}], raw}`: `label`, `value` and `detail` (a path) lay a check out as a row |
-| GET /m/v1/models | | `{dirs[{path,writable}], local[{file,dir,size,model}], catalog[...]}` |
+| GET /m/v1/models | | `{dirs[{path,writable}], local[{file,path,dir,size,model,name?}], catalog[...]}`: `local` also holds the packs the config names outside the models folders, with `name` from the pack header |
 | GET /m/v1/models/catalog/{id}/files | | the pack repo's `.basalt` files with size and sha256 |
 | POST /m/v1/models/download | `{repo, file}` | `{id}`; progress on the stream (`download`) |
 | DELETE /m/v1/models/download/{id} | | pauses (the partial file is kept and resumes) |
@@ -41,6 +41,8 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | GET /m/v1/storage | | `drives[{mount,total_mib,free_mib,holds}]` for the models folders, the data dir and the conversation folders; `conversations[{path,bytes,files}]` (each model's `~/.cache/basalt/<model>/conversations` and any `conversation-cache-dir` in the config); `hardware{gpus[{index,name,vram_mib,used_mib,util_pct,temp_c}],ram_mib,ram_free_mib,cpu,cores,cpu_pct}` |
 | GET /m/v1/setup | | the one-click setup: `{state: idle\|running\|done\|failed, step: plan\|fetch\|config\|start\|load\|ready, model, alias, error, lanes: [{id, label, detail, done, total, state, step}]}`; each change also comes as a `setup` stream event |
 | POST /m/v1/setup | `{setup}` | runs recommended setup `setup` (an index into `/m/v1/recommend`): engine, cuBLAS and the pack fetched at once, then the config written, the engine started and the model loaded. 400 with the reason when it cannot (no engine for this machine, not enough disk); 409 while one runs |
+| GET /m/v1/fs/list?path= | | the file picker: one folder, one level, read only when asked. `{path, parent, crumbs[{name,path}], writable, free_bytes, entries[{name, kind: dir\|file, size?, model?}]}`: links resolved, folders first then files by name, dotfiles left out, `model` the name in a `.basalt` pack's header. 403, 404 or 400 with the reason |
+| GET /m/v1/fs/places | | `{home, downloads, models, disks[{label, mount, free_bytes, total_bytes}]}`: the picker's shortcuts; `models` is the writable models folder; real disks only (no tmpfs, overlay, snaps or other pseudo file systems) |
 | POST /m/v1/storage/clear | | deletes the conversation files; 409 unless the engine is stopped. `{freed_bytes, files}` |
 | GET /m/v1/config | | `{path, text, valid, problems[]}` |
 | POST /m/v1/config/check | `{text}` | `{valid, problems[], diff}` against the current file |
@@ -82,6 +84,7 @@ carries `Authorization: Bearer <token>`.
 | PATCH /a/v1/chats/{id} | `{folder?, title?}` | moves a chat to a folder, or renames it |
 | POST /a/v1/chats/{id}/send | `{text, files?, agent: work/salty/none, think?, from?, model, max_context, tz_min, mode, endpoint}` | starts the reply; `from` drops that turn and all after it first; `think` is `"off"`, `"on"` (a model that reports no tiers) or `{"effort": tier}`, a tier from the model row's `reasoning.supported_efforts` (absent until the user picks one, and for Salty: the template's default); `endpoint` is the machine that runs the model `{host, port, fingerprint, token}`, for Salty too |
 | POST /a/v1/salty/suggest | `{endpoint}` | `{suggestions: [two]}`: Salty's greeting suggestions, picked by code from the live state his answers read (a failed model or check, the engine stopped, a pack not in the config, unused cards, a short context, then two that always fit) |
+| GET /a/v1/fs/list?path=, GET /a/v1/fs/places | | the file picker on this computer: the Manager's `/m/v1/fs` answers, with `name` (this computer's) in places and `models` null |
 | POST /a/v1/chats/{id}/stop | | stops every stream and denies every held action |
 | POST /a/v1/chats/{id}/answer_now | | ends the running reply's thinking (the engine's `POST /v1/answer_now`, by the request id the agent sent) |
 | POST /a/v1/chats/{id}/decide | `{id, approve, prefix?, reason?}` | answers a held edit or command; `prefix` allows commands that start with it in the folder from now on, `reason` goes to the model with a denial |

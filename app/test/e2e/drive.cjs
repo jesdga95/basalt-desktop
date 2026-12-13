@@ -71,7 +71,8 @@ app.whenReady().then(async () => {
     wc.sendInputEvent({ type: "keyUp", keyCode });
     await wait(200);
   };
-  const resize = async (w, h) => { win.setSize(w, h); await wait(400); };
+  // below the window's minimum too, for the layouts that only show in a narrow viewport
+  const resize = async (w, h) => { const [mw, mh] = win.getMinimumSize(); win.setMinimumSize(Math.min(mw, w), Math.min(mh, h)); win.setSize(w, h); await wait(400); };
   /** The pointer over an element's middle, as a mouse moves there (for :hover). */
   const hover = async (selector) => {
     const z = wc.getZoomFactor();

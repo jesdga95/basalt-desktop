@@ -2,6 +2,7 @@
 //! Basalt Desktop.
 mod api;
 mod auth;
+mod browse;
 mod config;
 mod discover;
 mod engine;

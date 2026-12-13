@@ -68,6 +68,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/a/v1/chats/{id}/decide", post(decide))
         .route("/a/v1/chats/{id}/title", post(title))
         .merge(crate::folders::routes())
+        .merge(crate::browse::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }

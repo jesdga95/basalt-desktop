@@ -20,7 +20,7 @@ export interface Setup {
   speed_tps: number | null; recommended: boolean; why: string;
 }
 export interface CatalogModel { id: string; name: string; type: string; input: string[]; maxContext: number; repo?: string; guide?: string; expertsInRam?: boolean; maxGpus?: number; /** The KV cache formats the engine offers for the model. */ kv?: string[] }
-export interface LocalPack { file: string; dir: string; path: string; size: number; model?: string; writable: boolean }
+export interface LocalPack { file: string; dir: string; path: string; size: number; model?: string; writable: boolean; name?: string }
 export interface ModelsAnswer { dirs: { path: string; writable: boolean }[]; local: LocalPack[]; catalog: { models: CatalogModel[] }; downloading: string[]; paused: { file: string; done: number }[] }
 export interface RemoteFile { file: string; size: number; sha256: string; revision?: string }
 interface Release { tag: string; pick?: { name: string; size: number } | null }

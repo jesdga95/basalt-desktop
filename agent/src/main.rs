@@ -3,6 +3,7 @@
 mod agents;
 mod api;
 mod app;
+mod browse;
 mod chats;
 mod docs;
 mod folders;

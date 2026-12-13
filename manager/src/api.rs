@@ -150,6 +150,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/state", get(state))
         .route("/m/v1/stream", get(stream))
         .merge(crate::storage::routes())
+        .merge(crate::browse::routes())
         .merge(crate::setup::routes())
         .route("/v1/{*rest}", any(proxy))
         .route("/api/salty/config", get(proxy))
@@ -453,8 +454,12 @@ async fn models_list(State(app): S) -> R {
     }
     let dirs = app.settings.read().unwrap().model_dirs.clone();
     let partials = models::writable_dir(&dirs).map(|d| models::partials(&d.path)).unwrap_or_default();
+    let mut local = models::local_found(&dirs, &cat);
+    let config = app.paths.config();
+    let text = std::fs::read_to_string(&config).unwrap_or_default();
+    models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), &cat, &mut local);
     Ok(Json(json!({
-        "dirs": dirs, "local": models::local_found(&dirs, &cat), "catalog": cat,
+        "dirs": dirs, "local": local, "catalog": cat,
         "downloading": app.downloads.running(),
         "paused": partials.into_iter().map(|(f, n)| json!({"file": f, "done": n})).collect::<Vec<_>>(),
     })))
