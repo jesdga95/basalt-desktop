@@ -228,6 +228,7 @@ pub async fn install(
     }
     hub.send(job("python", 0, 0, "running", None));
     uv_sync(&paths, &http, &hub, &dest).await?;
+    super::versions::touch(&paths, &tag)?;
     if active(&paths).is_none() {
         activate(&paths, &tag)?;
     }

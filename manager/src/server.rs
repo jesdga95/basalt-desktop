@@ -217,6 +217,29 @@ impl Supervisor {
         }
     }
 
+    /// Wait until the engine answers its health check with status ok and no model loading; an exit or the timeout is
+    /// an error that says why.
+    pub async fn wait_healthy(&self, timeout: Duration) -> Result<(), String> {
+        let end = tokio::time::Instant::now() + timeout;
+        loop {
+            let s = self.status();
+            match s.state {
+                State::Failed => return Err(s.error.unwrap_or_else(|| "the engine exited".into())),
+                State::Stopped | State::Stopping => return Err("the engine stopped".into()),
+                _ => {}
+            }
+            if let Some(h) = &s.health {
+                if h["status"] == "ok" && h["loading"] != true {
+                    return Ok(());
+                }
+            }
+            if tokio::time::Instant::now() >= end {
+                return Err(format!("it did not report healthy in {} s", timeout.as_secs()));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
     pub async fn stop(&self) -> Result<(), String> {
         let pid = {
             let st = self.status.lock().unwrap();

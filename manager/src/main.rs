@@ -121,6 +121,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         downloads: Arc::new(models::Downloads::default()),
         http: fetch::client(),
         work: work::Work::load(&paths)?,
+        switching: Default::default(),
     });
     let tls = axum_server::tls_rustls::RustlsConfig::from_der(vec![id.cert_der], id.key_der)
         .await

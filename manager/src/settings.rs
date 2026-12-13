@@ -30,7 +30,11 @@ pub struct Settings {
     pub engine_wrapper: Vec<String>,
     /// The GitHub repository engine releases come from.
     pub engine_repo: String,
+    /// Engine versions kept besides the current one (the previous one and the running one are always kept).
+    pub engine_keep: usize,
 }
+
+pub const DEFAULT_ENGINE_KEEP: usize = 3;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -42,6 +46,7 @@ impl Default for Settings {
             engine_port: DEFAULT_ENGINE_PORT,
             engine_wrapper: Vec::new(),
             engine_repo: "jesdga95/basalt".into(),
+            engine_keep: DEFAULT_ENGINE_KEEP,
         }
     }
 }
@@ -83,6 +88,19 @@ impl Paths {
     }
     pub fn config(&self) -> PathBuf {
         self.root.join("basalt_config.json")
+    }
+    /// The engine version that was active before the current one.
+    pub fn previous_engine(&self) -> PathBuf {
+        self.engines().join("previous")
+    }
+    /// Engine versions, most recently installed or used first.
+    pub fn recent_engines(&self) -> PathBuf {
+        self.engines().join("recent.json")
+    }
+    /// The config a version runs instead of the shared one, kept beside it so model paths stay valid.
+    pub fn version_config(&self, tag: &str) -> PathBuf {
+        let c = self.config();
+        c.with_file_name(format!("basalt_config.{tag}.json"))
     }
     pub fn config_history(&self) -> PathBuf {
         self.root.join("config-history")

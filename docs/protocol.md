@@ -21,10 +21,13 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | GET /m/v1/devices, DELETE /m/v1/devices/{id} | | paired devices; revoke one |
 | POST /m/v1/pair/code | | `{code, expires}`: a new pairing code (owner only) |
 | GET /m/v1/machine | | hardware: `{os, arch, glibc, cpu, cores, ram_mib, disks[], gpus[{index,name,sm,vram_mib,used_mib}], driver, cuda, cublas}` |
-| GET /m/v1/engine | | `{installed[{tag,path}], active, python, releases_url}` |
+| GET /m/v1/engine | | `{installed[{tag, path, python}], active, previous, running, keep, switching, uv, repo}` |
 | GET /m/v1/engine/releases | | `[{tag, date, assets[{name,os,arch,size,sha256,url}], pick}]`: `pick` is this machine's asset |
 | POST /m/v1/engine/install | `{tag}` | starts a job; progress on the stream (`job`) |
-| POST /m/v1/engine/activate | `{tag}` | `{active}` |
+| POST /m/v1/engine/switch | `{tag, config?: "ask"\|"copy"}` | a `switch-{tag}` job: install if needed, check the config against the target, stop, swap, start, wait for health; a failed start rolls back and the job's error says why. 409 with `{keys}` when the installed target cannot read the config and `config` is not `copy` |
+| POST /m/v1/engine/previous | | the same switch, to the previous version |
+| GET /m/v1/engine/fit?tag= | | `{kind: reads\|migrate\|unreadable\|unknown, keys?, from?, to?}`: what the current config means to an installed version |
+| PATCH /m/v1/settings | `{engine_keep?}` | versions kept besides the current one (the previous and the running one are always kept) |
 | GET /m/v1/engine/doctor | | `{ok, lines[{level,what,fix,text}], raw}` |
 | GET /m/v1/models | | `{dirs[{path,writable}], local[{file,dir,size,model}], catalog[...]}` |
 | GET /m/v1/models/catalog/{id}/files | | the pack repo's `.basalt` files with size and sha256 |

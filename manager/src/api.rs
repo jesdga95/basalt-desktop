@@ -16,7 +16,8 @@ use serde_json::{json, Value};
 
 use crate::auth::Devices;
 use crate::config;
-use crate::engine::{install, source};
+use crate::engine::switch::{self, ConfigChoice, Fit, Switcher};
+use crate::engine::{install, source, versions};
 use crate::events::Hub;
 use crate::models::{self, Downloads};
 use crate::pair::Pairing;
@@ -36,6 +37,8 @@ pub struct App {
     pub downloads: Arc<Downloads>,
     pub http: reqwest::Client,
     pub work: crate::work::Work,
+    /// Set while an engine switch runs; a second one is refused.
+    pub switching: std::sync::atomic::AtomicBool,
 }
 
 type S = State<Arc<App>>;
@@ -110,11 +113,13 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/devices", get(devices))
         .route("/m/v1/devices/{id}", delete(device_remove))
         .route("/m/v1/machine", get(machine))
-        .route("/m/v1/settings", get(settings_get))
+        .route("/m/v1/settings", get(settings_get).patch(settings_patch))
         .route("/m/v1/engine", get(engine))
         .route("/m/v1/engine/releases", get(releases))
         .route("/m/v1/engine/install", post(engine_install))
-        .route("/m/v1/engine/activate", post(engine_activate))
+        .route("/m/v1/engine/switch", post(engine_switch))
+        .route("/m/v1/engine/previous", post(engine_previous))
+        .route("/m/v1/engine/fit", get(engine_fit))
         .route("/m/v1/engine/doctor", get(doctor))
         .route("/m/v1/models", get(models_list))
         .route("/m/v1/models/files", get(model_files))
@@ -234,14 +239,35 @@ async fn settings_get(State(app): S) -> R {
     Ok(Json(json!(*app.settings.read().unwrap())))
 }
 
+/// The settings the app may change; the rest is edited in manager.json.
+#[derive(Deserialize)]
+struct SettingsPatch {
+    engine_keep: Option<usize>,
+}
+
+async fn settings_patch(State(app): S, Json(b): Json<SettingsPatch>) -> R {
+    let s = {
+        let mut s = app.settings.write().unwrap();
+        if let Some(k) = b.engine_keep {
+            s.engine_keep = k.min(50);
+        }
+        s.clone()
+    };
+    crate::settings::save(&app.paths, &s).map_err(fail)?;
+    Ok(Json(json!(s)))
+}
+
 fn active_dir(app: &App) -> Option<PathBuf> {
     install::active(&app.paths).map(|(_, d)| d)
 }
 
 async fn engine(State(app): S) -> R {
     let active = install::active(&app.paths).map(|(t, _)| t);
+    let s = app.settings.read().unwrap().clone();
     Ok(Json(json!({"installed": install::installed(&app.paths), "active": active,
-                   "uv": install::find_uv(&app.paths), "repo": app.settings.read().unwrap().engine_repo})))
+                   "previous": versions::previous(&app.paths), "running": app.sup.status().engine,
+                   "keep": s.engine_keep, "switching": app.switching.load(std::sync::atomic::Ordering::SeqCst),
+                   "uv": install::find_uv(&app.paths), "repo": s.engine_repo})))
 }
 
 async fn releases(State(app): S) -> R {
@@ -272,9 +298,78 @@ async fn engine_install(State(app): S, Json(b): Json<Tag>) -> R {
     Ok(Json(json!({"job": format!("engine-{}", b.tag)})))
 }
 
-async fn engine_activate(State(app): S, Json(b): Json<Tag>) -> R {
-    install::activate(&app.paths, &b.tag).map_err(bad)?;
-    Ok(Json(json!({"active": b.tag})))
+fn switcher(app: &App) -> Switcher {
+    let s = app.settings.read().unwrap();
+    Switcher {
+        paths: app.paths.clone(),
+        sup: app.sup.clone(),
+        hub: app.hub.clone(),
+        http: app.http.clone(),
+        wrapper: s.engine_wrapper.clone(),
+        keep: s.engine_keep,
+        health_timeout: switch::HEALTH_TIMEOUT,
+    }
+}
+
+#[derive(Deserialize)]
+struct SwitchBody {
+    tag: String,
+    #[serde(default)]
+    config: ConfigChoice,
+}
+
+/// What the current config means to an installed version (the confirm row shows it before a switch).
+async fn engine_fit(State(app): S, Query(b): Query<Tag>) -> R {
+    if !install::installed(&app.paths).iter().any(|i| i.tag == b.tag) {
+        return Ok(Json(json!({"kind": "unknown"})));
+    }
+    Ok(Json(json!(switcher(&app).fit(&b.tag))))
+}
+
+async fn engine_switch(State(app): S, Json(b): Json<SwitchBody>) -> Result<Response, ApiError> {
+    start_switch(app, b.tag, b.config).await
+}
+
+async fn engine_previous(State(app): S) -> Result<Response, ApiError> {
+    let tag = versions::previous(&app.paths).ok_or(bad("there is no previous engine version"))?;
+    start_switch(app, tag, ConfigChoice::Ask).await
+}
+
+/// Start a switch as a job; refuses at once what would only fail later: a busy switch, an unknown release, or a config
+/// the installed target cannot read while the user has not chosen a copy.
+async fn start_switch(app: Arc<App>, tag: String, choice: ConfigChoice) -> Result<Response, ApiError> {
+    use std::sync::atomic::Ordering;
+    let installed = install::installed(&app.paths).iter().any(|i| i.tag == tag);
+    let sw = switcher(&app);
+    if installed {
+        if let (Fit::Unreadable { keys, problems }, ConfigChoice::Ask) = (sw.fit(&tag), choice) {
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"error": format!("Basalt {tag} cannot read these keys of your config: {}", keys.join(", ")),
+                            "keys": keys, "problems": problems}),
+                ),
+            )
+                .into_response());
+        }
+    }
+    let asset = if installed {
+        None
+    } else {
+        let repo = app.settings.read().unwrap().engine_repo.clone();
+        let rels = source::releases(&app.http, &repo, &probe().await).await.map_err(fail)?;
+        let rel = rels.into_iter().find(|r| r.tag == tag).ok_or(bad(format!("no release {tag}")))?;
+        Some(rel.pick.ok_or(bad(format!("{tag} does not fit this machine: {}", rel.problems.join("; "))))?)
+    };
+    if app.switching.swap(true, Ordering::SeqCst) {
+        return Err(ApiError(StatusCode::CONFLICT, "an engine switch is already running".into()));
+    }
+    let job = format!("switch-{tag}");
+    tokio::spawn(async move {
+        let _ = sw.switch(&tag, asset, choice).await;
+        app.switching.store(false, Ordering::SeqCst);
+    });
+    Ok(Json(json!({"job": job})).into_response())
 }
 
 async fn doctor(State(app): S) -> R {
@@ -459,7 +554,8 @@ async fn server_start(State(app): S) -> R {
     let (tag, dir) =
         install::active(&app.paths).ok_or(bad("no engine installed yet: install one from the Engine page"))?;
     let st = store(&app);
-    let text = st.read().map_err(fail)?;
+    let config_path = switch::config_for(&app.paths, &tag);
+    let text = std::fs::read_to_string(&config_path).or_else(|_| st.read()).map_err(fail)?;
     let problems = config::check(&text, schema(&app).as_ref(), &st.dir());
     if !problems.is_empty() {
         return Err(bad(format!(
@@ -475,7 +571,7 @@ async fn server_start(State(app): S) -> R {
         .start(Launch {
             engine_dir: dir,
             engine_tag: tag,
-            config: app.paths.config(),
+            config: config_path,
             key_file: app.paths.engine_key(),
             wrapper,
         })
