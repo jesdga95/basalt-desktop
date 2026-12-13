@@ -84,6 +84,10 @@ module.exports = async (h) => {
   await shot("r09-setup");
   await until(`document.querySelector("[data-continue]")`, "Continue once every part is done", 90000);
   if (await js(`document.activeElement !== document.querySelector("[data-continue]")`)) throw new Error("Continue does not take focus");
+  // Continue: a normal-size button, left-aligned with the rows, 36 px below the last bar
+  const cont = await js(`(() => { const b = document.querySelector("[data-continue]").getBoundingClientRect(), p = document.querySelector(".parts").getBoundingClientRect(); return { gap: Math.round(b.top - p.bottom), left: Math.round(b.left - p.left), wide: b.width < p.width / 2 }; })()`);
+  if (cont.gap !== 36 || cont.left !== 0 || !cont.wide) throw new Error(`Continue on the setup screen: ${JSON.stringify(cont)}`);
+  if (!(await js(`document.querySelector(".lede").textContent`)).startsWith("You can close this window. Setup keeps going on")) throw new Error("the setup lede");
   await fits(h, "r09b-setup-done");
   await shot("r09b-setup-done");
   await press("Return");

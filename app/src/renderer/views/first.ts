@@ -239,7 +239,7 @@ export function firstView(): View {
     const doneAll = st.state === "done";
     parts.push({ label: `Load into the ${card()}`, right: doneAll ? "Done" : loading ? "Loading" : "Next", done: doneAll, pct: doneAll ? 100 : 0, wait: !loading && !doneAll, busy: loading && !doneAll });
     const rows = parts.map((p) => `<div class="part${p.done ? " done" : ""}${p.wait ? " wait" : ""}"><span>${esc(p.label)}</span><em>${esc(p.right)}</em><div class="track${p.busy ? " busy" : ""}"><i style="width:${p.pct}%"></i></div></div>`).join("");
-    const lede = S.machine?.kind === "local" ? "If you close Basalt, downloads pick up where they stopped next time." : `You can close this window; setup carries on on ${where()}.`;
+    const lede = S.machine?.kind === "local" ? "If you close Basalt, downloads pick up where they stopped next time." : `You can close this window. Setup keeps going on ${where()}.`;
     return `<section class="screen"><h1>Setting up ${esc(where())}.</h1><p class="lede">${esc(lede)}</p><div class="parts">${rows}</div>`
       + (doneAll ? `<div class="actions"><button type="button" class="btn primary" data-primary data-continue>Continue</button></div>` : "")
       + (st.state === "failed" ? `<p class="err">${esc(st.error || "The setup stopped.")}</p><div class="actions"><button type="button" class="btn primary" data-primary data-setup>Try again</button><span class="note">Finished parts are kept, and downloads resume where they stopped.</span></div>` : "")

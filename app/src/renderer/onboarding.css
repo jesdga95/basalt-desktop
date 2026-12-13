@@ -47,6 +47,7 @@
 .onb .btn:hover:not(:disabled) { filter: brightness(1.1); }
 .onb .btn:disabled { opacity: .55; cursor: default; }
 .onb .actions { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin-top: clamp(16px, 3.4vh, 28px); }
+.onb .parts + .actions { margin-top: 36px; }
 
 /* fields */
 .onb .field { display: grid; gap: 6px; margin-bottom: 12px; }
