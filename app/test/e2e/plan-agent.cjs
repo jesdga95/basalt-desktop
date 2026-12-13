@@ -74,8 +74,10 @@ module.exports = async ({ js, click, until, wait, shot }) => {
   await js(`(() => { const t = document.querySelector("${C} textarea"); t.value = "next question"; })()`);
   await key(C, "Enter");
   await until(`document.querySelector(".chat .tgl")?.textContent.includes("Sends when this reply ends")`, "the queued note");
-  await key(C, "Escape");
-  await until(`document.querySelector(".chat .cm.a .st")?.textContent.includes("stopped") || [...document.querySelectorAll(".chat .st")].some((e) => e.textContent === "stopped")`, "stopped");
+  // Escape until the reply says it stopped (the pane may not have heard yet that the reply streams)
+  const stoppedNow = `[...document.querySelectorAll(".chat .st")].some((e) => e.textContent === "stopped")`;
+  for (let n = 0; n < 10 && !(await js(stoppedNow)); n++) { await key(C, "Escape"); await wait(500); }
+  await until(stoppedNow, "stopped");
   await until(`document.querySelector("${C} textarea").value === "next question"`, "the queued question back in the composer");
   if (!(await js(`${lastAnswer(C)}.includes("w3 ")`))) throw new Error("the stopped reply lost its text");
   await shot("agent-02-stopped");
