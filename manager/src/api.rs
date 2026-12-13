@@ -251,6 +251,8 @@ async fn settings_get(State(app): S) -> R {
 #[derive(Deserialize)]
 struct SettingsPatch {
     engine_keep: Option<usize>,
+    /// A folder that already holds packs, added read-only so its packs are used where they are.
+    model_dir: Option<PathBuf>,
 }
 
 async fn settings_patch(State(app): S, Json(b): Json<SettingsPatch>) -> R {
@@ -258,6 +260,14 @@ async fn settings_patch(State(app): S, Json(b): Json<SettingsPatch>) -> R {
         let mut s = app.settings.write().unwrap();
         if let Some(k) = b.engine_keep {
             s.engine_keep = k.min(50);
+        }
+        if let Some(d) = b.model_dir {
+            if !d.is_dir() {
+                return Err(bad(format!("{} is not a folder on this machine", d.display())));
+            }
+            if !s.model_dirs.iter().any(|m| m.path == d) {
+                s.model_dirs.push(crate::settings::ModelDir { path: d, writable: false });
+            }
         }
         s.clone()
     };

@@ -27,7 +27,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | POST /m/v1/engine/switch | `{tag, config?: "ask"\|"copy"}` | a `switch-{tag}` job: install if needed, check the config against the target, stop, swap, start, wait for health; a failed start rolls back and the job's error says why. 409 with `{keys}` when the installed target cannot read the config and `config` is not `copy` |
 | POST /m/v1/engine/previous | | the same switch, to the previous version |
 | GET /m/v1/engine/fit?tag= | | `{kind: reads\|migrate\|unreadable\|unknown, keys?, from?, to?}`: what the current config means to an installed version |
-| PATCH /m/v1/settings | `{engine_keep?}` | versions kept besides the current one (the previous and the running one are always kept) |
+| PATCH /m/v1/settings | `{engine_keep?, model_dir?}` | `engine_keep`: versions kept besides the current one (the previous and the running one are always kept). `model_dir`: a folder on the machine that holds packs, added read-only |
 | GET /m/v1/engine/doctor | | `{ok, lines[{level,what,fix,text}], raw}` |
 | GET /m/v1/models | | `{dirs[{path,writable}], local[{file,dir,size,model}], catalog[...]}` |
 | GET /m/v1/models/catalog/{id}/files | | the pack repo's `.basalt` files with size and sha256 |

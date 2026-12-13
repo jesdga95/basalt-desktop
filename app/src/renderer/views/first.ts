@@ -2,7 +2,7 @@
 // Manager fetches the engine, NVIDIA's cuBLAS and the model at the same time, then loads it. A check that fails gets
 // its fix in place of the button.
 import { esc, gb, hero, html, size } from "../dom";
-import { req, S, type SetupState } from "../store";
+import { api, req, S, type SetupState } from "../store";
 import { act, page, shell, type View } from "./view";
 
 export interface Machine {
@@ -172,7 +172,7 @@ export function firstView(): View {
       + check("Engine", engineTag ? `${engineTag} installed` : release?.pick ? `${release.tag} · ${size(release.pick.size)}` : "...", !!engineTag)
       + `<div class="q">Your config stays a plain file you can edit.</div></div></div>`
       + `<div class="go"><button type="button" class="btn xl" data-setup ${loaded && !starting ? "" : "disabled"}>${starting ? "Starting..." : `Get ${esc(short)} and start`}<kbd>Enter</kbd></button>`
-      + `<span class="quiet"><a data-models>Other models</a><a data-go="machines">Use a GPU on another machine</a></span></div>`;
+      + `<span class="quiet">${!local() && S.machine?.kind === "local" ? `<a data-have>I already have the model file</a>` : ""}<a data-models>Other models</a><a data-go="machines">Use a GPU on another machine</a></span></div>`;
   }
 
   function progress(st: SetupState): string {
@@ -223,6 +223,16 @@ export function firstView(): View {
     if (t.closest("[data-models]")) shell.go("models");
     if (t.closest("[data-setup]")) void begin();
     if (t.closest("[data-recheck]")) void act(load);
+    if (t.closest("[data-have]")) {
+      // a folder that already holds the pack is added read-only, so the pack is used where it is
+      void act(async () => {
+        const dir = await api.pickFolder();
+        if (!dir) return;
+        await req("PATCH", "/m/v1/settings", { model_dir: dir });
+        await load();
+        if (!local()) shell.toast(`No ${cat()?.name || "model"} pack in ${dir}.`);
+      });
+    }
     const u = t.closest<HTMLElement>("[data-open-url]");
     if (u) window.open(u.dataset.openUrl, "_blank");
   });
