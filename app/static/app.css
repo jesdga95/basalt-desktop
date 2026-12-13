@@ -45,7 +45,7 @@ code, .mono { font-family: var(--mono); font-size: 13px; font-weight: 400; }
 .shead .logo { width: 28px; height: 28px; flex: none; }
 .shead .word { flex: 1; font-size: 15px; font-weight: 600; color: var(--fg); white-space: nowrap; }
 .shead button { -webkit-app-region: no-drag; }
-body.mac:not(.fs) .shead { padding-left: 70px; }
+body.mac:not(.fs) .shead { padding-left: 88px; }
 body.mac:not(.fs) .shead .logo { display: none; }
 .top .topside { display: none; margin-right: 4px; }
 .win.side-off { grid-template-columns: 0 minmax(0, 1fr); }
@@ -53,7 +53,7 @@ body.mac:not(.fs) .shead .logo { display: none; }
 .win.side-off .side { display: none; }
 .win.side-off .top .topside { display: inline-flex; }
 .win.side-off .top { padding-left: 12px; }
-body.mac:not(.fs) .win.side-off .top { padding-left: 86px; }
+body.mac:not(.fs) .win.side-off .top { padding-left: 92px; }
 .top .title { flex: 1; min-width: 0; }
 .new { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 12px; border-radius: 8px; background: var(--card); font-weight: 500; margin: 4px 0 10px; flex: none; }
 .new:hover { background: var(--card2); }
