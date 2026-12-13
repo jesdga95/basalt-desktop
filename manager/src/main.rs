@@ -4,10 +4,8 @@ mod api;
 mod auth;
 mod config;
 mod discover;
-mod docs;
 mod engine;
 mod events;
-mod fetch;
 mod hw;
 mod models;
 mod pair;
@@ -16,7 +14,6 @@ mod server;
 mod settings;
 mod setup;
 mod storage;
-mod work;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -62,7 +59,7 @@ enum Cmd {
 fn main() {
     let cli = Cli::parse();
     let paths = settings::Paths::new(cli.data_dir.unwrap_or_else(settings::default_root));
-    fetch::install_tls_provider();
+    basalt_common::fetch::install_tls_provider();
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let result = rt.block_on(async move {
         match cli.cmd {
@@ -109,7 +106,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
     let owner = auth::new_owner_token(&paths)?;
     let devices = auth::Devices::load(&paths, owner)?;
     let hub = Arc::new(events::Hub::default());
-    let sup = server::Supervisor::new(s.engine_port, auth::random_token(), hub.clone());
+    let sup = server::Supervisor::new(s.engine_port, basalt_common::util::random_token(), hub.clone());
     let addrs = bind_addrs(s.port, s.lan);
     let (name, port, lan) = (s.name.clone(), s.port, s.lan);
     let app = Arc::new(api::App {
@@ -121,8 +118,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         hub: hub.clone(),
         sup: sup.clone(),
         downloads: Arc::new(models::Downloads::default()),
-        http: fetch::client(),
-        work: work::Work::load(&paths)?,
+        http: basalt_common::fetch::client(),
         switching: Default::default(),
         releases: Default::default(),
         setup: Default::default(),

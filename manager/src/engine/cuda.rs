@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use crate::fetch;
 use crate::settings::Paths;
+use basalt_common::fetch;
 
 /// libcublas 13.1.0.3, as NVIDIA ships it with CUDA 13.0.2 (`redistrib_13.0.2.json`), the CUDA the engine is built with.
 pub const VERSION: &str = "13.1.0.3";

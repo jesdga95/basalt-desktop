@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use super::install;
-use crate::settings::{write_atomic, Paths};
+use crate::settings::Paths;
+use basalt_common::util::write_atomic;
 
 fn read_tag(p: &Path) -> Option<String> {
     let t = std::fs::read_to_string(p).ok()?.trim().to_string();

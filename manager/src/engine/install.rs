@@ -11,8 +11,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::source::{self, Asset};
 use crate::events::Hub;
-use crate::fetch;
-use crate::settings::{write_atomic, Paths};
+use crate::settings::Paths;
+use basalt_common::fetch;
+use basalt_common::util::write_atomic;
 
 #[derive(Debug, Serialize)]
 pub struct Installed {

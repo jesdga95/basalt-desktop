@@ -9,8 +9,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::events::Hub;
-use crate::fetch;
 use crate::settings::ModelDir;
+use basalt_common::fetch;
 
 #[derive(Debug, Serialize, Clone)]
 pub struct LocalPack {

@@ -150,7 +150,7 @@ async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
                 .ok_or(format!("{repo} has no .basalt file"))?;
             let into = models::writable_dir(&dirs).ok_or("no writable models folder in manager.json")?.path.clone();
             std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
-            let left = file.size.saturating_sub(crate::fetch::have(&into.join(&file.file)));
+            let left = file.size.saturating_sub(basalt_common::fetch::have(&into.join(&file.file)));
             lanes.push(Lane {
                 id: file.file.clone(),
                 label: model_name.clone(),

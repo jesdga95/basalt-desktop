@@ -4,4 +4,4 @@
 pub mod book;
 mod index;
 
-pub use index::{read, search, DocsError};
+pub use index::{read, search};

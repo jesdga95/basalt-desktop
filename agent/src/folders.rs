@@ -1,4 +1,4 @@
-//! Workspace routes under /m/v1/folders: open folders, call tools, decide held actions, and the git panel.
+//! Workspace routes under /a/v1/folders: open folders, their approval rules, and the git panel.
 use std::sync::Arc;
 
 use axum::extract::{Path as UrlPath, Query, State};
@@ -9,8 +9,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{fs, git, Answer};
-use crate::api::App;
+use crate::app::App;
+use crate::work::{fs, git, Rules};
 
 type S = State<Arc<App>>;
 type R = Result<Json<Value>, Bad>;
@@ -31,15 +31,13 @@ impl From<String> for Bad {
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/m/v1/folders", get(list).post(add))
-        .route("/m/v1/folders/{id}", delete(remove).patch(rules))
-        .route("/m/v1/folders/{id}/tree", get(tree))
-        .route("/m/v1/folders/{id}/tools/{name}", post(tool))
-        .route("/m/v1/folders/{id}/actions/{action}", post(decide))
-        .route("/m/v1/folders/{id}/git", get(git_status))
-        .route("/m/v1/folders/{id}/git/diff", get(git_diff))
-        .route("/m/v1/folders/{id}/git/commit", post(git_commit))
-        .route("/m/v1/folders/{id}/git/push", post(git_push))
+        .route("/a/v1/folders", get(list).post(add))
+        .route("/a/v1/folders/{id}", delete(remove).patch(rules))
+        .route("/a/v1/folders/{id}/tree", get(tree))
+        .route("/a/v1/folders/{id}/git", get(git_status))
+        .route("/a/v1/folders/{id}/git/diff", get(git_diff))
+        .route("/a/v1/folders/{id}/git/commit", post(git_commit))
+        .route("/a/v1/folders/{id}/git/push", post(git_push))
 }
 
 async fn list(State(app): S) -> R {
@@ -53,11 +51,10 @@ struct AddBody {
 
 async fn add(State(app): S, Json(b): Json<AddBody>) -> R {
     let f = app.work.add(&b.path)?;
-    app.hub.log("manager", &format!("opened folder {}", f.path.display()));
     Ok(Json(json!(f)))
 }
 
-async fn rules(State(app): S, UrlPath(id): UrlPath<String>, Json(b): Json<super::Rules>) -> R {
+async fn rules(State(app): S, UrlPath(id): UrlPath<String>, Json(b): Json<Rules>) -> R {
     Ok(Json(json!(app.work.set_rules(&id, b)?)))
 }
 
@@ -76,25 +73,6 @@ async fn tree(State(app): S, UrlPath(id): UrlPath<String>, Query(q): Query<TreeQ
     let f = app.work.folder(&id)?;
     let entries = fs::tree(&f.path, q.path.as_deref().unwrap_or(""), q.depth.unwrap_or(1).min(8))?;
     Ok(Json(json!({"entries": entries})))
-}
-
-async fn tool(State(app): S, UrlPath((id, name)): UrlPath<(String, String)>, Json(args): Json<Value>) -> R {
-    Ok(Json(match app.work.tool(&id, &name, &args).await? {
-        Answer::Done(v) => json!({"result": v}),
-        Answer::Pending(v) => json!({"pending": v}),
-    }))
-}
-
-#[derive(Deserialize)]
-struct Decide {
-    approve: bool,
-    #[serde(default)]
-    always: bool,
-}
-
-async fn decide(State(app): S, UrlPath((id, action)): UrlPath<(String, String)>, Json(b): Json<Decide>) -> R {
-    let v = app.work.decide(&id, &action, b.approve, b.always).await?;
-    Ok(Json(json!({"result": v})))
 }
 
 async fn git_status(State(app): S, UrlPath(id): UrlPath<String>) -> R {

@@ -211,7 +211,7 @@ pub fn apply_edit(e: &Edit) -> Result<(), String> {
     if let Some(dir) = e.path.parent() {
         std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", e.rel))?;
     }
-    crate::settings::write_atomic(&e.path, e.after.as_bytes())
+    basalt_common::util::write_atomic(&e.path, e.after.as_bytes())
 }
 
 #[cfg(test)]

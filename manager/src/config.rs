@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::settings::write_atomic;
+use basalt_common::util::write_atomic;
 
 /// The engine's own JSON with line comments: `//` outside a string runs to the end of the line.
 pub fn strip_comments(text: &str) -> String {

@@ -1,6 +1,5 @@
 //! The agent workspace on this machine: folders the user opened, the tools the model calls in them, and the writes
 //! and commands that wait for the user's approval before they happen.
-pub mod api;
 pub mod fs;
 pub mod git;
 pub mod run;
@@ -12,7 +11,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::settings::{write_atomic, Paths};
+use crate::paths::Paths;
+use basalt_common::util::write_atomic;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Folder {
@@ -97,7 +97,7 @@ impl Work {
         }
         let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
         let f = Folder {
-            id: format!("f_{}", &crate::auth::random_token()[..12]),
+            id: format!("f_{}", &basalt_common::util::random_token()[..12]),
             path: real,
             name,
             auto_edit: false,
@@ -173,7 +173,7 @@ impl Work {
     }
 
     fn hold(&self, folder: &str, a: Action) -> Value {
-        let id = format!("a_{}", &crate::auth::random_token()[..12]);
+        let id = format!("a_{}", &basalt_common::util::random_token()[..12]);
         let v = a.describe(&id);
         self.pending.lock().unwrap().insert(id, (folder.to_string(), a));
         v
@@ -220,7 +220,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
-        let w = Work::load(&Paths::new(data.path().to_path_buf())).unwrap();
+        let w = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
         let f = w.add(dir.path().to_str().unwrap()).unwrap();
         assert_eq!(w.add(dir.path().to_str().unwrap()).unwrap().id, f.id);
         assert!(w.add("relative/path").is_err());
@@ -246,7 +246,7 @@ mod tests {
         let Answer::Done(v) = w.tool(&f.id, "read", &json!({"path": "a.txt"})).await.unwrap() else { panic!() };
         assert_eq!(v["text"], "1\tnew");
         assert!(w.tool(&f.id, "delete", &json!({})).await.is_err());
-        assert_eq!(Work::load(&Paths::new(data.path().to_path_buf())).unwrap().folders(), vec![f]);
+        assert_eq!(Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap().folders(), vec![f]);
     }
 
     #[tokio::test]
@@ -254,7 +254,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
-        let w = Work::load(&Paths::new(data.path().to_path_buf())).unwrap();
+        let w = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
         let f = w.add(dir.path().to_str().unwrap()).unwrap();
         w.set_rules(&f.id, Rules { auto_edit: Some(true), ..Rules::default() }).unwrap();
         let Answer::Done(v) =
@@ -276,7 +276,7 @@ mod tests {
         };
         assert_eq!(v["exit"], 0);
         assert!(matches!(w.tool(&f.id, "run", &json!({"command": "echo other"})).await.unwrap(), Answer::Pending(_)));
-        let reloaded = Work::load(&Paths::new(data.path().to_path_buf())).unwrap();
+        let reloaded = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
         assert!(reloaded.folder(&f.id).unwrap().auto_edit);
     }
 }

@@ -1,0 +1,361 @@
+//! The agent's HTTP surface for the app, under /a/v1: chats, sending a question, stopping, approvals, and the event
+//! stream. Plain HTTP on loopback, with the bearer token the agent wrote to its data folder.
+use std::convert::Infallible;
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{Stream, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio_stream::wrappers::BroadcastStream;
+
+use crate::agents::{self, Agent};
+use crate::app::{App, Sess};
+use crate::chats::{self, Record};
+use crate::model::Endpoint;
+use crate::runloop::{run, Ctx, Decision, Model, Outcome};
+use crate::turns::Turns;
+
+type S = State<Arc<App>>;
+type R = Result<Json<Value>, Bad>;
+
+pub struct Bad(pub StatusCode, pub String);
+
+impl IntoResponse for Bad {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+impl From<String> for Bad {
+    fn from(s: String) -> Self {
+        Bad(StatusCode::BAD_REQUEST, s)
+    }
+}
+
+async fn guard(State(app): S, req: Request, next: Next) -> Response {
+    let ok = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|t| {
+            t.len() == app.token.len() && t.bytes().zip(app.token.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) == 0
+        });
+    if ok {
+        next.run(req).await
+    } else {
+        Bad(StatusCode::UNAUTHORIZED, "missing or wrong agent token".into()).into_response()
+    }
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/a/v1/hello", get(hello))
+        .route("/a/v1/events", get(events))
+        .route("/a/v1/chats", get(list).post(create))
+        .route("/a/v1/chats/{id}", get(open).delete(remove))
+        .route("/a/v1/chats/{id}/send", post(send))
+        .route("/a/v1/chats/{id}/stop", post(stop))
+        .route("/a/v1/chats/{id}/decide", post(decide))
+        .route("/a/v1/chats/{id}/title", post(title))
+        .route("/a/v1/chats/{id}/doc", post(doc))
+        .merge(crate::folders::routes())
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+async fn hello() -> Json<Value> {
+    Json(
+        json!({"product": "basalt-agent", "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH}),
+    )
+}
+
+async fn events(State(app): S) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = app.events.subscribe();
+    let s = BroadcastStream::new(rx)
+        .filter_map(|m| async move { m.ok().map(|v| Ok(Event::default().data(v.to_string()))) });
+    Sse::new(s).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize)]
+struct ListQ {
+    q: Option<String>,
+}
+
+async fn list(State(app): S, Query(q): Query<ListQ>) -> R {
+    Ok(Json(match q.q {
+        Some(q) => json!({"chats": app.chats.search(&q, 30)}),
+        None => json!({"chats": app.chats.list()}),
+    }))
+}
+
+/// The folder as a chat keeps it: opened (again) by path, so its id is the one this agent knows now.
+fn folder_of(app: &App, f: &Value) -> Result<Value, String> {
+    if f.is_null() {
+        return Ok(Value::Null);
+    }
+    let p = f["path"].as_str().ok_or("the folder has no path")?;
+    let o = app.work.add(p)?;
+    app.emit(json!({"type": "folders"}));
+    Ok(json!({"id": o.id, "name": o.name, "path": o.path}))
+}
+
+fn view(app: &App, s: &Sess) -> Value {
+    json!({"id": s.id, "title": *s.title.lock().unwrap(), "named": *s.named.lock().unwrap(), "folder": *s.folder.lock().unwrap(),
+           "turns": s.turns.snapshot(), "streaming": s.running.lock().unwrap().is_some(), "ephemeral": s.ephemeral, "name": app.name})
+}
+
+fn register(app: &App, id: String, rec: Record, ephemeral: bool) -> Arc<Sess> {
+    let s = Arc::new(Sess {
+        turns: Turns::new(rec.turns, Some((app.events.clone(), id.clone()))),
+        id: id.clone(),
+        folder: rec.folder.into(),
+        title: rec.title.into(),
+        named: rec.named.into(),
+        ephemeral,
+        running: None.into(),
+    });
+    app.sessions.lock().unwrap().insert(id, s.clone());
+    s
+}
+
+/// The conversation `id`: the open one, else the saved one.
+fn session(app: &App, id: &str) -> Result<Arc<Sess>, Bad> {
+    if let Some(s) = app.session(id) {
+        return Ok(s);
+    }
+    let mut rec = app.chats.get(id).map_err(|e| Bad(StatusCode::NOT_FOUND, e))?;
+    rec.folder = folder_of(app, &rec.folder).unwrap_or(rec.folder);
+    Ok(register(app, id.to_string(), rec, false))
+}
+
+#[derive(Deserialize, Default)]
+struct New {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    folder: Value,
+    #[serde(default)]
+    turns: Vec<Value>,
+    /// Not saved: Salty's conversation.
+    #[serde(default)]
+    ephemeral: bool,
+}
+
+async fn create(State(app): S, Json(b): Json<New>) -> R {
+    let folder = folder_of(&app, &b.folder)?;
+    let id = if b.ephemeral { format!("e_{}", &basalt_common::util::random_token()[..16]) } else { chats::new_id() };
+    let named = !b.title.is_empty();
+    let title = if named { b.title.clone() } else { chats::title_of(&b.turns) };
+    let s = register(&app, id, Record { title, folder, turns: b.turns, named, ..Record::default() }, b.ephemeral);
+    if !b.ephemeral && !s.turns.snapshot().is_empty() {
+        app.save(&s)?;
+    }
+    Ok(Json(view(&app, &s)))
+}
+
+async fn open(State(app): S, Path(id): Path<String>) -> R {
+    let s = session(&app, &id)?;
+    Ok(Json(view(&app, &s)))
+}
+
+async fn remove(State(app): S, Path(id): Path<String>) -> R {
+    if let Some(s) = app.sessions.lock().unwrap().remove(&id) {
+        if let Some(c) = s.running.lock().unwrap().as_ref() {
+            c.stop();
+        }
+    }
+    app.chats.remove(&id).or_else(|e| if id.starts_with("e_") { Ok(()) } else { Err(e) })?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct Send {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    files: Vec<Value>,
+    /// "work" in the chat's folder, "salty", or "none" for plain chat.
+    #[serde(default)]
+    agent: String,
+    #[serde(default)]
+    think: bool,
+    #[serde(default)]
+    big: bool,
+    /// Drop this turn and everything after it first (edit and regenerate).
+    from: Option<usize>,
+    /// The machine that runs the model, and the model; without a model the question is answered from the docs.
+    endpoint: Option<Endpoint>,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    max_context: u64,
+    #[serde(default)]
+    tz_min: i32,
+}
+
+fn status(app: &App, s: &Sess, streaming: bool, stopped: bool) {
+    app.emit(json!({"type": "status", "chat": s.id, "streaming": streaming, "stopped": stopped}));
+}
+
+async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
+    let s = session(&app, &id)?;
+    if s.running.lock().unwrap().is_some() {
+        return Err(Bad(StatusCode::CONFLICT, "a reply is already running in this chat".into()));
+    }
+    if let Some(n) = b.from {
+        s.turns.truncate(n);
+    }
+    let mut q = json!({"role": "user", "content": b.text});
+    if !b.files.is_empty() {
+        q["files"] = json!(b.files);
+    }
+    s.turns.push(q);
+    s.turns.flush();
+    app.save(&s)?;
+    let book = b.model.is_empty();
+    if book {
+        // no model: Salty answers from the docs alone, as a list of the matching sections
+        let (a, s2) = (app.clone(), s.clone());
+        tokio::spawn(async move {
+            let m = s2.turns.push(json!({"role": "assistant", "content": "", "query": b.text, "alone": true}));
+            match a.docs_search(b.endpoint.as_ref(), &b.text).await {
+                Ok(r) => {
+                    let hits: Vec<Value> =
+                        r["results"].as_array().map(|x| x.iter().take(6).cloned().collect()).unwrap_or_default();
+                    s2.turns.edit(m, |t| t["hits"] = json!(hits));
+                }
+                Err(e) => s2.turns.edit(m, |t| t["error"] = json!(e)),
+            }
+            s2.turns.flush();
+        });
+        return Ok(Json(view_head(&app, &s)));
+    }
+    let ep = b.endpoint.ok_or_else(|| "no machine to ask: pair one first".to_string())?;
+    let folder = if b.agent == "work" { Some(folder_of(&app, &s.folder.lock().unwrap().clone())?) } else { None };
+    let agent: Option<Agent> = match (b.agent.as_str(), folder) {
+        ("salty", _) => Some(agents::salty()),
+        ("work", Some(f)) if !f.is_null() => {
+            Some(agents::work(&app.work.folder(f["id"].as_str().unwrap_or(""))?, &app.name))
+        }
+        _ => None,
+    };
+    let model = Model {
+        ep: ep.clone(),
+        name: b.model.clone(),
+        think: b.think,
+        big: b.big && b.agent != "work",
+        max_context: b.max_context,
+        tz_min: b.tz_min,
+    };
+    let ctx = Ctx::new(app.clone(), model);
+    *s.running.lock().unwrap() = Some(ctx.clone());
+    status(&app, &s, true, false);
+    let (a, s2) = (app.clone(), s.clone());
+    tokio::spawn(async move {
+        let out = run(&ctx, &s2.turns, agent.as_ref(), true).await;
+        s2.turns.flush();
+        *s2.running.lock().unwrap() = None;
+        let _ = a.save(&s2);
+        status(&a, &s2, false, out == Outcome::Stopped && ctx.cancel.is_cancelled());
+        if out == Outcome::Done || out == Outcome::Capped {
+            name_chat(&a, &s2, &ep, &b.model).await;
+        }
+    });
+    Ok(Json(view_head(&app, &s)))
+}
+
+fn view_head(app: &App, s: &Sess) -> Value {
+    let mut v = view(app, s);
+    v.as_object_mut().map(|o| o.remove("turns"));
+    v
+}
+
+/// Once the first reply is in, the loaded model writes a short title; the first question stays the title when no
+/// model answers.
+async fn name_chat(app: &Arc<App>, s: &Arc<Sess>, ep: &Endpoint, model: &str) {
+    if s.ephemeral || *s.named.lock().unwrap() {
+        return;
+    }
+    let turns = s.turns.snapshot();
+    if !turns.iter().any(|t| t["role"] == "assistant" && t["content"].as_str().is_some_and(|c| !c.is_empty())) {
+        return;
+    }
+    *s.named.lock().unwrap() = true;
+    if let Some(t) = crate::title::short_title(&app.clients, ep, model, &turns).await {
+        *s.title.lock().unwrap() = t.clone();
+        let _ = app.save(s);
+        app.emit(json!({"type": "title", "chat": s.id, "title": t}));
+    } else {
+        let _ = app.save(s);
+    }
+}
+
+#[derive(Deserialize)]
+struct Titling {
+    endpoint: Endpoint,
+    model: String,
+}
+
+async fn title(State(app): S, Path(id): Path<String>, Json(b): Json<Titling>) -> R {
+    let s = session(&app, &id)?;
+    let a = app.clone();
+    tokio::spawn(async move { name_chat(&a, &s, &b.endpoint, &b.model).await });
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn stop(State(app): S, Path(id): Path<String>) -> R {
+    if let Some(c) = session(&app, &id)?.running.lock().unwrap().as_ref() {
+        c.stop();
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct Decide {
+    id: String,
+    approve: bool,
+    #[serde(default)]
+    always: bool,
+}
+
+async fn decide(State(app): S, Path(id): Path<String>, Json(b): Json<Decide>) -> R {
+    let s = session(&app, &id)?;
+    let c = s.running.lock().unwrap().clone();
+    let known = c.is_some_and(|c| c.decide(&b.id, Decision { yes: b.approve, always: b.always }));
+    if !known {
+        return Err(format!("no waiting action {}", b.id).into());
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct Doc {
+    path: String,
+    heading: String,
+    endpoint: Option<Endpoint>,
+}
+
+/// Open one docs section from a book-mode list: its text arrives as Salty's next turn.
+async fn doc(State(app): S, Path(id): Path<String>, Json(b): Json<Doc>) -> R {
+    let s = session(&app, &id)?;
+    let r = app.docs_read(b.endpoint.as_ref(), &b.path, &b.heading).await;
+    let mut t = json!({"role": "assistant", "alone": true, "stats": format!("docs/{} \u{b7} {}", b.path, b.heading)});
+    match r {
+        Ok(v) => t["content"] = v["content"].clone(),
+        Err(e) => {
+            t["content"] = json!("");
+            t["error"] = json!(e);
+        }
+    }
+    s.turns.push(t);
+    s.turns.flush();
+    Ok(Json(json!({"ok": true})))
+}

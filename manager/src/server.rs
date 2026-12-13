@@ -122,7 +122,7 @@ impl Supervisor {
                 self.port
             ));
         }
-        crate::settings::write_private(&launch.key_file, self.key.as_bytes())?;
+        basalt_common::util::write_private(&launch.key_file, self.key.as_bytes())?;
         let argv = command_line(&launch, self.port);
         self.hub.log("manager", &format!("starting: {}", argv.join(" ")));
         let mut cmd = tokio::process::Command::new(&argv[0]);

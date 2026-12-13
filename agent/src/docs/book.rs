@@ -193,7 +193,7 @@ mod tests {
     async fn book_mode_inner() {
         let Ok(root) = std::env::var("BOOK_MODE_ROOT") else { return };
         let url = github().await;
-        let http = crate::fetch::client();
+        let http = basalt_common::fetch::client();
         let src = Source { api: &url, raw: &url };
         let dir = book(&http, &src, "o/r", "v1.0.0", Path::new(&root)).await.unwrap();
         assert_eq!(dir, Path::new(&root).join(SHA));

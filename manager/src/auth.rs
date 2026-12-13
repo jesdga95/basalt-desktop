@@ -4,7 +4,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::settings::{write_atomic, write_private, Paths};
+use crate::settings::Paths;
+use basalt_common::util::{random_token, write_atomic, write_private};
 
 pub struct Identity {
     pub cert_der: Vec<u8>,
@@ -26,11 +27,6 @@ pub fn identity(paths: &Paths) -> Result<Identity, String> {
     let key_der = std::fs::read(&kp).map_err(|e| format!("{}: {e}", kp.display()))?;
     let fingerprint = hex::encode(Sha256::digest(&cert_der));
     Ok(Identity { cert_der, key_der, fingerprint })
-}
-
-pub fn random_token() -> String {
-    let b: [u8; 32] = rand::random();
-    hex::encode(b)
 }
 
 fn digest(token: &str) -> String {

@@ -1,6 +1,7 @@
 //! The Manager's own settings (`manager.json` in its data folder) and the paths it derives from them.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use basalt_common::util::write_atomic;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PORT: u16 = 7443;
@@ -80,10 +81,6 @@ impl Paths {
     pub fn owner_token(&self) -> PathBuf {
         self.root.join("owner.token")
     }
-    /// Docs fetched for book mode before any engine is installed, one folder per release.
-    pub fn book_docs(&self) -> PathBuf {
-        self.root.join("docs")
-    }
     pub fn engines(&self) -> PathBuf {
         self.root.join("engines")
     }
@@ -120,9 +117,6 @@ impl Paths {
     }
     pub fn tools(&self) -> PathBuf {
         self.root.join("tools")
-    }
-    pub fn folders(&self) -> PathBuf {
-        self.root.join("folders.json")
     }
 }
 
@@ -162,27 +156,6 @@ pub fn save(paths: &Paths, s: &Settings) -> Result<(), String> {
     std::fs::create_dir_all(&paths.root).map_err(|e| format!("{}: {e}", paths.root.display()))?;
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     write_atomic(&paths.settings(), text.as_bytes())
-}
-
-/// Write through a temporary file and rename, so a crash never leaves half a file.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Write a secret readable only by this user.
-pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    write_atomic(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

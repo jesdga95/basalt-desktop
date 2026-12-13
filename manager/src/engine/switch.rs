@@ -13,7 +13,8 @@ use super::{install, versions};
 use crate::config::{self, Problem, Store};
 use crate::events::Hub;
 use crate::server::{Launch, State, Supervisor};
-use crate::settings::{write_atomic, Paths};
+use crate::settings::Paths;
+use basalt_common::util::write_atomic;
 
 /// What the current config means to a target version.
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -422,7 +423,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_foreve
             let libs = crate::engine::cuda::dir(&paths);
             std::fs::create_dir_all(&libs).unwrap();
             std::fs::write(libs.join(".complete"), "").unwrap();
-            let http = crate::fetch::client();
+            let http = basalt_common::fetch::client();
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let hub = Arc::new(Hub::default());
             Switcher {

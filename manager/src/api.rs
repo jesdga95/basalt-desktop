@@ -36,7 +36,6 @@ pub struct App {
     pub sup: Arc<Supervisor>,
     pub downloads: Arc<Downloads>,
     pub http: reqwest::Client,
-    pub work: crate::work::Work,
     /// Set while an engine switch runs; a second one is refused.
     pub switching: std::sync::atomic::AtomicBool,
     /// The last answer about engine releases, and when it came.
@@ -140,11 +139,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/server/start", post(server_start))
         .route("/m/v1/server/stop", post(server_stop))
         .route("/m/v1/server/{op}", post(server_control))
-        .route("/m/v1/docs/search", get(docs_search))
-        .route("/m/v1/docs/read", get(docs_read))
         .route("/m/v1/logs", get(logs))
+        .route("/m/v1/state", get(state))
         .route("/m/v1/stream", get(stream))
-        .merge(crate::work::api::routes())
         .merge(crate::storage::routes())
         .merge(crate::setup::routes())
         .route("/v1/{*rest}", any(proxy))
@@ -630,45 +627,9 @@ async fn server_control(
     Ok((StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), Json(v)).into_response())
 }
 
-#[derive(Deserialize)]
-struct DocsQ {
-    q: Option<String>,
-    path: Option<String>,
-    section: Option<String>,
-}
-
-/// The installed engine's docs, or before any install, the newest release's docs fetched as data for book mode.
-async fn docs_dir(app: &App) -> Result<PathBuf, ApiError> {
-    if let Some(dir) = active_dir(app) {
-        return Ok(dir.join("docs"));
-    }
-    let tag =
-        release_list(app).await?.first().map(|r| r.tag.clone()).ok_or(bad("no Basalt release to read docs from"))?;
-    let repo = app.settings.read().unwrap().engine_repo.clone();
-    let root = app.paths.book_docs();
-    std::fs::create_dir_all(&root).map_err(|e| fail(e.to_string()))?;
-    crate::docs::book::book(&app.http, &crate::docs::book::GITHUB, &repo, &tag, &root).await.map_err(fail)
-}
-
-fn docs_error(e: crate::docs::DocsError) -> ApiError {
-    ApiError(StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST), e.message)
-}
-
-async fn docs_search(State(app): S, Query(q): Query<DocsQ>) -> R {
-    let dir = docs_dir(&app).await?;
-    let q = q.q.unwrap_or_default();
-    let v =
-        tokio::task::spawn_blocking(move || crate::docs::search(&dir, &q)).await.map_err(|e| fail(e.to_string()))?;
-    Ok(Json(v.map_err(docs_error)?))
-}
-
-async fn docs_read(State(app): S, Query(q): Query<DocsQ>) -> R {
-    let dir = docs_dir(&app).await?;
-    let (path, section) = (q.path.unwrap_or_default(), q.section.unwrap_or_default());
-    let v = tokio::task::spawn_blocking(move || crate::docs::read(&dir, &path, &section))
-        .await
-        .map_err(|e| fail(e.to_string()))?;
-    Ok(Json(v.map_err(docs_error)?))
+/// The engine's latest state frame, as the stream carries it; null while the engine is not running.
+async fn state(State(app): S) -> Json<Value> {
+    Json(app.hub.last_state().map(|v| v["data"].clone()).unwrap_or(Value::Null))
 }
 
 async fn logs(State(app): S) -> R {

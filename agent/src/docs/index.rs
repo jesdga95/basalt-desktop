@@ -22,12 +22,11 @@ need help change set use make get any some";
 
 #[derive(Debug)]
 pub struct DocsError {
-    pub status: u16,
     pub message: String,
 }
 
-fn err(status: u16, message: impl Into<String>) -> DocsError {
-    DocsError { status, message: message.into() }
+fn err(message: impl Into<String>) -> DocsError {
+    DocsError { message: message.into() }
 }
 
 /// (section, count in the body, heading and file-name flags)
@@ -210,7 +209,7 @@ type Stamp = Vec<(String, std::time::SystemTime)>;
 fn index(base: &Path) -> Result<Arc<Index>, DocsError> {
     static CACHE: OnceLock<Cache> = OnceLock::new();
     if !base.is_dir() {
-        return Err(err(503, "docs not found"));
+        return Err(err("docs not found"));
     }
     let list = files(base);
     let stamp: Stamp = list.iter().map(|(r, _, m)| (r.clone(), *m)).collect();
@@ -244,7 +243,7 @@ fn snippet(body: &str, terms: &[String]) -> String {
 pub fn search(base: &Path, query: &str) -> Result<Value, DocsError> {
     let terms = query_terms(query);
     if terms.is_empty() {
-        return Err(err(400, "q is empty: give words to search for"));
+        return Err(err("q is empty: give words to search for"));
     }
     let ix = index(base)?;
     let n = ix.sections.len() as f64;
@@ -301,9 +300,9 @@ pub fn safe_page(path: &str) -> bool {
 /// `{path, section, content, truncated}`: a page, or one section of it with its subsections.
 pub fn read(base: &Path, path: &str, section: &str) -> Result<Value, DocsError> {
     if !base.is_dir() {
-        return Err(err(503, "docs not found"));
+        return Err(err("docs not found"));
     }
-    let bad = || err(400, "path must be a .md file under docs/");
+    let bad = || err("path must be a .md file under docs/");
     if !safe_page(path) {
         return Err(bad());
     }
@@ -318,7 +317,7 @@ pub fn read(base: &Path, path: &str, section: &str) -> Result<Value, DocsError> 
         let heads: Vec<_> = split_sections(&text).into_iter().filter(|s| s.0 > 0).collect();
         let Some(hit) = heads.iter().find(|s| s.1.to_lowercase() == want) else {
             let names: Vec<&str> = heads.iter().take(40).map(|s| s.1.as_str()).collect();
-            return Err(err(404, format!("no section '{section}' in {path}; its headings: {}", names.join("; "))));
+            return Err(err(format!("no section '{section}' in {path}; its headings: {}", names.join("; "))));
         };
         let lines: Vec<&str> = text.split('\n').collect();
         content = lines[hit.3..hit.4].join("\n").trim().to_string();
@@ -376,9 +375,9 @@ mod tests {
         let r = read(d.path(), "configuration/index.md", "KV cache type").unwrap();
         let c = r["content"].as_str().unwrap();
         assert!(c.starts_with("## KV cache type") && c.contains("# not a heading") && !c.contains("max-context"));
-        assert_eq!(read(d.path(), "configuration/index.md", "nope").unwrap_err().status, 404);
+        assert!(read(d.path(), "configuration/index.md", "nope").unwrap_err().message.contains("nope"));
         for p in ["../secret.md", "/etc/x.md", "community/run.md", "configuration\\index.md", "a.txt"] {
-            assert_eq!(read(d.path(), p, "").unwrap_err().status, 400, "{p}");
+            assert!(read(d.path(), p, "").is_err(), "{p}");
         }
     }
 }

@@ -56,7 +56,7 @@ impl Pairing {
             c.code.clone()
         };
         let server = spake::server_respond(&code, x_msg, spake::random_scalar()).ok_or("X is not a valid point")?;
-        let session = crate::auth::random_token();
+        let session = basalt_common::util::random_token();
         let confirm = spake::confirm(&server.ke, "server", fingerprint);
         let mut sessions = self.sessions.lock().unwrap();
         sessions.retain(|_, s| s.made.elapsed() < SESSION_LIFE);
