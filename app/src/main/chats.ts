@@ -33,7 +33,7 @@ export class ChatStore {
       if (this.cache.get(f)?.mtime === mtime) continue;
       const c = JSON.parse(readFileSync(p, "utf8")) as ChatRecord;
       const text = [c.title, ...(c.turns as { role?: string; content?: string }[]).filter((t) => t.role === "user" || t.role === "assistant").map((t) => t.content || "")].join("\n");
-      this.cache.set(f, { mtime, summary: { id: c.id, title: c.title, folder: c.folder, updated: c.updated }, text });
+      this.cache.set(f, { mtime, summary: { id: c.id, title: c.title, folder: c.folder, updated: c.updated, named: c.named }, text });
     }
     for (const k of [...this.cache.keys()]) if (!seen.has(k)) this.cache.delete(k);
     return [...this.cache.values()].sort((a, b) => b.summary.updated - a.summary.updated);

@@ -171,3 +171,12 @@ describe("attachments", async () => {
     await expect(readAttachment(new File([new Uint8Array([0, 1, 2])], "b.bin"), true)).rejects.toThrow(/not a text file/);
   });
 });
+
+describe("chat titles", async () => {
+  const { cleanTitle } = await import("../src/renderer/convo");
+  it("keeps the title line alone", () => {
+    expect(cleanTitle('"Fixing the greeting test."\nMore')).toBe("Fixing the greeting test");
+    expect(cleanTitle("Title: KV cache basics")).toBe("KV cache basics");
+    expect(cleanTitle("<think>x</think>\n**GPU terms list**")).toBe("GPU terms list");
+  });
+});

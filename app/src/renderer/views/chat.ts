@@ -2,14 +2,14 @@
 // folder's tools (writes and commands wait for approval) and the files and git panel sits beside it.
 import type { ChatFolder, ChatSummary } from "../../shared/api";
 import type { Turn } from "../agent";
-import { Convo } from "../convo";
+import { Convo, shortTitle } from "../convo";
 import { errText, esc, html, ICON, num } from "../dom";
 import { api, loadedModel, reqOn, S } from "../store";
 import { workAgent } from "../work";
 import { page, shell, type View } from "./view";
 import { WorkPanel } from "./workpanel";
 
-interface Open { id?: string; title: string; folder: ChatFolder | null; turns: Turn[] }
+interface Open { id?: string; title: string; folder: ChatFolder | null; turns: Turn[]; named?: boolean }
 
 const titleOf = (turns: Turn[]): string => (turns.find((t) => t.role === "user")?.content || "New chat").replace(/\s+/g, " ").slice(0, 60);
 
@@ -51,9 +51,23 @@ export function chatView(): View {
 
   async function save(): Promise<void> {
     if (!cur.turns.length) return;
-    cur.title = titleOf(cur.turns);
-    const rec = await api.chats.put({ id: cur.id, title: cur.title, folder: cur.folder, turns: cur.turns });
-    cur.id = rec.id;
+    if (!cur.named) cur.title = titleOf(cur.turns);
+    const c = cur;
+    const rec = await api.chats.put({ id: c.id, title: c.title, folder: c.folder, turns: c.turns, named: c.named });
+    c.id = rec.id;
+    await loadList();
+    if (!c.named && c.turns.some((t) => t.role === "assistant" && t.content)) void name(c);
+  }
+
+  /** A short title for a chat, written by the loaded model once its first reply is in; the first question stays the
+   * title when no model answers. */
+  async function name(c: Open): Promise<void> {
+    c.named = true;
+    const title = await shortTitle(c.turns).catch(() => "");
+    if (!title) return;
+    c.title = title;
+    await api.chats.put({ id: c.id, title, folder: c.folder, turns: c.turns, named: true });
+    if (c === cur) drawHead();
     await loadList();
   }
 
@@ -64,7 +78,7 @@ export function chatView(): View {
 
   function drawList(): void {
     const machine = (id: string) => (id === S.machine?.id ? (S.machine?.kind === "local" ? "this PC" : S.machine.name) : S.machines.find((m) => m.id === id)?.name || "gone");
-    const item = (c: ChatSummary) => `<button type="button" class="it${c.id === cur.id ? " on" : ""}" data-chat="${esc(c.id)}">${esc(c.title)}</button>`;
+    const item = (c: ChatSummary) => `<button type="button" class="it${c.id === cur.id ? " on" : ""}" data-chat="${esc(c.id)}" title="${esc(c.title)}">${esc(c.title)}</button>`;
     html(list, groups(chats).map((g) => g.folder
       ? `<div class="fg"><span class="fi">${ICON.folder}</span><span class="fn">${esc(g.folder.name)}</span><span class="fm">${esc(machine(g.folder.machine))}</span></div><div class="fc">${g.chats.map(item).join("")}</div>`
       : `${chats.some((c) => c.folder) ? `<div class="fg"><span class="fn dim">Without a folder</span></div>` : ""}<div class="fc">${g.chats.map(item).join("")}</div>`).join("")
@@ -91,7 +105,8 @@ export function chatView(): View {
     const ctx = num(S.frame?.engine?.max_context) ? (S.frame?.engine?.max_context as number) : 0;
     const fm = cur.folder ? S.machines.find((m) => m.id === cur.folder?.machine) : undefined;
     const where = cur.folder ? `${cur.folder.path} · tools on ${fm?.kind === "local" ? "this PC" : fm?.name || "a machine no longer paired"}` : `${S.machine?.name ?? ""}${model ? ` · ${model}` : ""}`;
-    html(head, `<b>${esc(cur.turns.length ? titleOf(cur.turns) : cur.folder ? `New chat in ${cur.folder.name}` : "New chat")}</b><span class="dim mono" style="font-size:12px">${esc(where)}</span>`
+    const title = cur.turns.length ? (cur.named ? cur.title : titleOf(cur.turns)) : cur.folder ? `New chat in ${cur.folder.name}` : "New chat";
+    html(head, `<b title="${esc(title)}">${esc(title)}</b><span class="dim mono" style="font-size:12px">${esc(where)}</span>`
       + `<span class="r">${ctx ? `context ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}` : ""}</span>`
       + (cur.id ? `<button type="button" class="btn q" data-delchat>Delete</button>` : ""));
   }
@@ -148,7 +163,7 @@ export function chatView(): View {
 
   function openChat(id: string): void {
     if (id === cur.id) return;
-    void leave().then(() => api.chats.get(id)).then((r) => show({ id: r.id, title: r.title, folder: r.folder, turns: r.turns as Turn[] }), (x) => shell.toast(errText(x)));
+    void leave().then(() => api.chats.get(id)).then((r) => show({ id: r.id, title: r.title, folder: r.folder, turns: r.turns as Turn[], named: r.named }), (x) => shell.toast(errText(x)));
   }
   el.addEventListener("input", (e) => { const t = e.target as HTMLInputElement; if (t.dataset.path !== undefined) picking.path = t.value; });
   el.addEventListener("keydown", (e) => { if ((e.target as HTMLElement).dataset.path !== undefined && e.key === "Enter") void openFolder(); });

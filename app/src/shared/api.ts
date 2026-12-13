@@ -67,7 +67,7 @@ export interface InstallProgress {
 /** A workspace folder on a machine: tools for a chat in it run there. */
 export interface ChatFolder { machine: string; id: string; name: string; path: string }
 
-export interface ChatSummary { id: string; title: string; folder: ChatFolder | null; updated: number }
+export interface ChatSummary { id: string; title: string; folder: ChatFolder | null; updated: number; /** The title was written by the model. */ named?: boolean }
 
 /** A chat that matched a search, with the text around the first match ("" when only the title matched). */
 export interface ChatHit extends ChatSummary { snippet: string }

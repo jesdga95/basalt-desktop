@@ -439,20 +439,21 @@ export class Convo {
       const sp = split(answer.reasoning || "", answer.content || "");
       let h = "";
       const waiting = this.turns.slice(i, j).some((x) => x.pending && !x.decided);
+      // the thought sits inside what it belongs to: the reply's bubble, or the Worked block of a turn without text
+      const thinkOpen = this.thinkOpen.get(i) ?? false;
+      const thinking = live && !sp.body;
+      const tail = thinking ? sp.think.trim().split("\n").pop()?.slice(-140) ?? "" : "";
+      const think = sp.think ? `<details class="think" data-i="${i}"${thinkOpen ? " open" : ""}><summary>${thinking ? "Thinking" : "Thought"}${tail && !thinkOpen ? `<span class="tail">${esc(tail)}</span>` : ""}</summary><div>${esc(sp.think)}</div></details>` : "";
+      const bubble = !!sp.body || (live && !waiting);
       if (work.length) {
         // open while it works or waits on the user; afterwards one line, until clicked
         const open = this.openWork.has(i) !== (live || waiting);
         h += `<div class="worked" data-work="${i}"><span class="ti">${ICON.pulse}</span>Worked <em>${work.length} step${work.length === 1 ? "" : "s"}</em><span style="margin-left:auto">${open ? ICON.up : ICON.down}</span></div>`;
-        if (open) h += `<div class="tth">${work.join("")}</div>`;
-      }
-      // folded by default; while the model thinks, the summary shows the newest line of its thought
-      const thinkOpen = this.thinkOpen.get(i) ?? false;
-      const thinking = live && !sp.body;
-      const tail = thinking ? sp.think.trim().split("\n").pop()?.slice(-140) ?? "" : "";
-      if (sp.think) h += `<details class="think" data-i="${i}"${thinkOpen ? " open" : ""}><summary>${thinking ? "Thinking" : "Thought"}${tail && !thinkOpen ? `<span class="tail">${esc(tail)}</span>` : ""}</summary><div>${esc(sp.think)}</div></details>`;
+        if (open) h += `<div class="tth">${work.join("")}${bubble ? "" : think}</div>`;
+      } else if (!bubble) h += think;
       const caret = live ? '<span class="caret"></span>' : "";
       // while an action waits for the user, nothing is being written: no empty bubble with a caret
-      if (sp.body || (live && !waiting)) h += `<div class="bb">${sp.body ? render(sp.body) : ""}${caret && !sp.body ? caret : ""}</div>`;
+      if (bubble) h += `<div class="bb">${think}${sp.body ? render(sp.body) : ""}${caret && !sp.body ? caret : ""}</div>`;
       if (answer.error) h += `<div class="err-line">${esc(answer.error)}</div>`;
       if (answer.stopped) h += `<div class="st">stopped</div>`;
       const stats = [this.opts.agent() && work.length ? `${work.length} tool call${work.length === 1 ? "" : "s"}` : "", answer.stats || ""].filter(Boolean).join(" · ");
@@ -517,4 +518,37 @@ export async function readAttachment(f: File, images: boolean): Promise<Attachme
   const text = await f.text();
   if (text.includes("\u0000")) throw new Error(`${name} is not a text file or an image`);
   return { name, size: f.size, text };
+}
+
+/** The first line of a model's title answer, without quotes, a "Title:" lead or a final full stop. */
+export function cleanTitle(raw: string): string {
+  const line = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim().split("\n")[0] ?? "";
+  return line.replace(/^(title\s*:\s*)/i, "").replace(/^["'*`]+|["'*`]+$/g, "").replace(/[.!]+$/, "").trim().slice(0, 60);
+}
+
+/** A 3 to 6 word title for a conversation, from its first question and reply, asked of the loaded model with thinking
+ * off. Empty when no model is loaded. */
+export function shortTitle(turns: Turn[]): Promise<string> {
+  const model = loadedModel();
+  const q = turns.find((t) => t.role === "user")?.content ?? "";
+  const a = turns.find((t) => t.role === "assistant" && t.content)?.content ?? "";
+  if (!model || !q) return Promise.resolve("");
+  const body = {
+    model, max_tokens: 24, reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false },
+    messages: [
+      { role: "system" as const, content: "Write a title of 3 to 6 words for this conversation. Answer with the title alone." },
+      { role: "user" as const, content: `Question: ${q.slice(0, 1200)}\n\nReply: ${split("", a).body.slice(0, 1200)}` },
+    ],
+  };
+  return new Promise((resolve) => {
+    let text = "";
+    void api.chat.start(body, (ev) => {
+      if (ev.type === "chunk") {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        text += (ev.data as any)?.choices?.[0]?.delta?.content ?? "";
+        return;
+      }
+      resolve(ev.type === "done" ? cleanTitle(text) : "");
+    }).catch(() => resolve(""));
+  });
 }

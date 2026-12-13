@@ -24,6 +24,7 @@ export class WorkPanel {
   private diff: { path: string; text: string } | null = null;
   private message = "";
   private busy: "" | "commit" | "push" = "";
+  private showUntracked = false;
   private note = "";
 
   constructor(private readonly el: HTMLElement) {
@@ -78,7 +79,12 @@ export class WorkPanel {
     h += `<div class="lbl">Git ${g ? `<span class="dim">${esc(g.branch)}${g.ahead ? ` · ${g.ahead} ahead` : ""}${g.behind ? ` · ${g.behind} behind` : ""}</span>` : ""}</div>`;
     if (!g) h += `<p class="note">${esc(this.gitErr.includes("not a git repository") ? "Not a git repository." : this.gitErr || "Reading git...")}</p>`;
     else {
-      h += g.changes.length ? g.changes.map((c) => `<div class="gr${this.diff?.path === c.path ? " on" : ""}" data-diff="${esc(c.path)}"><span class="fi">${ICON.branch}</span><span class="fn">${esc(c.path)}</span><span class="nums">${c.added != null ? `<b class="add">+${c.added}</b> <b class="del">−${c.removed}</b>` : esc(changeMark(c.code))}</span></div>`).join("") : `<p class="note">No changes.</p>`;
+      const row = (c: Change) => `<div class="gr${this.diff?.path === c.path ? " on" : ""}" data-diff="${esc(c.path)}"><span class="fi">${ICON.branch}</span><span class="fn" title="${esc(c.path)}">${esc(c.path)}</span><span class="nums">${c.added != null ? `<b class="add">+${c.added}</b> <b class="del">−${c.removed}</b>` : esc(changeMark(c.code))}</span></div>`;
+      // changes to tracked files first; new files the repository does not know fold under one row
+      const tracked = g.changes.filter((c) => c.code !== "??"), untracked = g.changes.filter((c) => c.code === "??");
+      h += tracked.map(row).join("");
+      if (untracked.length) h += `<div class="gr" data-untracked><span class="fi">${this.showUntracked ? ICON.up : ICON.down}</span><span class="fn">Untracked (${untracked.length})</span></div>` + (this.showUntracked ? untracked.map(row).join("") : "");
+      if (!g.changes.length) h += `<p class="note">No changes.</p>`;
       if (this.diff) h += `<div class="cc"><div class="cch"><span>${esc(this.diff.path)}</span></div><pre>${diffLines(this.diff.text) || "no difference"}</pre></div>`;
       const push = g.remote && (g.ahead > 0 || !g.upstream) ? `<button type="button" class="btn${g.changes.length ? " q" : ""}" data-push ${this.busy ? "disabled" : ""}>${this.busy === "push" ? "Pushing..." : g.upstream ? "Push" : "Push and track origin"}</button>` : "";
       if (g.changes.length) h += `<div class="cmsg"><textarea data-msg rows="3" placeholder="Commit message" spellcheck="false">${esc(this.message)}</textarea></div>`;
@@ -88,7 +94,7 @@ export class WorkPanel {
     const r = rules.get(f.id) ?? { auto_edit: false, allow: [] };
     h += `<div class="lbl">Approvals</div><p class="note">${r.auto_edit ? "Edits apply without asking." : "Edits ask first."}</p><div class="act"><button type="button" class="btn q" data-autoedit>${r.auto_edit ? "Ask before edits" : "Apply edits without asking"}</button></div>`
       + (r.allow.length ? r.allow.map((c, i) => `<div class="gr" style="cursor:default"><span class="fi">${ICON.run}</span><span class="fn">${esc(c)}</span><span class="nums"><button type="button" class="btn q" data-unallow="${i}">Remove</button></span></div>`).join("") : `<p class="note">Commands always ask. "Always allow" on a command adds it here.</p>`);
-    h += `<p class="note wfoot">Commits and pushes run as you, with your git identity and keys, on ${esc(machine)}.</p>`;
+    h += `<p class="note wfoot">Git runs as you on ${esc(machine)}, with your identity and keys.</p>`;
     html(this.el, h);
     this.commitState();
   }
@@ -139,6 +145,7 @@ export class WorkPanel {
       void this.setRules({ allow });
       return;
     }
+    if (t.closest("[data-untracked]")) { this.showUntracked = !this.showUntracked; this.draw(); return; }
     if (t.closest("[data-push]") && !this.busy) {
       this.busy = "push"; this.draw();
       void this.req<{ report: string }>("POST", `${this.base()}/git/push`)

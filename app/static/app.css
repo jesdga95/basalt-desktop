@@ -354,3 +354,4 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .think summary .tail { margin-left: 10px; font: 400 12px/1 var(--sans); color: var(--fg-3); opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; max-width: calc(100% - 90px); vertical-align: -1px; }
 .cm .acts.show { opacity: 1; }
 .att { padding: 0 16px 8px; }
+.cin .btn { height: 40px; flex: none; }
