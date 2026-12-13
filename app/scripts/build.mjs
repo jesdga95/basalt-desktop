@@ -11,4 +11,6 @@ await Promise.all([
   build({ ...common, entryPoints: ["src/renderer/main.ts"], outfile: "dist/renderer.js", platform: "browser", format: "iife" }),
 ]);
 cpSync("static", "dist", { recursive: true });
+cpSync("src/renderer/onboarding.css", "dist/onboarding.css");
+cpSync("src/renderer/contours.svg", "dist/contours.svg");
 if (watch) console.log("built");

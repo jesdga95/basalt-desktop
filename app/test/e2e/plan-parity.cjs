@@ -5,13 +5,13 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-module.exports = async ({ js, click, until, wait, shot }) => {
+module.exports = async (h) => {
+  const { js, click, until, wait, shot } = h;
   const { work } = require("./fake-setup.cjs").prepare();
   const { ask, idle, lastAnswer, exists } = require("./fake-setup.cjs").drivers({ js, click, until, wait }, work);
   const C = ".chat .body";
 
-  await until(`document.querySelector("[data-local], #mdl .stx")`, "the app", 60000);
-  if (await js(`!document.querySelector("#mdl .stx")`)) await click("[data-local]");
+  await require("./onb.cjs").pairBox(h);
   await until(`document.querySelector("#mdl .stx")`, "this PC paired", 60000);
   await until(`document.querySelector("#mdl .stx").textContent === "stopped"`, "the engine stopped", 30000);
   await js(`document.querySelector('[data-go="chat"]').click()`);

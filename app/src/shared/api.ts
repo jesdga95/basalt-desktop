@@ -64,7 +64,7 @@ export interface ChatSummary { id: string; title: string; folder: ChatFolder | n
 export interface ChatHit extends ChatSummary { snippet: string }
 
 /** A Manager found on the local network: where to pair, and the certificate it announced. */
-export interface FoundManager { name: string; host: string; port: number; fingerprint: string; version: string }
+export interface FoundManager { name: string; host: string; port: number; fingerprint: string; version: string; /** The cards the box announces, such as "RTX 5090"; empty from an older Manager. */ gpus: string[] }
 
 /** What the agent pushes: a patch of a chat's turns (replace from `from`, cut to `len`), whether it streams, its title. */
 export type AgentEvent =

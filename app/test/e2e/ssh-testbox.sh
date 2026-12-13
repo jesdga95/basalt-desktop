@@ -2,11 +2,16 @@
 # A throwaway SSH box for the SSH install smoke: sshd as the current user on 127.0.0.1:<port>, key login only, with its
 # own HOME under <dir>, and stand-ins for `systemctl --user` and `loginctl` so the host user's service manager and
 # linger are never touched. Prints the env for plan-ssh.cjs. Stop it with: kill "$(cat <dir>/sshd.pid)".
+# The installed Manager listens on MANAGER_PORT (default 7443; set it when something else on this machine holds 7443).
 # Usage: ssh-testbox.sh <dir> [port]
 set -eu
 dir=$(mkdir -p "$1" && cd "$1" && pwd)
 port=${2:-22722}
 mkdir -p "$dir/home" "$dir/bin"
+if [ -n "${MANAGER_PORT:-}" ]; then
+  mkdir -p "$dir/home/.local/share/basalt-manager"
+  echo "{\"port\": $MANAGER_PORT}" > "$dir/home/.local/share/basalt-manager/manager.json"
+fi
 [ -f "$dir/host_key" ] || ssh-keygen -q -t ed25519 -N "" -f "$dir/host_key"
 [ -f "$dir/client_key" ] || ssh-keygen -q -t ed25519 -N "" -f "$dir/client_key"
 cp "$dir/client_key.pub" "$dir/authorized_keys"

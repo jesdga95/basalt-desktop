@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "NVIDIA-SMI has failed because it could not communicate with the NVIDIA driver." >&2
+exit 9

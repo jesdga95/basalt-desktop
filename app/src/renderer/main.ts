@@ -167,7 +167,8 @@ let salty: Convo | null = null;
 function saltyEmpty(): string {
   const model = loadedModel();
   if (!model && S.setup?.state === "running") {
-    return `<div class="greet"><img src="salty.png" alt=""><b>Ask me anything while this downloads</b>I answer from Basalt's docs until the model is ready, then from the model itself.</div>`;
+    return `<div class="greet"><img src="salty.png" alt="Salty, a basalt rock wizard reading a scroll"><b>Ask me anything while this downloads.</b><span>I answer from Basalt's docs until the model is ready, then from the model itself.</span>`
+      + `<div class="sugg"><button type="button" class="sq" data-ask>What does the conversation cache do?</button><button type="button" class="sq" data-ask>Can I use both GPUs?</button></div></div>`;
   }
   return `<div class="greet"><img src="salty.png" alt=""><b>Ask Salty about ${esc(S.machine?.name || "this machine")}</b>`
     + (model ? "He reads the live state and Basalt's docs before he answers, and suggests config changes for you to save."
@@ -190,6 +191,8 @@ function toggleDrawer(open = $("#drawer").hidden): void {
     d.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t.closest("[data-snew]")) salty?.clear();
+      const ask = t.closest<HTMLElement>("[data-ask]");
+      if (ask) void salty?.send(ask.textContent || "");
       if (t.closest("[data-sclose]")) toggleDrawer(false);
     });
   }

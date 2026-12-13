@@ -11,6 +11,9 @@ module.exports = async ({ js, click, until, wait, shot }) => {
     await until(`document.querySelector("[data-setup]") && !document.querySelector("[data-setup]").disabled`, "the setup button", 60000);
     await shot("10-first-run");
     await click("[data-setup]");
+    // setup waits for Continue, so a talk with Salty is never cut off
+    await until(`document.querySelector("[data-continue]")`, "every part done", 900000);
+    await click("[data-continue]");
   } else if (await js(`document.querySelector("#mdl .stx").textContent === "stopped"`)) {
     await click("#mdl"); await click('[data-op="start"]'); await click('[data-yes="start"]');
   }

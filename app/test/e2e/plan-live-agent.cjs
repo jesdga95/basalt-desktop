@@ -5,7 +5,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-module.exports = async ({ js, click, until, wait, shot }) => {
+module.exports = async (h) => {
+  const { js, click, until, wait, shot } = h;
   const data = process.env.E2E_MANAGER_DATA, work = process.env.E2E_WORK_DIR;
   const tag = "v0.7.3", bin = path.join(data, "engines", tag, "bin");
   fs.mkdirSync(bin, { recursive: true });
@@ -27,8 +28,7 @@ module.exports = async ({ js, click, until, wait, shot }) => {
   const done = (box, what, ms = 300000) => until(`!document.querySelector("${box} .caret") && !document.querySelector("${box} [data-decide]") && document.querySelector("${box} .cm.a")`, what, ms);
   const C = ".chat .body";
 
-  await until(`document.querySelector("[data-local], #mdl .stx")`, "the app", 60000);
-  if (await js(`!document.querySelector("#mdl .stx")`)) await click("[data-local]");
+  await require("./onb.cjs").pairBox(h);
   await until(`document.querySelector("#mdl .stx")`, "this PC paired", 60000);
   if (await js(`document.querySelector("#mdl .stx").textContent === "stopped"`)) { await click("#mdl"); await click('[data-op="start"]'); await click('[data-yes="start"]'); }
   await until(`document.querySelector(".mdl.ready")`, "the model loaded", 600000);

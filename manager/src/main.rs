@@ -53,6 +53,8 @@ enum Cmd {
         #[arg(long, default_value = "Basalt Desktop")]
         name: String,
     },
+    /// Print the pairing code that is open now, or a new one: the code to type in the app on another computer.
+    Code,
     /// Print what this machine has, as JSON.
     Machine,
 }
@@ -65,7 +67,8 @@ fn main() {
     let result = rt.block_on(async move {
         match cli.cmd {
             Cmd::Serve => serve(paths, cli.port).await,
-            Cmd::Pair { direct, name } => pair(paths, cli.port, direct, &name).await,
+            Cmd::Pair { direct, name } => pair(paths, cli.port, direct, &name, false).await,
+            Cmd::Code => pair(paths, cli.port, false, "", true).await,
             Cmd::Machine => {
                 println!("{}", serde_json::to_string_pretty(&hw::probe()).unwrap_or_default());
                 Ok(())
@@ -146,7 +149,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
     eprintln!("basalt-manager {} listening on {list}\nfingerprint {}", env!("CARGO_PKG_VERSION"), id.fingerprint);
     let lan_ips: Vec<IpAddr> = addrs.iter().map(|a| a.ip()).filter(|ip| !ip.is_loopback()).collect();
     let _mdns = if lan && !lan_ips.is_empty() {
-        let d = discover::announce(&name, &lan_ips, port, &id.fingerprint)?;
+        let d = discover::announce(&name, &lan_ips, port, &id.fingerprint, &discover::gpu_names(&hw::probe().gpus))?;
         hub.log("manager", &format!("announcing {name} on the network (mDNS)"));
         Some(d)
     } else {
@@ -173,7 +176,13 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
 }
 
 /// Ask the running Manager on this machine, as its owner, for a pairing code or a device token.
-async fn pair(paths: settings::Paths, port: Option<u16>, direct: bool, name: &str) -> Result<(), String> {
+async fn pair(
+    paths: settings::Paths,
+    port: Option<u16>,
+    direct: bool,
+    name: &str,
+    current: bool,
+) -> Result<(), String> {
     let s = load_settings(&paths, port)?;
     let owner = std::fs::read_to_string(paths.owner_token()).map_err(|e| {
         format!("{}: {e} (is the Manager running with this data folder?)", paths.owner_token().display())
@@ -186,7 +195,8 @@ async fn pair(paths: settings::Paths, port: Option<u16>, direct: bool, name: &st
         .map_err(|e| e.to_string())?;
     let (path, body) = if direct { ("pair/direct", json!({"name": name})) } else { ("pair/code", json!({})) };
     let url = format!("https://localhost:{}/m/v1/{path}", s.port);
-    let resp = http.post(&url).bearer_auth(owner.trim()).json(&body).send().await.map_err(|e| format!("{url}: {e}"))?;
+    let req = if current { http.get(&url) } else { http.post(&url).json(&body) };
+    let resp = req.bearer_auth(owner.trim()).send().await.map_err(|e| format!("{url}: {e}"))?;
     let ok = resp.status().is_success();
     let v: Value = resp.json().await.map_err(|e| e.to_string())?;
     if !ok {
@@ -197,7 +207,7 @@ async fn pair(paths: settings::Paths, port: Option<u16>, direct: bool, name: &st
     } else {
         println!(
             "Pair from Basalt Desktop with this code ({} minutes, one use):\n\n    {}\n\nfingerprint {}",
-            v["expires"].as_u64().unwrap_or(600) / 60,
+            v["expires"].as_u64().unwrap_or(600).div_ceil(60),
             v["display"].as_str().unwrap_or(""),
             v["fingerprint"].as_str().unwrap_or("")
         );

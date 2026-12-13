@@ -10,13 +10,13 @@ function fake(data, tag, ok) {
   fs.writeFileSync(bin, ok ? `#!/bin/sh\necho ${tag}\n` : "#!/bin/sh\necho 'libcudart.so.13: cannot open shared object file' >&2\nexit 127\n", { mode: 0o755 });
 }
 
-module.exports = async ({ js, click, until, wait, shot }) => {
+module.exports = async (h) => {
+  const { js, click, until, wait, shot } = h;
   const data = process.env.E2E_MANAGER_DATA;
   if (!data) throw new Error("set E2E_MANAGER_DATA");
   for (const [tag, ok] of [["v9.0.1", true], ["v9.0.2", false], ["v9.0.3", true]]) fake(data, tag, ok);
   fs.writeFileSync(path.join(data, "engines", "active"), "v9.0.1");
-  await until(`document.querySelector("[data-local], #mdl .stx")`, "the app", 60000);
-  if (await js(`!document.querySelector("#mdl .stx")`)) await click("[data-local]");
+  await require("./onb.cjs").pairBox(h);
   await until(`document.querySelector("#mdl .stx")`, "this PC paired", 60000);
   // the first run page may redraw under the menu while it reads the machine, so open it until the page shows
   await until(`(() => { if (document.querySelector('.engine [data-tab="versions"]')) return true; document.querySelector("[data-dots]").click(); document.querySelector('#pop [data-go="engine"]')?.click(); return false; })()`, "the engine page", 30000);

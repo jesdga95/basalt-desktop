@@ -1,9 +1,10 @@
 import net from "node:net";
 import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: { file: string; args: string[] }[] = [];
 let handler: (file: string, args: string[]) => { stdout?: string; error?: string };
@@ -29,13 +30,18 @@ const pairJson = JSON.stringify({ token: "t", device: "d_1", fingerprint: "ab".r
 const decode = (cmd: string) => Buffer.from(cmd.split("-EncodedCommand ")[1]!, "base64").toString("utf16le");
 const remoteCmd = (c: { args: string[] }) => c.args.at(-1)!;
 
+const dir = mkdtempSync(path.join(tmpdir(), "basalt-ssh-"));
+const bin = path.join(dir, "basalt-manager");
+writeFileSync(bin, "a manager build");
+const binSum = createHash("sha256").update("a manager build").digest("hex");
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
 beforeEach(() => { calls.length = 0; spawned.length = 0; });
 
 describe("install over ssh: Linux", () => {
   const progress: { step: string; output: string }[] = [];
   const opts = {
     target: "me@box", args: ["-p", "2222", "-o", "UserKnownHostsFile=/tmp/kh"], name: "laptop",
-    binary: async () => "/local/basalt-manager", onProgress: (p: { step: string; output: string }) => progress.push(p),
+    binary: async () => bin, onProgress: (p: { step: string; output: string }) => progress.push(p),
   };
 
   it("runs the exact steps and reports a refused linger without failing", async () => {
@@ -46,6 +52,7 @@ describe("install over ssh: Linux", () => {
       if (cmd === "sh -c 'uname -sm'") return { stdout: "Linux x86_64\n" };
       if (cmd.includes("enable-linger")) return { error: "Access denied" };
       if (cmd.includes(" pair --direct")) return ++pairTries < 3 ? { error: "connection refused" } : { stdout: `warming up\n${pairJson}\n` };
+      if (cmd.includes("sha256sum")) return { stdout: `${binSum}  /home/me/x\n` };
       if (cmd.includes("mkdir -p")) return { stdout: "/home/me/.local/share/basalt-manager/bin\n" };
       return { stdout: "" };
     };
@@ -56,14 +63,15 @@ describe("install over ssh: Linux", () => {
     const base = ["-o", "BatchMode=yes", "-p", "2222", "-o", "UserKnownHostsFile=/tmp/kh", "me@box"];
     expect(calls[0]).toEqual({ file: "ssh", args: [...base, "sh -c 'uname -sm'"] });
     expect(remoteCmd(calls[1]!)).toBe("sh -c 'mkdir -p ~/.local/share/basalt-manager/bin ~/.config/systemd/user && cd ~/.local/share/basalt-manager/bin && pwd'");
-    expect(calls[2]).toEqual({ file: "scp", args: ["-o", "BatchMode=yes", "-P", "2222", "-o", "UserKnownHostsFile=/tmp/kh", "/local/basalt-manager", "me@box:/home/me/.local/share/basalt-manager/bin/basalt-manager.new"] });
-    expect(remoteCmd(calls[3]!)).toContain("chmod 755 ~/.local/share/basalt-manager/bin/basalt-manager.new && mv -f");
-    const unit = remoteCmd(calls[4]!);
+    expect(calls[2]).toEqual({ file: "scp", args: ["-o", "BatchMode=yes", "-P", "2222", "-o", "UserKnownHostsFile=/tmp/kh", bin, "me@box:/home/me/.local/share/basalt-manager/bin/basalt-manager.new"] });
+    expect(remoteCmd(calls[3]!)).toContain("sha256sum");
+    expect(remoteCmd(calls[4]!)).toContain("chmod 755 ~/.local/share/basalt-manager/bin/basalt-manager.new && mv -f");
+    const unit = remoteCmd(calls[5]!);
     expect(unit).toContain("ExecStart=%h/.local/share/basalt-manager/bin/basalt-manager serve");
     expect(unit).toContain("Restart=on-failure");
     expect(unit).toContain("systemctl --user daemon-reload && systemctl --user enable basalt-manager && systemctl --user restart basalt-manager");
-    expect(remoteCmd(calls[5]!)).toBe(`sh -c ${shq('loginctl enable-linger "$USER"')}`);
-    expect(remoteCmd(calls[6]!)).toBe("sh -c '~/.local/share/basalt-manager/bin/basalt-manager pair --direct --name '\\''laptop'\\'''");
+    expect(remoteCmd(calls[6]!)).toBe(`sh -c ${shq('loginctl enable-linger "$USER"')}`);
+    expect(remoteCmd(calls[7]!)).toBe("sh -c '~/.local/share/basalt-manager/bin/basalt-manager pair --direct --name '\\''laptop'\\'''");
     expect(progress.find((p) => p.step === "Keep it running after logout" && p.output)?.output).toMatch(/Not enabled.*sudo loginctl enable-linger/);
   });
 
@@ -87,11 +95,12 @@ describe("install over ssh: Windows", () => {
         const script = decode(cmd);
         if (script.includes("OSVersion")) return { stdout: "Win32NT\r\nAMD64\r\n" };
         if (script.includes("New-Item")) return { stdout: "C:\\Users\\me\\AppData\\Local\\Basalt\\Manager\r\n" };
+        if (script.includes("Get-FileHash")) return { stdout: `${binSum.toUpperCase()}\r\n` };
         if (script.includes("pair --direct")) return { stdout: `${pairJson}\r\n` };
       }
       return { stdout: "" };
     };
-    const r = await installOverSsh({ target: "me@win", args: [], name: "it's", binary: async (s) => `/local/${s.os}.exe`, onProgress: () => {} }, 1);
+    const r = await installOverSsh({ target: "me@win", args: [], name: "it's", binary: async () => bin, onProgress: () => {} }, 1);
     expect(r).toMatchObject({ os: "windows", arch: "x64", device: "d_1" });
     const scripts = calls.filter((c) => c.file === "ssh").map((c) => remoteCmd(c)).filter((c) => c.startsWith("powershell")).map(decode);
     expect(scripts.some((s) => s.includes('schtasks --% /Create /SC ONLOGON /TN "Basalt Manager" /TR "\\"%LOCALAPPDATA%\\Basalt\\Manager\\basalt-manager.exe\\" serve" /F'))).toBe(true);
@@ -133,5 +142,20 @@ describe("listSshHosts", () => {
     expect(listSshHosts(path.join(dir, "config"))).toEqual(["forge", "box2", "box3", "Forge2"]);
     expect(listSshHosts(path.join(dir, "missing"))).toEqual([]);
     rmSync(dir, { recursive: true });
+  });
+});
+
+describe("install over ssh: a damaged upload", () => {
+  it("stops before installing when the checksum on the box differs", async () => {
+    calls.length = 0;
+    handler = (_f, args) => {
+      const cmd = args.at(-1)!;
+      if (cmd === "sh -c 'uname -sm'") return { stdout: "Linux x86_64\n" };
+      if (cmd.includes("mkdir -p")) return { stdout: "/home/me/.local/share/basalt-manager/bin\n" };
+      if (cmd.includes("sha256sum")) return { stdout: `${"0".repeat(64)}  x\n` };
+      return { stdout: "" };
+    };
+    await expect(installOverSsh({ target: "me@box", args: [], name: "n", binary: async () => bin, onProgress: () => {} }, 1)).rejects.toThrow(/arrived damaged/);
+    expect(calls.some((c) => remoteCmd(c).includes("chmod 755"))).toBe(false);
   });
 });

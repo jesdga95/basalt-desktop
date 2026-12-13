@@ -3,7 +3,7 @@
 import os from "node:os";
 import type { InstallProgress, MachineInfo, ModelEndpoint, StreamMessage, StreamStatus } from "../shared/api";
 import { ManagerClient, type StreamHandle } from "./client";
-import { binaryPath } from "./binaries";
+import { managerPath } from "./binaries";
 import { LocalManager } from "./local";
 import { MachineStore, type Machine, type TokenCodec } from "./machines";
 import { pairLan } from "./pair";
@@ -82,7 +82,7 @@ export class Service {
       target,
       args: sshArgs,
       name: this.hostname,
-      binary: async (s) => binaryPath("manager", this.opts.env ?? process.env, this.opts.resources, s.os, s.arch),
+      binary: async (s) => managerPath(this.opts.env ?? process.env, this.opts.resources, s.os, s.arch),
       onProgress,
     });
     return this.adopt({ name: r.name, kind: "ssh", host: hostOf(target), port: r.port, fingerprint: r.fingerprint, token: r.token, sshTarget: target, sshArgs });

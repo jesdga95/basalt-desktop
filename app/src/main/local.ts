@@ -2,7 +2,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import os from "node:os";
 import { promisify } from "node:util";
-import { binaryPath, platformName } from "./binaries";
+import { managerPath, platformName } from "./binaries";
 import { PinnedAgent, readText, send } from "./pinned";
 
 const DEFAULT_PORT = 7443;
@@ -44,7 +44,7 @@ export class LocalManager {
   /** The Manager binary for this machine. */
   async binary(): Promise<string> {
     const { os: osName, arch } = platformName();
-    return binaryPath("manager", this.env, this.opts.resources, osName, arch);
+    return managerPath(this.env, this.opts.resources, osName, arch);
   }
 
   /** True when something answers hello on the local port. */

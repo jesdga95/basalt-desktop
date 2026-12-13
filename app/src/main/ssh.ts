@@ -1,5 +1,6 @@
 // Install the Manager over SSH with the system ssh and scp and the user's own keys, and tunnel to it.
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -154,12 +155,13 @@ export async function installOverSsh(o: InstallOptions, pairDelayMs = 1000): Pro
     return r;
   };
   const system = await step("Detect the system", () => detectSystem(o), (s) => `${s.os} ${s.arch}`);
-  const binary = await step("Fetch the Manager", () => o.binary(system));
+  const binary = await step("Find the bundled Manager", () => o.binary(system));
   const paired = system.os === "linux" ? await installLinux(o, binary, step, pairDelayMs) : await installWindows(o, binary, step, pairDelayMs);
   return { ...paired, ...system };
 }
 
 type Step = <T>(name: string, fn: () => Promise<T>, show?: (r: T) => string) => Promise<T>;
+const sha256 = (file: string): string => createHash("sha256").update(readFileSync(file)).digest("hex");
 const out = (r: Output): string => (r.stdout + r.stderr).trim();
 
 async function installLinux(o: InstallOptions, binary: string, step: Step, pairDelayMs: number): Promise<PairedBySsh> {
@@ -167,6 +169,12 @@ async function installLinux(o: InstallOptions, binary: string, step: Step, pairD
   const dir = (await step("Create folders", () => sh(o, `mkdir -p ~/${LINUX_DIR} ~/.config/systemd/user && cd ~/${LINUX_DIR} && pwd`), out)).stdout.trim();
   if (!dir.startsWith("/")) throw new Error(`The remote machine did not report its install folder (${dir || "nothing"}).`);
   await step("Upload the Manager", () => upload(o, binary, `${dir}/basalt-manager.new`));
+  await step("Check the upload", async () => {
+    const want = sha256(binary);
+    const got = (await sh(o, `sha256sum ~/${LINUX_BIN}.new`)).stdout.trim().split(/\s+/)[0];
+    if (got !== want) throw new Error(`The upload to ${o.target} arrived damaged (checksum ${got} instead of ${want}).`);
+    return "checksum matches";
+  }, (s) => s);
   await step("Install the Manager", () => sh(o, `chmod 755 ~/${LINUX_BIN}.new && mv -f ~/${LINUX_BIN}.new ~/${LINUX_BIN}`), out);
   await step(
     "Start the service",
@@ -200,6 +208,12 @@ async function installWindows(o: InstallOptions, binary: string, step: Step, pai
   // The task does not exist on a first install, so a failed stop is expected and only shown.
   await step("Stop the running Manager", () => powershell(o, "schtasks --% /End /TN \"Basalt Manager\"").catch(() => ({ stdout: "", stderr: "" })), out);
   await step("Upload the Manager", () => upload(o, binary, `/${dir.replace(/\\/g, "/")}/basalt-manager.exe`));
+  await step("Check the upload", async () => {
+    const want = sha256(binary);
+    const got = (await powershell(o, "(Get-FileHash -Algorithm SHA256 (Join-Path $env:LOCALAPPDATA 'Basalt\\Manager\\basalt-manager.exe')).Hash")).stdout.trim().toLowerCase();
+    if (got !== want) throw new Error(`The upload to ${o.target} arrived damaged (checksum ${got} instead of ${want}).`);
+    return "checksum matches";
+  }, (s) => s);
   await step(
     "Start the task",
     () =>

@@ -1,8 +1,9 @@
-// First run: what this machine can run, one button that sets it all up, and one honest progress view while the
-// Manager fetches the engine, NVIDIA's cuBLAS and the model at the same time, then loads it. A check that fails gets
-// its fix in place of the button.
+// First run, after a PC with a GPU is chosen: the welcome with the one model it recommends (or the list of every model),
+// the setup progress while the Manager fetches the engine, NVIDIA's cuBLAS and the model at the same time and loads
+// it, and the Ready screen with the speed measured on a real answer. A check that fails replaces the lede with one
+// plain sentence and its fix. The styles are in onboarding.css.
 import { esc, gb, hero, html, size } from "../dom";
-import { api, req, S, type SetupState } from "../store";
+import { api, loadedModel, req, S, type SetupState } from "../store";
 import { act, page, shell, type View } from "./view";
 
 export interface Machine {
@@ -80,16 +81,40 @@ export function freeAt(m: Machine, path: string): number | null {
   return d ? d.free_mib * 1048576 : null;
 }
 
-const STEP: Record<string, string> = { config: "Writing the config", start: "Starting the engine", load: "Loading the model into the GPU", ready: "Ready" };
 const shortCard = (name: string): string => name.replace(/^NVIDIA (GeForce )?/, "");
+/** "Text, images and video". */
+const inputs = (input: string[]): string => {
+  const w = input.map((i) => (i === "text" ? "Text" : i === "image" ? "images" : i === "video" ? "video" : i === "audio" ? "audio" : i));
+  return w.length > 1 ? `${w.slice(0, -1).join(", ")} and ${w.at(-1)}` : w.join("");
+};
+/** A part's progress as the prototype writes it: "0.64 of 0.84 GB" below a gigabyte, one decimal above. */
+export const partText = (done: number, total: number): string => {
+  const d = total < 1e9 ? 2 : 1;
+  return `${(done / 1e9).toFixed(d)} of ${(total / 1e9).toFixed(d)} GB`;
+};
+
+/** The fixed prompt of the demo, and the cap on its answer. */
+export const DEMO_ASK = "Explain why basalt forms hexagonal columns, in two short sentences.";
+
+/**
+ * The decode speed of one streamed answer: tokens after the first, over the time from the first token to the last,
+ * so the wait for the prompt is not in it. Null until there is a measurable stretch.
+ */
+export function decodeRate(tokens: number, firstAt: number | null, lastAt: number): number | null {
+  if (firstAt === null || tokens < 2 || lastAt <= firstAt) return null;
+  return (tokens - 1) / ((lastAt - firstAt) / 1000);
+}
 
 export function firstView(): View {
-  const el = page("first ob");
+  const el = page("first onb");
   let machine: Machine | null = null, setups: Setup[] = [], models: ModelsAnswer | null = null;
   let release: Release | null = null, engineTag: string | null = null, cudaReady = false;
-  let files: RemoteFile[] = [], loaded = false, starting = false, pick = 0, others = false;
-  const rate = new Rate();
+  let files: RemoteFile[] = [], loaded = false, starting = false, pick = 0;
+  let stage: "welcome" | "models" | "ready" = "welcome";
+  let readyName = "";
   let timer: ReturnType<typeof setInterval> | null = null;
+  // the Ready demo
+  let unsub: (() => void) | null = null, demoChat = "", demoOn = false, demoText = "", demoRate = 0, demoErr = "";
 
   const setup = (): Setup | undefined => setups[pick];
   const catOf = (id: string): CatalogModel | undefined => models?.catalog.models.find((m) => m.id === id);
@@ -111,6 +136,7 @@ export function firstView(): View {
     ]);
     machine = m; setups = r.setups; models = ms; engineTag = eng.active; cudaReady = !!eng.cuda;
     if (st.state !== "idle") S.setup = st;
+    if (st.state === "running" && !document.body.classList.contains("onb-setup")) shell.salty();
     draw();
     const [rel] = await Promise.all([
       engineTag ? Promise.resolve([] as Release[]) : req<Release[]>("GET", "/m/v1/engine/releases").catch(() => [] as Release[]),
@@ -134,117 +160,159 @@ export function firstView(): View {
     return (engineTag ? 0 : release?.pick?.size || 0) + (cudaReady ? 0 : CUDA_BYTES[plat] || 0) + (local() || !f ? 0 : f.size - have);
   }
 
-  const fix = (h: string, p: string, kv: string[][], actions: string): string =>
-    `<div class="obfix"><h2>${esc(h)}</h2><p>${esc(p)}</p>${kv.length ? `<div class="kv">${kv.map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join("")}</div>` : ""}<div class="act">${actions}</div></div>`;
-
-  /** The fix for the first check that fails, or "" when this PC can go ahead. */
-  function blockers(): string {
+  interface Block { title: string; text: string; primary: string; quiet: string }
+  /** The first check that fails, as a headline, one plain sentence and its fix; null when this PC can go ahead. */
+  function blocker(): Block | null {
     const m = machine!;
     const bl = m.blockers || [];
+    const recheck = `<button type="button" class="quiet" data-recheck>Check again</button>`;
     if (!m.gpus.length) {
-      return fix("This PC has no NVIDIA GPU", "Basalt runs on NVIDIA cards. Drive a PC or server that has one from here: on your network, or over SSH.",
-        [], `<button type="button" class="btn" data-remote>Use a GPU on another machine</button>`);
+      return { title: `${where() === "this PC" ? "This PC has" : `${where()} has`} no NVIDIA GPU.`, text: "Basalt runs on NVIDIA GPUs. Connect to a PC that has one.",
+        primary: `<button type="button" class="btn primary" data-remote>Connect to another PC</button>`, quiet: "" };
     }
     const driver = bl.find((b) => b.startsWith("driver"));
     if (driver) {
       const loops = driver.includes("loops");
       const need = loops ? "615.71.09 or newer" : m.os === "linux" ? "580.95.05 or newer" : m.arch === "arm64" ? "R616 branch or newer" : "R580 branch or newer";
-      return fix(loops ? "This driver makes every reply loop" : "The NVIDIA driver is older than Basalt needs",
-        (loops ? "Linux 615 drivers before 615.71.09 repeat themselves endlessly." : "Basalt is built with CUDA 13, which needs a newer driver.")
-          + " Update it, then come back: this page checks again by itself.",
-        [["Found", m.driver || "none"], ["Needed", need], ["Card", card()]],
-        `<button type="button" class="btn" data-open-url="https://www.nvidia.com/en-us/drivers/">Get the driver from nvidia.com</button><button type="button" class="btn q" data-recheck>Check again</button>`);
+      return { title: loops ? "This NVIDIA driver makes every reply loop." : "The NVIDIA driver is too old.",
+        text: `${where() === "this PC" ? "This PC has" : `${where()} has`} driver ${m.driver || "none"} and Basalt needs ${need}. Update it and this page checks again by itself.`,
+        primary: `<button type="button" class="btn primary" data-open-url="https://www.nvidia.com/en-us/drivers/">Get the driver from nvidia.com</button>`, quiet: recheck };
     }
-    if (bl.length) return fix("Basalt cannot run on this PC yet", bl.join(". ") + ".", [], `<button type="button" class="btn q" data-recheck>Check again</button><a class="ql" data-remote>Use a GPU on another machine</a>`);
-    const where = writableDir();
-    const free = where ? freeAt(m, where) : null;
+    if (bl.length) return { title: `Basalt cannot run on ${where()} yet.`, text: `${bl.join(". ")}.`, primary: `<button type="button" class="btn primary" data-recheck>Check again</button>`, quiet: "" };
+    const dir = writableDir();
+    const free = dir ? freeAt(m, dir) : null;
     const need = toFetch() + (CUDA_BYTES[`${m.os}-${m.arch}`] || 0) + (1 << 30);
     if (loaded && free !== null && need > free) {
-      return fix("Not enough disk for the model", `The model goes to ${where}. Free some space there, or pick a smaller model.`,
-        [["Free", size(free)], ["Needed", size(need)]], `<button type="button" class="btn q" data-recheck>Check again</button><a class="ql" data-models>Other models</a>`);
+      return { title: "There is not enough disk space.", text: `The model goes to ${dir}, which has ${size(free)} free and needs ${size(need)}. Free some space, or choose a smaller model.`,
+        primary: `<button type="button" class="btn primary" data-recheck>Check again</button>`, quiet: `<button type="button" class="quiet" data-models>Choose another model</button>` };
     }
-    return "";
+    return null;
   }
 
   function welcome(): string {
-    const m = machine!, s = setup(), c = cat();
-    const eyebrow = `${where() === "this PC" ? "This PC" : where()} · ${m.gpus.map((g) => `${shortCard(g.name)} · ${Math.round(g.vram_mib / 1024)} GB`).join(" · ") || "no NVIDIA GPU"} · ${Math.round(m.ram_mib / 1024)} GB RAM`;
-    const stop = blockers();
-    if (stop || !s) {
-      return `<div class="eyebrow">${esc(eyebrow)}</div><h1>${stop ? "One thing first." : "No measured setup for this card."}</h1>`
-        + (stop || fix("Pick a model by hand", "Basalt's docs have no measured setup for this card yet. The Models page lists every pack with its size.", [], `<button type="button" class="btn" data-allpacks>Choose a model</button>`));
+    const s = setup(), c = cat();
+    const stop = blocker();
+    if (stop) return `<section class="screen"><h1>${esc(stop.title)}</h1><p class="lede">${esc(stop.text)}</p><div class="actions">${stop.primary}${stop.quiet}</div></section>`;
+    if (!s) {
+      return `<section class="screen"><h1>There is no measured setup for this card yet.</h1><p class="lede">Choose a model from the list of everything Basalt can download.</p>`
+        + `<div class="actions"><button type="button" class="btn primary" data-allpacks>Choose a model</button></div></section>`;
     }
     const name = c?.name || s.model;
-    const bytes = toFetch();
-    const own = s.recommended ? "" : `<p class="why">You picked this one from Other models: ${esc(s.fit_note)}.</p>`;
-    const fit = s.fit === "ram" ? "experts that do not fit stay in RAM" : `fits on the ${card()}`;
-    const ctx = Number(s.entry["max-context"] || c?.maxContext || 0);
-    const facts = [c?.type === "moe" ? "MoE" : c?.type || "", (c?.input || []).join(", "), ctx ? `${Math.round(ctx / 1024)}K context` : "", fit].filter(Boolean).join(" · ");
-    const check = (k: string, v: string, ok = true) => `<div>${esc(k)}<span class="${ok ? "ok" : ""}">${esc(v)}</span></div>`;
-    const disk = writableDir() ? freeAt(m, writableDir()!) : null;
     const short = alias(s.model) === "qwen4" ? "Qwen4" : name;
-    return `<div class="eyebrow">${esc(eyebrow)}</div>`
-      + `<h1>Your ${esc(card())} can run<br><em>${esc(name)}</em>${s.speed_tps ? ` at up to ${s.speed_tps} tok/s` : ""}.</h1>`
-      + `<p class="lede">One click gets the engine, NVIDIA's CUDA libraries and the model, all at once, each file checked against its hash. Then you are chatting.</p>`
-      + (s.recommended && s.why ? `<p class="why">${esc(s.why)}</p>` : own)
-      + `<div class="obcard"><div><div class="mname">${esc(name)}</div><div class="msub">${esc(facts)}</div>`
-      + `<div class="big"><div><div class="v">${loaded ? (bytes / 1e9).toFixed(1) : "..."}<small>GB</small></div><div class="l">${!bytes && loaded ? "nothing to download" : models?.paused.some((p) => p.file === file()?.file) ? "left to download, picking up where it stopped" : "to download"}</div></div>`
-      + `${local() ? `<div><div class="v">ready</div><div class="l">${esc(local()!.file)} is on disk</div></div>` : ""}</div></div>`
-      + `<div class="checks">${check("NVIDIA driver", m.driver ? `${m.driver} ok` : "missing", !!m.driver)}`
-      + check("CUDA libraries", cudaReady ? "ready" : "fetched from NVIDIA", cudaReady)
-      + (disk !== null ? check("Disk", `${size(disk)} free`) : "")
-      + check("Engine", engineTag ? `${engineTag} installed` : release?.pick ? `${release.tag} · ${size(release.pick.size)}` : "...", !!engineTag)
-      + `<div class="q">Your config stays a plain file you can edit.</div></div></div>`
-      + `<div class="go"><button type="button" class="btn xl" data-setup ${loaded && !starting ? "" : "disabled"}>${starting ? "Starting..." : `Get ${esc(short)} and start`}<kbd>Enter</kbd></button>`
-      + `<span class="quiet">${!local() && S.machine?.kind === "local" ? `<a data-have>I already have the model file</a>` : ""}<a data-models>Other models</a><a data-remote>${where() === "this PC" ? "Use a GPU on another machine" : "Use another machine"}</a></span></div>`;
+    const bytes = toFetch();
+    const ctx = Number(s.entry["max-context"] || c?.maxContext || 0);
+    const fit = s.fit === "ram" ? "experts that don't fit the GPU stay in RAM" : `fits on the ${card()}`;
+    const facts = [inputs(c?.input || []), ctx ? `${Math.round(ctx / 1024)}K context` : "", fit].filter(Boolean).join(" · ");
+    const there = local()
+      ? `${short} is already on ${where()}, so one click gets the engine and NVIDIA's libraries, each file checked.`
+      : `The fastest model that fits ${where()}. One click gets the engine, NVIDIA's libraries and the model, each file checked.`;
+    const dl = !loaded ? "..." : bytes ? (bytes / 1e9).toFixed(1) + " GB" : "Nothing";
+    return `<section class="screen"><h1>Your ${esc(card())} can run ${esc(short)}${s.speed_tps ? ` at up to ${s.speed_tps} tok/s` : ""}.</h1>`
+      + `<p class="lede">${esc(there)}</p>`
+      + `<div class="pick"><h2>${esc(name)}</h2><div class="size"><b>${esc(dl)}</b>to download</div><p>${esc(facts)}</p></div>`
+      + `<div class="actions"><button type="button" class="btn primary" data-primary data-setup ${loaded && !starting ? "" : "disabled"}>${starting ? "Starting" : `Get ${esc(short)} and start`}</button>`
+      + `<button type="button" class="quiet" data-models>Choose another model</button></div></section>`;
   }
 
-  /** Every model this machine's card could run, with how it fits: on the card, experts in RAM, or not at all. */
-  function othersPanel(): string {
-    const rows = setups.map((s, i) => {
+  /** Every model this machine's card can run, fastest first; each row starts its setup. */
+  function modelList(): string {
+    const order = setups.map((s, i) => ({ s, i })).filter((x) => x.s.fit !== "no")
+      .sort((a, b) => (b.s.speed_tps ?? -1) - (a.s.speed_tps ?? -1) || Number(b.s.recommended) - Number(a.s.recommended));
+    const rows = order.map(({ s, i }) => {
       const c = catOf(s.model), peer = s.title.includes("peer expert tier");
       const name = peer ? `${c?.name || s.model} with a second card` : c?.name || s.model;
-      const facts = [c?.type === "moe" ? "MoE" : c?.type || "", s.recommended ? "recommended" : ""].filter(Boolean).join(" · ");
-      const needs = s.fit === "no" ? "" : `about ${s.vram_gib} GB on the card${s.fit === "ram" ? `, ${s.ram_gib} GB of RAM` : ""}`;
-      return `<div class="orow${s.fit === "no" ? " no" : ""}"><div><div class="nm">${esc(name)}</div><div class="fx">${esc(facts)}</div></div>`
-        + `<div class="fit">${esc(s.fit_note)}${needs ? `<div class="fx">${esc(needs)}</div>` : ""}</div>`
-        + `<div class="spd">${s.speed_tps ? `up to ${s.speed_tps} tok/s` : ""}</div><div class="sz">${s.pack_gib ? esc(size(s.pack_gib * 1073741824)) : ""}</div>`
-        + `<div>${s.fit === "no" ? "" : `<button type="button" class="btn${s.recommended ? "" : " q"}" data-get="${i}">Get</button>`}</div></div>`;
+      const fx = [s.speed_tps ? `up to ${s.speed_tps} tok/s` : "", s.pack_gib ? size(s.pack_gib * 1073741824) : "", s.fit === "ram" ? "experts in RAM" : ""].filter(Boolean).join(" · ");
+      return `<button type="button" class="row" data-get="${i}"><div><b>${esc(name)}</b><span>${esc(fx)}</span></div><div class="go">→</div></button>`;
     }).join("");
-    return `<div class="eyebrow">Other models for ${esc(where() === "this PC" ? "this PC" : where())}</div><h1>Every model, with how it fits here.</h1>`
-      + `<p class="lede">Sizes are what you download.</p>`
-      + `<div class="orows">${rows || `<div class="note">No model is listed for this card.</div>`}</div>`
-      + `<div class="go"><span class="quiet"><a data-back>Back</a><a data-allpacks>All packs and quants</a></span></div>`;
+    return `<section class="screen${order.length > 4 ? " wide" : ""}"><h1>Choose a model.</h1><p class="lede">Every model that runs on ${esc(where())}, fastest first.</p>`
+      + `<div class="rows${order.length > 4 ? " two" : ""}">${rows || `<p class="note">No model is listed for this card.</p>`}</div>`
+      + `<div class="links"><button type="button" class="quiet" data-back>Back</button><button type="button" class="quiet" data-allpacks>All packs and quants</button></div></section>`;
   }
 
   function progress(st: SetupState): string {
-    const total = st.lanes.reduce((a, l) => a + l.total, 0), done = st.lanes.reduce((a, l) => a + l.done, 0);
-    rate.push(done, Date.now());
-    const fetching = st.step === "fetch" || !st.step;
-    // fetching is most of the wait; the last few percent are the config, the start and the load
-    const pct = st.state === "done" ? 100 : fetching ? (total ? Math.floor((done / total) * 95) : 0) : st.step === "load" ? 98 : 96;
-    const left = fetching && rate.bps > 0 ? timeLeft((total - done) / rate.bps) : "";
-    const line = st.state === "failed" ? "" : fetching && total && done >= total ? "Unpacking and setting up the engine" : fetching
-      ? [left, total ? `${(done / 1e9).toFixed(1)} of ${(total / 1e9).toFixed(1)} GB` : "", rate.bps ? `${Math.round(rate.bps / 1e6)} MB/s` : "Connecting"].filter(Boolean).join(" · ")
-      : STEP[st.step || ""] || "";
-    const lane = (label: string, detail: string, d: number, t: number, state: string, right: string): string =>
-      `<div class="lane ${state}"><div class="t"><b>${esc(label)}</b><span>${esc(right)}</span></div>${detail ? `<div class="s">${esc(detail)}</div>` : ""}<div class="bar"><i style="width:${t ? Math.min(100, (d / t) * 100) : 0}%"></i></div></div>`;
-    const amount = (d: number, t: number): string => (t > 5e8 ? `${(d / 1e9).toFixed(1)} / ${(t / 1e9).toFixed(1)} GB` : `${size(d)} / ${size(t)}`);
-    const lanes = st.lanes.map((l) => lane(l.label, l.detail, l.done, l.total, l.state,
-      l.state === "done" ? "ready" : l.step === "python" ? "Python environment" : l.step === "unpack" ? "unpacking" : amount(l.done, l.total))).join("");
+    const parts = st.lanes.map((l) => {
+      const label = /^CUDA/.test(l.label) ? `NVIDIA ${l.label}` : l.label;
+      const right = l.state === "done" ? "Done" : l.step === "unpack" ? "Unpacking" : l.step === "python" ? "Setting up Python" : partText(l.done, l.total);
+      return { label, right, done: l.state === "done", pct: l.state === "done" ? 100 : l.total ? Math.min(100, (l.done / l.total) * 100) : 0, wait: false, busy: false };
+    });
     const loading = st.step === "load" || st.step === "start" || st.step === "config";
-    return `<div class="eyebrow">Setting up ${esc(st.model || "the model")} on ${esc(where())}</div>`
-      + `<div class="pct">${pct}<small>%</small></div><div class="eta">${esc(line)}</div>`
-      + (st.state === "failed" ? `<div class="obfix"><h2>The setup stopped</h2><p>${esc(st.error || "")}</p><div class="act"><button type="button" class="btn" data-setup>Try again</button><span class="quiet">Finished pieces are kept, and downloads resume where they stopped.</span></div></div>` : "")
-      + `<div class="lanes">${lanes}${lane(`Load into the ${card()}`, "", st.state === "done" ? 1 : 0, 1, st.state === "done" ? "done" : loading ? "" : "wait", st.state === "done" ? "ready" : loading ? STEP[st.step!].toLowerCase() : "next")}</div>`
-      + `<p class="quiet" style="margin-top:30px">${S.machine?.kind === "local" ? "If you close Basalt, the downloads pick up where they stopped next time." : `This runs on ${esc(S.machine?.name ?? "the machine")}: you can close Basalt and it carries on.`}</p>`;
+    const doneAll = st.state === "done";
+    parts.push({ label: `Load into the ${card()}`, right: doneAll ? "Done" : loading ? "Loading" : "Next", done: doneAll, pct: doneAll ? 100 : 0, wait: !loading && !doneAll, busy: loading && !doneAll });
+    const rows = parts.map((p) => `<div class="part${p.done ? " done" : ""}${p.wait ? " wait" : ""}"><span>${esc(p.label)}</span><em>${esc(p.right)}</em><div class="track${p.busy ? " busy" : ""}"><i style="width:${p.pct}%"></i></div></div>`).join("");
+    const lede = S.machine?.kind === "local" ? "If you close Basalt, downloads pick up where they stopped next time." : `You can close this window; setup carries on on ${where()}.`;
+    return `<section class="screen"><h1>Setting up ${esc(where())}.</h1><p class="lede">${esc(lede)}</p><div class="parts">${rows}</div>`
+      + (doneAll ? `<div class="actions"><button type="button" class="btn primary" data-primary data-continue>Continue</button></div>` : "")
+      + (st.state === "failed" ? `<p class="err">${esc(st.error || "The setup stopped.")}</p><div class="actions"><button type="button" class="btn primary" data-primary data-setup>Try again</button><span class="note">Finished parts are kept, and downloads resume where they stopped.</span></div>` : "")
+      + `</section>`;
+  }
+
+  function ready(): string {
+    return `<section class="screen wide"><p class="label">${esc(readyName)} is ready on ${esc(where())}</p>`
+      + `<h1 class="big"><span id="rate" data-rate="${Math.round(demoRate)}">${Math.round(demoRate)}</span> tok/s</h1>`
+      + `<div class="demo"><p class="ask">${esc(DEMO_ASK)}</p><div class="stream" id="out">${esc(demoErr || demoText)}</div></div>`
+      + `<div class="actions"><button type="button" class="btn primary" data-primary data-chat>Start chatting</button><button type="button" class="quiet" data-again ${demoOn ? "disabled" : ""}>Run it again</button></div></section>`;
+  }
+
+  /** Send the fixed prompt to the real model through the agent and show the speed it measured on the stream. */
+  function demo(): void {
+    if (demoOn) return;
+    demoOn = true; demoText = ""; demoRate = 0; demoErr = "";
+    const model = loadedModel();
+    const turns: { role: string; content?: string; stats?: string; error?: string }[] = [];
+    let id = "", firstAt: number | null = null;
+    const paint = (): void => {
+      const r = el.querySelector("#rate"), o = el.querySelector("#out");
+      if (r) { r.textContent = String(Math.round(demoRate)); r.setAttribute("data-rate", String(Math.round(demoRate))); }
+      if (o) o.textContent = demoErr || demoText;
+    };
+    const finish = (): void => {
+      demoOn = false;
+      unsub?.(); unsub = null;
+      // the agent's own figure for the whole answer replaces the running estimate
+      const last = turns.filter((t) => t.role === "assistant").pop();
+      const exact = Number(/(\d+) tok\/s/.exec(last?.stats || "")?.[1]);
+      if (exact) demoRate = exact;
+      if (last?.error && !demoText) demoErr = last.error;
+      if (id) void api.agent.request("DELETE", `/a/v1/chats/${id}`).catch(() => undefined);
+      draw();
+    };
+    unsub = api.agent.onEvent((ev) => {
+      if (ev.type === "folders" || ev.chat !== id) return;
+      if (ev.type === "turns") {
+        turns.length = ev.len; turns.splice(ev.from, ev.turns.length, ...(ev.turns as typeof turns));
+        const text = turns.filter((t) => t.role === "assistant").pop()?.content || "";
+        if (text && text !== demoText) {
+          const now = performance.now();
+          firstAt ??= now;
+          demoText = text;
+          // about four characters a token while it streams; the finished answer reports the exact rate
+          const r = decodeRate(Math.round(text.length / 4), firstAt, now);
+          if (r && text.length > 12) demoRate = r;
+          paint();
+        }
+      } else if (ev.type === "status" && !ev.streaming && id) finish();
+    });
+    void (async () => {
+      try {
+        const c = (await api.agent.request("POST", "/a/v1/chats", { ephemeral: true })) as { id: string };
+        id = c.id; demoChat = id;
+        await api.agent.request("POST", `/a/v1/chats/${id}/send`, { text: DEMO_ASK, agent: "none", think: false, model: model || "" }, true);
+      } catch (x) { demoErr = (x as Error).message || String(x); finish(); }
+    })();
+  }
+  function stopDemo(): void {
+    unsub?.(); unsub = null;
+    if (demoOn && demoChat) void api.agent.request("POST", `/a/v1/chats/${demoChat}/stop`).finally(() => api.agent.request("DELETE", `/a/v1/chats/${demoChat}`)).catch(() => undefined);
+    demoOn = false;
   }
 
   function draw(): void {
-    if (!machine) { html(el, `<div class="obin"><div class="eyebrow">Reading the machine...</div></div>`); return; }
+    if (!machine) { html(el, `<div class="screen"><p class="lede">Reading the machine.</p></div>`); return; }
     const st = S.setup;
-    const busy = !!st && (st.state === "running" || st.state === "failed");
-    html(el, `<div class="contour"></div><div class="obin">${busy ? progress(st!) : others ? othersPanel() : welcome()}</div>`);
+    const busy = !!st && (st.state === "running" || st.state === "failed" || (st.state === "done" && stage !== "ready"));
+    el.classList.toggle("setup", busy);
+    document.body.classList.toggle("onb-setup", busy);
+    html(el, busy ? progress(st!) : stage === "ready" ? ready() : stage === "models" ? modelList() : welcome());
   }
 
   async function begin(): Promise<void> {
@@ -258,48 +326,51 @@ export function firstView(): View {
   }
 
   const onKey = (e: KeyboardEvent): void => {
-    if (e.key === "Enter" && !(e.target as HTMLElement).closest("textarea, input") && el.querySelector("[data-setup]:not([disabled])")) void begin();
+    if (e.key === "Enter" && !(e.target as HTMLElement).closest("textarea, input, button") && el.querySelector("[data-primary]:not([disabled])")) el.querySelector<HTMLElement>("[data-primary]")!.click();
   };
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
-    if (t.closest("[data-models]")) { others = true; draw(); }
-    if (t.closest("[data-back]")) { others = false; draw(); }
+    if (t.closest("[data-models]")) { stage = "models"; draw(); }
+    if (t.closest("[data-back]")) { stage = "welcome"; draw(); }
     if (t.closest("[data-allpacks]")) shell.go("models");
     if (t.closest("[data-remote]")) shell.go("machines", "remote");
     const get = t.closest<HTMLElement>("[data-get]");
     if (get) {
-      pick = Number(get.dataset.get); others = false;
+      pick = Number(get.dataset.get); stage = "welcome";
       void act(async () => { await fetchFiles(); await begin(); });
     }
     if (t.closest("[data-setup]")) void begin();
     if (t.closest("[data-recheck]")) void act(load);
-    if (t.closest("[data-have]")) {
-      // a folder that already holds the pack is added read-only, so the pack is used where it is
-      void act(async () => {
-        const dir = await api.pickFolder();
-        if (!dir) return;
-        await req("PATCH", "/m/v1/settings", { model_dir: dir });
-        await load();
-        if (!local()) shell.toast(`No ${cat()?.name || "model"} pack in ${dir}.`);
-      });
+    if (t.closest("[data-again]")) { (document.activeElement as HTMLElement | null)?.blur(); demo(); draw(); }
+    if (t.closest("[data-continue]")) {
+      stage = "ready";
+      readyName = catOf(S.setup?.model || "")?.name || cat()?.name || S.setup?.model || "The model";
+      // Salty's panel steps aside; the conversation stays in the app's Salty
+      const drawer = document.getElementById("drawer");
+      if (drawer) drawer.hidden = true;
+      demo(); draw();
     }
+    if (t.closest("[data-chat]")) { stopDemo(); shell.go("chat"); }
     const u = t.closest<HTMLElement>("[data-open-url]");
     if (u) window.open(u.dataset.openUrl, "_blank");
   });
   return {
     el,
     mount: () => {
+      document.body.classList.add("onboarding");
       void act(load);
       document.addEventListener("keydown", onKey);
       // a failed check reads the machine again by itself, so an updated driver shows without a click
-      timer = setInterval(() => { if (machine && !S.setup && blockers()) void load().catch(() => {}); }, 5000);
+      timer = setInterval(() => { if (machine && !S.setup && blocker()) void load().catch(() => {}); }, 5000);
     },
-    unmount: () => { if (timer) clearInterval(timer); document.removeEventListener("keydown", onKey); },
+    unmount: () => { if (timer) clearInterval(timer); stopDemo(); document.body.classList.remove("onboarding", "onb-setup"); document.removeEventListener("keydown", onKey); },
     update: (why) => {
       if (why !== "setup") return;
-      if (S.setup?.state === "done") { shell.go("chat"); return; }
-      draw();
+      // setup never moves on by itself: Continue does, so a talk with Salty is not cut off
+      if (stage !== "ready") {
+        draw();
+        if (S.setup?.state === "done") el.querySelector<HTMLElement>("[data-continue]")?.focus();
+      }
     },
-    foot: () => (machine ? machineFoot(machine) : null),
   };
 }

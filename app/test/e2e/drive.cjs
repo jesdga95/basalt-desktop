@@ -42,6 +42,24 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(shotsDir, `${name}.png`), img.toPNG());
     console.log(`shot ${name}`);
   };
+  /** A paste as a person does it: the text goes to the system clipboard and Ctrl+V (Cmd+V on a Mac) goes to the page. */
+  const paste = async (text) => {
+    require("electron").clipboard.writeText(text);
+    const modifiers = [process.platform === "darwin" ? "meta" : "control"];
+    wc.focus();
+    wc.sendInputEvent({ type: "keyDown", keyCode: "V", modifiers });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "V", modifiers });
+    await wait(300);
+  };
+  /** A key, as the keyboard sends it. */
+  const press = async (keyCode) => {
+    wc.focus();
+    wc.sendInputEvent({ type: "keyDown", keyCode });
+    wc.sendInputEvent({ type: "char", keyCode });
+    wc.sendInputEvent({ type: "keyUp", keyCode });
+    await wait(200);
+  };
+  const resize = async (w, h) => { win.setSize(w, h); await wait(400); };
   const record = (dir) => {
     fs.mkdirSync(dir, { recursive: true });
     let on = true, n = 0, last = Date.now();
@@ -72,7 +90,7 @@ app.whenReady().then(async () => {
   };
   let code = 0;
   try {
-    await require(path.resolve(planFile))({ js, click, until, wait, shot, record });
+    await require(path.resolve(planFile))({ js, click, until, wait, shot, record, paste, press, resize });
   } catch (e) {
     console.log(`FAILED: ${e.message}`);
     await shot("failure").catch(() => {});

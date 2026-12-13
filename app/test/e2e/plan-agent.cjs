@@ -6,12 +6,12 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-module.exports = async ({ js, click, until, wait, shot }) => {
+module.exports = async (h) => {
+  const { js, click, until, wait, shot } = h;
   const { work } = require("./fake-setup.cjs").prepare();
   const { ask, key, idle, lastAnswer, exists } = require("./fake-setup.cjs").drivers({ js, click, until, wait }, work);
 
-  await until(`document.querySelector("[data-local], #mdl .stx")`, "the app", 60000);
-  if (await js(`!document.querySelector("#mdl .stx")`)) await click("[data-local]");
+  await require("./onb.cjs").pairBox(h);
   await until(`document.querySelector("#mdl .stx")`, "this PC paired", 60000);
   if (await js(`document.querySelector("#mdl .stx").textContent === "stopped"`)) { await click("#mdl"); await click('[data-op="start"]'); await click('[data-yes="start"]'); }
   await until(`document.querySelector(".mdl.ready")`, "the fake model loaded", 60000);
