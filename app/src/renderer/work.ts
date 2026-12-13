@@ -2,7 +2,7 @@
 // the folder is on, whichever machine runs the model. Edits and commands come back held; the user's approval in the
 // chat decides them.
 import type { ChatFolder, ToolCall } from "../shared/api";
-import { toolArgs, type Agent, type Turn } from "./agent";
+import { toolArgs, type Agent, type ExecContext, type Turn } from "./agent";
 import { ICON } from "./dom";
 import { reqOn, S } from "./store";
 
@@ -11,6 +11,7 @@ const TOOLS = [
   { type: "function", function: { name: "search", description: "Find lines containing some text (case-insensitive) in the folder's files.", parameters: { type: "object", properties: { query: { type: "string" }, path: { type: "string", description: "A subfolder or file to search in; the whole folder when left out" } }, required: ["query"] } } },
   { type: "function", function: { name: "list", description: "List files and subfolders.", parameters: { type: "object", properties: { path: { type: "string", description: "A subfolder; the folder itself when left out" }, depth: { type: "integer", description: "Levels to go down, default 2" } } } } },
   { type: "function", function: { name: "edit", description: "Change a file: replace one exact piece of text (it must occur once) with new text. With old left empty, create a new file. The user sees the diff and approves it first.", parameters: { type: "object", properties: { path: { type: "string" }, old: { type: "string", description: "The exact text to replace, with enough around it to be unique" }, new: { type: "string" } }, required: ["path", "new"] } } },
+  { type: "function", function: { name: "task", description: "Hand a self-contained question to a helper that can list, search and read the folder (not change it) and get its findings back. Use it for wide searches, so your own context stays small.", parameters: { type: "object", properties: { task: { type: "string", description: "What to find out, with everything the helper needs to know" } }, required: ["task"] } } },
   { type: "function", function: { name: "run", description: "Run a shell command in the folder, such as a build or the tests. The user approves it first. Output is cut to the start and the end when long.", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } },
 ];
 
@@ -72,6 +73,23 @@ export function describe(name: string, r: Record<string, unknown>): { text: stri
   return { text: JSON.stringify(r), note: "" };
 }
 
+const READ_TOOLS = new Set(["read", "search", "list"]);
+const HELPER_ROUNDS = 12;
+
+/** The helper the task tool starts: the folder's read-only tools and a prompt to report findings. */
+export function helperAgent(f: ChatFolder): Agent {
+  const main = workAgent(f);
+  return {
+    ...main,
+    name: "The helper",
+    prompt: [`You help a coding assistant by looking things up in the folder ${f.path}. Every path is relative to it.`,
+      "You can list, search and read files, not change them. Answer with what you found: the files and lines that matter, and short quotes. Be brief."].join("\n\n"),
+    tools: TOOLS.filter((t) => READ_TOOLS.has(t.function.name)),
+    maxRounds: HELPER_ROUNDS,
+    exec: (c, t, ctx) => (READ_TOOLS.has(c.function.name) ? main.exec(c, t, ctx) : Promise.resolve(`Error: the helper can only list, search and read`)),
+  };
+}
+
 export function workAgent(f: ChatFolder): Agent {
   const base = `/m/v1/folders/${encodeURIComponent(f.id)}`;
   return {
@@ -81,20 +99,25 @@ export function workAgent(f: ChatFolder): Agent {
     maxRounds: WORK_MAX_ROUNDS,
     lastRound: LAST_ROUND,
     mode: rules.get(f.id)?.auto_edit ? "Edits apply without asking · commands ask" : "Edits and commands ask first",
-    async exec(c: ToolCall, t: Turn, changed: () => void): Promise<string> {
+    async exec(c: ToolCall, t: Turn, ctx: ExecContext): Promise<string> {
       const a = toolArgs(c);
       if (a == null) return "Error: the arguments are not valid JSON.";
       const name = c.function.name;
+      if (name === "task") {
+        const r = await ctx.ask(helperAgent(f), String(a.task ?? ""));
+        t.note = `${r.steps} step${r.steps === 1 ? "" : "s"}`;
+        return r.answer;
+      }
       const r = await reqOn<ToolAnswer>(f.machine, "POST", `${base}/tools/${encodeURIComponent(name)}`, a);
       let result = r.result;
       if (r.pending) {
         t.pending = r.pending;
-        changed();
+        ctx.changed();
         const { yes, always } = await new Promise<Decision>((resolve) => waiting.set(r.pending!.id, resolve));
         waiting.delete(r.pending.id);
         t.pending = undefined;
         t.decided = yes ? "approved" : "denied";
-        changed();
+        ctx.changed();
         const d = await reqOn<{ result: Record<string, unknown> }>(f.machine, "POST", `${base}/actions/${encodeURIComponent(r.pending.id)}`, { approve: yes, always });
         if (always) rules.set(f.id, { ...(rules.get(f.id) ?? { auto_edit: false, allow: [] }), allow: [...(rules.get(f.id)?.allow ?? []), r.pending.command ?? ""] });
         if (!yes) return `The user denied this ${name === "edit" ? "edit" : "command"}.`;
@@ -113,6 +136,7 @@ export function workAgent(f: ChatFolder): Agent {
         case "list": return { verb: "Listed", arg: s("path") || ".", icon: ICON.folder };
         case "edit": return { verb: a.old ? "Edited" : "Created", arg: s("path"), icon: ICON.edit };
         case "run": return { verb: "Ran", arg: s("command"), icon: ICON.run };
+        case "task": return { verb: "Asked a helper", arg: s("task"), icon: ICON.search };
         default: return { verb: c.function.name, arg: "", icon: ICON.pulse };
       }
     },

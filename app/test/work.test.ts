@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Turn } from "../src/renderer/agent";
+import type { ExecContext, Turn } from "../src/renderer/agent";
 
 const calls: { method: string; path: string; body?: unknown; machine?: string }[] = [];
 let answer: (path: string, body?: unknown) => unknown = () => ({});
@@ -11,9 +11,11 @@ let answer: (path: string, body?: unknown) => unknown = () => ({});
 const folder = { machine: "m_1", id: "f_1", name: "site", path: "/code/site" };
 const call = (name: string, args: object) => ({ id: "c1", type: "function" as const, function: { name, arguments: JSON.stringify(args) } });
 
+const ctx = (changed: () => void = () => {}, ask: ExecContext["ask"] = async () => ({ answer: "", steps: 0 })): ExecContext => ({ changed, ask });
+
 describe("workspace agent", async () => {
   const { S } = await import("../src/renderer/store");
-  const { decideAction, describe: describeResult, denyAll, workAgent } = await import("../src/renderer/work");
+  const { decideAction, describe: describeResult, denyAll, helperAgent, workAgent } = await import("../src/renderer/work");
   const { groups } = await import("../src/renderer/views/chat");
   const { changeMark } = await import("../src/renderer/views/workpanel");
   S.machine = { id: "m_1", name: "forge", kind: "local", host: "127.0.0.1", port: 7443, fingerprint: "" } as never;
@@ -26,7 +28,7 @@ describe("workspace agent", async () => {
       : { result: { path: "src/a.ts", added: 1, removed: 1 } };
     const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
     let redraws = 0;
-    const done = workAgent(folder).exec(call("edit", { path: "src/a.ts", old: "x", new: "y" }), t, () => redraws++);
+    const done = workAgent(folder).exec(call("edit", { path: "src/a.ts", old: "x", new: "y" }), t, ctx(() => redraws++));
     await new Promise((r) => setTimeout(r, 0));
     expect(t.pending?.id).toBe("a_1");
     decideAction("a_1", true);
@@ -41,7 +43,7 @@ describe("workspace agent", async () => {
   it("tells the model when the user denies, and stopping denies what waits", async () => {
     answer = (path) => (path.includes("/tools/") ? { pending: { id: "a_2", kind: "run", command: "rm -rf build" } } : { result: { denied: true } });
     const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
-    const done = workAgent(folder).exec(call("run", { command: "rm -rf build" }), t, () => {});
+    const done = workAgent(folder).exec(call("run", { command: "rm -rf build" }), t, ctx());
     await new Promise((r) => setTimeout(r, 0));
     denyAll();
     expect(await done).toBe("The user denied this command.");
@@ -53,7 +55,7 @@ describe("workspace agent", async () => {
     answer = (path) => (path.includes("/tools/") ? { pending: { id: "a_3", kind: "run", command: "npm test" } } : { result: { exit: 0, seconds: 1, output: "ok" } });
     const { rules } = await import("../src/renderer/work");
     const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
-    const done = workAgent(folder).exec(call("run", { command: "npm test" }), t, () => {});
+    const done = workAgent(folder).exec(call("run", { command: "npm test" }), t, ctx());
     await new Promise((r) => setTimeout(r, 0));
     decideAction("a_3", true, true);
     expect(await done).toMatch(/^exit 0/);
@@ -69,8 +71,21 @@ describe("workspace agent", async () => {
     calls.length = 0;
     answer = () => ({ result: { path: "a", from: 1, lines: 1, total: 1, text: "1\tx" } });
     const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
-    await workAgent({ ...folder, machine: "m_pc" }).exec(call("read", { path: "a" }), t, () => {});
+    await workAgent({ ...folder, machine: "m_pc" }).exec(call("read", { path: "a" }), t, ctx());
     expect(calls.map((c) => c.machine)).toEqual(["m_pc"]);
+  });
+
+  it("hands a task to a read-only helper and answers its findings", async () => {
+    const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
+    let asked: { tools: string[]; task: string } | null = null;
+    const r = await workAgent(folder).exec(call("task", { task: "where is greet defined?" }), t, ctx(() => {}, async (a, task) => {
+      asked = { tools: (a.tools as { function: { name: string } }[]).map((x) => x.function.name), task };
+      return { answer: "greet.py line 1", steps: 2 };
+    }));
+    expect(r).toBe("greet.py line 1");
+    expect(t.note).toBe("2 steps");
+    expect(asked).toEqual({ tools: ["read", "search", "list"], task: "where is greet defined?" });
+    expect(await helperAgent(folder).exec(call("edit", { path: "a", old: "", new: "x" }), t, ctx())).toMatch(/only list, search and read/);
   });
 
   it("describes results for the model and the row", () => {

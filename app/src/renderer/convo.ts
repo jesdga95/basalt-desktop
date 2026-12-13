@@ -3,7 +3,7 @@
 import type { ChatEvent, ToolCall } from "../shared/api";
 import { diffLines, esc, ICON, num } from "./dom";
 import { render, split } from "./markdown";
-import { calls, compact, run, toolDeltas, usedTokens, type Agent, type Round, type Turn } from "./agent";
+import { calls, compact, run, toolDeltas, usedTokens, type Agent, type ExecContext, type Round, type Turn } from "./agent";
 import { bestHeading, plainLine, type DocHit } from "./salty";
 import { api, loadedModel, req, S } from "./store";
 import { decideAction, denyAll } from "./work";
@@ -112,7 +112,7 @@ export class Convo {
     await run({
       turns: this.turns, agent,
       stream: (m, sent, last) => this.round(model, agent, m, sent, last),
-      exec: (c, t) => (agent as Agent).exec(c, t, () => this.draw()),
+      exec: (c, t) => (agent as Agent).exec(c, t, this.context(model)),
       prepare: () => { if (compact(this.turns, num(S.frame?.engine?.max_context) ? (S.frame?.engine?.max_context as number) : 0)) this.chrome(); },
       changed: () => this.draw(),
     });
@@ -193,6 +193,20 @@ export class Convo {
   private schedule(): void {
     if (this.frame) return;
     this.frame = requestAnimationFrame(() => { this.frame = 0; this.draw(); });
+  }
+
+  /** The context calls run in: redraw, and ask a helper agent on the same model, out of sight of this chat. */
+  private context(model: string): ExecContext {
+    const ctx: ExecContext = {
+      changed: () => this.draw(),
+      ask: async (sub, task) => {
+        const turns: Turn[] = [{ role: "user", content: task }];
+        await run({ turns, agent: sub, stream: (m, sent, last) => this.round(model, sub, m, sent, last), exec: (c, t) => sub.exec(c, t, ctx), changed: () => {} });
+        const last = turns.filter((t) => t.role === "assistant").pop();
+        return { answer: last?.content || last?.error || "The helper gave no answer.", steps: turns.filter((t) => t.role === "tool").length };
+      },
+    };
+    return ctx;
   }
 
   /** One tool call as a row; a held edit or command adds its diff or command line and the approve and deny buttons. */

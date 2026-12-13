@@ -3,6 +3,14 @@
 import type { ChatMessage, ToolCall } from "../shared/api";
 import type { DocHit } from "./salty";
 
+/** What a running call can ask of the conversation it runs in. */
+export interface ExecContext {
+  /** Redraw, after the agent annotated the tool turn. */
+  changed(): void;
+  /** Run `agent` on its own conversation about `task`, on the same model, and answer its final reply. */
+  ask(agent: Agent, task: string): Promise<{ answer: string; steps: number }>;
+}
+
 /** An assistant with tools: its system prompt, tool definitions, round budget, and how it runs and shows a call. */
 export interface Agent {
   name: string;
@@ -11,8 +19,8 @@ export interface Agent {
   maxRounds: number;
   /** Sent as the last round's system message, when the budget is used up. */
   lastRound: string;
-  /** Runs a call. `t` is its tool turn, already shown; `changed` redraws after the agent annotates it. */
-  exec(c: ToolCall, t: Turn, changed: () => void): Promise<string>;
+  /** Runs a call. `t` is its tool turn, already shown. */
+  exec(c: ToolCall, t: Turn, ctx: ExecContext): Promise<string>;
   /** A word on how it asks, shown under the composer, such as "Edits ask first". */
   mode?: string;
   /** The call's row: a verb and its argument, such as "Read" and "src/app.ts". */
