@@ -16,8 +16,8 @@ function createWindow(): BrowserWindow {
     minHeight: 640,
     backgroundColor: "#090b0d",
     title: "Basalt",
-    // the top bar is the title bar: macOS keeps its traffic lights, elsewhere the bar draws its own window buttons
-    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : { frame: false }),
+    // the top bar is the title bar: macOS keeps its traffic lights, centred on the 52px header row (12px lights at y 20); elsewhere the bar draws its own window buttons
+    ...(process.platform === "darwin" ? { titleBarStyle: "hidden" as const, trafficLightPosition: { x: 18, y: 20 } } : { frame: false }),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.removeMenu();
