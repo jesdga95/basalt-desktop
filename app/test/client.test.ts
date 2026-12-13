@@ -65,7 +65,7 @@ describe("ManagerClient", () => {
       res.statusCode = 503;
       res.end('{"error":{"message":"no model loaded"}}');
     });
-    await expect(client.chat({}, () => {})).rejects.toThrow(/before the reply was finished/);
+    await expect(client.chat({}, () => {})).rejects.toThrow(/The reply was cut off/);
     await expect(client.chat({}, () => {})).rejects.toThrow("no model loaded");
   });
 

@@ -127,9 +127,10 @@ export class Convo {
       const ext = t.closest<HTMLAnchorElement>("a[data-ext]");
       if (ext) e.preventDefault();
     });
-    this.msgs.addEventListener("toggle", (e) => {
-      const d = e.target as HTMLElement;
-      if (d instanceof HTMLDetailsElement && d.classList.contains("think")) this.thinkOpen.set(Number(d.dataset.i), d.open);
+    // a Thinking section stays as the user left it; only a click on its summary changes that
+    this.msgs.addEventListener("click", (e) => {
+      const d = (e.target as HTMLElement).closest("summary")?.parentElement;
+      if (d instanceof HTMLDetailsElement && d.classList.contains("think")) this.thinkOpen.set(Number(d.dataset.i), !d.open);
     }, true);
     this.chrome();
     this.draw();
@@ -444,8 +445,11 @@ export class Convo {
         h += `<div class="worked" data-work="${i}"><span class="ti">${ICON.pulse}</span>Worked <em>${work.length} step${work.length === 1 ? "" : "s"}</em><span style="margin-left:auto">${open ? ICON.up : ICON.down}</span></div>`;
         if (open) h += `<div class="tth">${work.join("")}</div>`;
       }
-      const thinkOpen = this.thinkOpen.get(i) ?? (live && !sp.body);
-      if (sp.think) h += `<details class="think" data-i="${i}"${thinkOpen ? " open" : ""}><summary>Thinking</summary><div>${esc(sp.think)}</div></details>`;
+      // folded by default; while the model thinks, the summary shows the newest line of its thought
+      const thinkOpen = this.thinkOpen.get(i) ?? false;
+      const thinking = live && !sp.body;
+      const tail = thinking ? sp.think.trim().split("\n").pop()?.slice(-140) ?? "" : "";
+      if (sp.think) h += `<details class="think" data-i="${i}"${thinkOpen ? " open" : ""}><summary>${thinking ? "Thinking" : "Thought"}${tail && !thinkOpen ? `<span class="tail">${esc(tail)}</span>` : ""}</summary><div>${esc(sp.think)}</div></details>`;
       const caret = live ? '<span class="caret"></span>' : "";
       if (sp.body || live) h += `<div class="bb">${sp.body ? render(sp.body) : ""}${caret && !sp.body ? caret : ""}</div>`;
       if (answer.error) h += `<div class="err-line">${esc(answer.error)}</div>`;
@@ -453,7 +457,7 @@ export class Convo {
       const stats = [this.opts.agent() && work.length ? `${work.length} tool call${work.length === 1 ? "" : "s"}` : "", answer.stats || ""].filter(Boolean).join(" · ");
       if (stats && !live) h += `<div class="st">${esc(stats)}</div>`;
       if (!live && !this.streaming && !this.opts.book) {
-        h += `<div class="acts"><button type="button" data-act="copy" data-i="${i}">Copy</button><button type="button" data-act="regen" data-i="${i}">${answer.error || answer.stopped ? "Retry" : "Regenerate"}</button>`
+        h += `<div class="acts${answer.error || answer.stopped ? " show" : ""}"><button type="button" data-act="copy" data-i="${i}">Copy</button><button type="button" data-act="regen" data-i="${i}">${answer.error || answer.stopped ? "Retry" : "Regenerate"}</button>`
           + `${this.opts.branch ? `<button type="button" data-act="branch" data-i="${i}">Branch from here</button>` : ""}</div>`;
       }
       out.push(`<div class="cm a">${h}</div>`);

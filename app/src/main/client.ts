@@ -136,7 +136,7 @@ export class ManagerClient {
       }
     }
     if (buf.trim() && this.frame(buf, onEvent)) return;
-    throw new Error("The connection closed before the reply was finished (no [DONE]). Check the engine on that machine.");
+    throw new Error("The reply was cut off: the engine stopped or the connection to it closed. Retry once the engine runs again.");
   }
 
   /** Handle one SSE frame; true when it was [DONE]. */

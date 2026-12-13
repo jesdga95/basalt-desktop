@@ -351,3 +351,6 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .tch.can { cursor: pointer; border-radius: 4px; }
 .tch.can:hover { background: rgba(255,255,255,.02); }
 .tres { margin: 2px 0 8px 28px; padding: 10px 12px; max-height: 320px; overflow: auto; background: var(--b950); border: 1px solid var(--line); border-radius: 6px; font: 400 11.5px/1.5 var(--mono); color: var(--fg-2); white-space: pre-wrap; word-break: break-word; }
+.think summary .tail { margin-left: 10px; font: 400 12px/1 var(--sans); color: var(--fg-3); opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; max-width: calc(100% - 90px); vertical-align: -1px; }
+.cm .acts.show { opacity: 1; }
+.att { padding: 0 16px 8px; }
