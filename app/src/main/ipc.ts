@@ -4,6 +4,7 @@ import type { InstallProgress } from "../shared/api";
 import { PUSH, type Invocations, type Reply } from "../shared/channels";
 import type { ChatStore } from "./chats";
 import { discover } from "./discover";
+import { localGpu } from "./local";
 import type { Service } from "./service";
 
 function handle<C extends keyof Invocations>(channel: C, fn: (e: IpcMainInvokeEvent, ...args: Invocations[C][0]) => unknown): void {
@@ -38,6 +39,7 @@ export function registerIpc(service: Service, chats: ChatStore): void {
     return r.canceled ? null : (r.filePaths[0] ?? null);
   });
   handle("pair:local", () => service.pairLocal());
+  handle("pair:gpu", () => localGpu());
   handle("pair:lan", (_e, host, port, code) => service.pairLan(host, port, code));
   handle("pair:ssh", (e, target, sshArgs, progressId) =>
     service.pairSsh(target, sshArgs, (p: InstallProgress) => push(e.sender, PUSH.progress, { progressId, ...p })),

@@ -25,6 +25,16 @@ export function groups(list: ChatSummary[]): { folder: ChatFolder | null; chats:
   return [...out.filter((g) => g.folder), ...out.filter((g) => !g.folder)];
 }
 
+/** Set once the first reply ever has been shown with its speed. */
+const FIRST_REPLY = "basalt.firstReply";
+const firstReply = (): boolean => !localStorage.getItem(FIRST_REPLY);
+/** Prompts for the very first reply: long enough to show the speed, short to pick. */
+const READY = [
+  "Write a 600-word short story about a lighthouse keeper who finds a radio",
+  "Explain how a GPU runs a transformer, step by step",
+  "Plan three days in Kyoto for someone who loves food",
+];
+
 export function chatView(): View {
   const el = page("chat", `<aside class="chats"><div class="hd"><span class="lbl">Chats</span><span><button type="button" data-newin title="New chat in a folder">${ICON.folder}</button><button type="button" data-new title="New chat">${ICON.plus}</button></span></div><div class="pick" hidden></div><div class="list"></div></aside>`
     + `<section class="conv"><div class="ch"></div><div class="body conv"></div></section><aside class="wp" hidden></aside>`);
@@ -41,6 +51,10 @@ export function chatView(): View {
     empty: () => {
       const model = loadedModel();
       if (model && cur.folder) return `<div class="empty"><h2>${esc(cur.folder.name)}</h2>${esc(model)} works in ${esc(cur.folder.path)}: it reads and searches freely, and asks before it edits a file or runs a command.</div>`;
+      if (model && firstReply()) {
+        return `<div class="firstp"><div class="eyebrow">${esc(model)} is loaded on ${esc(S.machine?.name ?? "this PC")}</div><h1>Ready. Pick something<br>to watch it <em>fly.</em></h1>`
+          + `<div class="prompts">${READY.map((p) => `<button type="button" data-prompt="${esc(p)}">${esc(p)}</button>`).join("")}</div><p class="note">Or type your own below.</p></div>`;
+      }
       if (model) return `<div class="empty"><h2>${esc(model)}</h2>Running on ${esc(S.machine?.name ?? "")}. Ask anything; replies stream as they are written.</div>`;
       const coming = modelComing();
       if (coming) return `<div class="empty"><h2>${esc(coming.name || "The model")} is loading${coming.percent != null ? `, ${Math.round(coming.percent)}%` : ""}</h2>You can type your first message now; it goes as soon as the model is ready.</div>`;
@@ -48,6 +62,8 @@ export function chatView(): View {
       return `<div class="empty"><h2>The engine is not running</h2>Start it here; you can type your first message while the model loads.<div class="act"><button type="button" class="btn" data-start>Start the engine</button><button type="button" class="btn q" data-engine>Open the Engine page</button></div></div>`;
     },
     changed: () => { drawHead(); if (!convo.streaming) void save(); void panel.refresh(); },
+    speed: () => firstReply() && !cur.folder,
+    spoke: () => localStorage.setItem(FIRST_REPLY, "1"),
     branch: (turns) => { show({ title: "", folder: cur.folder, turns }); void save(); shell.toast("Branched into a new chat."); },
   });
   convo.turns = cur.turns;
@@ -141,6 +157,14 @@ export function chatView(): View {
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
     if (t.closest("[data-engine]")) { shell.go("engine"); return; }
+    const prompt = t.closest<HTMLElement>("[data-prompt]");
+    if (prompt) {
+      // the first reply writes its answer straight away, without a thought first, so the speed shows in the text
+      const think = convo.think;
+      convo.think = false;
+      void convo.send(prompt.dataset.prompt as string, []).finally(() => { convo.think = think; convo.chrome(); });
+      return;
+    }
     const start = t.closest<HTMLButtonElement>("[data-start]");
     if (start) {
       start.disabled = true; start.textContent = "Starting";

@@ -1,4 +1,4 @@
-// The smoke with the GPU: from the first-run page, install and start the recommended setup, then chat with the model, watch
+// The smoke with the GPU: from the first-run page, set up the recommended model with one click, then chat with it, watch
 // the engine page live, ask Salty with his tools, and stop the engine from the model menu.
 const typeAndSend = (box, text) => `(() => { const t = document.querySelector("${box} textarea"); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`;
 const goTo = (page) => `document.querySelector('[data-go="${page}"]').click()`;
@@ -8,9 +8,9 @@ module.exports = async ({ js, click, until, wait, shot }) => {
   if (await js(`!!document.querySelector("[data-local]")`)) await click("[data-local]");
   await until(`!document.querySelector(".machines")`, "pairing this PC", 40000);
   if (await js(`!!document.querySelector(".first")`)) {
-    await until(`document.querySelector("[data-go-install]") && !document.querySelector("[data-go-install]").disabled`, "the install button", 60000);
+    await until(`document.querySelector("[data-setup]") && !document.querySelector("[data-setup]").disabled`, "the setup button", 60000);
     await shot("10-first-run");
-    await click("[data-go-install]");
+    await click("[data-setup]");
   } else if (await js(`document.querySelector("#mdl .stx").textContent === "stopped"`)) {
     await click("#mdl"); await click('[data-op="start"]'); await click('[data-yes="start"]');
   }

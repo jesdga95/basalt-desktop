@@ -140,6 +140,13 @@ jobs:
           data="$RUNNER_TEMP/smoke"
           BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_BIN="$bin" BASALT_MANAGER_ARGS="--data-dir $data/manager" \
             timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-nogpu.cjs "$data/shots"
+      - name: First run with a driver older than Basalt needs, through a stand-in nvidia-smi
+        if: runner.os == 'Linux'
+        run: |
+          data="$RUNNER_TEMP/olddriver"
+          PATH="$GITHUB_WORKSPACE/app/test/e2e/fake-gpu:$PATH" BASALT_E2E_USER_DATA="$data/app" \
+            BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/app/manager-bin/${{ matrix.manager }}" BASALT_MANAGER_ARGS="--data-dir $data/manager --port 7493" \
+            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-olddriver.cjs "$RUNNER_TEMP/smoke/shots"
       - name: Switch engine versions between fake builds, with a broken one that must roll back
         if: runner.os == 'Linux'
         run: |

@@ -18,7 +18,7 @@ export interface MachineInfo {
 
 /** One message of `GET /m/v1/stream`: see docs/protocol.md. */
 export interface StreamMessage {
-  type: "state" | "log" | "server" | "download" | "job" | "config";
+  type: "state" | "log" | "server" | "download" | "job" | "config" | "setup";
   [key: string]: unknown;
 }
 
@@ -99,6 +99,8 @@ export interface BasaltApi {
   pickFolder(): Promise<string | null>;
   pair: {
     local(): Promise<MachineInfo>;
+    /** Whether this computer can run the engine itself: Linux or Windows with an NVIDIA GPU that nvidia-smi lists. */
+    gpu(): Promise<boolean>;
     lan(host: string, port: number, code: string): Promise<MachineInfo>;
     ssh(target: string, sshArgs: string[], onProgress: (p: InstallProgress) => void): Promise<MachineInfo>;
   };

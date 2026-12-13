@@ -138,3 +138,9 @@ export class LocalManager {
     this.child = null;
   }
 }
+
+/** Whether this computer can run the engine: Linux or Windows, and nvidia-smi lists a GPU within 5 s. */
+export function localGpu(): Promise<boolean> {
+  if (process.platform !== "linux" && process.platform !== "win32") return Promise.resolve(false);
+  return execFileP("nvidia-smi", ["-L"], { timeout: 5000, windowsHide: true }).then(({ stdout }) => /^GPU \d+:/m.test(stdout), () => false);
+}

@@ -167,6 +167,9 @@ document.addEventListener("keydown", (e) => {
 let salty: Convo | null = null;
 function saltyEmpty(): string {
   const model = loadedModel();
+  if (!model && S.setup?.state === "running") {
+    return `<div class="greet"><img src="salty.png" alt=""><b>Ask me anything while this downloads</b>I answer from Basalt's docs until the model is ready, then from the model itself.</div>`;
+  }
   return `<div class="greet"><img src="salty.png" alt=""><b>Ask Salty about ${esc(S.machine?.name || "this machine")}</b>`
     + (model ? "He reads the live state and Basalt's docs before he answers, and suggests config changes for you to save."
       : "No model is loaded, so Salty is in book mode: he answers from Basalt's docs alone.") + `</div>`;
@@ -208,12 +211,23 @@ async function loadMachines(): Promise<void> {
   S.machine = await api.machines.current();
 }
 
+let autoLocal = false;
 async function connect(): Promise<void> {
   unsubscribe?.();
   unsubscribe = null;
   resetMachine();
   salty?.clear();
-  if (!S.machine) { go("machines"); return; }
+  if (!S.machine) {
+    // a first launch on a computer with an NVIDIA GPU sets up this PC straight away; anywhere else, machines come first
+    if (!autoLocal && !S.machines.length && await api.pair.gpu()) {
+      autoLocal = true;
+      go("first");
+      const ok = await api.pair.local().then(() => true, (e) => { toast(errText(e)); return false; });
+      if (ok) { await loadMachines(); return connect(); }
+    }
+    go("machines");
+    return;
+  }
   unsubscribe = api.manager.onStream(handle, (st) => { S.connected = st.state === "open"; S.streamError = st.error || ""; emit("stream"); });
   await refreshServer();
   // a machine with no engine or no model in its config starts at the setup page
@@ -231,7 +245,11 @@ bindShell({ go, toast, selectMachine, loadMachines, refreshServer, salty: () => 
 let footAt = 0;
 onChange((why) => {
   view?.update(why);
-  if (salty && !$("#drawer").hidden && (why === "state" || why === "server")) { drawDrawerHead(); salty.chrome(); }
+  if (salty && !$("#drawer").hidden && (why === "state" || why === "server" || why === "setup")) {
+    drawDrawerHead(); salty.chrome();
+    // the greeting says what Salty can do now: book mode while the model downloads, the model once it is in
+    if (!salty.turns.length && why !== "state") salty.draw();
+  }
   if (why === "state" || why === "server" || why === "stream") drawTop();
   if (popover === "mdl" && why === "server") drawPop();
   const now = Date.now();

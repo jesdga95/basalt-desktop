@@ -22,6 +22,9 @@ export interface ConvoOptions {
   changed?: () => void;
   /** Start a new conversation from these turns (Branch from here); without it the action is not offered. */
   branch?: (turns: Turn[]) => void;
+  /** Whether the next reply shows its speed large (the first reply ever); `spoke` is told once it has. */
+  speed?: () => boolean;
+  spoke?: () => void;
 }
 
 export class Convo {
@@ -326,6 +329,7 @@ export class Convo {
     const acc: ToolCall[] = [];
     const t0 = performance.now();
     let first = 0, end = 0, chunks = 0, finish = "";
+    const big = !m.speed && (this.opts.speed?.() ?? false);
     let usage: { completion_tokens?: number; prompt_tokens?: number } | null = null;
     return new Promise<Round>((resolve, reject) => {
       const onEvent = (ev: ChatEvent): void => {
@@ -344,6 +348,7 @@ export class Convo {
           end = performance.now(); chunks++;
           if (rc) m.reasoning = (m.reasoning || "") + rc;
           if (dl.content) m.content += dl.content;
+          if (big) m.speed = { tps: chunks > 1 ? (chunks - 1) / ((end - first) / 1000) : 0, ttft: (first - t0) / 1000, n: chunks };
           this.schedule();
           return;
         }
@@ -351,6 +356,7 @@ export class Convo {
         if (usage?.prompt_tokens != null) m.usage = { prompt: usage.prompt_tokens, completion: usage.completion_tokens ?? n };
         const rate = first && end > first && n > 1 ? (n - 1) / ((end - first) / 1000) : 0;
         m.stats = [rate ? `${Math.round(rate)} tok/s` : "", first ? `${((first - t0) / 1000).toFixed(2)} s to first token` : "", n ? `${n} tokens` : ""].filter(Boolean).join(" · ");
+        if (big && first) { m.speed = { tps: rate, ttft: (first - t0) / 1000, n, done: true }; this.opts.spoke?.(); }
         if (this.stopping) { const e = new Error("stopped"); e.name = "AbortError"; reject(e); }
         else if (ev.type === "done") resolve({ finish, calls: calls(acc) });
         else reject(new Error(ev.error));
@@ -462,6 +468,7 @@ export class Convo {
         if (open) h += `<div class="tth">${work.join("")}${bubble ? "" : think}</div>`;
       } else if (!bubble) h += think;
       const caret = live ? '<span class="caret"></span>' : "";
+      if (answer.speed) h += speedHead(answer.speed, loadedModel(), S.machine?.name);
       // while an action waits for the user, nothing is being written: no empty bubble with a caret
       if (bubble) h += `<div class="bb">${think}${sp.body ? render(sp.body) : ""}${caret && !sp.body ? caret : ""}</div>`;
       if (answer.error) h += `<div class="err-line">${esc(answer.error)}</div>`;
@@ -574,3 +581,10 @@ export function shortTitle(turns: Turn[]): Promise<string> {
   });
 }
 
+/** The first reply's speed, large and calm: live while it streams, the final figures once it ends. */
+export function speedHead(sp: NonNullable<Turn["speed"]>, model: string | null, machine?: string): string {
+  const tps = sp.tps ? Math.round(sp.tps) : 0;
+  return `<div class="speed"><div><div class="v">${tps || "..."}<small>tok/s</small></div><div class="l">${esc(`${model || "The model"}${machine ? ` on ${machine}` : ""}, ${sp.done ? "this reply" : "so far"}`)}</div></div>`
+    + `<div><div class="v2">${sp.ttft.toFixed(2)}<small>s</small></div><div class="l">to the first token</div></div>`
+    + `<div><div class="v2">${sp.n}<small>tokens</small></div><div class="l">${sp.done ? "written" : "so far"}</div></div></div>`;
+}

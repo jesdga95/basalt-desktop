@@ -17,6 +17,7 @@ export interface Invocations {
   "chats:search": [[q: string], unknown];
   "dialog:folder": [[], unknown];
   "pair:local": [[], unknown];
+  "pair:gpu": [[], unknown];
   "pair:lan": [[host: string, port: number, code: string], unknown];
   "pair:ssh": [[target: string, sshArgs: string[], progressId: number], unknown];
   "manager:request": [[method: string, path: string, body?: unknown, machine?: string], unknown];

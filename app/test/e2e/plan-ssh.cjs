@@ -10,7 +10,7 @@ module.exports = async ({ js, click, until, shot }) => {
   await shot("ssh-01-installing");
   await until(`!document.querySelector(".machines") || document.querySelector(".err-line")`, "pairing over SSH", 120000);
   if (await js(`!!document.querySelector(".err-line")`)) throw new Error(await js(`document.querySelector(".err-line").textContent`));
-  await until(`document.querySelector(".first h2, .engine .heroes")`, "the paired machine's first page", 60000);
+  await until(`document.querySelector(".first h1, .engine .heroes")`, "the paired machine's first page", 60000);
   await shot("ssh-02-paired");
   await click("[data-dots]");
   await click('#pop [data-go="machines"]');

@@ -1,5 +1,5 @@
 // The Electron main process: one window, the IPC surface the renderer uses, and the connections to Managers.
-import { app, BrowserWindow, safeStorage } from "electron";
+import { app, BrowserWindow, safeStorage, shell } from "electron";
 import path from "node:path";
 import { ChatStore } from "./chats";
 import { registerIpc } from "./ipc";
@@ -19,6 +19,11 @@ function createWindow(): BrowserWindow {
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.removeMenu();
+  // links such as the NVIDIA driver page open in the browser, only over https
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("https://")) void shell.openExternal(url);
+    return { action: "deny" };
+  });
   void win.loadFile(path.join(__dirname, "index.html"));
   return win;
 }

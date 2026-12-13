@@ -42,6 +42,7 @@ const api: BasaltApi = {
   pickFolder: () => call("dialog:folder") as ReturnType<BasaltApi["pickFolder"]>,
   pair: {
     local: () => call("pair:local") as ReturnType<BasaltApi["pair"]["local"]>,
+    gpu: () => call("pair:gpu") as ReturnType<BasaltApi["pair"]["gpu"]>,
     lan: (host, port, code) => call("pair:lan", host, port, code) as ReturnType<BasaltApi["pair"]["lan"]>,
     async ssh(target, sshArgs, onProgress) {
       const id = nextId++;

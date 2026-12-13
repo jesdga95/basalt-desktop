@@ -6,8 +6,8 @@ module.exports = async ({ js, click, until, shot }) => {
     await click("[data-local]");
   }
   await until(`!document.querySelector(".machines")`, "pairing this PC", 40000);
-  await until(`document.querySelector(".first .cc pre") && !document.querySelector(".first .cc pre").textContent.includes("Finding")`, "the recommended config", 40000).catch(() => {});
-  if (await js(`!!document.querySelector(".first")`)) { await shot("02-first-run"); await click("[data-models]"); }
+  await until(`document.querySelector(".first [data-setup]:not([disabled]), .first .obfix")`, "the recommendation", 40000).catch(() => {});
+  if (await js(`!!document.querySelector(".first")`)) { await shot("02-first-run"); await click('.first [data-go="machines"]'); }
   for (const [page, sel, name] of [["models", ".models .mrow", "03-models"], ["engine", ".engine .heroes", "04-engine-stopped"], ["machines", ".machines", "05-machines"]]) {
     await js(`document.querySelector('[data-go="${page}"]') ? document.querySelector('[data-go="${page}"]').click() : null`);
     await until(`document.querySelector("${sel}")`, page);

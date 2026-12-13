@@ -32,6 +32,11 @@ export interface Transfer {
   error?: string | null;
 }
 
+/** One piece the setup fetches, with bytes done and total. */
+export interface SetupLane { id: string; label: string; detail: string; done: number; total: number; state: string; step?: string }
+/** The Manager's one-click setup: idle, running, done or failed, at a step (fetch, config, start, load, ready). */
+export interface SetupState { state: string; step?: string; model?: string; alias?: string; error?: string | null; lanes: SetupLane[] }
+
 export interface Store {
   machines: MachineInfo[];
   machine: MachineInfo | null;
@@ -43,11 +48,12 @@ export interface Store {
   downloads: Map<string, Transfer>;
   jobs: Map<string, Transfer>;
   configVersion: number;
+  setup: SetupState | null;
 }
 
 export const S: Store = {
   machines: [], machine: null, connected: false, streamError: "",
-  server: { state: "stopped" }, frame: null, logs: [], downloads: new Map(), jobs: new Map(), configVersion: 0,
+  server: { state: "stopped" }, frame: null, logs: [], downloads: new Map(), jobs: new Map(), configVersion: 0, setup: null,
 };
 
 const LOG_MAX = 2000;
@@ -92,6 +98,11 @@ export function handle(m: StreamMessage): void {
       emit("job");
       break;
     }
+    case "setup": {
+      S.setup = m as unknown as SetupState;
+      emit("setup");
+      break;
+    }
     case "config": {
       S.configVersion++;
       emit("config");
@@ -102,7 +113,7 @@ export function handle(m: StreamMessage): void {
 
 /** Reset what belongs to one machine, after switching to another. */
 export function resetMachine(): void {
-  S.frame = null; S.logs = []; S.downloads.clear(); S.jobs.clear();
+  S.frame = null; S.logs = []; S.downloads.clear(); S.jobs.clear(); S.setup = null;
   S.server = { state: "stopped" }; S.connected = false; S.streamError = "";
 }
 
