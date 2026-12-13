@@ -28,8 +28,7 @@ Ways to reach a machine:
 - **This PC:** the app starts its bundled Manager here and pairs with it (Windows and Linux with an NVIDIA GPU).
 - **LAN:** set `"lan": true` in the box's `manager.json` (in the Manager's data folder) and restart it. It then also
   listens on its private addresses and announces itself over mDNS with its name, address and cards, so the connect screen lists it. Run
-  `basalt-manager code` on the box (it prints the code that is open, or a new one) and type it; `basalt-manager pair`
-  always makes a new one. The code goes through SPAKE2, and the certificate is
+  `basalt-manager pair` on the box and type the code it prints. The code goes through SPAKE2, and the certificate is
   pinned.
 - **SSH:** the app installs the Manager with your own ssh, pairs inside the session, and tunnels the connection. The
   app carries every Manager build in its own resources (`resources/bin/<os>-<arch>/`) and copies the box's build over

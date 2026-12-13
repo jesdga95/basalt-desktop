@@ -433,7 +433,7 @@ async fn models_list(State(app): S) -> R {
     let dirs = app.settings.read().unwrap().model_dirs.clone();
     let partials = models::writable_dir(&dirs).map(|d| models::partials(&d.path)).unwrap_or_default();
     Ok(Json(json!({
-        "dirs": dirs, "local": models::local_found(&dirs, &cat, &models::usual_dirs()), "catalog": cat,
+        "dirs": dirs, "local": models::local_found(&dirs, &cat, &models::known_dirs(&app.paths)), "catalog": cat,
         "downloading": app.downloads.running(),
         "paused": partials.into_iter().map(|(f, n)| json!({"file": f, "done": n})).collect::<Vec<_>>(),
     })))

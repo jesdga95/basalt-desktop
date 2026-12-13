@@ -90,7 +90,7 @@ export function machinesView(): View {
     } else if (obStep === "pair") {
       const who = lan.name || lan.host;
       h = `<section class="screen"><h1>Enter the code from ${esc(who)}.</h1>`
-        + `<p class="lede">On that PC, run <code>basalt-manager code</code> and type what it prints. Or pair over SSH, which needs no code.</p>`
+        + `<p class="lede">On that PC, run <code>basalt-manager pair</code> and type the code it prints. Or pair over SSH, which needs no code.</p>`
         + `<div class="code">${[0, 1, 2].map((i) => `<input data-code="${i}" maxlength="3" value="${esc(lan.code[i])}" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="Code, part ${i + 1} of 3">`).join("<i>–</i>")}</div>`
         + `${err()}<div class="actions"><button type="button" class="btn primary" data-pair ${lan.busy ? "disabled" : ""}>${lan.busy ? "Connecting" : "Connect"}</button><button type="button" class="quiet" data-obback="${lan.fromAddr ? "addr" : "list"}">Back</button></div></section>`;
     } else {

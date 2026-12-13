@@ -32,7 +32,7 @@ module.exports = async (h) => {
   await click("[data-found]");
   await until(`document.querySelector("[data-code]")`, "the pair screen");
   const lede = await js(`document.querySelector(".lede").textContent`);
-  if (!lede.includes("basalt-manager code")) throw new Error(`the lede does not name the command: ${lede}`);
+  if (!lede.includes("basalt-manager pair")) throw new Error(`the lede does not name the command: ${lede}`);
   await fits(h, "r04-pair");
 
   // every written form of the code, pasted through the clipboard into the focused box, fills all three and focuses Connect
