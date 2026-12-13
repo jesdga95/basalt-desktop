@@ -151,9 +151,9 @@ class Project {
       const canSave = !v.error && v.big == null;
       const copy = canCopy ? `<button type="button" class="icon" data-fcopy aria-label="Copy contents" title="Copy contents">${ic("copy")}</button>` : "";
       const save = canSave ? `<button type="button" class="icon" data-fsave aria-label="Save a copy" title="Save a copy">${ic("dl")}</button>` : "";
-      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button><b class="mono">${esc(v.path)}</b><span class="fgrp">${flip}${reload}${copy}${save}</span>`;
+      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button><span class="fgrp">${flip}${reload}${copy}${save}</span>`;
       const parts = v.path.split("/"), file = parts.pop() as string;
-      const pathLine = `<p class="fpath"><span>${esc([f.name, ...parts].join(" / "))}</span> / ${esc(file)}</p>`;
+      const pathLine = `<p class="fpath"><span class="fdir">${esc([f.name, ...parts].join(" / "))}</span><span class="fsep"> / </span><b>${esc(file)}</b></p>`;
       if (v.error) fb.innerHTML = pathLine + `<p class="empty">${esc(v.error)}</p>`;
       else if (v.big != null) fb.innerHTML = pathLine + `<p class="empty">Too large to preview, ${esc(size(v.big))}</p>`;
       // an image goes in as an <img> from a data URL, never inlined into the page, so an SVG's scripts cannot run

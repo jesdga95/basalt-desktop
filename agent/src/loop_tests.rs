@@ -394,6 +394,9 @@ async fn the_api_runs_a_chat_end_to_end() {
     let c = reqwest::Client::new();
     let call = |m: reqwest::Method, p: &str| c.request(m, format!("{base}{p}")).bearer_auth("tok");
     assert_eq!(c.get(format!("{base}/a/v1/hello")).send().await.unwrap().status(), 401);
+    // the agent says where it starts shortening old tool results, for the composer's context ring
+    let hello: Value = call(reqwest::Method::GET, "/a/v1/hello").send().await.unwrap().json().await.unwrap();
+    assert_eq!(hello["compact_at"], json!(crate::runloop::COMPACT_AT));
 
     let made: Value =
         call(reqwest::Method::POST, "/a/v1/chats").json(&json!({})).send().await.unwrap().json().await.unwrap();

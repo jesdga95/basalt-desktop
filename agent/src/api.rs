@@ -75,7 +75,7 @@ pub fn router(app: Arc<App>) -> Router {
 
 async fn hello() -> Json<Value> {
     Json(
-        json!({"product": "basalt-agent", "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH}),
+        json!({"product": "basalt-agent", "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "compact_at": crate::runloop::COMPACT_AT}),
     )
 }
 
