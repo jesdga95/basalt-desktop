@@ -4,9 +4,13 @@ use std::path::Path;
 use serde::Serialize;
 
 async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    // the folder decides the repository, even when the Manager itself runs from inside a git hook
     let out = tokio::process::Command::new("git")
         .args(args)
         .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
         .stdin(std::process::Stdio::null())
         .output()
         .await
