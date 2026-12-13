@@ -107,7 +107,9 @@ export function firstView(): View {
   /** What one click downloads, in bytes. */
   function toFetch(): number {
     const plat = `${machine?.os}-${machine?.arch}`;
-    return (engineTag ? 0 : release?.pick?.size || 0) + (cudaReady ? 0 : CUDA_BYTES[plat] || 0) + (local() ? 0 : file()?.size || 0);
+    const f = file();
+    const have = models?.paused.find((p) => p.file === f?.file)?.done || 0;
+    return (engineTag ? 0 : release?.pick?.size || 0) + (cudaReady ? 0 : CUDA_BYTES[plat] || 0) + (local() || !f ? 0 : f.size - have);
   }
 
   const fix = (h: string, p: string, kv: string[][], actions: string): string =>
@@ -162,7 +164,7 @@ export function firstView(): View {
       + `<h1>Your ${esc(card())} can run<br><em>${esc(name)}.</em></h1>`
       + `<p class="lede">One click gets the engine, NVIDIA's CUDA libraries and the model, all at once, each file checked against its hash. Then you are chatting.</p>`
       + `<div class="obcard"><div><div class="mname">${esc(name)}</div><div class="msub">${esc(facts)}</div>`
-      + `<div class="big"><div><div class="v">${loaded ? (bytes / 1e9).toFixed(1) : "..."}<small>GB</small></div><div class="l">${bytes || !loaded ? "to download" : "nothing to download"}</div></div>`
+      + `<div class="big"><div><div class="v">${loaded ? (bytes / 1e9).toFixed(1) : "..."}<small>GB</small></div><div class="l">${!bytes && loaded ? "nothing to download" : models?.paused.some((p) => p.file === file()?.file) ? "left to download, picking up where it stopped" : "to download"}</div></div>`
       + `${local() ? `<div><div class="v">ready</div><div class="l">${esc(local()!.file)} is on disk</div></div>` : ""}</div></div>`
       + `<div class="checks">${check("NVIDIA driver", m.driver ? `${m.driver} ok` : "missing", !!m.driver)}`
       + check("CUDA libraries", cudaReady ? "ready" : "fetched from NVIDIA", cudaReady)
