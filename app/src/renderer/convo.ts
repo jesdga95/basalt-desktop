@@ -152,6 +152,17 @@ export class Convo {
   private onEvent(ev: AgentEvent): void {
     if (ev.type === "folders" || ev.chat !== this.chatId) return;
     if (ev.type === "turns") {
+      if (ev.from > this.turns.length || ev.from + ev.turns.length < ev.len) {
+        // a patch arrived for turns this pane never saw: take the conversation whole
+        const id = this.chatId;
+        void (api.agent.request("GET", `/a/v1/chats/${id}`) as Promise<{ turns: Turn[] }>).then((c) => {
+          if (id !== this.chatId) return;
+          this.turns.length = 0;
+          this.turns.push(...c.turns);
+          this.schedule();
+        }, () => {});
+        return;
+      }
       this.turns.length = Math.min(this.turns.length, ev.from);
       this.turns.push(...(ev.turns as Turn[]));
       this.turns.length = ev.len;
