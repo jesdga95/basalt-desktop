@@ -1,5 +1,5 @@
 // What the views draw from: the current machine, its Manager's answers and the live stream. One store, one listener list.
-import type { MachineInfo, StreamMessage } from "../shared/api";
+import type { BasaltApi, MachineInfo, StreamMessage } from "../shared/api";
 
 /** The console's state object, one frame of the engine's /api/state/stream; every field may be missing. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -53,7 +53,8 @@ const listeners = new Set<(why: string) => void>();
 export const onChange = (cb: (why: string) => void): (() => void) => { listeners.add(cb); return () => listeners.delete(cb); };
 export const emit = (why: string): void => listeners.forEach((cb) => cb(why));
 
-export const api = window.basalt;
+// read from globalThis so modules that import the store also load in tests, where no preload runs
+export const api: BasaltApi = (globalThis as unknown as { basalt: BasaltApi }).basalt;
 export const req = <T = unknown>(method: string, path: string, body?: unknown): Promise<T> => api.manager.request(method, path, body) as Promise<T>;
 
 export function handle(m: StreamMessage): void {
@@ -99,4 +100,13 @@ export function handle(m: StreamMessage): void {
 export function resetMachine(): void {
   S.frame = null; S.logs = []; S.downloads.clear(); S.jobs.clear();
   S.server = { state: "stopped" }; S.connected = false; S.streamError = "";
+}
+
+/** The loaded model's id from the state frame, or "" while none is loaded. */
+export function loadedModel(): string {
+  const f = S.frame;
+  if (!f || S.server.state !== "running") return "";
+  const models: StateFrame[] = Array.isArray(f.models) ? f.models : [];
+  const ready = models.find((m) => m?.status?.value === "loaded");
+  return (ready?.id as string) || (f.engine?.model && f.live?.state !== "starting" && f.live?.state !== "loading" ? String(f.engine.model) : "");
 }

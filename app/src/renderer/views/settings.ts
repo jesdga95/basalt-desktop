@@ -1,6 +1,6 @@
 // Settings: the engine's basalt_config.json with a diff before every save, the checks, and the earlier saves to roll
 // back to; plus the machine's folders, service and paired devices.
-import { ago, errText, esc, html, midCut, size } from "../dom";
+import { ago, diffLines, errText, esc, html, midCut, size } from "../dom";
 import { addPack, applyEntry, type Entry } from "../entry";
 import { req, S } from "../store";
 import { act, page, shell, type View } from "./view";
@@ -10,14 +10,6 @@ interface Problem { at: string; message: string }
 interface Check { valid: boolean; problems: Problem[]; diff: string }
 interface Saved { id: string; time: number; size: number }
 interface Settings { name: string; port: number; lan: boolean; engine_port: number; engine_wrapper: string[]; model_dirs: { path: string; writable: boolean }[] }
-
-/** A unified diff as lines with their kind, for the code frame. */
-export function diffLines(diff: string): string {
-  return diff.split("\n").filter((l) => l && !l.startsWith("---") && !l.startsWith("+++") && !l.startsWith("\\")).map((l) => {
-    const cls = l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "";
-    return cls ? `<span class="${cls}">${esc(l)}</span>` : `${esc(l)}\n`;
-  }).join("");
-}
 
 export function settingsView(): View {
   const el = page("settings", `<nav class="snav"></nav><section class="editor"></section><aside class="side"></aside>`);

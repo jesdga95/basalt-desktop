@@ -1,0 +1,117 @@
+// The panel beside a chat in a folder: the folder's files, and its git changes with a diff and a commit.
+import type { ChatFolder } from "../../shared/api";
+import { diffLines, errText, esc, html, ICON } from "../dom";
+import { req, S } from "../store";
+
+interface Entry { path: string; dir: boolean }
+interface Change { path: string; code: string; added: number | null; removed: number | null }
+interface Git { branch: string; upstream: string | null; ahead: number; behind: number; changes: Change[] }
+
+/** The letter a changed file shows: M modified, A added, D deleted, U untracked, R renamed. */
+export function changeMark(code: string): string {
+  if (code === "??") return "U";
+  const c = code.replace(/ /g, "");
+  return c.includes("D") ? "D" : c.includes("A") ? "A" : c.includes("R") ? "R" : "M";
+}
+
+export class WorkPanel {
+  private folder: ChatFolder | null = null;
+  private entries = new Map<string, Entry[]>();
+  private open = new Set<string>([""]);
+  private git: Git | null = null;
+  private gitErr = "";
+  private diff: { path: string; text: string } | null = null;
+  private message = "";
+  private busy = false;
+  private note = "";
+
+  constructor(private readonly el: HTMLElement) {
+    el.addEventListener("click", (e) => this.click(e));
+    el.addEventListener("input", (e) => { const t = e.target as HTMLTextAreaElement; if (t.dataset.msg !== undefined) { this.message = t.value; this.commitState(); } });
+  }
+
+  private base(): string { return `/m/v1/folders/${encodeURIComponent((this.folder as ChatFolder).id)}`; }
+  private here(): boolean { return !!this.folder && S.machine?.id === this.folder.machine; }
+
+  /** Show `f` (or nothing for a chat without a folder) and read it again. */
+  async show(f: ChatFolder | null): Promise<void> {
+    if (f?.id !== this.folder?.id || f?.machine !== this.folder?.machine) {
+      this.entries.clear(); this.open = new Set([""]); this.diff = null; this.git = null; this.note = "";
+    }
+    this.folder = f;
+    this.el.hidden = !f;
+    await this.refresh();
+  }
+
+  async refresh(): Promise<void> {
+    if (!this.folder) return;
+    if (!this.here()) { this.draw(); return; }
+    await Promise.all([...this.open].map((p) => this.loadDir(p)));
+    try { this.git = await req<Git>("GET", `${this.base()}/git`); this.gitErr = ""; } catch (e) { this.git = null; this.gitErr = errText(e); }
+    if (this.diff && !this.git?.changes.some((c) => c.path === this.diff?.path)) this.diff = null;
+    this.draw();
+  }
+
+  private async loadDir(p: string): Promise<void> {
+    const r = await req<{ entries: Entry[] }>("GET", `${this.base()}/tree?path=${encodeURIComponent(p)}&depth=1`).catch(() => ({ entries: [] as Entry[] }));
+    this.entries.set(p, r.entries);
+  }
+
+  private treeRows(dir: string, depth: number): string {
+    const marks = new Map((this.git?.changes || []).map((c) => [c.path, changeMark(c.code)]));
+    return (this.entries.get(dir) || []).map((e) => {
+      const name = e.path.split("/").pop() || e.path;
+      const mark = e.dir ? "" : marks.get(e.path) || "";
+      const row = `<div class="fr${this.diff?.path === e.path ? " on" : ""}" style="padding-left:${8 + depth * 14}px" ${e.dir ? `data-dir="${esc(e.path)}"` : mark ? `data-diff="${esc(e.path)}"` : ""}><span class="fi">${e.dir ? ICON.folder : ICON.doc}</span><span class="fn">${esc(name)}</span>${mark ? `<span class="mk">${mark}</span>` : ""}</div>`;
+      return row + (e.dir && this.open.has(e.path) ? this.treeRows(e.path, depth + 1) : "");
+    }).join("");
+  }
+
+  private draw(): void {
+    const f = this.folder;
+    if (!f) return;
+    const machine = S.machines.find((m) => m.id === f.machine)?.name || "another machine";
+    if (!this.here()) { html(this.el, `<div class="lbl">Files</div><p class="note">This folder is on ${esc(machine)}. Switch to it from the machine menu to see its files and git.</p>`); return; }
+    const g = this.git;
+    let h = `<div class="lbl">Files <span class="dim">${esc(f.name)}</span></div><div class="tree">${this.treeRows("", 0) || '<div class="note">Empty folder</div>'}</div>`;
+    h += `<div class="lbl">Git ${g ? `<span class="dim">${esc(g.branch)}${g.ahead ? ` · ${g.ahead} ahead` : ""}${g.behind ? ` · ${g.behind} behind` : ""}</span>` : ""}</div>`;
+    if (!g) h += `<p class="note">${esc(this.gitErr.includes("not a git repository") ? "Not a git repository." : this.gitErr || "Reading git...")}</p>`;
+    else {
+      h += g.changes.length ? g.changes.map((c) => `<div class="gr${this.diff?.path === c.path ? " on" : ""}" data-diff="${esc(c.path)}"><span class="fi">${ICON.branch}</span><span class="fn">${esc(c.path)}</span><span class="nums">${c.added != null ? `<b class="add">+${c.added}</b> <b class="del">−${c.removed}</b>` : esc(changeMark(c.code))}</span></div>`).join("") : `<p class="note">No changes.</p>`;
+      if (this.diff) h += `<div class="cc"><div class="cch"><span>${esc(this.diff.path)}</span></div><pre>${diffLines(this.diff.text) || "no difference"}</pre></div>`;
+      if (g.changes.length) h += `<div class="fld"><textarea data-msg rows="3" placeholder="Commit message" spellcheck="false">${esc(this.message)}</textarea></div><div class="act"><button type="button" class="btn" data-commit>${this.busy ? "Committing..." : "Commit"}</button></div>`;
+    }
+    if (this.note) h += `<p class="note">${esc(this.note)}</p>`;
+    h += `<p class="note foot">Commits run as you, with your git identity, on ${esc(machine)}.</p>`;
+    html(this.el, h);
+    this.commitState();
+  }
+
+  private commitState(): void {
+    const b = this.el.querySelector<HTMLButtonElement>("[data-commit]");
+    if (b) b.disabled = this.busy || !this.message.trim();
+  }
+
+  private click(e: Event): void {
+    const t = e.target as HTMLElement;
+    const d = t.closest<HTMLElement>("[data-dir]");
+    if (d) {
+      const p = d.dataset.dir as string;
+      if (this.open.has(p)) { this.open.delete(p); this.draw(); } else { this.open.add(p); void this.loadDir(p).then(() => this.draw()); }
+      return;
+    }
+    const df = t.closest<HTMLElement>("[data-diff]");
+    if (df) {
+      const p = df.dataset.diff as string;
+      if (this.diff?.path === p) { this.diff = null; this.draw(); return; }
+      void req<{ diff: string }>("GET", `${this.base()}/git/diff?path=${encodeURIComponent(p)}`).then((r) => { this.diff = { path: p, text: r.diff }; this.draw(); }, (x) => { this.note = errText(x); this.draw(); });
+      return;
+    }
+    if (t.closest("[data-commit]") && this.message.trim() && !this.busy) {
+      this.busy = true; this.draw();
+      void req<{ commit: string }>("POST", `${this.base()}/git/commit`, { message: this.message.trim() })
+        .then((r) => { this.note = `Committed ${r.commit}.`; this.message = ""; this.diff = null; }, (x) => { this.note = errText(x); })
+        .finally(() => { this.busy = false; void this.refresh(); });
+    }
+  }
+}

@@ -1,7 +1,9 @@
 // Salty: the console's prompt and its three read-only tools, run against the machine's loaded model. live_state is built
 // from the state frame plus /api/salty/config; search_docs and read_doc ask the Manager, which reads Basalt's own docs.
-import type { ChatMessage, ToolCall } from "../shared/api";
-import type { StateFrame } from "./store";
+import type { ToolCall } from "../shared/api";
+import { toolArgs, type Agent } from "./agent";
+import { ICON } from "./dom";
+import { loadedModel, req, S, type StateFrame } from "./store";
 
 export const SALTY_PROMPT = [
   "You are Salty, the assistant built into Basalt Desktop. Basalt is an LLM inference server.",
@@ -19,110 +21,6 @@ export const SALTY_TOOLS = [
   { type: "function", function: { name: "read_doc", description: "Read one documentation page, or only the section under a heading.", parameters: { type: "object", properties: { path: { type: "string", description: "Page path relative to docs/, for example configuration/gpus.md" }, section: { type: "string", description: "Heading text of one section" } }, required: ["path"] } } }];
 export const SALTY_MAX_ROUNDS = 6;
 export const SALTY_LAST_ROUND = "Tool budget used up. Answer the question now from the tool results above, without calling any tools. If something is still unknown, say so.";
-
-/** A turn as the drawer keeps it: assistant turns carry their reasoning, tool calls and stats beside the OpenAI fields. */
-export interface Turn extends ChatMessage {
-  reasoning?: string;
-  error?: string;
-  stopped?: boolean;
-  stats?: string;
-  /** Book mode: the docs sections found for the question, shown as a list instead of text. */
-  hits?: DocHit[];
-  query?: string;
-  /** Drawn on its own, not folded into the answer before it: book-mode lists and opened docs sections. */
-  alone?: boolean;
-}
-
-/** The conversation as sent: the system prompt, then every turn; a call without all its results goes as plain text. */
-export function messages(turns: Turn[], salty: boolean): ChatMessage[] {
-  const out: ChatMessage[] = salty ? [{ role: "system", content: SALTY_PROMPT }] : [];
-  let allowed: Set<string> | null = null;
-  turns.forEach((m, i) => {
-    if (m.role === "user") { allowed = null; out.push({ role: "user", content: m.content }); return; }
-    if (m.role === "assistant") {
-      const calls = m.tool_calls || [];
-      const got = new Set<string>();
-      for (let j = i + 1; j < turns.length && turns[j].role === "tool"; j++) got.add(turns[j].tool_call_id || "");
-      if (salty && calls.length && calls.every((c) => got.has(c.id))) {
-        out.push({ role: "assistant", content: m.content || "", tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: { ...c.function } })) });
-        allowed = new Set(calls.map((c) => c.id));
-      } else {
-        allowed = null;
-        if (!(calls.length && !m.content)) out.push({ role: "assistant", content: m.content || "" });
-      }
-      return;
-    }
-    if (m.role === "tool" && salty && allowed?.has(m.tool_call_id || "")) {
-      out.push({ role: "tool", tool_call_id: m.tool_call_id, content: m.content });
-      allowed.delete(m.tool_call_id || "");
-    }
-  });
-  return out;
-}
-
-interface CallDelta { index?: number; id?: string; function?: { name?: string; arguments?: string } }
-
-/** Streamed tool calls arrive in pieces keyed by index: the id and name once, the arguments in fragments. */
-export function toolDeltas(acc: ToolCall[], parts: CallDelta[] | undefined): ToolCall[] {
-  for (const p of parts || []) {
-    const i = Number.isInteger(p.index) ? (p.index as number) : 0;
-    const e = acc[i] || (acc[i] = { id: "", type: "function", function: { name: "", arguments: "" } });
-    if (p.id) e.id = p.id;
-    if (p.function?.name && !e.function.name) e.function.name = p.function.name;
-    if (p.function?.arguments) e.function.arguments += p.function.arguments;
-  }
-  return acc;
-}
-
-export const calls = (acc: ToolCall[]): ToolCall[] => acc.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` }));
-
-export function toolArgs(c: ToolCall): Record<string, unknown> | null {
-  try {
-    const a = JSON.parse(c.function.arguments || "{}");
-    return a && typeof a === "object" ? a : {};
-  } catch {
-    return null;
-  }
-}
-
-/** What one streamed round returned. */
-export interface Round { finish: string; calls: ToolCall[] }
-
-/** The tool loop: stream a round; while it ends in tool calls, run them and ask again, at most SALTY_MAX_ROUNDS rounds. */
-export async function run(opts: {
-  turns: Turn[];
-  salty: boolean;
-  stream: (m: Turn, sent: ChatMessage[], last: boolean) => Promise<Round>;
-  exec: (c: ToolCall) => Promise<string>;
-  changed: () => void;
-}): Promise<"done" | "stopped" | "capped"> {
-  const { turns, salty } = opts;
-  for (let round = 0; ; round++) {
-    const m: Turn = { role: "assistant", content: "", reasoning: "" };
-    turns.push(m);
-    const last = salty && round >= SALTY_MAX_ROUNDS;
-    const sent = messages(turns.slice(0, -1), salty);
-    if (last) sent.push({ role: "system", content: SALTY_LAST_ROUND });
-    let res: Round;
-    try {
-      res = await opts.stream(m, sent, last);
-    } catch (e) {
-      if ((e as Error).name === "AbortError") m.stopped = true;
-      else m.error = (e as Error).message || String(e);
-      return "stopped";
-    }
-    const cs = salty && res.finish === "tool_calls" ? res.calls : [];
-    if (!cs.length) return "done";
-    if (last) { m.error = "Salty kept calling tools after the budget ran out."; return "capped"; }
-    m.tool_calls = cs;
-    for (const c of cs) {
-      let content: string;
-      try { content = await opts.exec(c); } catch (e) { content = `Error: ${(e as Error).message || e}`; }
-      turns.push({ role: "tool", tool_call_id: c.id, content });
-      opts.changed();
-    }
-  }
-}
 
 const ok = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const okp = (v: unknown): v is number => ok(v) && v > 0;
@@ -221,10 +119,36 @@ export function bestHeading(q: string, hits: DocHit[]): DocHit | null {
 export const searchText = (r: { results?: DocHit[] }): string =>
   r?.results?.length ? r.results.map((x) => `${x.path}#${x.heading}\n${x.snippet}`).join("\n\n") : "No matching documentation sections.";
 
-/** A tool call in one line for the drawer: its name and its argument. */
+/** A tool call's argument in one line for the drawer. */
 export function callLine(c: ToolCall): string {
   const a = toolArgs(c) || {};
   if (c.function.name === "search_docs") return `"${String(a.query ?? "")}"`;
   if (c.function.name === "read_doc") return [a.path, a.section].filter(Boolean).join(" · ");
   return "";
 }
+
+const SALTY_ICON: Record<string, string> = { live_state: ICON.pulse, search_docs: ICON.search, read_doc: ICON.doc };
+
+async function saltyExec(c: ToolCall): Promise<string> {
+  const a = toolArgs(c);
+  if (a == null) return "Error: the arguments are not valid JSON.";
+  if (c.function.name === "live_state") {
+    const cfg = await req<StateFrame>("GET", "/api/salty/config").catch((e: Error) => ({ error: e.message }));
+    return liveState(snapshot(S.frame, loadedModel(), new Date().toTimeString().slice(0, 8)), cfg);
+  }
+  if (c.function.name === "search_docs") {
+    return searchText(await req<{ results?: DocHit[] }>("GET", `/m/v1/docs/search?q=${encodeURIComponent(String(a.query ?? ""))}`));
+  }
+  if (c.function.name === "read_doc") {
+    const q = `path=${encodeURIComponent(String(a.path ?? ""))}${a.section ? `&section=${encodeURIComponent(String(a.section))}` : ""}`;
+    const r = await req<{ content?: string; error?: string }>("GET", `/m/v1/docs/read?${q}`);
+    return r.content ?? r.error ?? JSON.stringify(r);
+  }
+  return `Error: no tool named ${c.function.name}`;
+}
+
+export const SALTY: Agent = {
+  name: "Salty", prompt: SALTY_PROMPT, tools: SALTY_TOOLS, maxRounds: SALTY_MAX_ROUNDS, lastRound: SALTY_LAST_ROUND,
+  exec: saltyExec,
+  row: (c) => ({ verb: c.function.name, arg: callLine(c), icon: SALTY_ICON[c.function.name] || ICON.pulse }),
+};

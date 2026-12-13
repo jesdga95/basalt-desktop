@@ -1,61 +1,135 @@
-// Chat: streamed markdown chat with the machine's loaded model. The conversations of this session are listed at the left.
-import { Convo, loadedModel } from "../convo";
-import { esc, html, ICON, num } from "../dom";
-import type { Turn } from "../salty";
-import { S } from "../store";
+// Chat: conversations kept on this computer, grouped by folder. A chat in a folder works in it: the model gets the
+// folder's tools (writes and commands wait for approval) and the files and git panel sits beside it.
+import type { ChatFolder, ChatSummary } from "../../shared/api";
+import type { Turn } from "../agent";
+import { Convo } from "../convo";
+import { errText, esc, html, ICON, num } from "../dom";
+import { api, loadedModel, req, S } from "../store";
+import { workAgent } from "../work";
 import { page, shell, type View } from "./view";
+import { WorkPanel } from "./workpanel";
 
-interface Chat { id: number; turns: Turn[] }
-const chats: Chat[] = [];
-let current = 0, nextId = 1;
+interface Open { id?: string; title: string; folder: ChatFolder | null; turns: Turn[] }
 
-const title = (c: Chat): string => (c.turns.find((t) => t.role === "user")?.content || "New chat").slice(0, 60);
+const titleOf = (turns: Turn[]): string => (turns.find((t) => t.role === "user")?.content || "New chat").replace(/\s+/g, " ").slice(0, 60);
+
+/** Chats grouped by folder (in first-seen order, newest chat first), then the chats without one. */
+export function groups(list: ChatSummary[]): { folder: ChatFolder | null; chats: ChatSummary[] }[] {
+  const out: { folder: ChatFolder | null; chats: ChatSummary[] }[] = [];
+  for (const c of list) {
+    const key = c.folder ? `${c.folder.machine}/${c.folder.id}` : "";
+    let g = out.find((x) => (x.folder ? `${x.folder.machine}/${x.folder.id}` : "") === key);
+    if (!g) { g = { folder: c.folder, chats: [] }; out.push(g); }
+    g.chats.push(c);
+  }
+  return [...out.filter((g) => g.folder), ...out.filter((g) => !g.folder)];
+}
 
 export function chatView(): View {
-  const el = page("chat", `<aside class="chats"><div class="hd"><span class="lbl">Chats</span><button type="button" data-new title="New chat">${ICON.plus}</button></div><div class="list"></div></aside>`
-    + `<section class="conv"><div class="ch"></div><div class="body conv"></div></section>`);
-  if (!chats.length) chats.push({ id: nextId++, turns: [] });
-  if (!chats.some((c) => c.id === current)) current = chats[0].id;
-  const list = el.querySelector(".list") as HTMLElement, head = el.querySelector(".ch") as HTMLElement;
+  const el = page("chat", `<aside class="chats"><div class="hd"><span class="lbl">Chats</span><span><button type="button" data-newin title="New chat in a folder">${ICON.folder}</button><button type="button" data-new title="New chat">${ICON.plus}</button></span></div><div class="pick" hidden></div><div class="list"></div></aside>`
+    + `<section class="conv"><div class="ch"></div><div class="body conv"></div></section><aside class="wp" hidden></aside>`);
+  const list = el.querySelector(".list") as HTMLElement, head = el.querySelector(".ch") as HTMLElement, pick = el.querySelector(".pick") as HTMLElement;
+  const panel = new WorkPanel(el.querySelector(".wp") as HTMLElement);
+  let chats: ChatSummary[] = [];
+  let cur: Open = { title: "New chat", folder: null, turns: [] };
+  let picking = { path: "", error: "", busy: false };
+
   const convo = new Convo(el.querySelector(".body") as HTMLElement, {
-    salty: false,
+    agent: () => (cur.folder ? workAgent(cur.folder) : null),
     placeholder: () => (loadedModel() ? `Message ${loadedModel()}` : "No model is loaded"),
     empty: () => {
       const model = loadedModel();
+      if (model && cur.folder) return `<div class="empty"><h2>${esc(cur.folder.name)}</h2>${esc(model)} works in ${esc(cur.folder.path)}: it reads and searches freely, and asks before it edits a file or runs a command.</div>`;
       if (model) return `<div class="empty"><h2>${esc(model)}</h2>Running on ${esc(S.machine?.name ?? "")}. Ask anything; replies stream as they are written.</div>`;
       return `<div class="empty"><h2>No model is loaded</h2>${S.server.state === "running" ? "The engine runs without a model. Load one from the model menu at the top." : "The engine is not running. Start it from the model menu at the top or the Engine page."}<button type="button" class="btn" data-engine>Open the Engine page</button></div>`;
     },
-    changed: () => drawList(),
+    changed: () => { drawHead(); if (!convo.streaming) void save(); void panel.refresh(); },
   });
-  const chat = (): Chat => chats.find((c) => c.id === current) as Chat;
-  convo.turns = chat().turns;
-  convo.draw();
+  convo.turns = cur.turns;
+
+  async function save(): Promise<void> {
+    if (!cur.turns.length) return;
+    cur.title = titleOf(cur.turns);
+    const rec = await api.chats.put({ id: cur.id, title: cur.title, folder: cur.folder, turns: cur.turns });
+    cur.id = rec.id;
+    await loadList();
+  }
+
+  async function loadList(): Promise<void> {
+    chats = await api.chats.list();
+    drawList();
+  }
 
   function drawList(): void {
-    html(list, chats.slice().reverse().map((c) => `<button type="button" class="it${c.id === current ? " on" : ""}" data-chat="${c.id}">${esc(title(c))}</button>`).join(""));
+    const machine = (id: string) => (id === S.machine?.id ? (S.machine?.kind === "local" ? "this PC" : S.machine.name) : S.machines.find((m) => m.id === id)?.name || "gone");
+    const item = (c: ChatSummary) => `<button type="button" class="it${c.id === cur.id ? " on" : ""}" data-chat="${esc(c.id)}">${esc(c.title)}</button>`;
+    html(list, groups(chats).map((g) => g.folder
+      ? `<div class="fg"><span class="fi">${ICON.folder}</span><span class="fn">${esc(g.folder.name)}</span><span class="fm">${esc(machine(g.folder.machine))}</span></div><div class="fc">${g.chats.map(item).join("")}</div>`
+      : `${chats.some((c) => c.folder) ? `<div class="fg"><span class="fn dim">Without a folder</span></div>` : ""}<div class="fc">${g.chats.map(item).join("")}</div>`).join("")
+      + (!cur.id ? `<div class="fc"><button type="button" class="it on">${esc(cur.folder ? `New chat in ${cur.folder.name}` : "New chat")}</button></div>` : ""));
+  }
+
+  function drawPick(): void {
+    pick.hidden = !picking.path && !picking.error && pick.dataset.on !== "1";
+    if (pick.hidden) return;
+    const local = S.machine?.kind === "local";
+    html(pick, `<div class="fld"><input data-path placeholder="${local ? "/home/you/code/project" : `a folder on ${esc(S.machine?.name ?? "the machine")}`}" value="${esc(picking.path)}" spellcheck="false"></div>`
+      + `<div class="act">${local ? `<button type="button" class="btn q" data-browse>Browse</button>` : ""}<button type="button" class="btn" data-openf ${picking.busy ? "disabled" : ""}>Open</button><button type="button" class="btn q" data-cancelf>Cancel</button></div>`
+      + (picking.error ? `<div class="err-line">${esc(picking.error)}</div>` : ""));
+  }
+
+  function drawHead(): void {
     const model = loadedModel();
     const ctx = num(S.frame?.engine?.max_context) ? (S.frame?.engine?.max_context as number) : 0;
-    html(head, `<b>${esc(title(chat()))}</b><span class="dim mono" style="font-size:12px">${esc(S.machine?.name ?? "")}${model ? ` · ${esc(model)}` : ""}</span>`
+    const where = cur.folder ? `${cur.folder.path} · tools on ${S.machines.find((m) => m.id === cur.folder?.machine)?.name || "another machine"}` : `${S.machine?.name ?? ""}${model ? ` · ${model}` : ""}`;
+    html(head, `<b>${esc(cur.turns.length ? titleOf(cur.turns) : cur.folder ? `New chat in ${cur.folder.name}` : "New chat")}</b><span class="dim mono" style="font-size:12px">${esc(where)}</span>`
       + `<span class="r">${ctx ? `context ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}` : ""}</span>`);
   }
+
+  function show(o: Open): void {
+    cur = o;
+    convo.turns = cur.turns; convo.draw(); convo.chrome(); drawHead(); drawList();
+    void panel.show(cur.folder);
+  }
+
+  async function openFolder(): Promise<void> {
+    const path = picking.path.trim();
+    if (!path) { picking.error = "Type the folder's full path."; drawPick(); return; }
+    picking.busy = true; picking.error = ""; drawPick();
+    try {
+      const f = await req<{ id: string; path: string; name: string }>("POST", "/m/v1/folders", { path });
+      picking = { path: "", error: "", busy: false }; pick.dataset.on = ""; drawPick();
+      show({ title: "", folder: { machine: S.machine?.id as string, id: f.id, name: f.name, path: f.path }, turns: [] });
+      convo.focus();
+    } catch (e) {
+      picking.busy = false; picking.error = errText(e); drawPick();
+    }
+  }
+
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
     if (t.closest("[data-engine]")) { shell.go("engine"); return; }
-    if (t.closest("[data-new]") && !convo.streaming) {
-      if (chat().turns.length) chats.push({ id: nextId++, turns: [] });
-      current = chats[chats.length - 1].id;
-      convo.turns = chat().turns; convo.draw(); convo.chrome(); drawList(); convo.focus();
-      return;
-    }
+    if (convo.streaming && (t.closest("[data-new], [data-newin], [data-chat]"))) return;
+    if (t.closest("[data-new]")) { show({ title: "", folder: null, turns: [] }); convo.focus(); return; }
+    if (t.closest("[data-newin]")) { pick.dataset.on = "1"; drawPick(); (pick.querySelector("input") as HTMLInputElement | null)?.focus(); return; }
+    if (t.closest("[data-cancelf]")) { picking = { path: "", error: "", busy: false }; pick.dataset.on = ""; drawPick(); return; }
+    if (t.closest("[data-browse]")) { void api.pickFolder().then((p) => { if (p) { picking.path = p; void openFolder(); } }); return; }
+    if (t.closest("[data-openf]")) { void openFolder(); return; }
     const c = t.closest<HTMLElement>("[data-chat]");
-    if (c && !convo.streaming) { current = Number(c.dataset.chat); convo.turns = chat().turns; convo.draw(); convo.chrome(); drawList(); }
+    if (c?.dataset.chat && c.dataset.chat !== cur.id) {
+      void api.chats.get(c.dataset.chat).then((r) => show({ id: r.id, title: r.title, folder: r.folder, turns: r.turns as Turn[] }), (x) => shell.toast(errText(x)));
+    }
   });
-  drawList();
+  el.addEventListener("input", (e) => { const t = e.target as HTMLInputElement; if (t.dataset.path !== undefined) picking.path = t.value; });
+  el.addEventListener("keydown", (e) => { if ((e.target as HTMLElement).dataset.path !== undefined && e.key === "Enter") void openFolder(); });
+
+  drawHead();
+  void loadList();
   return {
     el,
     mount: () => convo.focus(),
     update(why) {
-      if (why === "state" || why === "server") { convo.chrome(); drawList(); if (!convo.turns.length) convo.draw(); }
+      if (why === "state" || why === "server") { convo.chrome(); drawHead(); if (!convo.turns.length) convo.draw(); }
     },
     unmount: () => convo.stop(),
     foot: () => {

@@ -1,7 +1,6 @@
 // Models: every Basalt pack in the catalog against this machine, with resumable, hash-checked downloads.
-import { loadedModel } from "../convo";
 import { esc, gb, hero, html, ICON, short, size } from "../dom";
-import { req, S, type Transfer } from "../store";
+import { loadedModel, req, S, type Transfer } from "../store";
 import { alias, type CatalogModel, type ModelsAnswer, type RemoteFile, type Setup } from "./first";
 import { act, page, shell, type View } from "./view";
 

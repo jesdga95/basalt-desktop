@@ -1,7 +1,8 @@
 // The renderer: the top bar, the pages, the Salty drawer and the footer, all drawn from the store.
-import { Convo, loadedModel } from "./convo";
+import { Convo } from "./convo";
 import { $, clock, errText, esc, html, ICON, MARK, num, short } from "./dom";
-import { api, emit, handle, onChange, req, resetMachine, S, type ServerStatus } from "./store";
+import { api, emit, handle, loadedModel, onChange, req, resetMachine, S, type ServerStatus } from "./store";
+import { SALTY } from "./salty";
 import { chatView } from "./views/chat";
 import { engineView } from "./views/engine";
 import { firstView } from "./views/first";
@@ -175,7 +176,7 @@ function toggleDrawer(open = $("#drawer").hidden): void {
   if (open && !salty) {
     d.innerHTML = `<div class="dh"></div><div class="conv"></div>`;
     salty = new Convo($(".conv", d), {
-      salty: true, empty: saltyEmpty, changed: drawDrawerHead,
+      agent: () => SALTY, book: true, empty: saltyEmpty, changed: drawDrawerHead,
       placeholder: () => (loadedModel() ? `Ask Salty about ${S.machine?.name ?? "this machine"}` : "Search Basalt's docs"),
     });
     d.addEventListener("click", (e) => {

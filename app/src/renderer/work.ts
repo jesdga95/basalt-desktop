@@ -1,0 +1,112 @@
+// The workspace agent: a chat in a folder gets read, search, list, edit and run, served by the Manager of the machine
+// the folder is on. Edits and commands come back held; the user's approval in the chat decides them.
+import type { ChatFolder, ToolCall } from "../shared/api";
+import { toolArgs, type Agent, type Turn } from "./agent";
+import { ICON } from "./dom";
+import { req, S } from "./store";
+
+const TOOLS = [
+  { type: "function", function: { name: "read", description: "Read a text file in the folder. Lines come numbered; read long files in parts.", parameters: { type: "object", properties: { path: { type: "string", description: "Path relative to the folder" }, from: { type: "integer", description: "First line, from 1" }, limit: { type: "integer", description: "How many lines" } }, required: ["path"] } } },
+  { type: "function", function: { name: "search", description: "Find lines containing some text (case-insensitive) in the folder's files.", parameters: { type: "object", properties: { query: { type: "string" }, path: { type: "string", description: "A subfolder or file to search in; the whole folder when left out" } }, required: ["query"] } } },
+  { type: "function", function: { name: "list", description: "List files and subfolders.", parameters: { type: "object", properties: { path: { type: "string", description: "A subfolder; the folder itself when left out" }, depth: { type: "integer", description: "Levels to go down, default 2" } } } } },
+  { type: "function", function: { name: "edit", description: "Change a file: replace one exact piece of text (it must occur once) with new text. With old left empty, create a new file. The user sees the diff and approves it first.", parameters: { type: "object", properties: { path: { type: "string" }, old: { type: "string", description: "The exact text to replace, with enough around it to be unique" }, new: { type: "string" } }, required: ["path", "new"] } } },
+  { type: "function", function: { name: "run", description: "Run a shell command in the folder, such as a build or the tests. The user approves it first. Output is cut to the start and the end when long.", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } },
+];
+
+export const WORK_MAX_ROUNDS = 24;
+const LAST_ROUND = "Tool budget used up. Tell the user what you did, what is left, and stop calling tools.";
+
+export function workPrompt(f: ChatFolder, machine: string): string {
+  return [
+    "You are a coding assistant working in a folder on the user's computer, inside Basalt Desktop.",
+    `The folder is ${f.path} on ${machine}. Every path you give is relative to it.`,
+    "Look before you change: list, search and read the files you need. Make small, exact edits. Run the build or tests when they exist to check your change.",
+    "Edits and commands wait for the user's approval. If the user denies one, do not retry it the same way; ask what they want instead.",
+    "When you are done, say briefly what you changed and why.",
+  ].join("\n\n");
+}
+
+// Held actions waiting for a click, by action id.
+const waiting = new Map<string, (yes: boolean) => void>();
+
+/** The user's decision on a held action (from its Approve or Deny button). */
+export function decideAction(id: string, yes: boolean): void {
+  waiting.get(id)?.(yes);
+}
+
+/** Deny everything still waiting, when the user stops the turn. */
+export function denyAll(): void {
+  [...waiting.values()].forEach((f) => f(false));
+}
+
+type Pending = NonNullable<Turn["pending"]>;
+interface ToolAnswer { result?: Record<string, unknown>; pending?: Pending }
+
+/** A tool's result as the model reads it, and the short note on its row. */
+export function describe(name: string, r: Record<string, unknown>): { text: string; note: string } {
+  const n = (k: string) => Number(r[k] ?? 0);
+  if (name === "read") {
+    const last = n("from") + n("lines") - 1;
+    return { text: `${r.path} lines ${n("from")}-${last} of ${n("total")}\n${r.text}`, note: `${n("lines")} lines` };
+  }
+  if (name === "search") {
+    const hits = (r.hits as { path: string; line: number; text: string }[]) || [];
+    return { text: hits.length ? hits.map((h) => `${h.path}:${h.line}: ${h.text}`).join("\n") : "No matches.", note: `${hits.length} hit${hits.length === 1 ? "" : "s"}` };
+  }
+  if (name === "list") {
+    const e = (r.entries as { path: string; dir: boolean }[]) || [];
+    return { text: e.map((x) => (x.dir ? `${x.path}/` : x.path)).join("\n") || "Empty.", note: `${e.length} entries` };
+  }
+  if (name === "edit") return { text: `Edited ${r.path} (+${n("added")} -${n("removed")}).`, note: `+${n("added")} −${n("removed")} · approved` };
+  if (name === "run") {
+    const exit = r.exit == null ? (r.timed_out ? "stopped at the time limit" : "ended by a signal") : `exit ${r.exit}`;
+    return { text: `${exit} after ${n("seconds").toFixed(1)} s\n${r.output}`, note: `${exit} · ${n("seconds").toFixed(1)} s` };
+  }
+  return { text: JSON.stringify(r), note: "" };
+}
+
+export function workAgent(f: ChatFolder): Agent {
+  const base = `/m/v1/folders/${encodeURIComponent(f.id)}`;
+  return {
+    name: "The assistant",
+    prompt: workPrompt(f, S.machines.find((m) => m.id === f.machine)?.name || "this machine"),
+    tools: TOOLS,
+    maxRounds: WORK_MAX_ROUNDS,
+    lastRound: LAST_ROUND,
+    async exec(c: ToolCall, t: Turn, changed: () => void): Promise<string> {
+      if (S.machine?.id !== f.machine) throw new Error(`this chat's folder is on ${S.machines.find((m) => m.id === f.machine)?.name || "another machine"}: switch to it first`);
+      const a = toolArgs(c);
+      if (a == null) return "Error: the arguments are not valid JSON.";
+      const name = c.function.name;
+      const r = await req<ToolAnswer>("POST", `${base}/tools/${encodeURIComponent(name)}`, a);
+      let result = r.result;
+      if (r.pending) {
+        t.pending = r.pending;
+        changed();
+        const yes = await new Promise<boolean>((resolve) => waiting.set(r.pending!.id, resolve));
+        waiting.delete(r.pending.id);
+        t.pending = undefined;
+        t.decided = yes ? "approved" : "denied";
+        changed();
+        const d = await req<{ result: Record<string, unknown> }>("POST", `${base}/actions/${encodeURIComponent(r.pending.id)}`, { approve: yes });
+        if (!yes) return `The user denied this ${name === "edit" ? "edit" : "command"}.`;
+        result = d.result;
+      }
+      const out = describe(name, result || {});
+      t.note = out.note;
+      return out.text;
+    },
+    row(c: ToolCall) {
+      const a = toolArgs(c) || {};
+      const s = (k: string) => String(a[k] ?? "");
+      switch (c.function.name) {
+        case "read": return { verb: "Read", arg: s("path"), icon: ICON.doc };
+        case "search": return { verb: "Searched", arg: `"${s("query")}"${a.path ? ` in ${s("path")}` : ""}`, icon: ICON.search };
+        case "list": return { verb: "Listed", arg: s("path") || ".", icon: ICON.folder };
+        case "edit": return { verb: a.old ? "Edited" : "Created", arg: s("path"), icon: ICON.edit };
+        case "run": return { verb: "Ran", arg: s("command"), icon: ICON.run };
+        default: return { verb: c.function.name, arg: "", icon: ICON.pulse };
+      }
+    },
+  };
+}

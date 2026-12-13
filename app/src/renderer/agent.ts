@@ -1,0 +1,131 @@
+// The tool loop both agents share: the conversation as the model gets it, streamed tool-call deltas, and rounds of
+// calls and results until the model answers. Salty (salty.ts) and the folder workspace (work.ts) are its agents.
+import type { ChatMessage, ToolCall } from "../shared/api";
+import type { DocHit } from "./salty";
+
+/** An assistant with tools: its system prompt, tool definitions, round budget, and how it runs and shows a call. */
+export interface Agent {
+  name: string;
+  prompt: string;
+  tools: object[];
+  maxRounds: number;
+  /** Sent as the last round's system message, when the budget is used up. */
+  lastRound: string;
+  /** Runs a call. `t` is its tool turn, already shown; `changed` redraws after the agent annotates it. */
+  exec(c: ToolCall, t: Turn, changed: () => void): Promise<string>;
+  /** The call's row: a verb and its argument, such as "Read" and "src/app.ts". */
+  row(c: ToolCall): { verb: string; arg: string; icon: string };
+}
+
+/** A turn as the drawer keeps it: assistant turns carry their reasoning, tool calls and stats beside the OpenAI fields. */
+export interface Turn extends ChatMessage {
+  reasoning?: string;
+  error?: string;
+  stopped?: boolean;
+  stats?: string;
+  /** Book mode: the docs sections found for the question, shown as a list instead of text. */
+  hits?: DocHit[];
+  query?: string;
+  /** Drawn on its own, not folded into the answer before it: book-mode lists and opened docs sections. */
+  alone?: boolean;
+  /** A tool turn's short outcome for its row, such as "6 hits" or "exit 0 · 4.2 s". */
+  note?: string;
+  /** A tool turn waiting for the user: the edit (with its diff) or the command, until approved or denied. */
+  pending?: { id: string; kind: "edit" | "run"; path?: string; diff?: string; added?: number; removed?: number; command?: string };
+  /** What the user decided on a held action, shown on its row. */
+  decided?: "approved" | "denied";
+}
+
+/** The conversation as sent: the system prompt, then every turn; a call without all its results goes as plain text. */
+export function messages(turns: Turn[], agent: Agent | null): ChatMessage[] {
+  const out: ChatMessage[] = agent ? [{ role: "system", content: agent.prompt }] : [];
+  let allowed: Set<string> | null = null;
+  turns.forEach((m, i) => {
+    if (m.role === "user") { allowed = null; out.push({ role: "user", content: m.content }); return; }
+    if (m.role === "assistant") {
+      const calls = m.tool_calls || [];
+      const got = new Set<string>();
+      for (let j = i + 1; j < turns.length && turns[j].role === "tool"; j++) got.add(turns[j].tool_call_id || "");
+      if (agent && calls.length && calls.every((c) => got.has(c.id))) {
+        out.push({ role: "assistant", content: m.content || "", tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: { ...c.function } })) });
+        allowed = new Set(calls.map((c) => c.id));
+      } else {
+        allowed = null;
+        if (!(calls.length && !m.content)) out.push({ role: "assistant", content: m.content || "" });
+      }
+      return;
+    }
+    if (m.role === "tool" && agent && allowed?.has(m.tool_call_id || "")) {
+      out.push({ role: "tool", tool_call_id: m.tool_call_id, content: m.content });
+      allowed.delete(m.tool_call_id || "");
+    }
+  });
+  return out;
+}
+
+interface CallDelta { index?: number; id?: string; function?: { name?: string; arguments?: string } }
+
+/** Streamed tool calls arrive in pieces keyed by index: the id and name once, the arguments in fragments. */
+export function toolDeltas(acc: ToolCall[], parts: CallDelta[] | undefined): ToolCall[] {
+  for (const p of parts || []) {
+    const i = Number.isInteger(p.index) ? (p.index as number) : 0;
+    const e = acc[i] || (acc[i] = { id: "", type: "function", function: { name: "", arguments: "" } });
+    if (p.id) e.id = p.id;
+    if (p.function?.name && !e.function.name) e.function.name = p.function.name;
+    if (p.function?.arguments) e.function.arguments += p.function.arguments;
+  }
+  return acc;
+}
+
+export const calls = (acc: ToolCall[]): ToolCall[] => acc.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` }));
+
+export function toolArgs(c: ToolCall): Record<string, unknown> | null {
+  try {
+    const a = JSON.parse(c.function.arguments || "{}");
+    return a && typeof a === "object" ? a : {};
+  } catch {
+    return null;
+  }
+}
+
+/** What one streamed round returned. */
+export interface Round { finish: string; calls: ToolCall[] }
+
+/** The tool loop: stream a round; while it ends in tool calls, run them and ask again, at most the agent's rounds. */
+export async function run(opts: {
+  turns: Turn[];
+  agent: Agent | null;
+  stream: (m: Turn, sent: ChatMessage[], last: boolean) => Promise<Round>;
+  /** Runs one call; `t` is its tool turn, already shown, for the agent to annotate. */
+  exec: (c: ToolCall, t: Turn) => Promise<string>;
+  changed: () => void;
+}): Promise<"done" | "stopped" | "capped"> {
+  const { turns, agent } = opts;
+  for (let round = 0; ; round++) {
+    const m: Turn = { role: "assistant", content: "", reasoning: "" };
+    turns.push(m);
+    const last = !!agent && round >= agent.maxRounds;
+    const sent = messages(turns.slice(0, -1), agent);
+    if (agent && last) sent.push({ role: "system", content: agent.lastRound });
+    let res: Round;
+    try {
+      res = await opts.stream(m, sent, last);
+    } catch (e) {
+      if ((e as Error).name === "AbortError") m.stopped = true;
+      else m.error = (e as Error).message || String(e);
+      return "stopped";
+    }
+    const cs = agent && res.finish === "tool_calls" ? res.calls : [];
+    if (!cs.length) return "done";
+    if (last) { m.error = `${agent?.name} kept calling tools after the budget ran out.`; return "capped"; }
+    m.tool_calls = cs;
+    for (const c of cs) {
+      const t: Turn = { role: "tool", tool_call_id: c.id, content: "" };
+      turns.push(t);
+      opts.changed();
+      try { t.content = await opts.exec(c, t); } catch (e) { t.content = `Error: ${(e as Error).message || e}`; }
+      opts.changed();
+    }
+  }
+}
+

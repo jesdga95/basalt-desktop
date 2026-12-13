@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { hero, midCut, short, size } from "../src/renderer/dom";
 import { render, split } from "../src/renderer/markdown";
-import { bestHeading, liveState, messages, plainLine, run, SALTY_LAST_ROUND, SALTY_MAX_ROUNDS, snapshot, toolDeltas, type Turn } from "../src/renderer/salty";
+import { messages, run, toolDeltas, type Turn } from "../src/renderer/agent";
+import { bestHeading, liveState, plainLine, SALTY, SALTY_LAST_ROUND, SALTY_MAX_ROUNDS, snapshot } from "../src/renderer/salty";
 
 describe("numbers", () => {
   it("gives the hero's decimal point a narrow cell", () => {
@@ -43,10 +44,10 @@ describe("Salty", () => {
       { role: "tool", tool_call_id: "a", content: "state" },
       { role: "assistant", content: "", tool_calls: [{ id: "b", type: "function", function: { name: "search_docs", arguments: "{}" } }] },
     ];
-    const m = messages(turns, true);
+    const m = messages(turns, SALTY);
     expect(m[0].role).toBe("system");
     expect(m.map((x) => x.role)).toEqual(["system", "user", "assistant", "tool"]);
-    expect(messages(turns, false).map((x) => x.role)).toEqual(["user"]);
+    expect(messages(turns, null).map((x) => x.role)).toEqual(["user"]);
   });
   it("joins streamed tool call pieces by index", () => {
     const acc = toolDeltas([], [{ index: 0, id: "c1", function: { name: "read_doc", arguments: '{"pa' } }]);
@@ -58,7 +59,7 @@ describe("Salty", () => {
     const lasts: boolean[] = [];
     let execs = 0;
     const r = await run({
-      turns, salty: true, changed: () => {},
+      turns, agent: SALTY, changed: () => {},
       exec: async () => { execs++; return "ok"; },
       stream: async (_m, sent, last) => {
         lasts.push(last);

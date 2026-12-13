@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import type { Turn } from "../src/renderer/agent";
+
+const calls: { method: string; path: string; body?: unknown }[] = [];
+let answer: (path: string, body?: unknown) => unknown = () => ({});
+// the preload's API, before the store reads it
+(globalThis as unknown as { basalt: unknown }).basalt = {
+  manager: { request: async (method: string, path: string, body?: unknown) => { calls.push({ method, path, body }); return answer(path, body); } },
+};
+
+const folder = { machine: "m_1", id: "f_1", name: "site", path: "/code/site" };
+const call = (name: string, args: object) => ({ id: "c1", type: "function" as const, function: { name, arguments: JSON.stringify(args) } });
+
+describe("workspace agent", async () => {
+  const { S } = await import("../src/renderer/store");
+  const { decideAction, describe: describeResult, denyAll, workAgent } = await import("../src/renderer/work");
+  const { groups } = await import("../src/renderer/views/chat");
+  const { changeMark } = await import("../src/renderer/views/workpanel");
+  S.machine = { id: "m_1", name: "forge", kind: "local", host: "127.0.0.1", port: 7443, fingerprint: "" } as never;
+  S.machines = [S.machine as never];
+
+  it("waits for approval, then sends the decision and reports the result", async () => {
+    calls.length = 0;
+    answer = (path) => path.endsWith("/tools/edit")
+      ? { pending: { id: "a_1", kind: "edit", path: "src/a.ts", diff: "-x\n+y", added: 1, removed: 1 } }
+      : { result: { path: "src/a.ts", added: 1, removed: 1 } };
+    const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
+    let redraws = 0;
+    const done = workAgent(folder).exec(call("edit", { path: "src/a.ts", old: "x", new: "y" }), t, () => redraws++);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.pending?.id).toBe("a_1");
+    decideAction("a_1", true);
+    expect(await done).toBe("Edited src/a.ts (+1 -1).");
+    expect(t.pending).toBeUndefined();
+    expect([t.decided, t.note]).toEqual(["approved", "+1 −1 · approved"]);
+    expect(calls.map((c) => c.path)).toEqual(["/m/v1/folders/f_1/tools/edit", "/m/v1/folders/f_1/actions/a_1"]);
+    expect(calls[1]!.body).toEqual({ approve: true });
+    expect(redraws).toBe(2);
+  });
+
+  it("tells the model when the user denies, and stopping denies what waits", async () => {
+    answer = (path) => (path.includes("/tools/") ? { pending: { id: "a_2", kind: "run", command: "rm -rf build" } } : { result: { denied: true } });
+    const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
+    const done = workAgent(folder).exec(call("run", { command: "rm -rf build" }), t, () => {});
+    await new Promise((r) => setTimeout(r, 0));
+    denyAll();
+    expect(await done).toBe("The user denied this command.");
+    expect(t.decided).toBe("denied");
+  });
+
+  it("refuses tools while another machine is selected", async () => {
+    const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
+    await expect(workAgent({ ...folder, machine: "m_2" }).exec(call("read", { path: "a" }), t, () => {})).rejects.toThrow(/switch to it/);
+  });
+
+  it("describes results for the model and the row", () => {
+    expect(describeResult("search", { hits: [{ path: "a.ts", line: 3, text: "legend" }] })).toEqual({ text: "a.ts:3: legend", note: "1 hit" });
+    expect(describeResult("run", { exit: 0, seconds: 4.21, output: "ok" }).note).toBe("exit 0 · 4.2 s");
+    expect(describeResult("run", { exit: null, timed_out: true, seconds: 300, output: "" }).text).toMatch(/^stopped at the time limit/);
+    expect(describeResult("read", { path: "a.ts", from: 2, lines: 2, total: 9, text: "2\tb\n3\tc" }).text).toBe("a.ts lines 2-3 of 9\n2\tb\n3\tc");
+    const row = workAgent(folder).row(call("search", { query: "legend", path: "src" }));
+    expect([row.verb, row.arg]).toEqual(["Searched", '"legend" in src']);
+  });
+
+  it("groups chats by folder, folders first", () => {
+    const g = groups([
+      { id: "c_1", title: "plain", folder: null, updated: 3 },
+      { id: "c_2", title: "fix", folder, updated: 2 },
+      { id: "c_3", title: "notes", folder, updated: 1 },
+    ]);
+    expect(g.map((x) => [x.folder?.id ?? null, x.chats.map((c) => c.title)])).toEqual([["f_1", ["fix", "notes"]], [null, ["plain"]]]);
+  });
+
+  it("marks changed files as git reports them", () => {
+    expect([" M", "??", "A ", " D", "R "].map(changeMark)).toEqual(["M", "U", "A", "D", "R"]);
+  });
+});

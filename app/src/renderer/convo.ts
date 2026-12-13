@@ -1,31 +1,25 @@
 // One conversation pane: the messages, streamed from the machine's loaded model, and the composer. The Chat page and the
-// Salty drawer each hold one; Salty adds the system prompt and the three tools.
+// Salty drawer each hold one; an agent (Salty, or the workspace of a chat's folder) adds its prompt and tools.
 import type { ChatEvent, ToolCall } from "../shared/api";
-import { esc, ICON, num } from "./dom";
+import { diffLines, esc, ICON, num } from "./dom";
 import { render, split } from "./markdown";
-import { bestHeading, calls, callLine, liveState, plainLine, run, SALTY_TOOLS, searchText, snapshot, toolArgs, toolDeltas, type DocHit, type Round, type Turn } from "./salty";
-import { api, req, S, type StateFrame } from "./store";
+import { calls, run, toolDeltas, type Agent, type Round, type Turn } from "./agent";
+import { bestHeading, plainLine, type DocHit } from "./salty";
+import { api, loadedModel, req, S } from "./store";
+import { decideAction, denyAll } from "./work";
 import { modelEntry } from "./entry";
 import { shell } from "./views/view";
 
 export interface ConvoOptions {
-  salty: boolean;
+  /** The agent for the next question, or null for plain chat. */
+  agent: () => Agent | null;
+  /** Without a loaded model, answer from the docs (Salty's book mode). */
+  book?: boolean;
   placeholder: () => string;
   /** Markup shown while the conversation is empty. */
   empty: () => string;
   /** Called when a turn starts or ends, so the owner can redraw its header. */
   changed?: () => void;
-}
-
-const TOOL_ICON: Record<string, string> = { live_state: ICON.pulse, search_docs: ICON.search, read_doc: ICON.doc };
-
-/** The loaded model's id from the state frame, or "" while none is loaded. */
-export function loadedModel(): string {
-  const f = S.frame;
-  if (!f || S.server.state !== "running") return "";
-  const models: StateFrame[] = Array.isArray(f.models) ? f.models : [];
-  const ready = models.find((m) => m?.status?.value === "loaded");
-  return (ready?.id as string) || (f.engine?.model && f.live?.state !== "starting" && f.live?.state !== "loading" ? String(f.engine.model) : "");
 }
 
 export class Convo {
@@ -64,6 +58,8 @@ export class Convo {
       if (w) { const i = Number(w.dataset.work); if (this.openWork.has(i)) this.openWork.delete(i); else this.openWork.add(i); this.draw(); }
       const doc = t.closest<HTMLElement>("[data-doc]");
       if (doc) { void this.openDoc(doc.dataset.doc as string, doc.dataset.heading as string); return; }
+      const dec = t.closest<HTMLElement>("[data-decide]");
+      if (dec) { decideAction(dec.dataset.decide as string, dec.dataset.approve !== undefined); return; }
       const ext = t.closest<HTMLAnchorElement>("a[data-ext]");
       if (ext) e.preventDefault();
     });
@@ -84,24 +80,25 @@ export class Convo {
     const model = loadedModel();
     this.ta.placeholder = this.opts.placeholder();
     this.sendBtn.textContent = this.streaming ? "Stop" : "Send";
-    this.sendBtn.disabled = !this.streaming && !model && !this.opts.salty;
+    this.sendBtn.disabled = !this.streaming && !model && !this.opts.book;
     const ctx = num(S.frame?.engine?.max_context) ? S.frame?.engine?.max_context : 0;
     const used = Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
     this.tgl.innerHTML = `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`
-      + (this.opts.salty ? `<span class="acc">Salty</span>` : `<span>Sampling: the model's own</span>`)
+      + (this.opts.book ? `<span class="acc">Salty</span>` : `${this.opts.agent() ? "<span>Tools ask before writing</span>" : ""}<span>Sampling: the model's own</span>`)
       + (ctx ? `<span class="r">~${used >= 1000 ? `${(used / 1000).toFixed(1)}K` : used} / ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}</span>` : "");
   }
 
   stop(): void {
     if (!this.streaming) return;
     this.stopping = true;
+    denyAll();
     if (this.chatId) void api.chat.abort(this.chatId);
   }
 
   async send(text = this.ta.value.trim()): Promise<void> {
     if (!text || this.streaming) return;
     const model = loadedModel();
-    if (!model && !this.opts.salty) return;
+    if (!model && !this.opts.book) return;
     this.ta.value = ""; this.resize();
     this.turns.push({ role: "user", content: text });
     if (!model) {
@@ -110,10 +107,11 @@ export class Convo {
     }
     this.streaming = true; this.stopping = false;
     this.chrome(); this.draw(); this.opts.changed?.();
+    const agent = this.opts.agent();
     await run({
-      turns: this.turns, salty: this.opts.salty,
-      stream: (m, sent, last) => this.round(model, m, sent, last),
-      exec: (c) => this.exec(c),
+      turns: this.turns, agent,
+      stream: (m, sent, last) => this.round(model, agent, m, sent, last),
+      exec: (c, t) => (agent as Agent).exec(c, t, () => this.draw()),
       changed: () => this.draw(),
     });
     this.streaming = false; this.chatId = 0;
@@ -143,12 +141,12 @@ export class Convo {
     if (last) this.msgs.scrollTop = last.offsetTop - this.msgs.offsetTop - 12;
   }
 
-  private round(model: string, m: Turn, sent: Turn[], last: boolean): Promise<Round> {
+  private round(model: string, agent: Agent | null, m: Turn, sent: Turn[], last: boolean): Promise<Round> {
     const body: Record<string, unknown> = {
       model, messages: sent, stream_options: { include_usage: true }, chat_template_kwargs: { enable_thinking: this.think },
     };
     if (!this.think) body.reasoning_effort = "none";
-    if (this.opts.salty && !last) body.tools = SALTY_TOOLS;
+    if (agent && !last) body.tools = agent.tools;
     const acc: ToolCall[] = [];
     const t0 = performance.now();
     let first = 0, end = 0, chunks = 0, finish = "";
@@ -184,24 +182,6 @@ export class Convo {
     });
   }
 
-  private async exec(c: ToolCall): Promise<string> {
-    const a = toolArgs(c);
-    if (a == null) return "Error: the arguments are not valid JSON.";
-    if (c.function.name === "live_state") {
-      const cfg = await req<StateFrame>("GET", "/api/salty/config").catch((e: Error) => ({ error: e.message }));
-      return liveState(snapshot(S.frame, loadedModel(), new Date().toTimeString().slice(0, 8)), cfg);
-    }
-    if (c.function.name === "search_docs") {
-      return searchText(await req<{ results?: DocHit[] }>("GET", `/m/v1/docs/search?q=${encodeURIComponent(String(a.query ?? ""))}`));
-    }
-    if (c.function.name === "read_doc") {
-      const q = `path=${encodeURIComponent(String(a.path ?? ""))}${a.section ? `&section=${encodeURIComponent(String(a.section))}` : ""}`;
-      const r = await req<{ content?: string; error?: string }>("GET", `/m/v1/docs/read?${q}`);
-      return r.content ?? r.error ?? JSON.stringify(r);
-    }
-    return `Error: no tool named ${c.function.name}`;
-  }
-
   private resize(): void {
     this.ta.style.height = "auto";
     this.ta.style.height = `${Math.min(this.ta.scrollHeight, 200)}px`;
@@ -210,6 +190,21 @@ export class Convo {
   private schedule(): void {
     if (this.frame) return;
     this.frame = requestAnimationFrame(() => { this.frame = 0; this.draw(); });
+  }
+
+  /** One tool call as a row; a held edit or command adds its diff or command line and the approve and deny buttons. */
+  private toolRow(c: ToolCall, res: Turn | undefined): string {
+    const r = this.opts.agent()?.row(c) ?? { verb: c.function.name, arg: "", icon: ICON.pulse };
+    const state = !res || (!res.content && !res.pending) ? "running" : res.pending ? "waiting for you" : res.content.startsWith("Error") ? "error" : res.decided === "denied" ? "denied" : res.note || "";
+    let h = `<div class="tch"><span class="ti">${r.icon}</span><span>${esc(r.verb)}</span><span class="ta">${esc(r.arg)}</span><span class="to${state === "running" || state === "waiting for you" ? " run" : ""}">${esc(state)}</span></div>`;
+    const p = res?.pending;
+    if (p) {
+      const what = p.kind === "edit"
+        ? `<div class="cc"><div class="cch"><span>${esc(p.path || "")} · +${p.added ?? 0} −${p.removed ?? 0}</span></div><pre>${diffLines(p.diff || "")}</pre></div>`
+        : `<div class="cc"><div class="cch"><span>run in the folder</span></div><pre>$ ${esc(p.command || "")}</pre></div>`;
+      h += `<div class="appr">${what}<div class="act"><button type="button" class="btn" data-decide="${esc(p.id)}" data-approve>${p.kind === "edit" ? "Apply the edit" : "Run it"}</button><button type="button" class="btn q" data-decide="${esc(p.id)}">Deny</button></div></div>`;
+    }
+    return h;
   }
 
   draw(): void {
@@ -225,10 +220,7 @@ export class Convo {
       const work: string[] = [];
       while (j < this.turns.length && this.turns[j].role !== "user" && !(j > i && this.turns[j].alone)) {
         const x = this.turns[j];
-        for (const c of x.tool_calls || []) {
-          const res = this.turns.find((y) => y.role === "tool" && y.tool_call_id === c.id);
-          work.push(`<div class="tch"><span class="ti">${TOOL_ICON[c.function.name] || ICON.pulse}</span><span>${esc(c.function.name)}</span><span class="ta">${esc(callLine(c))}</span><span class="to${res ? "" : " run"}">${res ? (res.content.startsWith("Error") ? "error" : "") : "running"}</span></div>`);
-        }
+        for (const c of x.tool_calls || []) work.push(this.toolRow(c, this.turns.find((y) => y.role === "tool" && y.tool_call_id === c.id)));
         j++;
       }
       const answer = this.turns.slice(i, j).filter((x) => x.role === "assistant").pop() as Turn;
@@ -237,7 +229,7 @@ export class Convo {
       const sp = split(answer.reasoning || "", answer.content || "");
       let h = "";
       if (work.length) {
-        const open = this.openWork.has(i) || live;
+        const open = this.openWork.has(i) || live || !this.opts.book;
         h += `<div class="worked" data-work="${i}"><span class="ti">${ICON.pulse}</span>Worked <em>${work.length} step${work.length === 1 ? "" : "s"}</em><span style="margin-left:auto">${open ? ICON.up : ICON.down}</span></div>`;
         if (open) h += `<div class="tth">${work.join("")}</div>`;
       }
@@ -246,7 +238,7 @@ export class Convo {
       if (sp.body || live) h += `<div class="bb">${sp.body ? render(sp.body) : ""}${caret && !sp.body ? caret : ""}</div>`;
       if (answer.error) h += `<div class="err-line">${esc(answer.error)}</div>`;
       if (answer.stopped) h += `<div class="st">stopped</div>`;
-      const stats = [this.opts.salty && work.length ? `${work.length} tool call${work.length === 1 ? "" : "s"}` : "", answer.stats || ""].filter(Boolean).join(" · ");
+      const stats = [this.opts.agent() && work.length ? `${work.length} tool call${work.length === 1 ? "" : "s"}` : "", answer.stats || ""].filter(Boolean).join(" · ");
       if (stats && !live) h += `<div class="st">${esc(stats)}</div>`;
       out.push(`<div class="cm a">${h}</div>`);
       i = j;
