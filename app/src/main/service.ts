@@ -95,8 +95,9 @@ export class Service {
 
   // Requests and chat
 
-  async request(method: string, path: string, body?: unknown): Promise<unknown> {
-    return (await this.connection()).client.request(method, path, body);
+  /** A Manager route on the current machine, or on `machine`. */
+  async request(method: string, path: string, body?: unknown, machine?: string): Promise<unknown> {
+    return (await this.connection(machine)).client.request(method, path, body);
   }
 
   /** Start a streamed chat under the caller's `id`; `onEvent` always gets a final `done` or `error`. */

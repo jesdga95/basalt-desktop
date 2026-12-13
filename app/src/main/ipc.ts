@@ -41,7 +41,7 @@ export function registerIpc(service: Service, chats: ChatStore): void {
   handle("pair:ssh", (e, target, sshArgs, progressId) =>
     service.pairSsh(target, sshArgs, (p: InstallProgress) => push(e.sender, PUSH.progress, { progressId, ...p })),
   );
-  handle("manager:request", (_e, method, path, body) => service.request(method, path, body));
+  handle("manager:request", (_e, method, path, body, machine) => service.request(method, path, body, machine));
   handle("stream:subscribe", (e) => {
     const wc = e.sender;
     if (subscribed.has(wc.id)) return;

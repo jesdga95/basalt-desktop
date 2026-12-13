@@ -4,7 +4,7 @@ import type { ChatFolder, ChatSummary } from "../../shared/api";
 import type { Turn } from "../agent";
 import { Convo } from "../convo";
 import { errText, esc, html, ICON, num } from "../dom";
-import { api, loadedModel, req, S } from "../store";
+import { api, loadedModel, reqOn, S } from "../store";
 import { workAgent } from "../work";
 import { page, shell, type View } from "./view";
 import { WorkPanel } from "./workpanel";
@@ -70,19 +70,26 @@ export function chatView(): View {
       + (!cur.id ? `<div class="fc"><button type="button" class="it on">${esc(cur.folder ? `New chat in ${cur.folder.name}` : "New chat")}</button></div>` : ""));
   }
 
+  /** This PC's Manager, when it is paired: folders on this computer are served by it, whatever runs the model. */
+  const thisPc = () => S.machines.find((m) => m.kind === "local");
+
   function drawPick(): void {
     pick.hidden = !picking.path && !picking.error && pick.dataset.on !== "1";
     if (pick.hidden) return;
-    const local = S.machine?.kind === "local";
-    html(pick, `<div class="fld"><input data-path placeholder="${local ? "/home/you/code/project" : `a folder on ${esc(S.machine?.name ?? "the machine")}`}" value="${esc(picking.path)}" spellcheck="false"></div>`
-      + `<div class="act">${local ? `<button type="button" class="btn q" data-browse>Browse</button>` : ""}<button type="button" class="btn" data-openf ${picking.busy ? "disabled" : ""}>Open</button><button type="button" class="btn q" data-cancelf>Cancel</button></div>`
+    const pc = thisPc(), remote = S.machine && S.machine.kind !== "local" ? S.machine : null;
+    html(pick, `<div class="fld"><input data-path placeholder="the folder's full path" value="${esc(picking.path)}" spellcheck="false"></div>`
+      + `<div class="act">${pc ? `<button type="button" class="btn q" data-browse>Browse</button>` : ""}`
+      + (pc ? `<button type="button" class="btn" data-openf="${esc(pc.id)}" ${picking.busy ? "disabled" : ""}>Open on this PC</button>` : "")
+      + (remote ? `<button type="button" class="btn${pc ? " q" : ""}" data-openf="${esc(remote.id)}" ${picking.busy ? "disabled" : ""}>Open on ${esc(remote.name)}</button>` : "")
+      + `<button type="button" class="btn q" data-cancelf>Cancel</button></div>`
       + (picking.error ? `<div class="err-line">${esc(picking.error)}</div>` : ""));
   }
 
   function drawHead(): void {
     const model = loadedModel();
     const ctx = num(S.frame?.engine?.max_context) ? (S.frame?.engine?.max_context as number) : 0;
-    const where = cur.folder ? `${cur.folder.path} · tools on ${S.machines.find((m) => m.id === cur.folder?.machine)?.name || "another machine"}` : `${S.machine?.name ?? ""}${model ? ` · ${model}` : ""}`;
+    const fm = cur.folder ? S.machines.find((m) => m.id === cur.folder?.machine) : undefined;
+    const where = cur.folder ? `${cur.folder.path} · tools on ${fm?.kind === "local" ? "this PC" : fm?.name || "a machine no longer paired"}` : `${S.machine?.name ?? ""}${model ? ` · ${model}` : ""}`;
     html(head, `<b>${esc(cur.turns.length ? titleOf(cur.turns) : cur.folder ? `New chat in ${cur.folder.name}` : "New chat")}</b><span class="dim mono" style="font-size:12px">${esc(where)}</span>`
       + `<span class="r">${ctx ? `context ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}` : ""}</span>`);
   }
@@ -93,14 +100,16 @@ export function chatView(): View {
     void panel.show(cur.folder);
   }
 
-  async function openFolder(): Promise<void> {
+  /** Open the typed folder on `machine` (this PC's Manager by default, else the current machine). */
+  async function openFolder(machine = thisPc()?.id ?? S.machine?.id): Promise<void> {
     const path = picking.path.trim();
     if (!path) { picking.error = "Type the folder's full path."; drawPick(); return; }
+    if (!machine) { picking.error = "Pair a machine first."; drawPick(); return; }
     picking.busy = true; picking.error = ""; drawPick();
     try {
-      const f = await req<{ id: string; path: string; name: string }>("POST", "/m/v1/folders", { path });
+      const f = await reqOn<{ id: string; path: string; name: string }>(machine, "POST", "/m/v1/folders", { path });
       picking = { path: "", error: "", busy: false }; pick.dataset.on = ""; drawPick();
-      show({ title: "", folder: { machine: S.machine?.id as string, id: f.id, name: f.name, path: f.path }, turns: [] });
+      show({ title: "", folder: { machine, id: f.id, name: f.name, path: f.path }, turns: [] });
       convo.focus();
     } catch (e) {
       picking.busy = false; picking.error = errText(e); drawPick();
@@ -115,7 +124,8 @@ export function chatView(): View {
     if (t.closest("[data-newin]")) { pick.dataset.on = "1"; drawPick(); (pick.querySelector("input") as HTMLInputElement | null)?.focus(); return; }
     if (t.closest("[data-cancelf]")) { picking = { path: "", error: "", busy: false }; pick.dataset.on = ""; drawPick(); return; }
     if (t.closest("[data-browse]")) { void api.pickFolder().then((p) => { if (p) { picking.path = p; void openFolder(); } }); return; }
-    if (t.closest("[data-openf]")) { void openFolder(); return; }
+    const of = t.closest<HTMLElement>("[data-openf]");
+    if (of) { void openFolder(of.dataset.openf); return; }
     const c = t.closest<HTMLElement>("[data-chat]");
     if (c?.dataset.chat && c.dataset.chat !== cur.id) {
       void api.chats.get(c.dataset.chat).then((r) => show({ id: r.id, title: r.title, folder: r.folder, turns: r.turns as Turn[] }), (x) => shell.toast(errText(x)));

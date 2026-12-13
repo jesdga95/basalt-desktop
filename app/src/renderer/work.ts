@@ -1,9 +1,10 @@
 // The workspace agent: a chat in a folder gets read, search, list, edit and run, served by the Manager of the machine
-// the folder is on. Edits and commands come back held; the user's approval in the chat decides them.
+// the folder is on, whichever machine runs the model. Edits and commands come back held; the user's approval in the
+// chat decides them.
 import type { ChatFolder, ToolCall } from "../shared/api";
 import { toolArgs, type Agent, type Turn } from "./agent";
 import { ICON } from "./dom";
-import { req, S } from "./store";
+import { reqOn, S } from "./store";
 
 const TOOLS = [
   { type: "function", function: { name: "read", description: "Read a text file in the folder. Lines come numbered; read long files in parts.", parameters: { type: "object", properties: { path: { type: "string", description: "Path relative to the folder" }, from: { type: "integer", description: "First line, from 1" }, limit: { type: "integer", description: "How many lines" } }, required: ["path"] } } },
@@ -81,11 +82,10 @@ export function workAgent(f: ChatFolder): Agent {
     lastRound: LAST_ROUND,
     mode: rules.get(f.id)?.auto_edit ? "Edits apply without asking · commands ask" : "Edits and commands ask first",
     async exec(c: ToolCall, t: Turn, changed: () => void): Promise<string> {
-      if (S.machine?.id !== f.machine) throw new Error(`this chat's folder is on ${S.machines.find((m) => m.id === f.machine)?.name || "another machine"}: switch to it first`);
       const a = toolArgs(c);
       if (a == null) return "Error: the arguments are not valid JSON.";
       const name = c.function.name;
-      const r = await req<ToolAnswer>("POST", `${base}/tools/${encodeURIComponent(name)}`, a);
+      const r = await reqOn<ToolAnswer>(f.machine, "POST", `${base}/tools/${encodeURIComponent(name)}`, a);
       let result = r.result;
       if (r.pending) {
         t.pending = r.pending;
@@ -95,7 +95,7 @@ export function workAgent(f: ChatFolder): Agent {
         t.pending = undefined;
         t.decided = yes ? "approved" : "denied";
         changed();
-        const d = await req<{ result: Record<string, unknown> }>("POST", `${base}/actions/${encodeURIComponent(r.pending.id)}`, { approve: yes, always });
+        const d = await reqOn<{ result: Record<string, unknown> }>(f.machine, "POST", `${base}/actions/${encodeURIComponent(r.pending.id)}`, { approve: yes, always });
         if (always) rules.set(f.id, { ...(rules.get(f.id) ?? { auto_edit: false, allow: [] }), allow: [...(rules.get(f.id)?.allow ?? []), r.pending.command ?? ""] });
         if (!yes) return `The user denied this ${name === "edit" ? "edit" : "command"}.`;
         result = d.result;

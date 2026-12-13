@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Turn } from "../src/renderer/agent";
 
-const calls: { method: string; path: string; body?: unknown }[] = [];
+const calls: { method: string; path: string; body?: unknown; machine?: string }[] = [];
 let answer: (path: string, body?: unknown) => unknown = () => ({});
 // the preload's API, before the store reads it
 (globalThis as unknown as { basalt: unknown }).basalt = {
-  manager: { request: async (method: string, path: string, body?: unknown) => { calls.push({ method, path, body }); return answer(path, body); } },
+  manager: { request: async (method: string, path: string, body?: unknown, machine?: string) => { calls.push({ method, path, body, machine }); return answer(path, body); } },
 };
 
 const folder = { machine: "m_1", id: "f_1", name: "site", path: "/code/site" };
@@ -65,9 +65,12 @@ describe("workspace agent", async () => {
     expect(describeResult("edit", { path: "a", added: 1, removed: 0, auto: true }).note).toBe("+1 −0 · applied");
   });
 
-  it("refuses tools while another machine is selected", async () => {
+  it("sends tools to the folder's machine, whichever machine runs the model", async () => {
+    calls.length = 0;
+    answer = () => ({ result: { path: "a", from: 1, lines: 1, total: 1, text: "1\tx" } });
     const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
-    await expect(workAgent({ ...folder, machine: "m_2" }).exec(call("read", { path: "a" }), t, () => {})).rejects.toThrow(/switch to it/);
+    await workAgent({ ...folder, machine: "m_pc" }).exec(call("read", { path: "a" }), t, () => {});
+    expect(calls.map((c) => c.machine)).toEqual(["m_pc"]);
   });
 
   it("describes results for the model and the row", () => {

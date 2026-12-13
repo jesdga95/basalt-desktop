@@ -92,7 +92,8 @@ export interface BasaltApi {
     ssh(target: string, sshArgs: string[], onProgress: (p: InstallProgress) => void): Promise<MachineInfo>;
   };
   manager: {
-    request(method: string, path: string, body?: unknown): Promise<unknown>;
+    /** A Manager route on the current machine, or on `machine` (a workspace folder's). */
+    request(method: string, path: string, body?: unknown, machine?: string): Promise<unknown>;
     /** Subscribe to the current machine's stream; returns the unsubscribe function. */
     onStream(cb: (m: StreamMessage) => void, onStatus?: (s: StreamStatus) => void): () => void;
   };

@@ -18,7 +18,7 @@ export interface Invocations {
   "pair:local": [[], unknown];
   "pair:lan": [[host: string, port: number, code: string], unknown];
   "pair:ssh": [[target: string, sshArgs: string[], progressId: number], unknown];
-  "manager:request": [[method: string, path: string, body?: unknown], unknown];
+  "manager:request": [[method: string, path: string, body?: unknown, machine?: string], unknown];
   "stream:subscribe": [[], void];
   "chat:start": [[id: number, body: ChatBody], void];
   "chat:abort": [[id: number], void];

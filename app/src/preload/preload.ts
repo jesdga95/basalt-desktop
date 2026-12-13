@@ -53,7 +53,7 @@ const api: BasaltApi = {
     },
   },
   manager: {
-    request: (method, path, body) => call("manager:request", method, path, body),
+    request: (method, path, body, machine) => call("manager:request", method, path, body, machine),
     onStream(cb, onStatus) {
       streamListeners.add(cb);
       if (onStatus) statusListeners.add(onStatus);

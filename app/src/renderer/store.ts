@@ -56,6 +56,8 @@ export const emit = (why: string): void => listeners.forEach((cb) => cb(why));
 // read from globalThis so modules that import the store also load in tests, where no preload runs
 export const api: BasaltApi = (globalThis as unknown as { basalt: BasaltApi }).basalt;
 export const req = <T = unknown>(method: string, path: string, body?: unknown): Promise<T> => api.manager.request(method, path, body) as Promise<T>;
+/** A request to a given machine's Manager, which need not be the current one (tools follow the folder). */
+export const reqOn = <T = unknown>(machine: string, method: string, path: string, body?: unknown): Promise<T> => api.manager.request(method, path, body, machine) as Promise<T>;
 
 export function handle(m: StreamMessage): void {
   switch (m.type) {

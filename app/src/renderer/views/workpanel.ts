@@ -1,7 +1,7 @@
 // The panel beside a chat in a folder: the folder's files, and its git changes with a diff and a commit.
 import type { ChatFolder } from "../../shared/api";
 import { diffLines, errText, esc, html, ICON } from "../dom";
-import { req, S } from "../store";
+import { reqOn, S } from "../store";
 import { rules, type Rules } from "../work";
 
 interface Entry { path: string; dir: boolean }
@@ -32,7 +32,7 @@ export class WorkPanel {
   }
 
   private base(): string { return `/m/v1/folders/${encodeURIComponent((this.folder as ChatFolder).id)}`; }
-  private here(): boolean { return !!this.folder && S.machine?.id === this.folder.machine; }
+  private req<T>(method: string, path: string, body?: unknown): Promise<T> { return reqOn<T>((this.folder as ChatFolder).machine, method, path, body); }
 
   /** Show `f` (or nothing for a chat without a folder) and read it again. */
   async show(f: ChatFolder | null): Promise<void> {
@@ -46,17 +46,16 @@ export class WorkPanel {
 
   async refresh(): Promise<void> {
     if (!this.folder) return;
-    if (!this.here()) { this.draw(); return; }
     await Promise.all([...this.open].map((p) => this.loadDir(p)));
-    try { this.git = await req<Git>("GET", `${this.base()}/git`); this.gitErr = ""; } catch (e) { this.git = null; this.gitErr = errText(e); }
-    const f = (await req<{ folders: ({ id: string } & Rules)[] }>("GET", "/m/v1/folders").catch(() => ({ folders: [] }))).folders.find((x) => x.id === this.folder?.id);
+    try { this.git = await this.req<Git>("GET", `${this.base()}/git`); this.gitErr = ""; } catch (e) { this.git = null; this.gitErr = errText(e); }
+    const f = (await this.req<{ folders: ({ id: string } & Rules)[] }>("GET", "/m/v1/folders").catch(() => ({ folders: [] }))).folders.find((x) => x.id === this.folder?.id);
     if (f) rules.set(f.id, { auto_edit: f.auto_edit, allow: f.allow });
     if (this.diff && !this.git?.changes.some((c) => c.path === this.diff?.path)) this.diff = null;
     this.draw();
   }
 
   private async loadDir(p: string): Promise<void> {
-    const r = await req<{ entries: Entry[] }>("GET", `${this.base()}/tree?path=${encodeURIComponent(p)}&depth=1`).catch(() => ({ entries: [] as Entry[] }));
+    const r = await this.req<{ entries: Entry[] }>("GET", `${this.base()}/tree?path=${encodeURIComponent(p)}&depth=1`).catch(() => ({ entries: [] as Entry[] }));
     this.entries.set(p, r.entries);
   }
 
@@ -74,7 +73,6 @@ export class WorkPanel {
     const f = this.folder;
     if (!f) return;
     const machine = S.machines.find((m) => m.id === f.machine)?.name || "another machine";
-    if (!this.here()) { html(this.el, `<div class="lbl">Files</div><p class="note">This folder is on ${esc(machine)}. Switch to it from the machine menu to see its files and git.</p>`); return; }
     const g = this.git;
     let h = `<div class="lbl">Files <span class="dim">${esc(f.name)}</span></div><div class="tree">${this.treeRows("", 0) || '<div class="note">Empty folder</div>'}</div>`;
     h += `<div class="lbl">Git ${g ? `<span class="dim">${esc(g.branch)}${g.ahead ? ` · ${g.ahead} ahead` : ""}${g.behind ? ` · ${g.behind} behind` : ""}</span>` : ""}</div>`;
@@ -95,7 +93,7 @@ export class WorkPanel {
 
   private async setRules(change: Partial<Rules>): Promise<void> {
     try {
-      const f = await req<{ id: string } & Rules>("PATCH", this.base(), change);
+      const f = await this.req<{ id: string } & Rules>("PATCH", this.base(), change);
       rules.set(f.id, { auto_edit: f.auto_edit, allow: f.allow });
       this.onRules();
     } catch (e) { this.note = errText(e); }
@@ -122,7 +120,7 @@ export class WorkPanel {
     if (df) {
       const p = df.dataset.diff as string;
       if (this.diff?.path === p) { this.diff = null; this.draw(); return; }
-      void req<{ diff: string }>("GET", `${this.base()}/git/diff?path=${encodeURIComponent(p)}`).then((r) => { this.diff = { path: p, text: r.diff }; this.draw(); }, (x) => { this.note = errText(x); this.draw(); });
+      void this.req<{ diff: string }>("GET", `${this.base()}/git/diff?path=${encodeURIComponent(p)}`).then((r) => { this.diff = { path: p, text: r.diff }; this.draw(); }, (x) => { this.note = errText(x); this.draw(); });
       return;
     }
     const ae = t.closest<HTMLElement>("[data-autoedit]");
@@ -141,7 +139,7 @@ export class WorkPanel {
     }
     if (t.closest("[data-commit]") && this.message.trim() && !this.busy) {
       this.busy = true; this.draw();
-      void req<{ commit: string }>("POST", `${this.base()}/git/commit`, { message: this.message.trim() })
+      void this.req<{ commit: string }>("POST", `${this.base()}/git/commit`, { message: this.message.trim() })
         .then((r) => { this.note = `Committed ${r.commit}.`; this.message = ""; this.diff = null; }, (x) => { this.note = errText(x); })
         .finally(() => { this.busy = false; void this.refresh(); });
     }

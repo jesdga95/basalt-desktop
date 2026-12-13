@@ -81,6 +81,14 @@ describe("Service", () => {
     expect(events).toEqual([{ id: 1, type: "error", error: "no model loaded" }]);
   });
 
+  it("asks another machine than the selected one when told to", async () => {
+    const a = service.store.add(lan("a", await fakeManager("a")));
+    const b = service.store.add(lan("b", await fakeManager("b")));
+    service.selectMachine(a.id);
+    expect(await service.request("GET", "/x")).toMatchObject({ name: "a" });
+    expect(await service.request("GET", "/x", undefined, b.id)).toMatchObject({ name: "b" });
+  });
+
   it("shares one stream and follows the selected machine", async () => {
     const a = service.store.add(lan("a", await fakeManager("a")));
     const b = service.store.add(lan("b", await fakeManager("b")));
