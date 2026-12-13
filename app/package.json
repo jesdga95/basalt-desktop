@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
@@ -27,5 +28,10 @@
   "author": {
     "name": "Basalt",
     "email": "support@basaltllm.com"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "ws": "^8.23.2"
   }
 }

@@ -1,0 +1,24 @@
+{
+  "artifacts": [
+    {
+      "arch": "x64",
+      "kind": "manager",
+      "name": "basalt-manager-linux-x64",
+      "os": "linux",
+      "sha256": "104dde944fe6f18e378606b62f4881294f0fc97be6b105e675b23d6b020000fb",
+      "size": 13,
+      "url": "https://example.invalid/d/basalt-manager-linux-x64"
+    },
+    {
+      "arch": "x64",
+      "kind": "manager",
+      "name": "basalt-manager-windows-x64.exe",
+      "os": "windows",
+      "sha256": "2b4d34d4d13a21c291e24f019fe3a0b458b24268ba5483c943a94cd13dd33e98",
+      "size": 15,
+      "url": "https://example.invalid/d/basalt-manager-windows-x64.exe"
+    }
+  ],
+  "product": "basalt-desktop",
+  "version": "0.1.0"
+}

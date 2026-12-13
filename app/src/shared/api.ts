@@ -1,0 +1,79 @@
+// The types the main process, the preload script and the renderer share.
+
+export type MachineKind = "local" | "lan" | "ssh";
+
+/** A paired machine as the renderer sees it (the token never leaves the main process). */
+export interface MachineInfo {
+  id: string;
+  name: string;
+  kind: MachineKind;
+  host: string;
+  port: number;
+  fingerprint: string;
+  sshTarget?: string;
+  sshArgs?: string[];
+  /** The Manager listens on the LAN, so an ssh machine is reached directly instead of through a tunnel. */
+  lan?: boolean;
+}
+
+/** One message of `GET /m/v1/stream`: see docs/protocol.md. */
+export interface StreamMessage {
+  type: "state" | "log" | "server" | "download" | "job" | "config";
+  [key: string]: unknown;
+}
+
+export interface StreamStatus {
+  state: "open" | "reconnecting";
+  error?: string;
+}
+
+export interface ChatMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+/** The body of the proxied POST /v1/chat/completions; the main process always streams. */
+export interface ChatBody {
+  model?: string;
+  messages: ChatMessage[];
+  [key: string]: unknown;
+}
+
+export type ChatEvent =
+  | { id: number; type: "chunk"; data: unknown }
+  | { id: number; type: "done" }
+  | { id: number; type: "error"; error: string };
+
+export interface InstallProgress {
+  step: string;
+  output: string;
+}
+
+export interface BasaltApi {
+  machines: {
+    list(): Promise<MachineInfo[]>;
+    remove(id: string): Promise<void>;
+    select(id: string): Promise<void>;
+    current(): Promise<MachineInfo | null>;
+  };
+  pair: {
+    local(): Promise<MachineInfo>;
+    lan(host: string, port: number, code: string): Promise<MachineInfo>;
+    ssh(target: string, sshArgs: string[], onProgress: (p: InstallProgress) => void): Promise<MachineInfo>;
+  };
+  manager: {
+    request(method: string, path: string, body?: unknown): Promise<unknown>;
+    /** Subscribe to the current machine's stream; returns the unsubscribe function. */
+    onStream(cb: (m: StreamMessage) => void, onStatus?: (s: StreamStatus) => void): () => void;
+  };
+  chat: {
+    start(body: ChatBody, onEvent: (e: ChatEvent) => void): Promise<number>;
+    abort(id: number): Promise<void>;
+  };
+}
+
+declare global {
+  interface Window {
+    basalt: BasaltApi;
+  }
+}

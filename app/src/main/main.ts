@@ -1,6 +1,9 @@
 // The Electron main process: one window, the IPC surface the renderer uses, and the connections to Managers.
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, safeStorage } from "electron";
 import path from "node:path";
+import { registerIpc } from "./ipc";
+import type { TokenCodec } from "./machines";
+import { Service } from "./service";
 
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -17,7 +20,23 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
-app.whenReady().then(() => {
+const keychainCodec: TokenCodec = {
+  encrypt(plain) {
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error("The OS keychain is not available, so the device token cannot be stored safely. On Linux, start a keyring (gnome-keyring or kwallet) and try again.");
+    }
+    return safeStorage.encryptString(plain);
+  },
+  decrypt: (data) => safeStorage.decryptString(data),
+};
+
+void app.whenReady().then(() => {
+  const service = new Service({
+    userData: app.getPath("userData"),
+    codec: keychainCodec,
+  });
+  registerIpc(service);
+  app.on("will-quit", () => service.shutdown());
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
