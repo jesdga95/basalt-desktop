@@ -32,7 +32,7 @@ impl From<String> for Bad {
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/m/v1/folders", get(list).post(add))
-        .route("/m/v1/folders/{id}", delete(remove))
+        .route("/m/v1/folders/{id}", delete(remove).patch(rules))
         .route("/m/v1/folders/{id}/tree", get(tree))
         .route("/m/v1/folders/{id}/tools/{name}", post(tool))
         .route("/m/v1/folders/{id}/actions/{action}", post(decide))
@@ -56,6 +56,10 @@ async fn add(State(app): S, Json(b): Json<AddBody>) -> R {
     Ok(Json(json!(f)))
 }
 
+async fn rules(State(app): S, UrlPath(id): UrlPath<String>, Json(b): Json<super::Rules>) -> R {
+    Ok(Json(json!(app.work.set_rules(&id, b)?)))
+}
+
 async fn remove(State(app): S, UrlPath(id): UrlPath<String>) -> R {
     app.work.remove(&id)?;
     Ok(Json(json!({"ok": true})))
@@ -74,7 +78,7 @@ async fn tree(State(app): S, UrlPath(id): UrlPath<String>, Query(q): Query<TreeQ
 }
 
 async fn tool(State(app): S, UrlPath((id, name)): UrlPath<(String, String)>, Json(args): Json<Value>) -> R {
-    Ok(Json(match app.work.tool(&id, &name, &args)? {
+    Ok(Json(match app.work.tool(&id, &name, &args).await? {
         Answer::Done(v) => json!({"result": v}),
         Answer::Pending(v) => json!({"pending": v}),
     }))
@@ -83,10 +87,12 @@ async fn tool(State(app): S, UrlPath((id, name)): UrlPath<(String, String)>, Jso
 #[derive(Deserialize)]
 struct Decide {
     approve: bool,
+    #[serde(default)]
+    always: bool,
 }
 
 async fn decide(State(app): S, UrlPath((id, action)): UrlPath<(String, String)>, Json(b): Json<Decide>) -> R {
-    let v = app.work.decide(&id, &action, b.approve).await?;
+    let v = app.work.decide(&id, &action, b.approve, b.always).await?;
     Ok(Json(json!({"result": v})))
 }
 
