@@ -1,0 +1,49 @@
+{"q": "How do I install Basalt on Linux from a release?", "gold": [["platforms.md", "Release archives"]]}
+{"q": "Will Basalt run on my old RTX 4090?", "gold": [["platforms.md", null], ["configuration/gpus.md", null]]}
+{"q": "Which model should I run on my card?", "gold": [["models/qwen4-35b-a3b.md", "Memory and cards"]]}
+{"q": "How do I download the Qwen4 model?", "gold": [["models/qwen4-35b-a3b.md", "Pack"]]}
+{"q": "How do I start the server with a config file?", "gold": [["configuration/index.md", "How settings are given"]]}
+{"q": "How can I tell when the model has finished loading?", "gold": [["running.md", "Start-up"]]}
+{"q": "Can I run the prebuilt Basalt on Ubuntu 22.04?", "gold": [["platforms.md", "Release archives"]]}
+{"q": "Does Basalt run on Windows?", "gold": [["platforms.md", null]]}
+{"q": "What NVIDIA driver version do I need?", "gold": [["platforms.md", "Release archives"]]}
+{"q": "How do I build Basalt from source?", "gold": [["building.md", null]]}
+{"q": "How do I run Basalt in Docker?", "gold": [["platforms.md", "Container image"]]}
+{"q": "I have a 16 GB RTX 5060 Ti and 64 GB of RAM. Can I run Qwen4-35B-A3B?", "gold": [["models/qwen4-35b-a3b.md", "Memory and cards"]]}
+{"q": "What does basalt doctor do?", "gold": [["platforms.md", null]]}
+{"q": "Write a model entry for Qwen4-35B-A3B with 128K context.", "gold": [["configuration/index.md", "Context and KV cache"], ["models/qwen4-35b-a3b.md", "Settings"]]}
+{"q": "Give me a model entry that runs Qwen4 at its full 1M context on my 5090.", "gold": [["models/qwen4-35b-a3b.md", "Memory and cards"]]}
+{"q": "Which KV format should I use for Qwen4-35B-A3B?", "gold": [["models/qwen4-35b-a3b.md", "Settings"], ["configuration/index.md", "Context and KV cache"]]}
+{"q": "What does max-running do?", "gold": [["configuration/index.md", "Slots"], ["running.md", "Concurrent requests"]]}
+{"q": "What does ple-io ram do?", "gold": [["configuration/index.md", "Expert cache and memory"], ["models/qwen4-35b-a3b.md", "Settings"]]}
+{"q": "How do I let other machines on my network use the server?", "gold": [["configuration/index.md", "Server"]]}
+{"q": "Change my server so it runs 8 requests at once.", "gold": [["configuration/index.md", "Slots"]]}
+{"q": "Write a model entry that runs Qwen4 on two GPUs in peer mode.", "gold": [["configuration/gpus.md", null], ["configuration/models.md", null]]}
+{"q": "Turn on image input for my model.", "gold": [["configuration/index.md", "Vision"], ["models/qwen4-35b-a3b.md", "Images and video"]]}
+{"q": "What does vram-reserve-mib do?", "gold": [["configuration/index.md", "Expert cache and memory"], ["running.md", "Memory floors"]]}
+{"q": "How do I turn speculative drafting off?", "gold": [["configuration/index.md", "Drafting"]]}
+{"q": "Make my model unload after 10 minutes of idle time.", "gold": [["configuration/index.md", "Server"]]}
+{"q": "Set the default temperature to 0.7 for my model.", "gold": [["configuration/index.md", "Server"], ["configuration/sampling.md", null]]}
+{"q": "What does kv-pool do?", "gold": [["configuration/index.md", "Slots"], ["running.md", "Concurrent requests"]]}
+{"q": "What settings should I use for a low-VRAM card?", "gold": [["configuration/examples.md", "A low-VRAM card"]]}
+{"q": "Can I put my API key in the config file?", "gold": [["configuration/index.md", "Server"]]}
+{"q": "How do I serve two models from one server?", "gold": [["configuration/models.md", null]]}
+{"q": "What context length can Qwen4-35B-A3B do?", "gold": [["models/index.md", null], ["models/qwen4-35b-a3b.md", "Settings"]]}
+{"q": "The server won't start and exits with code 78. Why?", "gold": [["running.md", "Start-up"]]}
+{"q": "I get out of memory when I load Qwen4 with 1M context on my 16 GB card. What can I change?", "gold": [["models/qwen4-35b-a3b.md", "Memory and cards"], ["configuration/index.md", "Context and KV cache"]]}
+{"q": "Is my decode speed normal or is something slow?", "gold": [["models/qwen4-35b-a3b.md", "Speed"]]}
+{"q": "On Linux the replies loop endlessly or look garbled. What should I check?", "gold": [["platforms.md", "Release archives"]]}
+{"q": "bin/basalt fails with \"version 'GLIBC_2.38' not found\". How do I fix it?", "gold": [["platforms.md", "Release archives"]]}
+{"q": "Under WSL2 the engine dies at start with SIGSEGV inside cudaGetDeviceCount.", "gold": [["platforms.md", "WSL2"]]}
+{"q": "basalt.exe exits right away with 0xC0000135 on Windows.", "gold": [["platforms.md", "Release archives"]]}
+{"q": "The start log says 'N experts on SSD'. What does that mean?", "gold": [["running.md", "Memory floors"]]}
+{"q": "My request fails with a 400 that says it is too long.", "gold": [["running.md", "Concurrent requests"], ["configuration/index.md", "Server"]]}
+{"q": "Right after the server starts, my requests get 503 with Retry-After.", "gold": [["configuration/models.md", "Checks at start"], ["running.md", "Start-up"]]}
+{"q": "Video doesn't work; the server says video is off.", "gold": [["platforms.md", "FFmpeg for video"], ["running.md", "Video"]]}
+{"q": "On Windows my display GPU's driver resets under load.", "gold": [["platforms.md", "Windows limitations"]]}
+{"q": "Under WSL2 the server warns the n-gram table is on a rotational disk, but it's an NVMe SSD.", "gold": [["platforms.md", "WSL2"]]}
+{"q": "A running request stopped with an error about RAM.", "gold": [["running.md", "Memory floors"]]}
+{"q": "My config fails with 'needs an integer within range' for \"max-context\": \"128k\".", "gold": [["configuration/index.md", "How settings are given"]]}
+{"q": "Turn this into JSON for a model entry: max context 32768, kv int8.", "gold": [["configuration/index.md", "How settings are given"]]}
+{"q": "What's the difference between prefill and decode?", "gold": [["running.md", null]]}
+{"q": "Is host 0.0.0.0 the same as 127.0.0.1?", "gold": [["configuration/index.md", "Server"]]}

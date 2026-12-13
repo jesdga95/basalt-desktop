@@ -218,8 +218,6 @@ struct Send {
     from: Option<usize>,
     /// The machine that runs the model, and the model. Salty reads this machine's state and docs.
     endpoint: Option<Endpoint>,
-    /// Salty's own model on this computer (basalt-salty): Salty's questions go to it, and only to it.
-    salty: Option<Endpoint>,
     #[serde(default)]
     model: String,
     #[serde(default)]
@@ -283,11 +281,8 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     s.turns.flush();
     app.save(&s)?;
     let salty = b.agent == "salty";
-    let ep = if salty {
-        b.salty.clone().ok_or_else(|| "Salty's model is not running".to_string())?
-    } else {
-        b.endpoint.clone().ok_or_else(|| "no machine to ask: pair one first".to_string())?
-    };
+    // Salty answers with the server's model too, through the same endpoint as the chat, with his own prompt and tools
+    let ep = b.endpoint.clone().ok_or_else(|| "no machine to ask: pair one first".to_string())?;
     let folder = if b.agent == "work" { Some(folder_of(&app, &s.folder.lock().unwrap().clone())?) } else { None };
     let agent: Option<Agent> = match (b.agent.as_str(), folder) {
         ("salty", _) => Some(agents::salty()),
@@ -298,7 +293,6 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     };
     let model = Model {
         ep: ep.clone(),
-        machine: if salty { b.endpoint.clone() } else { Some(ep.clone()) },
         name: b.model.clone(),
         think: if salty { None } else { b.think.clone() },
         max_context: b.max_context,

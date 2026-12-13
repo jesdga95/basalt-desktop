@@ -10,7 +10,10 @@ use serde_json::{json, Value};
 
 /// Folders that hold pages for the website only.
 pub const SKIP: [&str; 3] = ["community", "img", "assets"];
-const TOP: usize = 6;
+/// Sections a search returns.
+const TOP: usize = 8;
+/// Folders of history, design notes and measurements: their sections come after every other hit.
+const LOW: [&str; 4] = ["changelog/", "architecture/", "precision/", "ci/"];
 const SNIPPET: usize = 300;
 const READ_CAP: usize = 16000;
 const HAY: u8 = 1;
@@ -239,16 +242,22 @@ fn snippet(body: &str, terms: &[String]) -> String {
     format!("{}{cut}{}", if start > 0 { "..." } else { "" }, if end < chars.len() { "..." } else { "" })
 }
 
-/// `{"results": [{path, heading, snippet}]}`, best first.
-pub fn search(base: &Path, query: &str) -> Result<Value, DocsError> {
-    let terms = query_terms(query);
-    if terms.is_empty() {
+/// `{"results": [{path, heading, snippet}]}`, best first, by BM25 alone; sections under the LOW folders come after the
+/// rest (changelogs keep their place when the question is about versions). The terms are the query's and those of
+/// `asked`, the user's latest message.
+pub fn search(base: &Path, query: &str, asked: &str) -> Result<Value, DocsError> {
+    if query_terms(query).is_empty() && asked.trim().is_empty() {
         return Err(err("q is empty: give words to search for"));
+    }
+    let mut terms = query_terms(query);
+    for t in query_terms(asked) {
+        if !terms.contains(&t) {
+            terms.push(t);
+        }
     }
     let ix = index(base)?;
     let n = ix.sections.len() as f64;
     let mut scores: HashMap<usize, f64> = HashMap::new();
-    let mut hits: HashMap<usize, u32> = HashMap::new();
     for t in &terms {
         let lo = ix.vocab.partition_point(|(w, _)| w.as_str() < t.as_str());
         let words = ix.vocab[lo..].iter().take_while(|(w, _)| w.starts_with(t.as_str()));
@@ -264,15 +273,14 @@ pub fn search(base: &Path, query: &str) -> Result<Value, DocsError> {
         let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
         for (idx, tf) in text {
             let tf = f64::from(tf) + BONUS[usize::from(flags[&idx])];
-            *hits.entry(idx).or_default() += 1;
             *scores.entry(idx).or_default() += idf * tf * 2.2 / (tf + ix.norm[idx]);
         }
     }
-    let demote = !asks_versions(query);
-    let mut order: Vec<usize> = hits.keys().copied().collect();
+    let versions = asks_versions(query) || asks_versions(asked);
+    let low = |i: usize| LOW.iter().any(|p| ix.sections[i].path.starts_with(p)) && !(versions && ix.changelog[i]);
+    let mut order: Vec<usize> = scores.keys().copied().collect();
     order.sort_by(|&a, &b| {
-        let key = |i: usize| (demote && ix.changelog[i], std::cmp::Reverse(hits[&i]));
-        key(a).cmp(&key(b)).then(scores[&b].total_cmp(&scores[&a])).then_with(|| {
+        low(a).cmp(&low(b)).then(scores[&b].total_cmp(&scores[&a])).then_with(|| {
             (&ix.sections[a].path, &ix.sections[a].heading).cmp(&(&ix.sections[b].path, &ix.sections[b].heading))
         })
     });
@@ -350,15 +358,17 @@ mod tests {
     }
 
     #[test]
-    fn search_finds_the_guide_from_a_question_and_puts_changelogs_last() {
+    fn search_finds_the_guide_from_a_question_and_puts_history_and_reports_last() {
         let d = docs();
-        let r = search(d.path(), "how do I change the kv cache type").unwrap();
+        let r = search(d.path(), "how do I change the kv cache type", "").unwrap();
         let paths: Vec<&str> = r["results"].as_array().unwrap().iter().map(|h| h["path"].as_str().unwrap()).collect();
         assert_eq!(paths.first(), Some(&"configuration/index.md"));
         assert_eq!(r["results"][0]["heading"], "KV cache type");
-        assert_eq!(paths.last(), Some(&"changelog/0.7.2.md"));
+        let low = |p: &&str| p.starts_with("changelog/") || p.starts_with("precision/");
+        let first_low = paths.iter().position(low).unwrap();
+        assert!(paths[first_low..].iter().all(low), "history and reports come after every other hit: {paths:?}");
         assert!(!paths.contains(&"community/run.md"));
-        let r = search(d.path(), "what changed in 0.7.2 kv").unwrap();
+        let r = search(d.path(), "what changed in 0.7.2 kv", "").unwrap();
         assert_eq!(r["results"][0]["path"], "changelog/0.7.2.md");
     }
 
@@ -379,5 +389,33 @@ mod tests {
         for p in ["../secret.md", "/etc/x.md", "community/run.md", "configuration\\index.md", "a.txt"] {
             assert!(read(d.path(), p, "").is_err(), "{p}");
         }
+    }
+
+    /// The fine-tune study's questions with their gold sections (Basalt docs at f978832f7, in testdata): the right
+    /// section is among the 8 hits for at least as many as the study measured.
+    #[test]
+    fn the_gold_section_ranks_in_the_top_eight() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata");
+        let gold = std::fs::read_to_string(root.join("docs_gold.jsonl")).unwrap();
+        let (mut found, mut missed) = (0, Vec::new());
+        for line in gold.lines() {
+            let v: Value = serde_json::from_str(line).unwrap();
+            let q = v["q"].as_str().unwrap();
+            let hits = search(&root.join("docs"), q, q).unwrap();
+            let hit = hits["results"].as_array().unwrap().iter().any(|h| {
+                v["gold"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|g| h["path"] == g[0] && (g[1].is_null() || h["heading"] == g[1]))
+            });
+            if hit {
+                found += 1
+            } else {
+                missed.push(q.to_string())
+            }
+        }
+        println!("{found} of {} in the top 8; missed: {missed:?}", gold.lines().count());
+        assert!(found >= 47, "{found} of {} in the top 8; missed: {missed:?}", gold.lines().count());
     }
 }

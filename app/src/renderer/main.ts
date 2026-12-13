@@ -10,7 +10,6 @@ import { firstView } from "./views/first";
 import { machinesView } from "./views/machines";
 import { modelsView } from "./views/models";
 import { project } from "./views/project";
-import { readyView } from "./views/ready";
 import { confirmDialog, formDialog } from "./dialog";
 import { settingsView } from "./views/settings";
 import { bindShell, type Page, type Panel, type View } from "./views/view";
@@ -221,10 +220,15 @@ document.addEventListener("keydown", (e) => {
 /* ---- Salty ---- */
 let salty: Convo | null = null;
 const SUGGEST = ["Why is my second turn slow?", "Can I use both GPUs?"];
+/** Whether the paired server has an engine to start, read when Salty's panel opens without a model; null until known. */
+let engineInstalled: boolean | null = null;
+let saltyModel = "";
 function saltyEmpty(): string {
-  if (document.body.classList.contains("onb-setup")) {
-    return `<div class="greet"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><b>Ask me anything while this downloads.</b><span>I run on this computer, so I can answer while the server sets up.</span>`
-      + `<div class="sugg"><button type="button" class="sq" data-ask>What does the conversation cache do?</button><button type="button" class="sq" data-ask>Can I use both GPUs?</button></div></div>`;
+  const where = S.machine?.name ?? "a server";
+  if (!loadedModel()) {
+    const start = S.machine && S.server.state !== "running" && S.server.state !== "starting" && engineInstalled;
+    return `<div class="hi"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><p>Salty needs a model running on ${esc(where)}.</p>`
+      + (start ? `<button type="button" class="btn" data-sstart>Start the engine</button>` : "") + `</div>`;
   }
   return `<div class="hi"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><h3>Ask me about Basalt.</h3>`
     + `<p>I read the live state of ${esc(S.machine?.name ?? "this server")} and Basalt's docs, and suggest config changes for you to save.</p>`
@@ -237,15 +241,18 @@ function openSalty(): void {
       kind: () => "salty", own: true, empty: saltyEmpty, changed: saltyNew,
       // Salty's conversation is not kept: the agent holds it for this session only
       ensureChat: async () => salty?.chatId ?? ((await api.agent.request("POST", "/a/v1/chats", { ephemeral: true })) as { id: string }).id,
-      placeholder: () => (document.body.classList.contains("onb-setup") ? `Ask Salty about ${S.machine?.name ?? "this server"}` : "Ask Salty"),
+      placeholder: () => "Ask Salty",
     });
     d.addEventListener("click", (e) => {
       const ask = (e.target as HTMLElement).closest<HTMLElement>("[data-ask]");
       if (ask) void salty?.send(ask.textContent || "");
+      const st = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-sstart]");
+      if (st) { st.disabled = true; st.textContent = "Starting"; void req("POST", "/m/v1/server/start").catch((x) => toast(errText(x))).then(() => refreshServer()); }
       if ((e.target as HTMLElement).closest("[data-snew]")) resetSalty();
     });
   }
   salty.chrome(); salty.draw(); salty.focus(); saltyNew();
+  if (S.machine && !loadedModel()) void req<{ active: string | null }>("GET", "/m/v1/engine").then((r) => { engineInstalled = !!r.active; if (!salty?.turns.length) salty?.draw(); }, () => undefined);
 }
 /** Salty's + shows once his conversation has a question in it. */
 function saltyNew(): void { $("#drawer [data-snew]").hidden = !salty?.turns.length; }
@@ -322,8 +329,10 @@ onChange((why) => {
   view?.update(why);
   if (salty && panel === "salty" && (why === "state" || why === "server" || why === "setup")) {
     salty.chrome();
-    // the greeting names the server Salty reads
-    if (!salty.turns.length && why !== "state") salty.draw();
+    // the greeting names the server Salty reads, and says when there is no model to answer
+    const m = loadedModel(), changed = m !== saltyModel;
+    saltyModel = m;
+    if (!salty.turns.length && (why !== "state" || changed)) salty.draw();
   }
   if (why === "state" || why === "server" || why === "stream") drawMachine();
 });
@@ -340,18 +349,4 @@ async function begin(): Promise<void> {
   }
 }
 
-/** The first launch fetches Salty's model before anything else; later launches find it checked and go straight on. */
-function getReady(): void {
-  const fetched = api.salty.fetch();
-  void Promise.race([fetched.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 400))]).then(async () => {
-    if ((await api.salty.status()).state === "ready") { void begin(); return; }
-    view?.unmount?.();
-    const el = $("#view");
-    el.innerHTML = "";
-    view = readyView(() => { view?.unmount?.(); view = null; void begin(); });
-    el.appendChild(view.el);
-    view.mount?.();
-  });
-}
-
-getReady();
+void begin();

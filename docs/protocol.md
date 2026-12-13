@@ -76,8 +76,10 @@ carries `Authorization: Bearer <token>`.
 | GET /a/v1/chats, GET /a/v1/chats?q= | | `{chats[{id, title, folder, updated, named}]}`, newest first; with `q`, the chats holding every word, each with a `snippet` |
 | POST /a/v1/chats | `{title?, folder?, turns?, ephemeral?}` | a new conversation (`ephemeral`: not saved, Salty's); answers it |
 | GET /a/v1/chats/{id}, DELETE | | the conversation: `{id, title, named, folder, turns[], streaming}` |
-| POST /a/v1/chats/{id}/send | `{text, files?, agent: work/salty/none, think, big, from?, model, max_context, tz_min, endpoint}` | starts the reply; `from` drops that turn and all after it first; with no `model`, answers from the docs; `endpoint` is the machine that runs the model `{host, port, fingerprint, token}` |
+| PATCH /a/v1/chats/{id} | `{folder?, title?}` | moves a chat to a folder, or renames it |
+| POST /a/v1/chats/{id}/send | `{text, files?, agent: work/salty/none, think?, from?, model, max_context, tz_min, mode, endpoint}` | starts the reply; `from` drops that turn and all after it first; `think` is `"off"`, `{"effort": level}` or `{"budget": tokens}` (absent: the template's default, as Salty asks); `endpoint` is the machine that runs the model `{host, port, fingerprint, token}`, for Salty too |
 | POST /a/v1/chats/{id}/stop | | stops every stream and denies every held action |
+| POST /a/v1/chats/{id}/answer_now | | ends the running reply's thinking (the engine's `POST /v1/answer_now`, by the request id the agent sent) |
 | POST /a/v1/chats/{id}/decide | `{id, approve, always?}` | answers a held edit or command |
-| POST /a/v1/chats/{id}/title, /doc | `{endpoint, model}`; `{path, heading, endpoint}` | names an old chat; opens a docs section as the next turn |
+| POST /a/v1/chats/{id}/title | `{endpoint, model}` | names an old chat |
 | /a/v1/folders... | | the workspace folders on this computer, their rules, tree and git, as the Manager's folder routes were |

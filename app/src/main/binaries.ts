@@ -1,12 +1,12 @@
-// The Basalt binaries this app carries: the installer bundles the agent, the Manager and Salty's runtime for every OS it
-// supports, so nothing is downloaded and nothing depends on a release.
+// The Basalt binaries this app carries: the installer bundles the agent and the Manager for every OS it supports, so
+// nothing is downloaded and nothing depends on a release.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-export type Kind = "agent" | "manager" | "salty";
+export type Kind = "agent" | "manager";
 
-const ENV = { agent: "BASALT_AGENT_BIN", manager: "BASALT_MANAGER_BIN", salty: "BASALT_SALTY_BIN" } as const;
+const ENV = { agent: "BASALT_AGENT_BIN", manager: "BASALT_MANAGER_BIN" } as const;
 
 /** The platform's name in the bundle: `windows-x64`, `linux-x64`, `macos-arm64`, `macos-x64`. */
 export function platformName(): { os: string; arch: string } {

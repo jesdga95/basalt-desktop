@@ -1,6 +1,6 @@
 // The smoke without a model: pair a box's Manager by address (E2E_BOX_PORT, E2E_BOX_CODE; box.sh without `bare`, so it has
-// a stand-in GPU), then, past Skip for now, every page as it looks before the engine runs, and Salty answering from his
-// own model on this computer.
+// a stand-in GPU), then, past Skip for now, every page as it looks before the engine runs, and Salty's panel saying he
+// needs a model running, with Start the engine.
 const { nav } = require("./onb.cjs");
 
 module.exports = async (h) => {
@@ -40,9 +40,7 @@ module.exports = async (h) => {
   await js(`(() => { const t = document.querySelector(".page .code textarea"); t.value = ${JSON.stringify(good)}; t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await until(`[...document.querySelectorAll(".cfgbar .chk")].some((c) => c.textContent.includes("Syntax OK"))`, "Syntax OK again");
   await click('[data-p="salty"]');
-  await until(`document.querySelector("#drawer.on textarea")`, "Salty's panel");
-  await js(`(() => { const t = document.querySelector("#drawer textarea"); t.value = "What does the KV cache do?"; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
-  await until(`document.querySelector("#drawer .msg.a .meta, #drawer .msg.a .err")`, "Salty's answer", 300000);
-  if (await js(`!!document.querySelector("#drawer .msg.a .err")`)) throw new Error(`Salty: ${await js(`document.querySelector("#drawer .msg.a .err").textContent`)}`);
-  await shot("07-salty");
+  await until(`document.querySelector("#drawer.on .hi p")?.textContent === "Salty needs a model running on server."`, "Salty's line without a model");
+  await until(`document.querySelector("#drawer [data-sstart]")`, "Start the engine in Salty's panel");
+  await shot("07-salty-no-model");
 };

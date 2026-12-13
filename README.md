@@ -43,9 +43,9 @@ and the Manager for every OS; nothing is downloaded.
 **Linux (from a checkout, no sudo):**
 
 ```sh
-cargo build --release -p basalt-agent -p basalt-manager -p basalt-salty
+cargo build --release -p basalt-agent -p basalt-manager
 cd app && npm ci && npm run build
-BASALT_AGENT_BIN=$PWD/../target/release/basalt-agent BASALT_MANAGER_BIN=$PWD/../target/release/basalt-manager BASALT_SALTY_BIN=$PWD/../target/release/basalt-salty ./node_modules/electron/dist/electron --no-sandbox .
+BASALT_AGENT_BIN=$PWD/../target/release/basalt-agent BASALT_MANAGER_BIN=$PWD/../target/release/basalt-manager ./node_modules/electron/dist/electron --no-sandbox .
 ```
 
 - `--no-sandbox` is needed until Electron's `chrome-sandbox` helper is owned by root with mode 4755, or an AppArmor

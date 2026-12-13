@@ -136,7 +136,6 @@ export function firstView(): View {
     ]);
     machine = m; setups = r.setups; models = ms; engineTag = eng.active; cudaReady = !!eng.cuda;
     if (st.state !== "idle") S.setup = st;
-    if (st.state === "running" && !document.body.classList.contains("onb-setup")) shell.salty();
     draw();
     const [rel] = await Promise.all([
       engineTag ? Promise.resolve([] as Release[]) : req<Release[]>("GET", "/m/v1/engine/releases").catch(() => [] as Release[]),
@@ -311,8 +310,6 @@ export function firstView(): View {
     if (!machine) { html(el, `<div class="screen"><p class="lede">Reading the machine.</p></div>`); return; }
     const st = S.setup;
     const busy = !!st && (st.state === "running" || st.state === "failed" || (st.state === "done" && stage !== "ready"));
-    el.classList.toggle("setup", busy);
-    document.body.classList.toggle("onb-setup", busy);
     html(el, busy ? progress(st!) : stage === "ready" ? ready() : stage === "models" ? modelList() : welcome());
   }
 
@@ -321,7 +318,6 @@ export function firstView(): View {
     starting = true; draw();
     await act(async () => {
       S.setup = await req<SetupState>("POST", "/m/v1/setup", { setup: pick });
-      shell.salty();
     });
     starting = false; draw();
   }
@@ -364,7 +360,7 @@ export function firstView(): View {
       // a failed check reads the machine again by itself, so an updated driver shows without a click
       timer = setInterval(() => { if (machine && !S.setup && blocker()) void load().catch(() => {}); }, 5000);
     },
-    unmount: () => { if (timer) clearInterval(timer); stopDemo(); document.body.classList.remove("onboarding", "onb-setup"); document.removeEventListener("keydown", onKey); },
+    unmount: () => { if (timer) clearInterval(timer); stopDemo(); document.body.classList.remove("onboarding"); document.removeEventListener("keydown", onKey); },
     update: (why) => {
       if (why !== "setup") return;
       // setup never moves on by itself: Continue does, so a talk with Salty is not cut off

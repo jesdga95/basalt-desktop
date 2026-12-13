@@ -86,7 +86,7 @@ async fn rig(replies: Vec<&str>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
     let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
-    let model = Model { ep, machine: None, name: "m".into(), think: None, max_context: 1000, tz_min: 0, auto: false };
+    let model = Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0, auto: false };
     let ctx = Ctx::new(app.clone(), model);
     let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
     Rig { app, ctx, turns, dir, script, _data: data }

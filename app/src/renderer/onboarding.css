@@ -91,32 +91,4 @@
 @keyframes onb-slide { from { margin-left: 0; } to { margin-left: 70%; } }
 @media (prefers-reduced-motion: reduce) { .onb .track.busy i { animation: none; width: 100%; opacity: .5; } }
 
-/* Setup: the downloads in a sidebar, Salty filling the rest of the window, solid and square, under the title bar too */
 body.onboarding .top { z-index: 10; }
-.onb.setup { background: #0e1114; position: fixed; top: 0; right: 0; bottom: 0; z-index: 6; width: clamp(280px, 30%, 360px); padding: 0 24px 28px 28px; align-items: stretch; }
-.onb.setup .screen { max-width: none; padding-top: 52px; display: flex; flex-direction: column; height: 100%; }
-.onb.setup .actions { margin-top: auto; flex-direction: column; align-items: stretch; gap: 10px; }
-.onb.setup .actions .btn { justify-content: center; width: 100%; }
-.onb.setup h1 { font-size: 22px; letter-spacing: -.02em; margin: 18px 0 6px; }
-.onb.setup .lede { font-size: 14px; margin: 0 0 26px; }
-.onb.setup .parts { gap: 18px; }
-.onb.setup .part { font-size: 14px; }
-body.onb-setup #drawer { position: fixed; top: 0; right: 0; bottom: 0; left: 0; right: clamp(280px, 30%, 360px); width: auto; z-index: 5; background: #141517; padding: 52px clamp(24px, 5vw, 72px) 24px; display: flex; flex-direction: column; }
-body.onb-setup #drawer .ptop { display: none; }
-body.onb-setup #drawer .sconv { width: 100%; max-width: 680px; margin: 0 auto; min-height: 0; }
-body.onb-setup #drawer .pbody { padding: 0; }
-body.onb-setup #drawer .greet { margin: auto 0; max-width: none; padding: 8px 0; display: flex; flex-direction: column; text-align: center; color: var(--o-fg2, #9aa4ad); }
-body.onb-setup #drawer .greet img { width: clamp(150px, 22vh, 240px); height: auto; aspect-ratio: 1; object-fit: contain; margin: 0 auto 16px; }
-body.onb-setup #drawer .greet b { font: 700 clamp(26px, 3vw, 36px) / 1.1 "Geist", sans-serif; letter-spacing: -.03em; margin: 0 0 10px; color: #e9ecee; }
-body.onb-setup #drawer .greet span { font: 400 16px/1.5 "Geist", sans-serif; margin: 0 auto 20px; max-width: 30em; }
-body.onb-setup #drawer .sugg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; text-align: left; }
-body.onb-setup #drawer .sq { background: #1b1c1f; border-radius: 8px; padding: 12px 14px; font: 400 15px "Geist", sans-serif; color: #e9ecee; cursor: pointer; text-align: left; }
-body.onb-setup #drawer .sq:hover { background: #222327; }
-body.onb-setup #drawer .msg.u .me { font: 400 16px/1.6 "Geist", sans-serif; }
-body.onb-setup #drawer .msg.a .ai { font-size: 16px; line-height: 1.6; }
-body.onb-setup #drawer .comp .box { margin: 14px 0 0; }
-body.onb-setup #drawer .comp .box textarea { min-height: 48px; font: 400 16px "Geist", sans-serif; }
-body.onb-setup #drawer .box .row { display: flex; }
-body.onb-setup #drawer .box .left, body.onb-setup #drawer .box .cnote { display: none; }
-body.onb-setup #drawer .send { width: auto; height: 40px; padding: 0 14px; display: flex; align-items: center; gap: 6px; margin-left: auto; font: 500 15px "Geist", sans-serif; }
-body.onb-setup #drawer .send span { display: inline; }

@@ -32,10 +32,6 @@ const api: BasaltApi = {
     discover: () => call("machines:discover") as ReturnType<BasaltApi["machines"]["discover"]>,
   },
   pickFolder: () => call("dialog:folder") as ReturnType<BasaltApi["pickFolder"]>,
-  salty: {
-    status: () => call("salty:status") as ReturnType<BasaltApi["salty"]["status"]>,
-    fetch: () => call("salty:fetch") as ReturnType<BasaltApi["salty"]["fetch"]>,
-  },
   pair: {
     local: () => call("pair:local") as ReturnType<BasaltApi["pair"]["local"]>,
     gpu: () => call("pair:gpu") as ReturnType<BasaltApi["pair"]["gpu"]>,

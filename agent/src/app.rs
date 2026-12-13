@@ -105,10 +105,11 @@ impl App {
         Ok(dir)
     }
 
-    pub async fn docs_search(&self, ep: Option<&Endpoint>, q: &str) -> Result<Value, String> {
+    /// Search the docs on the model's query and the user's latest message (`asked`).
+    pub async fn docs_search(&self, ep: Option<&Endpoint>, q: &str, asked: &str) -> Result<Value, String> {
         let dir = self.docs_dir(ep).await?;
-        let q = q.to_string();
-        tokio::task::spawn_blocking(move || crate::docs::search(&dir, &q))
+        let (q, asked) = (q.to_string(), asked.to_string());
+        tokio::task::spawn_blocking(move || crate::docs::search(&dir, &q, &asked))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.message)

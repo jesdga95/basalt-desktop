@@ -21,13 +21,13 @@ share. `tools/fake-engine` is a stand-in engine for the end-to-end tests, never 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build --release -p basalt-agent -p basalt-manager -p basalt-salty                                      # host build
-cargo build --release -p basalt-agent -p basalt-manager -p basalt-salty --target x86_64-unknown-linux-musl   # static Linux build
-cargo build --release -p basalt-agent -p basalt-manager -p basalt-salty --target x86_64-pc-windows-msvc      # on Windows
-cargo build --release -p basalt-agent -p basalt-manager -p basalt-salty --target aarch64-apple-darwin       # on a Mac (and x86_64-apple-darwin)
+cargo build --release -p basalt-agent -p basalt-manager                                      # host build
+cargo build --release -p basalt-agent -p basalt-manager --target x86_64-unknown-linux-musl   # static Linux build
+cargo build --release -p basalt-agent -p basalt-manager --target x86_64-pc-windows-msvc      # on Windows
+cargo build --release -p basalt-agent -p basalt-manager --target aarch64-apple-darwin       # on a Mac (and x86_64-apple-darwin)
 ```
 
-The binaries are `basalt-agent`, `basalt-manager` and `basalt-salty`, Salty's CPU runtime (`.exe` on Windows). The release profile optimises for size and
+The binaries are `basalt-agent` and `basalt-manager` (`.exe` on Windows). The release profile optimises for size and
 strips symbols.
 
 ## App
@@ -45,7 +45,7 @@ npm start          # build and run
 
 `app/electron-builder.yml` holds the packaging config. Output goes to `app/release/`, named
 `Basalt-Desktop-<version>-<os>-<arch>.<ext>`. Only `dist/` and `resources/bin/` go into the package: the agent and the Manager for
-windows-x64, linux-x64, macos-arm64 and macos-x64, laid out as `bin/<os>-<arch>/basalt-agent`, `basalt-manager` and `basalt-salty`
+windows-x64, linux-x64, macos-arm64 and macos-x64, laid out as `bin/<os>-<arch>/basalt-agent` and `basalt-manager`
 (CI downloads them from the `rust` jobs; `app/resources/bin/` is not in git). The agent of the installer's own OS runs;
 the Managers serve local mode and the SSH install, which copies the box's own build over. Nothing is downloaded at run
 time. For development, `BASALT_AGENT_BIN` and `BASALT_MANAGER_BIN` name builds for this OS. Electron locales are trimmed to en-US, compression is maximum and the

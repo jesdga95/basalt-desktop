@@ -92,13 +92,22 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
         Kind::Salty => {
             return crate::salty::exec(
                 &ctx.app,
-                ctx.model.machine.as_ref(),
+                &ctx.model.ep,
                 &ctx.model.name,
                 ctx.model.tz_min,
+                // the user's latest question widens the docs search beyond the model's query
+                &turns.read(|ts| {
+                    ts.iter()
+                        .rev()
+                        .find(|x| x["role"] == "user")
+                        .and_then(|x| x["content"].as_str())
+                        .unwrap_or("")
+                        .to_string()
+                }),
                 name,
                 &args,
             )
-            .await
+            .await;
         }
         Kind::Work(f) => (f, false),
         Kind::Helper(f) => (f, true),

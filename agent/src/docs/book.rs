@@ -198,7 +198,7 @@ mod tests {
         let dir = book(&http, &src, "o/r", "v1.0.0", Path::new(&root)).await.unwrap();
         assert_eq!(dir, Path::new(&root).join(SHA));
         assert!(!dir.join("serve").exists());
-        let r = super::super::search(&dir, "how do I change the kv cache type").unwrap();
+        let r = super::super::search(&dir, "how do I change the kv cache type", "").unwrap();
         assert_eq!(r["results"][0]["heading"], "KV cache type");
         assert!(super::super::read(&dir, "configuration/index.md", "").unwrap()["content"]
             .as_str()

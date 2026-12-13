@@ -22,10 +22,8 @@ const KEEP_CHARS: usize = 300;
 /// The model a conversation talks to and how: resolved by the app for each question.
 #[derive(Clone)]
 pub struct Model {
-    /// Where the model answers: the machine's engine, or Salty's own runtime on this computer.
+    /// The machine whose engine answers, and whose state and docs Salty reads.
     pub ep: Endpoint,
-    /// The machine whose state and docs Salty reads; none before one is paired.
-    pub machine: Option<Endpoint>,
     pub name: String,
     /// How long the model thinks: off, a level of its own, or a budget; None leaves the template's default (Salty).
     pub think: Option<Think>,

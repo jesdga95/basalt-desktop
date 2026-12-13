@@ -17,10 +17,6 @@ export interface MachineInfo {
 }
 
 /** Another paired machine at a glance: its engine's state ("offline" when it does not answer) and the loaded model. */
-/** Salty's own model on this computer: being checked, fetching (bytes done, the total and the rate), ready, or stopped
- * by a failure or by no internet connection (finished bytes are kept for Try again). */
-export interface SaltyStatus { state: "checking" | "fetching" | "ready" | "failed" | "offline"; done: number; total: number; error: string; rate?: number }
-
 export interface MachinePeek { state: "stopped" | "starting" | "running" | "failed" | "offline"; model: string }
 
 /** One message of `GET /m/v1/stream`: see docs/protocol.md. */
@@ -93,12 +89,6 @@ export interface BasaltApi {
   };
   /** A folder picked in the system dialog, or null when cancelled. */
   pickFolder(): Promise<string | null>;
-  salty: {
-    /** Where Salty's model stands. */
-    status(): Promise<SaltyStatus>;
-    /** Check Salty's files and fetch what is missing; resolves when that run ends (see status for how). */
-    fetch(): Promise<void>;
-  };
   pair: {
     local(): Promise<MachineInfo>;
     /** Whether this computer can run the engine itself: Linux or Windows with an NVIDIA GPU that nvidia-smi lists. */

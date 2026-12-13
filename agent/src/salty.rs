@@ -320,15 +320,15 @@ pub fn search_text(r: &Value) -> String {
 /// One Salty tool call.
 pub async fn exec(
     app: &App,
-    ep: Option<&Endpoint>,
+    ep: &Endpoint,
     chat: &str,
     tz_min: i32,
+    asked: &str,
     name: &str,
     a: &Value,
 ) -> Result<String, String> {
     match name {
         "live_state" => {
-            let Some(ep) = ep else { return Ok("No server is paired yet, so there is no live state to read.".into()) };
             let cfg = request(&app.clients, ep, reqwest::Method::GET, "/api/salty/config", None)
                 .await
                 .unwrap_or_else(|e| json!({"error": e}));
@@ -336,9 +336,10 @@ pub async fn exec(
                 request(&app.clients, ep, reqwest::Method::GET, "/m/v1/state", None).await.unwrap_or(Value::Null);
             Ok(live_state(&snapshot(&frame, chat, &crate::app::clock(tz_min)), &cfg))
         }
-        "search_docs" => Ok(search_text(&app.docs_search(ep, a["query"].as_str().unwrap_or("")).await?)),
+        "search_docs" => Ok(search_text(&app.docs_search(Some(ep), a["query"].as_str().unwrap_or(""), asked).await?)),
         "read_doc" => {
-            let v = app.docs_read(ep, a["path"].as_str().unwrap_or(""), a["section"].as_str().unwrap_or("")).await?;
+            let v =
+                app.docs_read(Some(ep), a["path"].as_str().unwrap_or(""), a["section"].as_str().unwrap_or("")).await?;
             Ok(v["content"].as_str().map(String::from).unwrap_or_else(|| v.to_string()))
         }
         other => Ok(format!("Error: no tool named {other}")),

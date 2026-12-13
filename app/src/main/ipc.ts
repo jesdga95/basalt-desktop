@@ -5,7 +5,6 @@ import { PUSH, type Invocations, type Reply } from "../shared/channels";
 import type { AgentProcess } from "./agent";
 import { discover } from "./discover";
 import { localGpu } from "./local";
-import type { SaltyModel, SaltyRuntime } from "./salty";
 import type { Service } from "./service";
 
 function handle<C extends keyof Invocations>(channel: C, fn: (e: IpcMainInvokeEvent, ...args: Invocations[C][0]) => unknown): void {
@@ -18,7 +17,7 @@ function handle<C extends keyof Invocations>(channel: C, fn: (e: IpcMainInvokeEv
   });
 }
 
-export function registerIpc(service: Service, agent: AgentProcess, salty: SaltyModel, runtime: SaltyRuntime): void {
+export function registerIpc(service: Service, agent: AgentProcess): void {
   const subscribed = new Set<number>();
   const push = (wc: WebContents, channel: string, payload: unknown): void => {
     if (!wc.isDestroyed()) wc.send(channel, payload);
@@ -35,9 +34,6 @@ export function registerIpc(service: Service, agent: AgentProcess, salty: SaltyM
     const r = await (win ? dialog.showOpenDialog(win, { properties: ["openDirectory"] }) : dialog.showOpenDialog({ properties: ["openDirectory"] }));
     return r.canceled ? null : (r.filePaths[0] ?? null);
   });
-  handle("salty:status", () => salty.current());
-  // once the files are in, the runtime starts right away, so Salty's first answer does not wait for it to load
-  handle("salty:fetch", async () => { await salty.fetch(); if (salty.modelPath()) void runtime.ensure().catch(() => {}); });
   handle("pair:local", () => service.pairLocal());
   handle("pair:gpu", () => localGpu());
   handle("pair:lan", (_e, host, port, code) => service.pairLan(host, port, code));
@@ -47,10 +43,7 @@ export function registerIpc(service: Service, agent: AgentProcess, salty: SaltyM
   handle("manager:request", (_e, method, path, body) => service.request(method, path, body));
   handle("agent:request", async (_e, method, path, body, withMachine) => {
     // the model's machine goes with the question; its token stays in this process
-    // Salty's questions go to his own runtime on this computer, and only there; he reads the machine when there is one
-    const salty = (body as { agent?: string } | undefined)?.agent === "salty";
-    if (withMachine) body = { ...(body as object), endpoint: await (salty ? service.endpoint().catch(() => null) : service.endpoint()) };
-    if (salty) body = { ...(body as object), salty: await runtime.ensure() };
+    if (withMachine) body = { ...(body as object), endpoint: await service.endpoint() };
     return agent.request(method, path, body);
   });
   const agentSubs = new Set<number>();

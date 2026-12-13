@@ -1,6 +1,6 @@
 //! A stand-in for the Basalt engine, for the end-to-end tests that run without a GPU: `basalt serve --config C
 //! --api-key-file K --host H --port P`. It reports one loaded model and answers chat completions by the markers in the
-//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [code], [fast], [think]; anything else gets a
+//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [code], [fast], [think], [docs]; anything else gets a
 //! short greeting. `POST /v1/answer_now` ends a running reply's thinking, by its `x-client-request-id`. A request without streaming that asks for a commit message gets one.
 use std::convert::Infallible;
 use std::time::Duration;
@@ -175,6 +175,13 @@ fn decide(b: &Value) -> Step {
     }
     if tools > 0 && q.contains("[run]") {
         return Step::Call(vec![("run", json!({"command": "echo ran > ran.txt"}).to_string())]);
+    }
+    if tools > 0 && q.contains("[docs]") {
+        // Salty looking something up: a docs search, then a whole page
+        return Step::Call(vec![
+            ("search_docs", json!({"query": "model entry settings"}).to_string()),
+            ("read_doc", json!({"path": "configuration/models.md"}).to_string()),
+        ]);
     }
     if tools > 0 && q.contains("[reads]") {
         return Step::Call(vec![("read", json!({"path": "greet.txt"}).to_string()), ("list", "{}".into())]);
