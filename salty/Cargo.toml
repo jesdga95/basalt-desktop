@@ -13,7 +13,7 @@ accelerate = ["candle-core/accelerate"]
 [dependencies]
 candle-core = "0.9"
 candle-nn = "0.9"
-tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
+tokenizers = { version = "0.21", default-features = false, features = ["unstable_wasm"] } # pure-Rust regex: no C toolchain for macOS/Windows builds
 axum = "0.8.9"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 futures-util = "0.3.34"
