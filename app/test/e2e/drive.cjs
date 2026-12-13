@@ -46,5 +46,6 @@ app.whenReady().then(async () => {
     await shot("failure").catch(() => {});
     code = 1;
   }
-  app.exit(code);
+  app.once("quit", () => process.exit(code));
+  app.quit();
 });

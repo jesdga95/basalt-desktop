@@ -140,6 +140,16 @@ jobs:
           data="$RUNNER_TEMP/smoke"
           BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_BIN="$bin" BASALT_MANAGER_ARGS="--data-dir $data/manager" \
             timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-nogpu.cjs "$data/shots"
+      - name: Install over SSH into a throwaway sshd, pair, and open pages through the tunnel
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /run/sshd
+          box="$RUNNER_TEMP/sshbox"
+          test/e2e/ssh-testbox.sh "$box" > "$box.env"
+          set -a; . "$box.env"; set +a
+          data="$RUNNER_TEMP/smoke"
+          BASALT_E2E_USER_DATA="$data/app-ssh" BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/app/manager-bin/${{ matrix.manager }}" \
+            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-ssh.cjs "$data/shots"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
