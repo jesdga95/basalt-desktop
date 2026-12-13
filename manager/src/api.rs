@@ -35,6 +35,7 @@ pub struct App {
     pub sup: Arc<Supervisor>,
     pub downloads: Arc<Downloads>,
     pub http: reqwest::Client,
+    pub work: crate::work::Work,
 }
 
 type S = State<Arc<App>>;
@@ -135,6 +136,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/docs/read", get(docs_read))
         .route("/m/v1/logs", get(logs))
         .route("/m/v1/stream", get(stream))
+        .merge(crate::work::api::routes())
         .route("/v1/{*rest}", any(proxy))
         .route("/api/salty/config", get(proxy))
         .route("/health", get(proxy))

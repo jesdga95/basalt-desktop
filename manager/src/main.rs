@@ -14,6 +14,7 @@ mod pair;
 mod recommend;
 mod server;
 mod settings;
+mod work;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -119,6 +120,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         sup: sup.clone(),
         downloads: Arc::new(models::Downloads::default()),
         http: fetch::client(),
+        work: work::Work::load(&paths)?,
     });
     let tls = axum_server::tls_rustls::RustlsConfig::from_der(vec![id.cert_der], id.key_der)
         .await

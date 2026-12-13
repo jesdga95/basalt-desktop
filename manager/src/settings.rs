@@ -96,6 +96,9 @@ impl Paths {
     pub fn tools(&self) -> PathBuf {
         self.root.join("tools")
     }
+    pub fn folders(&self) -> PathBuf {
+        self.root.join("folders.json")
+    }
 }
 
 /// The default data folder: ~/.local/share/basalt-manager on Linux, %LOCALAPPDATA%\Basalt\Manager on Windows.

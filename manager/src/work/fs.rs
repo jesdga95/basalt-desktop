@@ -1,0 +1,281 @@
+//! File tools inside one folder: every path is relative to the folder and may not leave it, through `..` or a link.
+use std::path::{Component, Path, PathBuf};
+
+use serde::Serialize;
+
+/// Folders the tree and search skip: version control, dependencies and build output.
+const SKIP: &[&str] = &[".git", "node_modules", "target", "__pycache__", ".venv", "dist", "build"];
+const READ_MAX_LINES: usize = 2000;
+const FILE_MAX_BYTES: u64 = 2 << 20;
+const SEARCH_MAX_HITS: usize = 200;
+
+/// `rel` inside `root`, refusing absolute paths, `..` and links that lead outside. `rel` need not exist yet.
+pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+    let mut out = root.clone();
+    for c in Path::new(rel).components() {
+        match c {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            _ => return Err(format!("{rel}: use a path inside the folder, without .. or a leading /")),
+        }
+    }
+    // the longest part that exists decides where a link really points
+    let mut probe = out.clone();
+    while !probe.exists() {
+        if !probe.pop() {
+            break;
+        }
+    }
+    let real = probe.canonicalize().map_err(|e| format!("{rel}: {e}"))?;
+    if !real.starts_with(&root) {
+        return Err(format!("{rel}: leads outside the folder"));
+    }
+    Ok(out)
+}
+
+/// `path` relative to `root`, with forward slashes.
+pub fn rel(root: &Path, path: &Path) -> String {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let p = path.strip_prefix(&root).unwrap_or(path);
+    p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
+fn text_of(path: &Path, rel: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{rel}: {e}"))?;
+    if meta.is_dir() {
+        return Err(format!("{rel} is a folder"));
+    }
+    if meta.len() > FILE_MAX_BYTES {
+        return Err(format!("{rel} is {} MB, too big to read whole", meta.len() >> 20));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{rel}: {e}"))?;
+    if bytes.contains(&0) {
+        return Err(format!("{rel} is a binary file"));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{rel} is not UTF-8 text"))
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Read {
+    pub path: String,
+    /// The lines asked for, each prefixed with its number and a tab.
+    pub text: String,
+    pub from: usize,
+    pub lines: usize,
+    pub total: usize,
+}
+
+/// Lines `from` (1-based) onward, at most `limit` (and never more than the read cap).
+pub fn read(root: &Path, rel: &str, from: usize, limit: Option<usize>) -> Result<Read, String> {
+    let text = text_of(&resolve(root, rel)?, rel)?;
+    let all: Vec<&str> = text.lines().collect();
+    let from = from.max(1);
+    let take = limit.unwrap_or(READ_MAX_LINES).min(READ_MAX_LINES);
+    let shown: Vec<String> =
+        all.iter().enumerate().skip(from - 1).take(take).map(|(i, l)| format!("{}\t{l}", i + 1)).collect();
+    Ok(Read { path: rel.to_string(), lines: shown.len(), text: shown.join("\n"), from, total: all.len() })
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Entry {
+    pub path: String,
+    pub dir: bool,
+}
+
+/// Entries under `rel`, folders first, `depth` levels deep, skipping SKIP folders and hidden files.
+pub fn tree(root: &Path, rel: &str, depth: usize) -> Result<Vec<Entry>, String> {
+    let base = resolve(root, rel)?;
+    let mut out = Vec::new();
+    walk_tree(root, &base, depth, &mut out)?;
+    Ok(out)
+}
+
+fn walk_tree(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Entry>) -> Result<(), String> {
+    let mut items: Vec<(bool, PathBuf)> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", rel(root, dir)))?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            !n.starts_with('.') && !SKIP.contains(&n.as_str())
+        })
+        .map(|e| (e.file_type().map(|t| t.is_dir()).unwrap_or(false), e.path()))
+        .collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (is_dir, p) in items {
+        out.push(Entry { path: rel(root, &p), dir: is_dir });
+        if is_dir && depth > 1 {
+            walk_tree(root, &p, depth - 1, out)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Hit {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+}
+
+/// Lines containing `query` (case-insensitive) in text files under `rel`; at most SEARCH_MAX_HITS.
+pub fn search(root: &Path, rel_dir: &str, query: &str) -> Result<Vec<Hit>, String> {
+    if query.trim().is_empty() {
+        return Err("search for at least one character".into());
+    }
+    let q = query.to_lowercase();
+    let mut hits = Vec::new();
+    let mut files = Vec::new();
+    collect_files(&resolve(root, rel_dir)?, &mut files);
+    files.sort();
+    for f in files {
+        let r = rel(root, &f);
+        let Ok(text) = text_of(&f, &r) else { continue };
+        for (i, l) in text.lines().enumerate() {
+            if l.to_lowercase().contains(&q) {
+                hits.push(Hit { path: r.clone(), line: i + 1, text: l.trim().chars().take(200).collect() });
+                if hits.len() >= SEARCH_MAX_HITS {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    if dir.is_file() {
+        out.push(dir.to_path_buf());
+        return;
+    }
+    for e in std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok()) {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with('.') || SKIP.contains(&n.as_str()) {
+            continue;
+        }
+        match e.file_type() {
+            Ok(t) if t.is_dir() => collect_files(&e.path(), out),
+            Ok(t) if t.is_file() => out.push(e.path()),
+            _ => {}
+        }
+    }
+}
+
+/// An edit worked out but not written: the new text and a unified diff to approve.
+#[derive(Debug, PartialEq)]
+pub struct Edit {
+    pub path: PathBuf,
+    pub rel: String,
+    pub before: Option<String>,
+    pub after: String,
+    pub diff: String,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// Replace `old` (which must occur exactly once) with `new`; with `old` empty, create the file, which must not exist.
+pub fn plan_edit(root: &Path, rel_path: &str, old: &str, new: &str) -> Result<Edit, String> {
+    let path = resolve(root, rel_path)?;
+    let (before, after) = if old.is_empty() {
+        if path.exists() {
+            return Err(format!("{rel_path} exists: name the text to replace"));
+        }
+        (None, new.to_string())
+    } else {
+        let text = text_of(&path, rel_path)?;
+        match text.matches(old).count() {
+            1 => (Some(text.clone()), text.replacen(old, new, 1)),
+            0 => return Err(format!("{rel_path}: the text to replace is not in the file")),
+            n => return Err(format!("{rel_path}: the text to replace occurs {n} times; include more around it")),
+        }
+    };
+    let d = similar::TextDiff::from_lines(before.as_deref().unwrap_or(""), &after);
+    let (mut added, mut removed) = (0, 0);
+    for c in d.iter_all_changes() {
+        match c.tag() {
+            similar::ChangeTag::Insert => added += 1,
+            similar::ChangeTag::Delete => removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    let diff =
+        d.unified_diff().context_radius(3).header(&format!("a/{rel_path}"), &format!("b/{rel_path}")).to_string();
+    Ok(Edit { path, rel: rel_path.to_string(), before, after, diff, added, removed })
+}
+
+/// Write a planned edit, if the file is still as it was when planned.
+pub fn apply_edit(e: &Edit) -> Result<(), String> {
+    let now = std::fs::read_to_string(&e.path).ok();
+    if now != e.before {
+        return Err(format!("{} changed since the edit was proposed: ask again", e.rel));
+    }
+    if let Some(dir) = e.path.parent() {
+        std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", e.rel))?;
+    }
+    crate::settings::write_atomic(&e.path, e.after.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("src/charts")).unwrap();
+        std::fs::create_dir_all(d.path().join("node_modules/x")).unwrap();
+        std::fs::write(d.path().join("src/charts/bench.ts"), "const a = 1;\nlegend: top\nconst b = 2;\n").unwrap();
+        std::fs::write(d.path().join("node_modules/x/i.js"), "legend").unwrap();
+        std::fs::write(d.path().join("logo.png"), [0u8, 1, 2]).unwrap();
+        d
+    }
+
+    #[test]
+    fn paths_stay_inside_the_folder() {
+        let d = folder();
+        assert!(resolve(d.path(), "src/charts/bench.ts").is_ok());
+        assert!(resolve(d.path(), "src/new/file.ts").is_ok());
+        assert!(resolve(d.path(), "../etc/passwd").is_err());
+        assert!(resolve(d.path(), "/etc/passwd").is_err());
+        assert!(resolve(d.path(), "src/../../x").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc", d.path().join("out")).unwrap();
+            assert!(resolve(d.path(), "out/passwd").unwrap_err().contains("outside"));
+        }
+    }
+
+    #[test]
+    fn reads_numbered_lines_and_refuses_binaries() {
+        let d = folder();
+        let r = read(d.path(), "src/charts/bench.ts", 2, Some(1)).unwrap();
+        assert_eq!((r.text.as_str(), r.from, r.lines, r.total), ("2\tlegend: top", 2, 1, 3));
+        assert!(read(d.path(), "logo.png", 1, None).unwrap_err().contains("binary"));
+        assert!(read(d.path(), "src", 1, None).unwrap_err().contains("folder"));
+    }
+
+    #[test]
+    fn tree_and_search_skip_dependencies() {
+        let d = folder();
+        let t = tree(d.path(), "", 3).unwrap();
+        let names: Vec<&str> = t.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, ["src", "src/charts", "src/charts/bench.ts", "logo.png"]);
+        let hits = search(d.path(), "", "LEGEND").unwrap();
+        assert_eq!(hits, vec![Hit { path: "src/charts/bench.ts".into(), line: 2, text: "legend: top".into() }]);
+    }
+
+    #[test]
+    fn edits_replace_once_and_apply_only_unchanged_files() {
+        let d = folder();
+        let e = plan_edit(d.path(), "src/charts/bench.ts", "legend: top", "legend: bottom").unwrap();
+        assert_eq!((e.added, e.removed), (1, 1));
+        assert!(e.diff.contains("-legend: top\n+legend: bottom"));
+        assert!(plan_edit(d.path(), "src/charts/bench.ts", "const", "let").unwrap_err().contains("2 times"));
+        assert!(plan_edit(d.path(), "src/charts/bench.ts", "nope", "x").unwrap_err().contains("not in the file"));
+        apply_edit(&e).unwrap();
+        assert!(std::fs::read_to_string(d.path().join("src/charts/bench.ts")).unwrap().contains("legend: bottom"));
+        assert!(apply_edit(&e).unwrap_err().contains("changed since"));
+        let n = plan_edit(d.path(), "src/new.ts", "", "x\n").unwrap();
+        apply_edit(&n).unwrap();
+        assert!(plan_edit(d.path(), "src/new.ts", "", "y").unwrap_err().contains("exists"));
+    }
+}
