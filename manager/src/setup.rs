@@ -101,7 +101,7 @@ struct Plan {
 /// Decide what to fetch, and refuse up front what cannot work: no engine for this machine, or too little disk.
 async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
     let machine = api::probe().await;
-    let setup = crate::recommend::setups(&machine).into_iter().nth(index).ok_or(format!("no setup {index}"))?;
+    let setup = api::recommend_for(app, &machine).await.into_iter().nth(index).ok_or(format!("no setup {index}"))?;
     if setup.fit == "no" {
         return Err(format!("{} does not fit this machine: {}", setup.model, setup.fit_note));
     }

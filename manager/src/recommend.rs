@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::hw::Machine;
+use crate::runs::{card_key, Speed};
 
 #[derive(Debug, Serialize, Clone)]
 pub struct Setup {
@@ -25,7 +26,7 @@ pub struct Setup {
     pub pack_gib: f64,
     pub vram_gib: u64,
     pub ram_gib: u64,
-    /// Decode tokens a second, only when measured for this card class; None otherwise.
+    /// Chat tokens a second from the community runs for this card, rounded (to 10 below 1,000, to 50 above); None when there are no runs.
     pub speed_tps: Option<u32>,
     pub recommended: bool,
     /// For the recommended setup: what was chosen and why.
@@ -45,6 +46,8 @@ struct Cand {
     host_gib: f64,
     /// The guide lists this model for these card sizes (GB), so a setup on one of them counts as measured.
     guide_cards: &'static [u64],
+    /// The quant of the pack Basalt downloads, as the community runs name it.
+    quant: &'static str,
     source: &'static str,
 }
 
@@ -57,6 +60,7 @@ const CANDS: &[Cand] = &[
         floor_gib: Some(8.0),
         host_gib: 13.0,
         guide_cards: &[16, 32],
+        quant: "NVFP4",
         source: "models/qwen4-35b-a3b.md#memory-and-cards",
     },
     Cand {
@@ -66,6 +70,7 @@ const CANDS: &[Cand] = &[
         floor_gib: None,
         host_gib: 4.0,
         guide_cards: &[],
+        quant: "NVFP4",
         source: "models/qwen38-27b.md",
     },
     Cand {
@@ -75,6 +80,7 @@ const CANDS: &[Cand] = &[
         floor_gib: None,
         host_gib: 4.0,
         guide_cards: &[],
+        quant: "NVFP4",
         source: "models/qwen36-35b-a3b.md",
     },
     Cand {
@@ -84,6 +90,7 @@ const CANDS: &[Cand] = &[
         floor_gib: Some(4.0),
         host_gib: 4.0,
         guide_cards: &[16, 32],
+        quant: "NVFP4",
         source: "models/gemma4.md#memory-and-cards",
     },
     Cand {
@@ -93,6 +100,7 @@ const CANDS: &[Cand] = &[
         floor_gib: None,
         host_gib: 4.0,
         guide_cards: &[16, 32],
+        quant: "FP8",
         source: "models/gemma4.md#memory-and-cards",
     },
     Cand {
@@ -102,23 +110,18 @@ const CANDS: &[Cand] = &[
         floor_gib: None,
         host_gib: 4.0,
         guide_cards: &[32],
+        quant: "NVFP4",
         source: "models/gemma4.md#memory-and-cards",
     },
 ];
 
-/// A decode speed measured for one model on one card class (card memory in GB, inclusive), from the engine's table.
-/// Empty until that table ships: until then no speed is shown and none steers the choice.
-pub struct Measured {
-    pub model: &'static str,
-    pub min_card_gb: u64,
-    pub max_card_gb: u64,
-    pub tps: u32,
-}
-pub const MEASURED: &[Measured] = &[];
-
-fn measured_tps(table: &[Measured], model: &str, vram_mib: u64) -> Option<u32> {
-    let gb = vram_mib.div_ceil(1024);
-    table.iter().find(|r| r.model == model && (r.min_card_gb..=r.max_card_gb).contains(&gb)).map(|r| r.tps)
+/// A speed the way a person says it: "about 140", never "143".
+fn about(tps: u32) -> u32 {
+    if tps < 1000 {
+        (tps + 5) / 10 * 10
+    } else {
+        (tps + 25) / 50 * 50
+    }
 }
 
 fn qwen4_entry(main: &crate::hw::Gpu) -> (&'static str, Value, Value) {
@@ -161,14 +164,14 @@ fn short_card(name: &str) -> String {
     name.trim_start_matches("NVIDIA ").trim_start_matches("GeForce ").to_string()
 }
 
-pub fn setups(m: &Machine) -> Vec<Setup> {
-    setups_with(m, MEASURED)
-}
-
 /// Every setup this machine's main card could run, the recommended one first, then the rest with those that fit before
 /// those that do not. The recommendation is the fastest measured setup that fits; with nothing measured it is Qwen4
 /// when the card and the free RAM take it, else a model that sits on the card, else one with its experts in RAM.
-pub fn setups_with(m: &Machine, table: &[Measured]) -> Vec<Setup> {
+pub fn model_ids() -> Vec<&'static str> {
+    CANDS.iter().map(|c| c.id).collect()
+}
+
+pub fn setups(m: &Machine, speeds: &[Speed]) -> Vec<Setup> {
     let blackwell: Vec<_> = m.gpus.iter().filter(|g| g.sm == "12.0" || g.sm == "12.1").collect();
     let Some(main) = blackwell.first() else { return Vec::new() };
     let second = blackwell.get(1);
@@ -195,6 +198,9 @@ pub fn setups_with(m: &Machine, table: &[Measured]) -> Vec<Setup> {
                 format!("needs a card of about {:.0} GB; the {card} has {:.0}", need.ceil(), vram.round()),
             )
         };
+        let speed = speeds
+            .iter()
+            .find(|x| x.model == c.id && x.quant.eq_ignore_ascii_case(c.quant) && x.card == card_key(&main.name));
         let class = if vram >= 30.0 {
             32
         } else if vram >= 15.0 {
@@ -230,7 +236,7 @@ pub fn setups_with(m: &Machine, table: &[Measured]) -> Vec<Setup> {
             pack_gib: c.pack_gib,
             vram_gib: vram_need.ceil() as u64,
             ram_gib: ram_need.ceil() as u64,
-            speed_tps: measured_tps(table, c.id, main.vram_mib),
+            speed_tps: speed.map(|x| about(x.tps)),
             recommended: false,
             why: String::new(),
         });
@@ -293,7 +299,9 @@ pub fn setups_with(m: &Machine, table: &[Measured]) -> Vec<Setup> {
 fn why(s: &Setup, rest: &[Setup], card: &str, vram: f64, ram: f64) -> String {
     let head = format!("The {card} has {:.0} GB and this PC has {:.0} GB of free RAM.", vram.round(), ram.round());
     if let Some(t) = s.speed_tps {
-        return format!("{head} Of the models that fit, this one is the fastest measured on a card like it, about {t} tokens a second.");
+        return format!(
+            "{head} Of the models that fit, this one is the fastest on this card: about {t} tokens a second in chat."
+        );
     }
     let qwen4_no = rest.iter().find(|r| r.model == QWEN4 && r.fit == "no");
     match (s.model.as_str() == QWEN4, s.fit.as_str()) {
@@ -378,27 +386,27 @@ mod tests {
 
     #[test]
     fn measured_setups_by_card_class() {
-        let s = setups(&machine(&[(32607, "12.0"), (16311, "12.0")]));
+        let s = setups(&machine(&[(32607, "12.0"), (16311, "12.0")]), &[]);
         assert!(s[0].measured && s[0].entry["max-context"] == 262144 && s[0].recommended && s[0].fit == "vram");
         assert!(!s[1].measured, "the peer pair is offered, not preselected");
         assert_eq!(s[1].entry["gpu"], "0,1");
-        assert_eq!(setups(&machine(&[(16311, "12.0")]))[0].entry["max-context"], 262144);
-        assert_eq!(setups(&machine(&[(12000, "12.0")]))[0].entry["kv"], "nvfp4");
+        assert_eq!(setups(&machine(&[(16311, "12.0")]), &[])[0].entry["max-context"], 262144);
+        assert_eq!(setups(&machine(&[(12000, "12.0")]), &[])[0].entry["kv"], "nvfp4");
         for setup in &s {
             let keys: Vec<_> = setup.entry.as_object().unwrap().keys().collect();
             assert_eq!(keys, setup.reasons.as_object().unwrap().keys().collect::<Vec<_>>(), "a reason for every key");
         }
-        assert!(setups(&machine(&[(24000, "8.9")])).is_empty());
+        assert!(setups(&machine(&[(24000, "8.9")]), &[]).is_empty());
     }
 
     #[test]
     fn a_16_gb_card_picks_by_the_ram_it_has() {
         // plenty of RAM: Qwen4 with its experts in RAM, as its guide measured on a 16 GB card
-        let s = setups(&machine_ram(&[(16311, "12.0")], 96));
+        let s = setups(&machine_ram(&[(16311, "12.0")], 96), &[]);
         assert_eq!((s[0].model.as_str(), s[0].fit.as_str()), (QWEN4, "ram"));
         assert!(s[0].why.contains("stay in RAM") && s[0].why.contains("16 GB"), "{}", s[0].why);
         // little RAM: Qwen4 does not fit, a model that sits on the card does, and the note says why
-        let s = setups(&machine_ram(&[(16311, "12.0")], 24));
+        let s = setups(&machine_ram(&[(16311, "12.0")], 24), &[]);
         assert_eq!(
             (s[0].model.as_str(), s[0].fit.as_str()),
             ("Gemma-4-12B", "vram"),
@@ -413,24 +421,37 @@ mod tests {
         let tiers: Vec<_> = s.iter().map(|x| x.fit.as_str()).collect();
         assert!(tiers.windows(2).all(|w| w[0] <= w[1] || w[0] == "ram" && w[1] == "no" || w[0] == "vram"), "{tiers:?}");
         // a 5090 holds Qwen4 whatever the RAM says
-        assert_eq!(setups(&machine_ram(&[(32607, "12.0")], 24))[0].model, QWEN4);
+        assert_eq!(setups(&machine_ram(&[(32607, "12.0")], 24), &[])[0].model, QWEN4);
     }
 
     #[test]
     fn a_measured_speed_beats_the_default_order_and_shows_only_when_measured() {
-        let m = machine_ram(&[(16311, "12.0")], 96);
-        assert!(setups(&m).iter().all(|s| s.speed_tps.is_none()), "no table, no number");
-        let table = [
-            Measured { model: "Gemma-4-12B", min_card_gb: 15, max_card_gb: 17, tps: 150 },
-            Measured { model: QWEN4, min_card_gb: 15, max_card_gb: 17, tps: 90 },
-        ];
-        let s = setups_with(&m, &table);
+        let m = machine_ram(&[(16311, "12.0")], 96); // the card is named "g0" by this helper
+        let speed = |model: &str, quant: &str, tps: u32, runs: usize| Speed {
+            model: model.into(),
+            quant: quant.into(),
+            card: card_key("g0"),
+            tps,
+            runs,
+        };
+        assert!(setups(&m, &[]).iter().all(|s| s.speed_tps.is_none()), "no runs, no number");
+        let table = [speed("Gemma-4-12B", "FP8", 153, 3), speed(QWEN4, "NVFP4", 88, 12)];
+        let s = setups(&m, &table);
         assert_eq!((s[0].model.as_str(), s[0].speed_tps), ("Gemma-4-12B", Some(150)));
-        assert!(s[0].why.contains("150 tokens a second"));
+        assert!(s[0].why.contains("about 150 tokens a second") && !s[0].why.contains("people"), "{}", s[0].why);
+        assert_eq!((about(143), about(7), about(1234), about(1260)), (140, 10, 1250, 1250));
         assert_eq!(s.iter().find(|x| x.model == QWEN4).unwrap().speed_tps, Some(90));
-        // a table row for another card class is not used
-        let other = [Measured { model: "Gemma-4-12B", min_card_gb: 31, max_card_gb: 33, tps: 259 }];
-        assert_eq!(setups_with(&m, &other)[0].model, QWEN4);
+        // a speed for another card, or for a quant Basalt does not download, is not used
+        let other = [
+            Speed { card: card_key("RTX 5090"), ..speed("Gemma-4-12B", "FP8", 259, 5) },
+            speed("Gemma-4-12B", "NVFP4", 400, 5),
+        ];
+        let s = setups(&m, &other);
+        assert_eq!(s[0].model, QWEN4);
+        assert!(s.iter().all(|x| x.speed_tps.is_none()));
+        // a model that does not fit is not recommended for its speed
+        let thin = machine_ram(&[(16311, "12.0")], 24);
+        assert_eq!(setups(&thin, &[speed(QWEN4, "NVFP4", 999, 9)])[0].model, "Gemma-4-12B");
     }
 
     #[test]
@@ -448,7 +469,7 @@ mod tests {
         let accepted: Vec<&str> = qwen4.split('`').skip(1).step_by(2).collect();
         assert!(accepted.contains(&"int8") && !accepted.contains(&"q4_0"), "{accepted:?}");
         for gpus in [&[(32607, "12.0"), (16311, "12.0")][..], &[(16311, "12.0")], &[(12000, "12.0")]] {
-            for setup in setups(&machine(gpus)).iter().filter(|s| s.fit != "no") {
+            for setup in setups(&machine(gpus), &[]).iter().filter(|s| s.fit != "no") {
                 for (key, value) in setup.entry.as_object().unwrap() {
                     assert!(
                         flags.lines().any(|l| l.starts_with(&format!("{key}.flag "))),
@@ -464,7 +485,7 @@ mod tests {
 
     #[test]
     fn apply_replaces_the_same_pack_and_keeps_the_rest() {
-        let s = &setups(&machine(&[(32607, "12.0")]))[0];
+        let s = &setups(&machine(&[(32607, "12.0")]), &[])[0];
         let cur = json!({"version": 2, "engine": {"idle-sleep": 300}, "models": [{"model": "/m/a.basalt"}, {"model": "/m/q.basalt", "kv": "fp16"}]});
         let out = apply(&cur, s, "/m/q.basalt", "qwen4");
         assert_eq!(out["models"].as_array().unwrap().len(), 2);
