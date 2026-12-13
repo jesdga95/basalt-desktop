@@ -369,7 +369,8 @@ mod tests {
         assert!(matches!(fit(Some(text), &eng, cfg), Fit::Migrate { from: 2, to: 3, .. }));
     }
 
-    #[cfg(unix)]
+    // the engine runs on Linux and Windows boxes only; these scripts are Linux's
+    #[cfg(target_os = "linux")]
     mod live {
         use super::*;
         use crate::engine::versions::tests::fake_install;

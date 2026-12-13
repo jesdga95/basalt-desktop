@@ -183,7 +183,6 @@ fn link(_: &std::ffi::OsStr, at: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::Digest;
 
     fn tar_xz() -> Vec<u8> {
         let mut b = tar::Builder::new(liblzma::write::XzEncoder::new(Vec::new(), 1));
@@ -218,7 +217,7 @@ mod tests {
     #[tokio::test]
     async fn fetches_checks_and_keeps_only_the_shared_libraries() {
         let body = tar_xz();
-        let sha: &'static str = Box::leak(hex::encode(sha2::Sha256::digest(&body)).into_boxed_str());
+        let sha: &'static str = Box::leak(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&body)).into_boxed_str());
         let url = serve(body).await;
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::new(root.path().to_path_buf());
