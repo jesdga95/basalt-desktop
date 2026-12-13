@@ -376,17 +376,29 @@ mod tests {
         fn fake_engine(paths: &Paths, tag: &str, version_ok: bool, serves: bool) {
             fake_install(paths, tag);
             versions::touch(paths, tag).unwrap();
-            let server = r#"import http.server, json, sys
+            let server = r#"import http.server, json, sys, time
+seen = [0]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps({"status": "ok", "loading": False}).encode() if self.path == "/health" else b"{}"
+        if self.path == "/api/state/stream":
+            # held open with a frame a second, as the engine's own stream is
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            while True:
+                self.wfile.write(b"data: {}\n\n")
+                self.wfile.flush()
+                time.sleep(1)
+        # like a real start: the first answers say the model is still loading
+        seen[0] += self.path == "/health"
+        body = json.dumps({"status": "ok", "loading": seen[0] < 4}).encode() if self.path == "/health" else b"{}"
         self.send_response(200 if self.path == "/health" else 404)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(body)
     def log_message(self, *a):
         pass
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 "#;
             std::fs::write(paths.engines().join(tag).join("health.py"), server).unwrap();
             let script = format!(

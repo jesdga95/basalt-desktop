@@ -228,9 +228,21 @@ impl Supervisor {
                 State::Stopped | State::Stopping => return Err("the engine stopped".into()),
                 _ => {}
             }
-            if let Some(h) = &s.health {
-                if h["status"] == "ok" && h["loading"] != true {
-                    return Ok(());
+            // asked fresh each time: the follower reads /health once, then relays the state stream
+            if s.state == State::Running {
+                if let Ok(r) = self
+                    .http
+                    .get(self.url("/health"))
+                    .bearer_auth(&self.key)
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await
+                {
+                    if let Ok(h) = r.json::<Value>().await {
+                        if h["status"] == "ok" && h["loading"] != true {
+                            return Ok(());
+                        }
+                    }
                 }
             }
             if tokio::time::Instant::now() >= end {
