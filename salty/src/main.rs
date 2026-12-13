@@ -1,11 +1,12 @@
 mod chat;
 mod engine;
 #[cfg(target_arch = "aarch64")]
-mod kern_arm;
+mod isa_arm;
 #[cfg(target_arch = "x86_64")]
-mod kern_x86;
+mod isa_x86;
 mod model;
 mod ops;
+mod panel;
 mod pool;
 mod qgemm;
 mod sampler;
@@ -108,7 +109,7 @@ fn main() -> Result<()> {
             let tok = tokenizers::Tokenizer::from_file(&tok_path)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", tok_path.display()))?;
             let m = model::Model::load(&model, &device(metal)?)?;
-            eprintln!("basalt-salty: {} kernels, {} threads", qgemm::kernels()?.name, pool::threads());
+            eprintln!("basalt-salty: {} kernels, {} threads", panel::kernels()?.name, pool::threads());
             let engine = engine::Engine::spawn(m, tok, ctx)?;
             let app = Arc::new(server::App { engine, token, model_name, ctx, counter: Default::default() });
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?.block_on(
