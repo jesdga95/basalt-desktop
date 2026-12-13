@@ -136,7 +136,7 @@ impl Downloads {
         if dest.exists() {
             return Err(format!("{} is already downloaded", dest.display()));
         }
-        let have = std::fs::metadata(fetch::part_path(&dest)).map(|m| m.len()).unwrap_or(0);
+        let have = fetch::have(&dest);
         let need_mib = remote.size.saturating_sub(have) >> 20;
         if let Some(free) = free_mib {
             if need_mib + 1024 > free {
@@ -206,7 +206,7 @@ pub fn partials(dir: &Path) -> Vec<(String, u64)> {
         .filter_map(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
             let file = n.strip_suffix(".part")?.to_string();
-            file.ends_with(".basalt").then(|| (file, e.metadata().map(|m| m.len()).unwrap_or(0)))
+            file.ends_with(".basalt").then(|| (file.clone(), fetch::have(&dir.join(&file))))
         })
         .collect()
 }
@@ -220,7 +220,7 @@ pub fn delete(dirs: &[ModelDir], file: &str) -> Result<(), String> {
         return Err(format!("{name} is not in the writable models folder {}", dir.path.display()));
     }
     std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let _ = std::fs::remove_file(fetch::part_path(&path));
+    fetch::discard(&path);
     Ok(())
 }
 

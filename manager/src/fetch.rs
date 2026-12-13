@@ -1,11 +1,22 @@
-//! Resumable, hash-checked downloads. A partial file sits beside the target as `.part` and resumes with a Range
-//! request; the target appears only once its SHA-256 matches.
+//! Resumable, hash-checked downloads. Large files come in over several ranged connections at once, into one `.part`
+//! file beside the target; `.part.ranges` records how far each range got, so a pause or a crash resumes where it
+//! stopped. The SHA-256 runs over the contiguous start of the file as it fills, and the target appears only once it
+//! matches. A server that ignores Range sends the whole file on one connection.
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+/// Connections per large file; files below `SPLIT_MIN` take one.
+const CONNECTIONS: u64 = 8;
+const SPLIT_MIN: u64 = 64 << 20;
+/// A connection that sends nothing for this long is dropped and its range retried.
+const STALL: Duration = Duration::from_secs(60);
+const RETRIES: u32 = 4;
 
 /// rustls with ring: it builds everywhere without extra toolchains (aws-lc needs CMake and NASM on Windows).
 pub fn install_tls_provider() {
@@ -13,19 +24,84 @@ pub fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+/// HTTP/1.1 only, so the ranges of one download open separate connections (HTTP/2 would carry them all on one).
 pub fn client() -> reqwest::Client {
     install_tls_provider();
     reqwest::Client::builder()
+        .http1_only()
         .user_agent(concat!("basalt-manager/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(20))
         .build()
         .expect("TLS client")
 }
 
-pub fn part_path(dest: &Path) -> PathBuf {
+fn with_suffix(dest: &Path, suffix: &str) -> PathBuf {
     let mut s = dest.as_os_str().to_owned();
-    s.push(".part");
+    s.push(suffix);
     PathBuf::from(s)
+}
+
+pub fn part_path(dest: &Path) -> PathBuf {
+    with_suffix(dest, ".part")
+}
+
+fn ranges_path(dest: &Path) -> PathBuf {
+    with_suffix(dest, ".part.ranges")
+}
+
+/// One slice of the file: bytes `start..end`, of which `start..at` are on disk.
+struct Range {
+    start: u64,
+    end: u64,
+    at: AtomicU64,
+}
+
+fn read_ranges(dest: &Path, total: u64) -> Option<Vec<Range>> {
+    let text = std::fs::read_to_string(ranges_path(dest)).ok()?;
+    let mut lines = text.lines();
+    if lines.next()?.parse::<u64>().ok()? != total {
+        return None;
+    }
+    let ranges: Vec<Range> = lines
+        .map(|l| {
+            let v: Vec<u64> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 3 && v[0] <= v[1] && v[1] <= v[2]).then(|| Range {
+                start: v[0],
+                at: AtomicU64::new(v[1]),
+                end: v[2],
+            })
+        })
+        .collect::<Option<_>>()?;
+    let joined =
+        ranges.first()?.start == 0 && ranges.last()?.end == total && ranges.windows(2).all(|w| w[0].end == w[1].start);
+    joined.then_some(ranges)
+}
+
+fn write_ranges(dest: &Path, total: u64, ranges: &[Range]) -> Result<(), String> {
+    let mut text = format!("{total}\n");
+    for r in ranges {
+        text.push_str(&format!("{} {} {}\n", r.start, r.at.load(Ordering::Relaxed), r.end));
+    }
+    let path = ranges_path(dest);
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Bytes already on disk for a paused download of `dest`.
+pub fn have(dest: &Path) -> u64 {
+    let Ok(text) = std::fs::read_to_string(ranges_path(dest)) else { return 0 };
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let v: Vec<u64> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 3).then(|| v[1].saturating_sub(v[0]))
+        })
+        .sum()
+}
+
+/// Remove a download's partial files.
+pub fn discard(dest: &Path) {
+    let _ = std::fs::remove_file(part_path(dest));
+    let _ = std::fs::remove_file(ranges_path(dest));
 }
 
 #[derive(Debug, PartialEq)]
@@ -34,84 +110,237 @@ pub enum Outcome {
     Paused,
 }
 
-/// Download `url` to `dest`, resuming a `.part` file, and check it against `sha256` (lowercase hex). `progress` gets
-/// (bytes done, total if known). Setting `stop` pauses: the partial file stays for the next call.
+/// Download `url` to `dest`, resuming a partial download, and check it against `sha256` (lowercase hex). `progress`
+/// gets (bytes done, total). Setting `stop` pauses: the partial file stays for the next call.
 pub async fn download(
     http: &reqwest::Client,
     url: &str,
     dest: &Path,
     sha256: &str,
     stop: &AtomicBool,
-    mut progress: impl FnMut(u64, Option<u64>),
+    progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Outcome, String> {
-    let part = part_path(dest);
+    download_split(http, url, dest, sha256, stop, progress, SPLIT_MIN).await
+}
+
+async fn download_split(
+    http: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    sha256: &str,
+    stop: &AtomicBool,
+    mut progress: impl FnMut(u64, Option<u64>),
+    split_min: u64,
+) -> Result<Outcome, String> {
     if let Some(dir) = dest.parent() {
         tokio::fs::create_dir_all(dir).await.map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let mut hasher = Sha256::new();
-    let mut have = 0u64;
-    if let Ok(mut f) = tokio::fs::File::open(&part).await {
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            let n = f.read(&mut buf).await.map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            have += n as u64;
-        }
-    }
-    let mut req = http.get(url);
-    if have > 0 {
-        req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
-    }
-    let resp = req.send().await.map_err(|e| format!("{url}: {e}"))?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
-        return finish(&part, dest, hasher, sha256).await.map(|_| Outcome::Done);
-    }
+    let first =
+        http.get(url).header(reqwest::header::RANGE, "bytes=0-").send().await.map_err(|e| format!("{url}: {e}"))?;
+    let status = first.status();
     if !status.is_success() {
         return Err(format!("{url}: HTTP {status}"));
     }
-    let resumed = have > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
-    if !resumed {
-        hasher = Sha256::new();
-        have = 0;
+    let total = first
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit('/').next())
+        .and_then(|v| v.parse::<u64>().ok());
+    let Some(total) = total.filter(|_| status == reqwest::StatusCode::PARTIAL_CONTENT) else {
+        discard(dest);
+        return whole(first, url, dest, sha256, stop, &mut progress).await;
+    };
+    drop(first);
+    let part = part_path(dest);
+    let ranges = match read_ranges(dest, total) {
+        Some(r) if part.exists() => r,
+        _ => {
+            let n = if total >= split_min { CONNECTIONS } else { 1 };
+            let step = total.div_ceil(n).max(1);
+            let ranges: Vec<Range> = (0..n)
+                .map(|i| (i * step, ((i + 1) * step).min(total)))
+                .filter(|(a, b)| a < b || total == 0)
+                .map(|(start, end)| Range { start, end, at: AtomicU64::new(start) })
+                .collect();
+            let f = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+            f.set_len(total).map_err(|e| format!("{}: {e}", part.display()))?;
+            write_ranges(dest, total, &ranges)?;
+            ranges
+        }
+    };
+    progress(ranges.iter().map(|r| r.at.load(Ordering::Relaxed) - r.start).sum(), Some(total));
+    let ranges = Arc::new(ranges);
+    let halt = Arc::new(AtomicBool::new(false));
+    let mut workers = tokio::task::JoinSet::new();
+    for i in 0..ranges.len() {
+        let (http, url, part, ranges, halt) =
+            (http.clone(), url.to_string(), part.clone(), ranges.clone(), halt.clone());
+        workers.spawn(async move { fill(&http, &url, &part, &ranges[i], &halt).await });
     }
-    let total = resp.content_length().map(|n| n + have);
-    let mut file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(resumed)
-        .truncate(!resumed)
-        .open(&part)
+    let mut hasher = Sha256::new();
+    let mut hashed = 0u64;
+    let mut reader = tokio::fs::File::open(&part).await.map_err(|e| format!("{}: {e}", part.display()))?;
+    let mut buf = vec![0u8; 4 << 20];
+    let mut failure: Option<String> = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    loop {
+        tick.tick().await;
+        if stop.load(Ordering::Relaxed) {
+            halt.store(true, Ordering::Relaxed);
+        }
+        while let Some(done) = workers.try_join_next() {
+            if let Err(e) = done.map_err(|e| e.to_string()).and_then(|r| r) {
+                failure.get_or_insert(e);
+                halt.store(true, Ordering::Relaxed);
+            }
+        }
+        let done: u64 = ranges.iter().map(|r| r.at.load(Ordering::Relaxed) - r.start).sum();
+        progress(done, Some(total));
+        let contiguous = contiguous(&ranges);
+        while hashed < contiguous {
+            let n = ((contiguous - hashed) as usize).min(buf.len());
+            reader.read_exact(&mut buf[..n]).await.map_err(|e| format!("{}: {e}", part.display()))?;
+            hasher.update(&buf[..n]);
+            hashed += n as u64;
+        }
+        if workers.is_empty() {
+            break;
+        }
+        write_ranges(dest, total, &ranges)?;
+    }
+    write_ranges(dest, total, &ranges)?;
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    if hashed < total {
+        return Ok(Outcome::Paused);
+    }
+    drop(reader);
+    let got = hex::encode(hasher.finalize());
+    if !got.eq_ignore_ascii_case(sha256) {
+        discard(dest);
+        return Err(format!("{}: sha256 {got} does not match {sha256}; the partial file was removed", dest.display()));
+    }
+    let _ = std::fs::remove_file(ranges_path(dest));
+    tokio::fs::rename(&part, dest).await.map_err(|e| format!("{}: {e}", dest.display()))?;
+    Ok(Outcome::Done)
+}
+
+/// How far the file is on disk without a gap from its first byte.
+fn contiguous(ranges: &[Range]) -> u64 {
+    let mut upto = 0;
+    for r in ranges {
+        let at = r.at.load(Ordering::Relaxed);
+        upto = at;
+        if at < r.end {
+            break;
+        }
+    }
+    upto
+}
+
+/// Fetch the rest of one range into its place in `part`, retrying a dropped or stalled connection.
+async fn fill(http: &reqwest::Client, url: &str, part: &Path, r: &Range, halt: &AtomicBool) -> Result<(), String> {
+    let mut tries = 0;
+    loop {
+        let at = r.at.load(Ordering::Relaxed);
+        if at >= r.end || halt.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        match fill_once(http, url, part, r, at, halt).await {
+            Ok(()) => tries = 0,
+            // A connection that brought data before it dropped starts the count again.
+            Err(_) if r.at.load(Ordering::Relaxed) > at => tries = 0,
+            Err(e) if tries + 1 >= RETRIES => return Err(e),
+            Err(_) => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_secs(1 << tries)).await;
+            }
+        }
+    }
+}
+
+async fn fill_once(
+    http: &reqwest::Client,
+    url: &str,
+    part: &Path,
+    r: &Range,
+    at: u64,
+    halt: &AtomicBool,
+) -> Result<(), String> {
+    let resp = http
+        .get(url)
+        .header(reqwest::header::RANGE, format!("bytes={at}-{}", r.end - 1))
+        .send()
         .await
-        .map_err(|e| format!("{}: {e}", part.display()))?;
-    progress(have, total);
+        .map_err(|e| format!("{url}: {e}"))?;
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(format!("{url}: HTTP {} for a range", resp.status()));
+    }
+    let mut file =
+        tokio::fs::OpenOptions::new().write(true).open(part).await.map_err(|e| format!("{}: {e}", part.display()))?;
+    file.seek(std::io::SeekFrom::Start(at)).await.map_err(|e| e.to_string())?;
     let mut body = resp.bytes_stream();
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|e| format!("{url}: {e}"))?;
+    let mut pos = at;
+    while pos < r.end && !halt.load(Ordering::Relaxed) {
+        let chunk = match tokio::time::timeout(STALL, body.next()).await {
+            Err(_) => return Err(format!("{url}: no data for {} s", STALL.as_secs())),
+            Ok(None) => break,
+            Ok(Some(c)) => c.map_err(|e| format!("{url}: {e}"))?,
+        };
+        let take = chunk.len().min((r.end - pos) as usize);
+        file.write_all(&chunk[..take]).await.map_err(|e| format!("{}: {e}", part.display()))?;
+        pos += take as u64;
+        r.at.store(pos, Ordering::Relaxed);
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    if pos < r.end && !halt.load(Ordering::Relaxed) {
+        return Err(format!("{url}: the connection closed early"));
+    }
+    Ok(())
+}
+
+/// The whole file on one connection, for a server that ignores Range.
+async fn whole(
+    resp: reqwest::Response,
+    url: &str,
+    dest: &Path,
+    sha256: &str,
+    stop: &AtomicBool,
+    progress: &mut impl FnMut(u64, Option<u64>),
+) -> Result<Outcome, String> {
+    let part = part_path(dest);
+    let total = resp.content_length();
+    let mut file = tokio::fs::File::create(&part).await.map_err(|e| format!("{}: {e}", part.display()))?;
+    let mut hasher = Sha256::new();
+    let mut have = 0u64;
+    let mut body = resp.bytes_stream();
+    loop {
+        let chunk = match tokio::time::timeout(STALL, body.next()).await {
+            Err(_) => return Err(format!("{url}: no data for {} s", STALL.as_secs())),
+            Ok(None) => break,
+            Ok(Some(c)) => c.map_err(|e| format!("{url}: {e}"))?,
+        };
         file.write_all(&chunk).await.map_err(|e| format!("{}: {e}", part.display()))?;
         hasher.update(&chunk);
         have += chunk.len() as u64;
         progress(have, total);
         if stop.load(Ordering::Relaxed) {
-            file.flush().await.map_err(|e| e.to_string())?;
+            drop(file);
+            discard(dest);
             return Ok(Outcome::Paused);
         }
     }
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
-    finish(&part, dest, hasher, sha256).await.map(|_| Outcome::Done)
-}
-
-async fn finish(part: &Path, dest: &Path, hasher: Sha256, sha256: &str) -> Result<(), String> {
     let got = hex::encode(hasher.finalize());
     if !got.eq_ignore_ascii_case(sha256) {
-        let _ = tokio::fs::remove_file(part).await;
+        discard(dest);
         return Err(format!("{}: sha256 {got} does not match {sha256}; the partial file was removed", dest.display()));
     }
-    tokio::fs::rename(part, dest).await.map_err(|e| format!("{}: {e}", dest.display()))
+    tokio::fs::rename(&part, dest).await.map_err(|e| format!("{}: {e}", dest.display()))?;
+    Ok(Outcome::Done)
 }
 
 #[cfg(test)]
@@ -119,29 +348,33 @@ mod tests {
     use super::*;
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
-    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
 
     fn data() -> Vec<u8> {
         (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect()
     }
 
-    async fn serve(range_ok: bool) -> String {
+    /// A file server; `range_ok` false ignores Range, and `drop_after` cuts each ranged reply after that many bytes.
+    async fn serve(range_ok: bool, drop_after: Option<usize>, ranged: Arc<AtomicUsize>) -> String {
         let body = Arc::new(data());
         let app = axum::Router::new().route(
             "/f",
             axum::routing::get(move |h: HeaderMap| {
-                let body = body.clone();
+                let (body, ranged) = (body.clone(), ranged.clone());
                 async move {
-                    let start = h
-                        .get("range")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.strip_prefix("bytes="))
-                        .and_then(|v| v.trim_end_matches('-').parse::<usize>().ok());
-                    match start {
-                        Some(s) if range_ok && s >= body.len() => StatusCode::RANGE_NOT_SATISFIABLE.into_response(),
-                        Some(s) if range_ok => (StatusCode::PARTIAL_CONTENT, body[s..].to_vec()).into_response(),
-                        _ => (StatusCode::OK, body.to_vec()).into_response(),
+                    let spec = h.get("range").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes="));
+                    let Some((a, b)) = spec.and_then(|v| v.split_once('-')).filter(|_| range_ok) else {
+                        return (StatusCode::OK, body.to_vec()).into_response();
+                    };
+                    let a: usize = a.parse().unwrap();
+                    let b: usize = if b.is_empty() { body.len() - 1 } else { b.parse().unwrap() };
+                    ranged.fetch_add(1, Ordering::Relaxed);
+                    let mut slice = body[a..=b].to_vec();
+                    if let Some(n) = drop_after {
+                        slice.truncate(n);
                     }
+                    let cr = format!("bytes {a}-{b}/{}", body.len());
+                    (StatusCode::PARTIAL_CONTENT, [("content-range", cr)], slice).into_response()
                 }
             }),
         );
@@ -156,26 +389,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resumes_a_partial_file() {
-        let url = serve(true).await;
+    async fn splits_a_large_file_over_several_connections() {
+        let ranged = Arc::new(AtomicUsize::new(0));
+        let url = serve(true, None, ranged.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("pack.basalt");
-        std::fs::write(part_path(&dest), &data()[..123_456]).unwrap();
-        let mut first = None;
-        let out = download(&client(), &url, &dest, &sha(), &AtomicBool::new(false), |d, _| {
-            first.get_or_insert(d);
-        })
-        .await
-        .unwrap();
+        let out =
+            download_split(&client(), &url, &dest, &sha(), &AtomicBool::new(false), |_, _| {}, 1000).await.unwrap();
         assert_eq!(out, Outcome::Done);
-        assert_eq!(first, Some(123_456));
         assert_eq!(std::fs::read(&dest).unwrap(), data());
-        assert!(!part_path(&dest).exists());
+        assert_eq!(ranged.load(Ordering::Relaxed), 1 + CONNECTIONS as usize);
+        assert!(!part_path(&dest).exists() && !ranges_path(&dest).exists());
     }
 
     #[tokio::test]
-    async fn restarts_when_the_server_ignores_range() {
-        let url = serve(false).await;
+    async fn resumes_each_range_where_it_stopped() {
+        let url = serve(true, None, Arc::new(AtomicUsize::new(0))).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pack.basalt");
+        // A window closed mid-download: half of each range on disk, the rest zero.
+        let total = data().len() as u64;
+        let step = total / 2;
+        let mut part = data();
+        part[100_000..150_000].fill(0);
+        part[250_000..].fill(0);
+        std::fs::write(part_path(&dest), &part).unwrap();
+        std::fs::write(ranges_path(&dest), format!("{total}\n0 100000 {step}\n{step} 250000 {total}\n")).unwrap();
+        assert_eq!(have(&dest), 200_000);
+        let mut first = None;
+        download_split(
+            &client(),
+            &url,
+            &dest,
+            &sha(),
+            &AtomicBool::new(false),
+            |d, _| {
+                first.get_or_insert(d);
+            },
+            1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first, Some(200_000));
+        assert_eq!(std::fs::read(&dest).unwrap(), data());
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_is_retried_from_where_it_got_to() {
+        let ranged = Arc::new(AtomicUsize::new(0));
+        let url = serve(true, Some(70_000), ranged.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pack.basalt");
+        download(&client(), &url, &dest, &sha(), &AtomicBool::new(false), |_, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), data());
+        assert!(ranged.load(Ordering::Relaxed) >= 5);
+    }
+
+    #[tokio::test]
+    async fn takes_the_whole_file_when_the_server_ignores_range() {
+        let url = serve(false, None, Arc::new(AtomicUsize::new(0))).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("pack.basalt");
         std::fs::write(part_path(&dest), b"garbage that is not the file").unwrap();
@@ -185,25 +457,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_wrong_hash_leaves_nothing() {
-        let url = serve(true).await;
+        let url = serve(true, None, Arc::new(AtomicUsize::new(0))).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("pack.basalt");
-        let err =
-            download(&client(), &url, &dest, &"0".repeat(64), &AtomicBool::new(false), |_, _| {}).await.unwrap_err();
+        let err = download_split(&client(), &url, &dest, &"0".repeat(64), &AtomicBool::new(false), |_, _| {}, 1000)
+            .await
+            .unwrap_err();
         assert!(err.contains("does not match"));
-        assert!(!dest.exists() && !part_path(&dest).exists());
+        assert!(!dest.exists() && !part_path(&dest).exists() && !ranges_path(&dest).exists());
     }
 
     #[tokio::test]
     async fn pausing_keeps_the_partial_file() {
-        let url = serve(true).await;
+        let url = serve(true, None, Arc::new(AtomicUsize::new(0))).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("pack.basalt");
-        let stop = AtomicBool::new(true);
-        let out = download(&client(), &url, &dest, &sha(), &stop, |_, _| {}).await.unwrap();
+        let out =
+            download_split(&client(), &url, &dest, &sha(), &AtomicBool::new(true), |_, _| {}, 1000).await.unwrap();
         assert_eq!(out, Outcome::Paused);
-        assert!(part_path(&dest).exists() && !dest.exists());
-        let out = download(&client(), &url, &dest, &sha(), &AtomicBool::new(false), |_, _| {}).await.unwrap();
+        assert!(part_path(&dest).exists() && ranges_path(&dest).exists() && !dest.exists());
+        let out =
+            download_split(&client(), &url, &dest, &sha(), &AtomicBool::new(false), |_, _| {}, 1000).await.unwrap();
         assert_eq!(out, Outcome::Done);
         assert_eq!(std::fs::read(&dest).unwrap(), data());
     }
