@@ -39,6 +39,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/m/v1/folders/{id}/git", get(git_status))
         .route("/m/v1/folders/{id}/git/diff", get(git_diff))
         .route("/m/v1/folders/{id}/git/commit", post(git_commit))
+        .route("/m/v1/folders/{id}/git/push", post(git_push))
 }
 
 async fn list(State(app): S) -> R {
@@ -114,6 +115,10 @@ struct CommitBody {
     message: String,
     #[serde(default)]
     paths: Vec<String>,
+}
+
+async fn git_push(State(app): S, UrlPath(id): UrlPath<String>) -> R {
+    Ok(Json(json!({"report": git::push(&app.work.folder(&id)?.path).await?})))
 }
 
 async fn git_commit(State(app): S, UrlPath(id): UrlPath<String>, Json(b): Json<CommitBody>) -> R {

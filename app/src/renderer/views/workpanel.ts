@@ -6,7 +6,7 @@ import { rules, type Rules } from "../work";
 
 interface Entry { path: string; dir: boolean }
 interface Change { path: string; code: string; added: number | null; removed: number | null }
-interface Git { branch: string; upstream: string | null; ahead: number; behind: number; changes: Change[] }
+interface Git { branch: string; upstream: string | null; ahead: number; behind: number; remote: boolean; changes: Change[] }
 
 /** The letter a changed file shows: M modified, A added, D deleted, U untracked, R renamed. */
 export function changeMark(code: string): string {
@@ -23,7 +23,7 @@ export class WorkPanel {
   private gitErr = "";
   private diff: { path: string; text: string } | null = null;
   private message = "";
-  private busy = false;
+  private busy: "" | "commit" | "push" = "";
   private note = "";
 
   constructor(private readonly el: HTMLElement) {
@@ -80,13 +80,15 @@ export class WorkPanel {
     else {
       h += g.changes.length ? g.changes.map((c) => `<div class="gr${this.diff?.path === c.path ? " on" : ""}" data-diff="${esc(c.path)}"><span class="fi">${ICON.branch}</span><span class="fn">${esc(c.path)}</span><span class="nums">${c.added != null ? `<b class="add">+${c.added}</b> <b class="del">−${c.removed}</b>` : esc(changeMark(c.code))}</span></div>`).join("") : `<p class="note">No changes.</p>`;
       if (this.diff) h += `<div class="cc"><div class="cch"><span>${esc(this.diff.path)}</span></div><pre>${diffLines(this.diff.text) || "no difference"}</pre></div>`;
-      if (g.changes.length) h += `<div class="fld"><textarea data-msg rows="3" placeholder="Commit message" spellcheck="false">${esc(this.message)}</textarea></div><div class="act"><button type="button" class="btn" data-commit>${this.busy ? "Committing..." : "Commit"}</button></div>`;
+      const push = g.remote && (g.ahead > 0 || !g.upstream) ? `<button type="button" class="btn${g.changes.length ? " q" : ""}" data-push ${this.busy ? "disabled" : ""}>${this.busy === "push" ? "Pushing..." : g.upstream ? "Push" : "Push and track origin"}</button>` : "";
+      if (g.changes.length) h += `<div class="fld"><textarea data-msg rows="3" placeholder="Commit message" spellcheck="false">${esc(this.message)}</textarea></div>`;
+      if (g.changes.length || push) h += `<div class="act">${g.changes.length ? `<button type="button" class="btn" data-commit>${this.busy === "commit" ? "Committing..." : "Commit"}</button>` : ""}${push}</div>`;
     }
     if (this.note) h += `<p class="note">${esc(this.note)}</p>`;
     const r = rules.get(f.id) ?? { auto_edit: false, allow: [] };
     h += `<div class="lbl">Approvals</div><p class="note">${r.auto_edit ? "Edits apply without asking." : "Edits ask first."}</p><div class="act"><button type="button" class="btn q" data-autoedit>${r.auto_edit ? "Ask before edits" : "Apply edits without asking"}</button></div>`
       + (r.allow.length ? r.allow.map((c, i) => `<div class="gr" style="cursor:default"><span class="fi">${ICON.run}</span><span class="fn">${esc(c)}</span><span class="nums"><button type="button" class="btn q" data-unallow="${i}">Remove</button></span></div>`).join("") : `<p class="note">Commands always ask. "Always allow" on a command adds it here.</p>`);
-    h += `<p class="note wfoot">Commits run as you, with your git identity, on ${esc(machine)}.</p>`;
+    h += `<p class="note wfoot">Commits and pushes run as you, with your git identity and keys, on ${esc(machine)}.</p>`;
     html(this.el, h);
     this.commitState();
   }
@@ -105,7 +107,7 @@ export class WorkPanel {
 
   private commitState(): void {
     const b = this.el.querySelector<HTMLButtonElement>("[data-commit]");
-    if (b) b.disabled = this.busy || !this.message.trim();
+    if (b) b.disabled = !!this.busy || !this.message.trim();
   }
 
   private click(e: Event): void {
@@ -137,11 +139,18 @@ export class WorkPanel {
       void this.setRules({ allow });
       return;
     }
+    if (t.closest("[data-push]") && !this.busy) {
+      this.busy = "push"; this.draw();
+      void this.req<{ report: string }>("POST", `${this.base()}/git/push`)
+        .then(() => { this.note = `Pushed ${this.git?.branch ?? ""}.`; }, (x) => { this.note = errText(x); })
+        .finally(() => { this.busy = ""; void this.refresh(); });
+      return;
+    }
     if (t.closest("[data-commit]") && this.message.trim() && !this.busy) {
-      this.busy = true; this.draw();
+      this.busy = "commit"; this.draw();
       void this.req<{ commit: string }>("POST", `${this.base()}/git/commit`, { message: this.message.trim() })
         .then((r) => { this.note = `Committed ${r.commit}.`; this.message = ""; this.diff = null; }, (x) => { this.note = errText(x); })
-        .finally(() => { this.busy = false; void this.refresh(); });
+        .finally(() => { this.busy = ""; void this.refresh(); });
     }
   }
 }
