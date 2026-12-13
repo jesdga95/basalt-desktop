@@ -36,8 +36,16 @@ export function platformName(): { os: string; arch: string } {
   return { os: osName, arch: process.arch };
 }
 
-/** The Manager binary for a platform from the signed release, downloaded once into the data folder. */
-export async function downloadedManager(userData: string, osName: string, arch: string, onProgress?: (text: string) => void): Promise<string> {
+/**
+ * The Manager binary for a platform: BASALT_MANAGER_BIN (a build for this platform, for development and the smoke),
+ * else the signed release's, downloaded once into the data folder.
+ */
+export async function managerBinary(env: NodeJS.ProcessEnv, userData: string, osName: string, arch: string, onProgress?: (text: string) => void): Promise<string> {
+  if (env.BASALT_MANAGER_BIN) {
+    const here = platformName();
+    if (here.os !== osName || here.arch !== arch) throw new Error(`BASALT_MANAGER_BIN is a ${here.os}-${here.arch} build; this machine needs ${osName}-${arch}.`);
+    return env.BASALT_MANAGER_BIN;
+  }
   const file = path.join(userData, "manager", `${osName}-${arch}`, osName === "windows" ? "basalt-manager.exe" : "basalt-manager");
   if (existsSync(file)) return file;
   onProgress?.("Fetching the signed release list");
@@ -64,11 +72,10 @@ export class LocalManager {
     return at >= 0 ? Number(this.extraArgs[at + 1]) : DEFAULT_PORT;
   }
 
-  /** The Manager binary: BASALT_MANAGER_BIN, else the verified download in the data folder. */
+  /** The Manager binary for this machine. */
   async binary(): Promise<string> {
-    if (this.env.BASALT_MANAGER_BIN) return this.env.BASALT_MANAGER_BIN;
     const { os: osName, arch } = platformName();
-    return downloadedManager(this.opts.userData, osName, arch, this.opts.onProgress);
+    return managerBinary(this.env, this.opts.userData, osName, arch, this.opts.onProgress);
   }
 
   /** True when something answers hello on the local port. */
