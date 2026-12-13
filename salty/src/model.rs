@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, Result};
 use candle_core::quantized::{
     gguf_file,
-    k_quants::{BlockQ6K, BlockQ8_0, GgmlType},
+    k_quants::{BlockQ4K, BlockQ6K, BlockQ8_0, GgmlType},
     GgmlDType, QMatMul, QTensor,
 };
 use candle_core::{DType, Device, IndexOp, Module, Tensor, D};
@@ -91,6 +91,71 @@ impl Config {
     }
 }
 
+thread_local! {
+    /// Wall time (seconds) spent in quantized matmuls and in the attention core on this thread; read by `bench`.
+    pub static PROF: std::cell::Cell<[f64; 3]> = const { std::cell::Cell::new([0.0; 3]) };
+}
+
+/// Quantized weight. Decode (few rows) uses candle's quantized vec-dot matmul; prefill (many rows) dequantizes
+/// the weight in parallel and runs a blocked f32 GEMM, because candle's quantized matmul re-streams the whole
+/// weight for every input row.
+struct Lin {
+    q: QMatMul,
+    w: Arc<QTensor>,
+}
+
+/// Rows at which the dequantize + GEMM path beats the quantized vec-dot path.
+const GEMM_MIN_ROWS: usize = 24;
+
+fn dequant_par<B: GgmlType + Sync>(bytes: &[u8], out: &mut [f32]) {
+    use rayon::prelude::*;
+    // SAFETY: candle stores quantized tensors as properly aligned `Vec<B>`; `bytes` is a view of it.
+    let blocks =
+        unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const B, bytes.len() / std::mem::size_of::<B>()) };
+    let per = (blocks.len() / (rayon::current_num_threads() * 4)).max(1);
+    blocks.par_chunks(per).zip(out.par_chunks_mut(per * B::BLCK_SIZE)).for_each(|(b, o)| B::to_float(b, o));
+}
+
+impl Lin {
+    fn dequantize(&self) -> Result<Tensor> {
+        let (n, k) = self.w.shape().dims2()?;
+        let data = self.w.data()?;
+        let mut out = vec![0f32; n * k];
+        match self.w.dtype() {
+            GgmlDType::Q4K => dequant_par::<BlockQ4K>(&data, &mut out),
+            GgmlDType::Q6K => dequant_par::<BlockQ6K>(&data, &mut out),
+            GgmlDType::Q8_0 => dequant_par::<BlockQ8_0>(&data, &mut out),
+            d => bail!("unsupported weight type {d:?}"),
+        }
+        Ok(Tensor::from_vec(out, (n, k), &Device::Cpu)?)
+    }
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let (rows, n) = (x.dim(0)?, self.w.shape().dims()[0]);
+        if rows >= GEMM_MIN_ROWS && n >= 256 && x.device().is_cpu() {
+            let t = std::time::Instant::now();
+            let w = self.dequantize()?;
+            PROF.with(|p| {
+                let mut v = p.get();
+                v[2] += t.elapsed().as_secs_f64();
+                p.set(v);
+            });
+            return Ok(x.matmul(&w.t()?)?);
+        }
+        Ok(self.q.forward(x)?)
+    }
+}
+
+fn qm(m: &Lin, x: &Tensor) -> Result<Tensor> {
+    let t = std::time::Instant::now();
+    let y = m.forward(x)?;
+    PROF.with(|p| {
+        let mut v = p.get();
+        v[0] += t.elapsed().as_secs_f64();
+        p.set(v);
+    });
+    Ok(y)
+}
+
 struct Norm(Tensor, f32);
 impl Norm {
     fn fwd(&self, x: &Tensor) -> Result<Tensor> {
@@ -99,29 +164,29 @@ impl Norm {
 }
 
 struct Ffn {
-    gate: QMatMul,
-    up: QMatMul,
-    down: QMatMul,
+    gate: Lin,
+    up: Lin,
+    down: Lin,
 }
 impl Ffn {
     fn fwd(&self, x: &Tensor) -> Result<Tensor> {
-        let g = self.gate.forward(x)?;
-        let u = self.up.forward(x)?;
-        Ok(self.down.forward(&(g.silu()? * u)?)?)
+        let g = qm(&self.gate, x)?;
+        let u = qm(&self.up, x)?;
+        qm(&self.down, &(g.silu()? * u)?)
     }
 }
 
 struct Conv {
-    in_proj: QMatMul,
-    out_proj: QMatMul,
+    in_proj: Lin,
+    out_proj: Lin,
     w: Vec<Tensor>, /* per tap [1, n_embd] */
 }
 struct Attn {
-    q: QMatMul,
-    k: QMatMul,
-    v: QMatMul,
-    o: QMatMul,
-    gate: QMatMul,
+    q: Lin,
+    k: Lin,
+    v: Lin,
+    o: Lin,
+    gate: Lin,
     q_norm: Norm,
     k_norm: Norm,
     swa: bool,
@@ -144,7 +209,7 @@ pub struct Model {
     pub cfg: Config,
     embd: Arc<QTensor>,
     embd_row_bytes: usize,
-    out: QMatMul,
+    out: Lin,
     out_norm: Norm,
     layers: Vec<Layer>,
     inv_freq_full: Vec<f32>,
@@ -175,7 +240,10 @@ impl Model {
         let mut cfg = Config::from_gguf(&content)?;
         let r = &mut f;
         let ld = |r: &mut std::fs::File, n: &str| load_q(&content, r, n, device);
-        let mm = |r: &mut std::fs::File, n: &str| -> Result<QMatMul> { Ok(QMatMul::from_arc(ld(r, n)?)?) };
+        let mm = |r: &mut std::fs::File, n: &str| -> Result<Lin> {
+            let w = ld(r, n)?;
+            Ok(Lin { q: QMatMul::from_arc(w.clone())?, w })
+        };
         let norm = |r: &mut std::fs::File, n: &str| -> Result<Norm> {
             Ok(Norm(ld(r, n)?.dequantize(device)?, cfg.eps as f32))
         };
@@ -184,7 +252,7 @@ impl Model {
         let embd_row_bytes = embd.dtype().type_size() * cfg.n_embd / embd.dtype().block_size();
         let out = match content.tensor_infos.get("output.weight") {
             Some(_) => mm(r, "output.weight")?,
-            None => QMatMul::from_arc(embd.clone())?,
+            None => Lin { q: QMatMul::from_arc(embd.clone())?, w: embd.clone() },
         };
         let out_norm = norm(r, "output_norm.weight")?;
         // rope_freqs: count of unmasked pairs on full-attention layers.
@@ -332,7 +400,7 @@ impl Model {
             let h = layer.op_norm.fwd(&x)?;
             let mut y = match (&layer.mixer, ls) {
                 (Mixer::Conv(cv), LayerState::Conv(tail)) => {
-                    let bcx = cv.in_proj.forward(&h)?;
+                    let bcx = qm(&cv.in_proj, &h)?;
                     let n = c.n_embd;
                     let (b, cc, xx) = (bcx.narrow(1, 0, n)?, bcx.narrow(1, n, n)?, bcx.narrow(1, 2 * n, n)?);
                     let bx = (b * xx)?;
@@ -342,18 +410,19 @@ impl Model {
                         acc = (acc + ext.narrow(0, k, t)?.broadcast_mul(w)?)?;
                     }
                     *tail = ext.narrow(0, t, c.conv_l - 1)?.contiguous()?;
-                    cv.out_proj.forward(&(cc * acc)?)?
+                    qm(&cv.out_proj, &(cc * acc)?)?
                 }
                 (Mixer::Attn(a), LayerState::Kv { k: kc, v: vc }) => {
                     let kvh = a.kv_heads;
-                    let q = a.q_norm.fwd(&a.q.forward(&h)?.reshape((t, g, hd))?)?;
-                    let k = a.k_norm.fwd(&a.k.forward(&h)?.reshape((t, kvh, hd))?)?;
-                    let v = a.v.forward(&h)?.reshape((t, kvh, hd))?;
+                    let q = a.q_norm.fwd(&qm(&a.q, &h)?.reshape((t, g, hd))?)?;
+                    let k = a.k_norm.fwd(&qm(&a.k, &h)?.reshape((t, kvh, hd))?)?;
+                    let v = qm(&a.v, &h)?.reshape((t, kvh, hd))?;
                     let (cos, sin) = if a.swa { &rs } else { &rf };
                     let q = rope_thd(&q.unsqueeze(0)?.contiguous()?, cos, sin)?.squeeze(0)?;
                     let k = rope_thd(&k.unsqueeze(0)?.contiguous()?, cos, sin)?.squeeze(0)?;
                     kc.slice_set(&k.transpose(0, 1)?.contiguous()?, 1, pos)?;
                     vc.slice_set(&v.transpose(0, 1)?.contiguous()?, 1, pos)?;
+                    let ta = std::time::Instant::now();
                     // visible key range
                     let start = if a.swa { (pos + 1).saturating_sub(c.window) } else { 0 };
                     let s = pos + t - start;
@@ -384,9 +453,14 @@ impl Model {
                     let p = softmax_last_dim(&sc)?;
                     let o = p.matmul(&vs)?; // [kvh, grp*T, hd]
                     let o = o.reshape((kvh, grp, t, hd))?.permute((2, 0, 1, 3))?.reshape((t, g, hd))?;
-                    let gate = sigmoid(&a.gate.forward(&h)?)?.unsqueeze(2)?; // [T, g, 1]
+                    PROF.with(|p| {
+                        let mut v = p.get();
+                        v[1] += ta.elapsed().as_secs_f64();
+                        p.set(v);
+                    });
+                    let gate = sigmoid(&qm(&a.gate, &h)?)?.unsqueeze(2)?; // [T, g, 1]
                     let o = o.broadcast_mul(&gate)?.reshape((t, g * hd))?;
-                    a.o.forward(&o)?
+                    qm(&a.o, &o)?
                 }
                 _ => unreachable!(),
             };
@@ -403,7 +477,7 @@ impl Model {
         st.tokens.extend_from_slice(toks);
         let last = x.narrow(0, t - 1, 1)?;
         let last = self.out_norm.fwd(&last)?;
-        Ok(self.out.forward(&last)?.squeeze(0)?.to_dtype(DType::F32)?)
+        Ok(qm(&self.out, &last)?.squeeze(0)?.to_dtype(DType::F32)?)
     }
 }
 

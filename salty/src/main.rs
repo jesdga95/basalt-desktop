@@ -41,6 +41,14 @@ enum Cmd {
     /// Greedy-generate from token ids (JSON array on stdin); prints a JSON array of ids. Used for parity tests.
     /// Teacher-forced check: stdin {"ids":[..],"ref":[..]}; prints per-position top-1 agreement and logit margins.
     Force { model: PathBuf },
+    /// Benchmark: prefill `--pp` synthetic tokens, then decode `--tg` greedy tokens. Prints JSON.
+    Bench {
+        model: PathBuf,
+        #[arg(long, default_value_t = 2048)]
+        pp: usize,
+        #[arg(long, default_value_t = 128)]
+        tg: usize,
+    },
     Gen {
         model: PathBuf,
         #[arg(long)]
@@ -79,6 +87,8 @@ fn device(metal: bool) -> Result<Device> {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     if cli.threads > 0 {
+        // candle sizes its GEMM parallelism from this variable (set while still single-threaded)
+        std::env::set_var("RAYON_NUM_THREADS", cli.threads.to_string());
         rayon::ThreadPoolBuilder::new().num_threads(cli.threads).build_global()?;
     }
     match cli.cmd {
@@ -120,6 +130,28 @@ fn main() -> Result<()> {
                 }
             }
             println!("{}", serde_json::Value::Array(rows));
+        }
+        Cmd::Bench { model, pp, tg } => {
+            let m = model::Model::load(&model, &Device::Cpu)?;
+            let ids: Vec<u32> = (0..pp as u32).map(|i| 1000 + (i.wrapping_mul(2654435761) >> 8) % 50000).collect();
+            let mut st = m.new_state(pp + tg + 8)?;
+            let t0 = std::time::Instant::now();
+            let mut logits = m.forward(&mut st, &ids)?;
+            let pp_s = t0.elapsed().as_secs_f64();
+            let pp_prof = model::PROF.with(|p| p.replace([0.0; 3]));
+            let t1 = std::time::Instant::now();
+            for _ in 0..tg {
+                let t = sampler::argmax(&logits.to_vec1::<f32>()?);
+                logits = m.forward(&mut st, &[t])?;
+            }
+            let tg_s = t1.elapsed().as_secs_f64();
+            let tg_prof = model::PROF.with(|p| p.get());
+            eprintln!("profile pp: qmatmul {:.2}s (dequant {:.2}s) attn-core {:.2}s of {pp_s:.2}s | tg: qmatmul {:.2}s attn-core {:.2}s of {tg_s:.2}s", pp_prof[0], pp_prof[2], pp_prof[1], tg_prof[0], tg_prof[1]);
+            println!(
+                "{{\"pp\":{pp},\"pp_tps\":{:.2},\"tg\":{tg},\"tg_tps\":{:.2}}}",
+                pp as f64 / pp_s,
+                tg as f64 / tg_s
+            );
         }
         Cmd::Gen { model, stop_eos, n, ctx } => {
             let t0 = std::time::Instant::now();
