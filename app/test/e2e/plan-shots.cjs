@@ -101,6 +101,11 @@ module.exports = async (h) => {
   };
   fs.writeFileSync(path.join(work, "sunset.png"), png(320, 200, (x, y) => [255 - y, 90 + (x >> 2), 40 + (y >> 1), 255]));
   fs.writeFileSync(path.join(work, "badge.png"), png(160, 160, (x, y) => { const d = Math.hypot(x - 80, y - 80); return d < 60 ? [255, 122, 61, 255] : d < 70 ? [255, 181, 71, 140] : [0, 0, 0, 0]; }));
+  fs.mkdirSync(path.join(work, "site", "img"), { recursive: true });
+  fs.writeFileSync(path.join(work, "site", "style.css"), "body{margin:0;font:15px system-ui;background:#f6f1ea;color:#2a2622}header{background:#1c1d20 url(img/stripe.png) repeat-x bottom;color:#fff;padding:28px 32px}h1{margin:0;font-size:26px}main{padding:24px 32px}.card{background:#fff;border-radius:10px;padding:18px;display:flex;gap:18px;align-items:center;box-shadow:0 1px 3px rgba(0,0,0,.08)}");
+  fs.writeFileSync(path.join(work, "site", "img", "stripe.png"), png(8, 6, () => [255, 122, 61, 255]));
+  fs.writeFileSync(path.join(work, "site", "img", "badge.png"), fs.readFileSync(path.join(work, "badge.png")));
+  fs.writeFileSync(path.join(work, "site", "index.html"), '<!DOCTYPE html><html><head><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="https://example.com/x.css"></head><body><header><h1>Basalt Desktop</h1></header><main><div class="card"><img src="img/badge.png" width="96" height="96" alt="badge"><div><b>Local models, one click.</b><p>A stylesheet and an image beside the page, inlined from the folder.</p></div></div><img src="../../outside.png" alt=""></main></body></html>');
   await click('[data-p="files"]');
   await until(`document.querySelector('#p-files [data-file="sunset.png"]')`, "the PNGs in the tree", 20000);
   await click('#p-files [data-file="sunset.png"]');
@@ -123,6 +128,35 @@ module.exports = async (h) => {
   await click("#p-files [data-fsvg]");
   await until(`document.querySelector("#p-files .code.wrap")`, "the SVG as code", 10000);
   await shot("files-svg-code");
+  await click("#p-files [data-x]");
+
+  // the HTML preview: a page the model writes, opened from its step, runs its script but cannot reach the network;
+  // a page beside its stylesheet and image shows them inlined, and a URL it names stays blocked
+  await ask(C, "[html] make a page");
+  await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the page write waiting", 20000);
+  await click(`${C} .dock [data-allow=once]`);
+  await until(`document.querySelector('${C} [data-img="page.html"]')`, "the page step", 20000);
+  await idle(C, "the page turn to end");
+  await click(`${C} [data-img="page.html"]`);
+  await until(`document.querySelector("#p-files.on iframe.htmlv")`, "the preview", 10000);
+  for (let i = 0; i < 50 && (await h.frameJs("document.title")) !== "blocked"; i++) await wait(100);
+  const ran = await h.frameJs(`[document.getElementById("js").textContent, document.title]`);
+  if (!ran || ran[0] !== "Scripts run in the preview." || ran[1] !== "blocked") throw new Error(`the preview's script and network: ${JSON.stringify(ran)}`);
+  await shot("files-html-simple");
+  await click("#p-files [data-fback]");
+  await until(`document.querySelector('#p-files [data-dir="site"]')`, "the site folder", 10000);
+  await click('#p-files [data-dir="site"]');
+  await until(`document.querySelector('#p-files [data-file="site/index.html"]')`, "the site page", 10000);
+  await click('#p-files [data-file="site/index.html"]');
+  await until(`document.querySelector("#p-files.on iframe.htmlv")`, "the site preview", 10000);
+  await wait(500);
+  const styled = await h.frameJs(`[getComputedStyle(document.body).backgroundColor, document.querySelector(".card img").naturalWidth, getComputedStyle(document.querySelector("header")).backgroundImage.slice(0, 16)]`);
+  if (!styled || styled[0] !== "rgb(246, 241, 234)" || styled[1] !== 160 || styled[2] !== 'url("data:image/') throw new Error(`the site's assets inlined: ${JSON.stringify(styled)}`);
+  await shot("files-html-assets");
+  await click("#p-files [data-fsvg]");
+  await until(`document.querySelector("#p-files .code.wrap")`, "the page as code", 10000);
+  await click("#p-files [data-fsvg]");
+  await until(`document.querySelector("#p-files iframe.htmlv") && document.querySelector("#p-files [data-freload]")`, "the preview again with Reload", 10000);
   await click("#p-files [data-x]");
   await click('[data-p="salty"]');
   await until(`document.querySelector("#drawer.on .sconv textarea")`, "Salty's panel");

@@ -13,6 +13,7 @@ export interface Invocations {
   "machines:discover": [[], unknown];
   "dialog:folder": [[], unknown];
   "image:copy": [[url: string], unknown];
+  "preview:put": [[html: string], unknown];
   "image:save": [[url: string, name: string], unknown];
   "pair:local": [[], unknown];
   "pair:gpu": [[], unknown];

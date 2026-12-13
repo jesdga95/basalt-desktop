@@ -3,6 +3,7 @@ import { app, BrowserWindow, safeStorage, shell } from "electron";
 import path from "node:path";
 import { AgentProcess } from "./agent";
 import { registerIpc } from "./ipc";
+import { guardFrames, registerPreviewScheme, servePreviews } from "./preview";
 import type { TokenCodec } from "./machines";
 import { Service } from "./service";
 
@@ -24,6 +25,7 @@ function createWindow(): BrowserWindow {
     if (url.startsWith("https://")) void shell.openExternal(url);
     return { action: "deny" };
   });
+  guardFrames(win.webContents);
   void win.loadFile(path.join(__dirname, "index.html"));
   return win;
 }
@@ -38,7 +40,10 @@ const keychainCodec: TokenCodec = {
   decrypt: (data) => safeStorage.decryptString(data),
 };
 
+registerPreviewScheme();
+
 void app.whenReady().then(() => {
+  servePreviews();
   const userData = app.getPath("userData");
   // the installer's copy of the binaries: next to the app when packaged, in the project's resources in development
   const resources = app.isPackaged ? process.resourcesPath : path.join(__dirname, "..", "resources");

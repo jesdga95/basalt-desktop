@@ -7,7 +7,10 @@ import { chatLevel, fit, levels, rememberLevel, think } from "./thinking";
 import { counts, diffRows, esc, ic, lightbox, num } from "./dom";
 import { render, split } from "./markdown";
 import { rowFor, type AgentKind, type Mode } from "./rows";
-import { IMAGE } from "./views/project";
+import { HTML, IMAGE } from "./views/project";
+
+/** The tools whose results are prose (docs, a helper's answer), shown as markdown rather than as output. */
+const PROSE = new Set(["read_doc", "search_docs", "task"]);
 import { usedTokens, type Attachment, type Turn } from "./turns";
 import { api, loadedModel, modelComing, S } from "./store";
 import { modelEntry } from "./entry";
@@ -514,12 +517,14 @@ export class Convo {
       : esc([res?.note, res?.compacted ? "shortened" : ""].filter(Boolean).join(" · "));
     const detail = res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
       : c.function.name === "run" && res?.output != null ? `<div class="term">${esc(`$ ${res.command ?? r.arg}\n${res.output}`.trimEnd())}</div>`
-        : res?.content ? `<div class="term">${esc(clip(res.content))}</div>` : "";
-    // a written or edited image opens in the Files panel's viewer
-    const image = c.function.name === "edit" && !running && !failed && !denied && !waits && !!this.opts.openFile && IMAGE.test(r.arg) ? r.arg : "";
+        // documentation and a helper's answer are prose: markdown in the text face; everything else is output, in mono
+        : res?.content && PROSE.has(c.function.name) && !failed ? `<div class="tdoc">${render(clip(res.content))}</div>`
+          : res?.content ? `<div class="term">${esc(clip(res.content))}</div>` : "";
+    // a written or edited image or page opens in the Files panel's viewer
+    const image = c.function.name === "edit" && !running && !failed && !denied && !waits && !!this.opts.openFile && (IMAGE.test(r.arg) || HTML.test(r.arg)) ? r.arg : "";
     if (image) {
       return `<div class="st"><button type="button" class="srow" data-img="${esc(image)}" title="Open in Files">${ic(r.icon)}`
-        + `<span>${esc(verb)} <code>${esc(r.arg)}</code></span><em>${meta}</em>${ic("image", "chev")}</button></div>`;
+        + `<span>${esc(verb)} <code>${esc(r.arg)}</code></span><em>${meta}</em>${ic(HTML.test(image) ? "eye" : "image", "chev")}</button></div>`;
     }
     const can = !running && !!detail;
     // a command shows its output while it runs

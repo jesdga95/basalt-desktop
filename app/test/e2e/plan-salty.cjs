@@ -66,6 +66,12 @@ module.exports = async (h) => {
   if (m.list > 0 || m.pane > 0 || m.wide.length) throw new Error(`Salty's panel overflows sideways: ${JSON.stringify(m)}`);
   if (m.firstTop > 52 + 40) throw new Error(`the first message does not start under the bar: ${JSON.stringify(m)}`);
   await shot("salty-04-narrow-steps");
+  // a doc step opens to the doc as text, not mono output, at most about twelve lines before it scrolls
+  await js(`(() => { const r = [...${last}.querySelectorAll(".srow")].find((b) => !b.disabled && /doc/i.test(b.textContent)); r && r.click(); })()`);
+  await until(`${last}.querySelector(".tdoc")`, "a doc step's text as markdown", 5000);
+  const doc = await js(`(() => { const d = ${last}.querySelector(".tdoc"); return { h: d.getBoundingClientRect().height, font: getComputedStyle(d).fontFamily }; })()`);
+  if (doc.h > 12 * 1.55 * 13.5 + 22 || /mono/i.test(doc.font)) throw new Error(`the doc step: ${JSON.stringify(doc)}`);
+  await shot("salty-doc-step");
 
   // + starts over: his greeting and suggestions are back, with no dialog
   await h.resize(1440, 900);
@@ -102,4 +108,7 @@ module.exports = async (h) => {
   const grey = await js(`getComputedStyle(document.querySelector("[data-save]")).backgroundColor`);
   if (/255, 122, 61/.test(grey)) throw new Error(`a disabled Save stays orange: ${grey}`);
   await shot("config-ask-check", ".cfgbar", 12);
+  // the status hex is 8 x 9 everywhere it shows, never scaled
+  const hexes = await js(`[...document.querySelectorAll(".hs")].map((e) => { const r = e.getBoundingClientRect(); return r.width + "x" + r.height; })`);
+  if (!hexes.length || hexes.some((x) => x !== "8x9")) throw new Error(`status hexes: ${hexes.join(" ")}`);
 };

@@ -194,6 +194,11 @@ fn decide(b: &Value) -> Step {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256"><polygon points="32,4 56,18 56,46 32,60 8,46 8,18" fill="#ff7a3d"/><polygon points="32,18 44,25 44,39 32,46 20,39 20,25" fill="#141517"/><script>document.title = "ran"</script></svg>"##;
         return Step::Call(vec![("edit", json!({"path": "logo.svg", "old": "", "new": svg}).to_string())]);
     }
+    if tools > 0 && q.contains("[html]") {
+        // a page written as a new file, with a script that runs and a request that the preview's CSP blocks
+        let page = r##"<!DOCTYPE html><html><head><title>Hello</title><style>body{font:16px system-ui;margin:40px;color:#222}h1{color:#e0662e}</style></head><body><h1>Hello from Basalt</h1><p id="js">Scripts are off.</p><script>document.getElementById("js").textContent = "Scripts run in the preview."; fetch("http://127.0.0.1:9/").then(() => { document.title = "reached"; }, () => { document.title = "blocked"; });</script></body></html>"##;
+        return Step::Call(vec![("edit", json!({"path": "page.html", "old": "", "new": page}).to_string())]);
+    }
     if tools > 0 && q.contains("[create]") {
         // a model that writes a whole new file calls edit with no text to replace
         return Step::Call(vec![("edit", json!({"path": "fresh.txt", "old": "", "new": "fresh\n"}).to_string())]);

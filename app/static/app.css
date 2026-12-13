@@ -60,7 +60,7 @@ code, .mono { font-family: var(--mono); font-size: 13px; font-weight: 400; }
 .mwrap #cog .ic { width: 18px; height: 18px; }
 
 /* the status hexagon: the one status mark in the app */
-.hs { width: 8px; height: 9px; flex: none; display: inline-block; }
+.hs { width: 8px; height: 9px; min-width: 8px; min-height: 9px; max-width: 8px; max-height: 9px; flex: none; display: inline-block; shape-rendering: geometricPrecision; }
 .hs path { fill: currentColor; }
 .hs.ready { color: #7fbf8e; } .hs.starting { color: #d9a35a; animation: hsp 1.4s ease-in-out infinite; } .hs.offline { color: #e0786c; } .hs.idle { color: #5f6268; }
 @keyframes hsp { 50% { opacity: .35; } }
@@ -184,7 +184,12 @@ body.wc-on .win:not(.panel-on) .top, body.wc-on .win.panel-on .ptop { padding-ri
 .srow em.wait { color: var(--fg3); }
 .srow.denied, .srow.denied code { color: var(--fg3); }
 .sdet { margin: 2px 0 8px; border-radius: 8px; overflow: hidden; }
-.term { font: 12.5px/1.7 var(--mono); background: var(--term); padding: 10px 14px; color: #c9ccd1; white-space: pre; overflow: auto; max-height: 220px; }
+.term { font: 12.5px/1.7 var(--mono); background: var(--term); padding: 10px 14px; color: #c9ccd1; white-space: pre; overflow: auto; max-height: calc(12 * 1.7 * 12.5px + 20px); }
+/* a prose result (docs, a helper's answer): markdown in the text face, at most about twelve lines, then it scrolls */
+.tdoc { background: var(--term); padding: 10px 14px; color: var(--fg2); font-size: 13.5px; line-height: 1.55; overflow: auto; max-height: calc(12 * 1.55 * 13.5px + 20px); overflow-wrap: anywhere; user-select: text; }
+.tdoc > :first-child { margin-top: 0; } .tdoc > :last-child { margin-bottom: 0; }
+.tdoc p, .tdoc ul, .tdoc ol { margin: 0 0 8px; } .tdoc code { font: 12.5px var(--mono); color: var(--fg); }
+.tdoc .cfg div { display: none; }
 .spin { width: 16px; height: 16px; border: 1.6px solid var(--fg3); border-top-color: transparent; border-radius: 50%; animation: sp .8s linear infinite; flex: none; }
 @keyframes sp { to { transform: rotate(360deg); } }
 
@@ -516,7 +521,7 @@ body.onboarding .panel { display: none; }
 .cfgbar .checks { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; min-width: 0; }
 .cfgbar .cfgnote { flex: 1; color: var(--fg3); font-size: 13px; }
 .chk { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg2); padding: 0; }
-.chk .hs { width: 10px; height: 11px; flex: none; }
+.chk .hs { flex: none; }
 button.chk.bad { color: var(--fg); }
 button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 /* the server's facts: the value column takes what is left and cuts long values with an ellipsis */
@@ -549,3 +554,6 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 /* a quiet way to take a failing check to Salty, after its reason */
 .askq { font-size: 13px; color: var(--fg3); padding: 0 2px; }
 .askq:hover { color: var(--fg); }
+/* the HTML preview: the page on its own white, the panel around it stays dark */
+.htmlv { display: block; width: 100%; height: calc(100vh - 92px); border: 0; border-radius: 8px; background: #fff; }
+.ptop .t [data-freload] { color: var(--icon); flex: none; }

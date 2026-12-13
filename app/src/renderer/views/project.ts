@@ -3,6 +3,7 @@
 // the opened folder; git runs as the user, with their identity and keys.
 import type { ChatFolder } from "../../shared/api";
 import { counts, diffRows, errText, esc, ic, lightbox, size } from "../dom";
+import { inlinePage, type Reader } from "../htmlpreview";
 import { api, loadedModel } from "../store";
 
 interface Entry { path: string; dir: boolean }
@@ -12,7 +13,9 @@ interface Git { branch: string; upstream: string | null; ahead: number; behind: 
 const NOT_REPO = /not a git repository/i;
 /** The files the viewer shows as images, by extension. */
 export const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
-interface Viewing { path: string; text: string; error: string; image?: { url: string; size: number }; big?: number; code?: boolean }
+/** The pages the viewer renders as a preview. */
+export const HTML = /\.html?$/i;
+interface Viewing { path: string; text: string; error: string; image?: { url: string; size: number }; page?: string; big?: number; code?: boolean }
 
 /** A changed file's counts as the tree and the Changes panel show them; "new" for a file git does not track yet. */
 const changeCounts = (c: Change): string => (c.added == null ? `<span class="add">${c.code === "??" ? "new" : "changed"}</span>` : counts(c.added, c.removed ?? 0));
@@ -130,13 +133,15 @@ class Project {
     const f = this.folder, g = this.git;
     const ft = this.files.querySelector(".t") as HTMLElement, fb = this.files.querySelector(".pbody") as HTMLElement;
     const fadd = this.files.querySelector("[data-fadd]") as HTMLElement;
-    fadd.hidden = !this.viewing || !!this.viewing.error || (!!this.viewing.image && !this.viewing.code) || this.viewing.big != null;
+    fadd.hidden = !this.viewing || !!this.viewing.error || ((!!this.viewing.image || !!this.viewing.page) && !this.viewing.code) || this.viewing.big != null;
     if (!f) { ft.innerHTML = `${ic("folder")}<b>Files</b>`; fb.innerHTML = this.openFolder(); }
     else if (this.viewing) {
       const v = this.viewing, svg = /\.svg$/i.test(v.path) && !!v.image;
-      // an SVG flips between its picture and its source
-      const flip = svg ? `<button type="button" class="icon" data-fsvg aria-label="${v.code ? "Image" : "Code"}" title="${v.code ? "Show the image" : "Show the code"}">${ic(v.code ? "image" : "code")}</button>` : "";
-      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button><b class="mono">${esc(v.path)}</b>${flip}`;
+      // an SVG flips between its picture and its source, a page between its preview and its source
+      const flip = svg ? `<button type="button" class="icon" data-fsvg aria-label="${v.code ? "Image" : "Code"}" title="${v.code ? "Show the image" : "Show the code"}">${ic(v.code ? "image" : "code")}</button>`
+        : v.page ? `<button type="button" class="icon" data-fsvg aria-label="${v.code ? "Preview" : "Code"}" title="${v.code ? "Show the preview" : "Show the code"}">${ic(v.code ? "eye" : "code")}</button>` : "";
+      const reload = v.page && !v.code ? `<button type="button" class="icon" data-freload aria-label="Reload" title="Reload">${ic("redo")}</button>` : "";
+      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button><b class="mono">${esc(v.path)}</b>${flip}${reload}`;
       if (v.error) fb.innerHTML = `<p class="empty">${esc(v.error)}</p>`;
       else if (v.big != null) fb.innerHTML = `<p class="empty">Too large to preview, ${esc(size(v.big))}</p>`;
       // an image goes in as an <img> from a data URL, never inlined into the page, so an SVG's scripts cannot run
@@ -145,6 +150,9 @@ class Project {
         const img = fb.querySelector("img") as HTMLImageElement, meta = fb.querySelector(".imeta") as HTMLElement;
         const say = () => { if (img.naturalWidth) meta.textContent = `${img.naturalWidth} × ${img.naturalHeight} px · ${size(v.image!.size)}`; };
         if (img.complete) say(); else img.addEventListener("load", say, { once: true });
+      } else if (v.page && !v.code) {
+        // the page runs sandboxed to scripts alone, served with a CSP that blocks the network (see main/preview.ts)
+        fb.innerHTML = `<iframe class="htmlv" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(v.path)}" src="${esc(v.page)}"></iframe>`;
       } else fb.innerHTML = `<div class="code wrap">${v.text.replace(/\n$/, "").split("\n").map((l, i) => `<div><i>${i + 1}</i>${esc(l)}</div>`).join("")}</div>`;
     } else {
       ft.innerHTML = `${ic("folder")}<b title="${esc(f.path)}">${esc(f.name)}</b>${g ? `${ic("branch")}<span>${esc(g.branch)}</span>` : ""}`;
@@ -190,6 +198,7 @@ class Project {
     if (t.closest("[data-fback]")) { this.viewing = null; this.draw(); return; }
     if (t.closest("[data-fzoom]") && this.viewing?.image) { lightbox(this.viewing.image.url); return; }
     if (t.closest("[data-fsvg]") && this.viewing) { void this.flipSvg(); return; }
+    if (t.closest("[data-freload]") && this.viewing?.page) { void this.openFile(this.viewing.path); return; }
     if (t.closest("[data-fadd]") && this.viewing) { this.attach(this.viewing.path.split("/").pop() || this.viewing.path, this.viewing.text); return; }
     const d = t.closest<HTMLElement>("[data-dir]");
     if (d) {
@@ -211,9 +220,22 @@ class Project {
       } else {
         const r = await this.req<{ text: string }>("GET", `${this.base()}/file?path=${encodeURIComponent(p)}`);
         this.viewing = { path: p, text: r.text, error: "" };
+        if (HTML.test(p)) this.viewing.page = await api.preview.put(await inlinePage(r.text, p, this.reader()));
       }
     } catch (x) { this.viewing = { path: p, text: "", error: errText(x) }; }
     this.draw();
+  }
+
+  /** The folder's files for a page's preview: text, and images as data URLs. */
+  private reader(): Reader {
+    const q = (p: string) => `${this.base()}/file?path=${encodeURIComponent(p)}`;
+    return {
+      text: async (p) => (await this.req<{ text: string }>("GET", q(p))).text,
+      dataUrl: async (p) => {
+        const r = await this.req<{ mime: string; base64?: string }>("GET", `${q(p)}&bytes=true`);
+        return r.base64 ? `data:${r.mime};base64,${r.base64}` : "";
+      },
+    };
   }
 
   /** An SVG's picture or its source, read as text the first time. */

@@ -28,6 +28,8 @@ app.whenReady().then(async () => {
   wc.on("console-message", (e) => { if (e.level === "error" || e.level === "warning") console.log(`[renderer ${e.level}] ${e.message}`); });
   if (wc.isLoading()) await new Promise((r) => wc.once("did-finish-load", r));
   const js = (code) => wc.executeJavaScript(code, true);
+  // code in the Files panel's HTML preview (a frame of its own scheme), or null when none shows
+  const frameJs = (code) => { const f = wc.mainFrame.framesInSubtree.find((x) => x.url.startsWith("basalt-preview:")); return f ? f.executeJavaScript(code) : Promise.resolve(null); };
   /** Waits until `code` is truthy in the page, at most `ms`; throws with `what` on timeout. */
   const until = async (code, what, ms = 30000) => {
     const end = Date.now() + ms;
@@ -108,7 +110,7 @@ app.whenReady().then(async () => {
   };
   let code = 0;
   try {
-    await require(path.resolve(planFile))({ js, click, until, wait, shot, record, paste, press, resize, zoom, hover });
+    await require(path.resolve(planFile))({ js, click, until, wait, shot, record, paste, press, resize, zoom, hover, frameJs });
   } catch (e) {
     console.log(`FAILED: ${e.message}`);
     await shot("failure").catch(() => {});

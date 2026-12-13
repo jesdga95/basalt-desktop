@@ -7,6 +7,7 @@ import type { AgentProcess } from "./agent";
 import { discover } from "./discover";
 import { localGpu } from "./local";
 import type { Service } from "./service";
+import { putPreview } from "./preview";
 
 function handle<C extends keyof Invocations>(channel: C, fn: (e: IpcMainInvokeEvent, ...args: Invocations[C][0]) => unknown): void {
   ipcMain.handle(channel, async (e, ...args): Promise<Reply<unknown>> => {
@@ -36,6 +37,7 @@ export function registerIpc(service: Service, agent: AgentProcess): void {
     return r.canceled ? null : (r.filePaths[0] ?? null);
   });
   // a PNG made in the page (the benchmark card), as a data URL: to the clipboard, or to a file the person names
+  handle("preview:put", (_e, html) => putPreview(String(html)));
   handle("image:copy", async (_e, url) => {
     const m = /^data:image\/png;base64,(.+)$/.exec(String(url));
     if (!m) throw new Error("not a PNG");
