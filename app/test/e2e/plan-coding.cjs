@@ -34,6 +34,7 @@ module.exports = async (h) => {
   if ((await js(`document.querySelector(".dlg-back .fp h3").textContent`)) !== "Pick a folder to work in") throw new Error("not the chat's folder picker");
   if ((await js(`document.querySelector(".dlg-back .fp [data-ok]").textContent`)) !== "Use this folder") throw new Error("the picker's button is not Use this folder");
   await wait(600);
+  await js(`document.querySelector("#toast").innerHTML = ""`);
   await shot("folderpick-01-open");
   await goTo(work);
   await until(`!document.querySelector(".dlg-back .fp [data-ok]").disabled`, "Use this folder ready", 10000);
