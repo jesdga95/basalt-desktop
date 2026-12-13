@@ -31,6 +31,9 @@ struct Cli {
     /// The data folder (default: ~/.local/share/basalt-manager, or %LOCALAPPDATA%\Basalt\Manager).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
+    /// The port the Manager answers on, for this run only (default: `port` in manager.json).
+    #[arg(long, global = true)]
+    port: Option<u16>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -59,8 +62,8 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let result = rt.block_on(async move {
         match cli.cmd {
-            Cmd::Serve => serve(paths).await,
-            Cmd::Pair { direct, name } => pair(paths, direct, &name).await,
+            Cmd::Serve => serve(paths, cli.port).await,
+            Cmd::Pair { direct, name } => pair(paths, cli.port, direct, &name).await,
             Cmd::Machine => {
                 println!("{}", serde_json::to_string_pretty(&hw::probe()).unwrap_or_default());
                 Ok(())
@@ -87,8 +90,17 @@ fn bind_addrs(port: u16, lan: bool) -> Vec<SocketAddr> {
     v
 }
 
-async fn serve(paths: settings::Paths) -> Result<(), String> {
-    let s = settings::load(&paths)?;
+/// manager.json, with `--port` applied for this run.
+fn load_settings(paths: &settings::Paths, port: Option<u16>) -> Result<settings::Settings, String> {
+    let mut s = settings::load(paths)?;
+    if let Some(p) = port {
+        s.port = p;
+    }
+    Ok(s)
+}
+
+async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> {
+    let s = load_settings(&paths, port)?;
     let id = auth::identity(&paths)?;
     let owner = auth::new_owner_token(&paths)?;
     let devices = auth::Devices::load(&paths, owner)?;
@@ -146,8 +158,8 @@ async fn serve(paths: settings::Paths) -> Result<(), String> {
 }
 
 /// Ask the running Manager on this machine, as its owner, for a pairing code or a device token.
-async fn pair(paths: settings::Paths, direct: bool, name: &str) -> Result<(), String> {
-    let s = settings::load(&paths)?;
+async fn pair(paths: settings::Paths, port: Option<u16>, direct: bool, name: &str) -> Result<(), String> {
+    let s = load_settings(&paths, port)?;
     let owner = std::fs::read_to_string(paths.owner_token()).map_err(|e| {
         format!("{}: {e} (is the Manager running with this data folder?)", paths.owner_token().display())
     })?;
