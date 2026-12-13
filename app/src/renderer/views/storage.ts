@@ -18,7 +18,7 @@ export const DISK_KEY = "conversation-cache-disk-mib";
 /** A MiB limit as words: 0 or unset is off. */
 export function limitWords(v: unknown): string {
   const n = typeof v === "number" ? v : Number(v ?? 0);
-  return !n ? "off" : gb(n);
+  return !n ? "off" : `${n} MiB (${gb(n)})`;
 }
 
 /** What the engine's state frame says about the conversation cache, in one line each for RAM and disk. */
@@ -81,14 +81,14 @@ export function storagePane(review: (keys: Record<string, number | null>) => voi
     let h = `<div class="eh"><b>Storage and caches</b><span>${esc(S.machine?.name ?? "")}</span></div>`;
     h += `<div class="lbl stl">Conversation cache</div><p class="note">Basalt keeps recent conversations in RAM, and on disk if you allow it, so a chat you come back to does not have its prompt read again.</p>`;
     h += `<div class="facts">${limitRow(RAM_KEY, "RAM")}<span class="k">RAM in use</span><span>${esc(running ? use.ram || "nothing parked yet" : "shows while the engine runs; it empties when the engine stops")}</span>`
-      + `${limitRow(DISK_KEY, "Disk")}<span class="k">On disk</span><span>${onDisk.files ? `${esc(size(onDisk.bytes))} in ${onDisk.files} file${onDisk.files === 1 ? "" : "s"}` : "no conversation files"}${use.disk ? ` <span class="dim">(${esc(use.disk)})</span>` : ""}</span>`
+      + `${limitRow(DISK_KEY, "Disk")}<span class="k">On disk</span><span>${onDisk.files ? `${esc(size(onDisk.bytes))} in ${onDisk.files} file${onDisk.files === 1 ? "" : "s"}` : "no conversation files"}${use.disk ? ` <span class="dim">(${esc(use.disk)})</span>` : onDisk.files && !Number(disk ?? 0) ? ` <span class="dim">kept from runs with a disk limit; read again only while one is set</span>` : ""}</span>`
       + (st?.conversations.length ? `<span class="k">Folders</span><span>${folders(st.conversations).map(([dir, n, paths]) => `<span class="mono" title="${esc(paths.join("\n"))}">${esc(midCut(dir, 60))}</span>${n > 1 ? ` <span class="dim">one folder for each of ${n} models</span>` : ""}`).join("<br>")}</span>` : "")
       + `</div>`;
     h += `<div class="lims"><label>RAM, MiB<input type="number" min="0" step="1024" data-lim="${RAM_KEY}" value="${esc(Number(ram ?? 0))}"></label>`
       + `<label>Disk, MiB<input type="number" min="0" step="1024" data-lim="${DISK_KEY}" value="${esc(Number(disk ?? 0))}"></label>`
       + `<button type="button" class="btn q" data-review>Review the change</button><span class="note">0 turns a tier off. The change opens as a diff of basalt_config.json before anything is saved.</span></div>`;
     h += confirm === "clear"
-      ? `<div class="ctl"><span>Clear ${esc(size(onDisk.bytes))} on disk${running ? " and the RAM cache? The engine restarts; chats keep their text, and their next reply reads the prompt again" : "? Chats keep their text"}.</span><button type="button" class="btn" data-clear-yes ${busy ? "disabled" : ""}>${busy === "clear" ? "Clearing" : "Clear"}</button><button type="button" class="btn q" data-no>Keep</button></div>`
+      ? `<div class="ctl"><span>Clear ${esc(size(onDisk.bytes))} on disk${running ? " and restart the engine" : ""}? Chats keep their text.</span><button type="button" class="btn" data-clear-yes ${busy ? "disabled" : ""}>${busy === "clear" ? "Clearing" : "Clear"}</button><button type="button" class="btn q" data-no>Keep</button></div>`
       : `<div class="ctl"><button type="button" class="btn q" data-clear ${!onDisk.files && !running ? "disabled" : ""}>Clear the conversation cache</button></div>`;
     h += `<div class="lbl stl">Model files</div><div class="files">`
       + (packs.length ? packs.map((p) => {

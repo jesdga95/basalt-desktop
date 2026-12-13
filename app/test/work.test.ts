@@ -198,7 +198,7 @@ describe("storage and caches", async () => {
   it("says a limit in words", () => {
     expect(limitWords(undefined)).toBe("off");
     expect(limitWords(0)).toBe("off");
-    expect(limitWords(8192)).toBe("8.6 GB");
+    expect(limitWords(8192)).toBe("8192 MiB (8.6 GB)");
   });
   it("reads the engine's cache figures", () => {
     expect(cacheUse(undefined)).toEqual({ ram: "", disk: "" });
