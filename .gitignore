@@ -7,3 +7,4 @@ node_modules/
 *.minisign.key
 .env
 /app/resources/bin/
+/app/node_modules

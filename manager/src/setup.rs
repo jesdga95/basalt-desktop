@@ -101,7 +101,10 @@ struct Plan {
 /// Decide what to fetch, and refuse up front what cannot work: no engine for this machine, or too little disk.
 async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
     let machine = api::probe().await;
-    let setup = crate::recommend::setups(&machine).into_iter().nth(index).ok_or(format!("no setup {index}"))?;
+    let setup = api::recommend_for(app, &machine).await.into_iter().nth(index).ok_or(format!("no setup {index}"))?;
+    if setup.fit == "no" {
+        return Err(format!("{} does not fit this machine: {}", setup.model, setup.fit_note));
+    }
     let catalog = api::catalog(app).await;
     let entry = catalog["models"].as_array().into_iter().flatten().find(|m| m["id"] == setup.model.as_str());
     let model_name = entry.and_then(|m| m["name"].as_str()).unwrap_or(&setup.model).to_string();
@@ -142,12 +145,8 @@ async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
                 .and_then(models::repo_of)
                 .ok_or(format!("{} has no pack to download", setup.model))?;
             let files = models::remote_files(&app.http, &repo).await?;
-            let file = files
-                .iter()
-                .find(|f| f.file.ends_with("NVFP4.basalt"))
-                .or(files.first())
-                .cloned()
-                .ok_or(format!("{repo} has no .basalt file"))?;
+            let file = models::pick_file(&files, &setup.model)
+                .ok_or(format!("{repo} has no .basalt file for {}", setup.model))?;
             let into = models::writable_dir(&dirs).ok_or("no writable models folder in manager.json")?.path.clone();
             std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
             let left = file.size.saturating_sub(basalt_common::fetch::have(&into.join(&file.file)));

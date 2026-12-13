@@ -7,7 +7,7 @@ module.exports = async ({ js, click, until, shot }) => {
   await click("[data-local]");
   await until(`document.querySelector(".first .obfix h2")`, "the first run page after pairing", 60000);
   await until(`document.querySelector(".first .obfix h2").textContent.includes("no NVIDIA GPU")`, "the missing GPU named", 20000);
-  await until(`!!document.querySelector('.first .obfix [data-go="machines"]')`, "the way to another machine", 5000);
+  await until(`!!document.querySelector('.first .obfix [data-remote]')`, "the way to another machine", 5000);
   await shot("02-first-run-no-gpu");
   for (const [page, sel, name] of [["engine", ".engine .heroes", "04-engine"], ["machines", ".machines", "05-machines"], ["settings", ".settings textarea, .settings .cc pre", "06-settings"]]) {
     await click("[data-dots]");

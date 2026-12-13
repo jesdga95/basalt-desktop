@@ -41,6 +41,8 @@ pub struct App {
     /// The last answer about engine releases, and when it came.
     pub releases: std::sync::Mutex<Option<(std::time::Instant, Vec<source::Release>)>>,
     pub setup: crate::setup::Progress,
+    /// The speeds from the community runs, and when they were read (an empty answer is asked again after ten minutes).
+    pub speeds: std::sync::Mutex<Option<(std::time::Instant, Arc<Vec<crate::runs::Speed>>)>>,
 }
 
 type S = State<Arc<App>>;
@@ -135,6 +137,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/config/rollback", post(config_rollback))
         .route("/m/v1/config/propose", post(config_propose))
         .route("/m/v1/recommend", get(recommend))
+        .route("/m/v1/speeds", get(speeds_route))
         .route("/m/v1/server", get(server_status))
         .route("/m/v1/server/start", post(server_start))
         .route("/m/v1/server/stop", post(server_stop))
@@ -554,7 +557,7 @@ struct Propose {
 }
 
 async fn config_propose(State(app): S, Json(b): Json<Propose>) -> R {
-    let setups = crate::recommend::setups(&probe().await);
+    let setups = recommend_for(&app, &probe().await).await;
     let setup = setups.get(b.setup).ok_or(bad(format!("no setup {}", b.setup)))?;
     let st = store(&app);
     let current = st.read().map_err(fail)?;
@@ -568,8 +571,8 @@ async fn config_propose(State(app): S, Json(b): Json<Propose>) -> R {
     ))
 }
 
-async fn recommend() -> R {
-    Ok(Json(json!({"setups": crate::recommend::setups(&probe().await)})))
+async fn recommend(State(app): S) -> R {
+    Ok(Json(json!({"setups": recommend_for(&app, &probe().await).await})))
 }
 
 async fn server_status(State(app): S) -> R {
@@ -673,6 +676,63 @@ async fn proxy(State(app): S, method: Method, req: Request) -> Response {
     let pq = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
     let headers = req.headers().clone();
     app.sup.forward(method, &pq, &headers, req.into_body()).await
+}
+
+/// Chat speeds per model and card from Basalt's community runs: the installed engine's docs when there is one,
+/// else the newest release's run files, fetched once as data. Empty when neither is reachable: no number then.
+pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
+    if let Some((at, v)) = &*app.speeds.lock().unwrap() {
+        if !v.is_empty() || at.elapsed() < std::time::Duration::from_secs(600) {
+            return v.clone();
+        }
+    }
+    let runs = if let Some(dir) = active_dir(app) {
+        crate::runs::read_dir(&dir.join("docs").join("community").join("runs"))
+    } else {
+        let slugs: Vec<String> = crate::recommend::model_ids().iter().map(|m| m.to_lowercase()).collect();
+        let repo = app.settings.read().unwrap().engine_repo.clone();
+        let root = app.paths.root.join("community-runs");
+        match release_list(app).await.ok().and_then(|l| l.first().map(|r| r.tag.clone())) {
+            Some(tag) => match crate::runs::fetch(
+                &app.http,
+                crate::runs::GITHUB_API,
+                crate::runs::GITHUB_RAW,
+                &repo,
+                &tag,
+                &root,
+                &slugs,
+            )
+            .await
+            {
+                Ok(dir) => crate::runs::read_dir(&dir),
+                Err(e) => {
+                    app.hub.log("manager", &format!("community runs: {e}"));
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        }
+    };
+    let v = Arc::new(crate::runs::aggregate(&runs));
+    *app.speeds.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+    v
+}
+
+/// The setups for this machine, with the speeds the runs give its card.
+pub(crate) async fn recommend_for(app: &App, m: &crate::hw::Machine) -> Vec<crate::recommend::Setup> {
+    crate::recommend::setups(m, &speeds(app).await)
+}
+
+/// `GET /m/v1/speeds`: the approximate (conservative) speed of each model on this machine's main card, the one number the
+/// welcome and Other models show. A model with no runs for this card is absent.
+async fn speeds_route(State(app): S) -> R {
+    let m = probe().await;
+    let out: Vec<Value> = recommend_for(&app, &m)
+        .await
+        .into_iter()
+        .filter_map(|s| s.speed_tps.map(|t| json!({"model": s.model, "tps": t})))
+        .collect();
+    Ok(Json(json!({"speeds": out})))
 }
 
 #[cfg(test)]

@@ -96,6 +96,15 @@ pub fn parse_tree(tree: &Value) -> Vec<RemoteFile> {
         .collect()
 }
 
+/// The pack of `model` among a repo's files: the file names that start with the model's id, the NVFP4 one first. A repo
+/// that holds one model's packs only (no name starts with the id) falls back to its NVFP4 file, then its first.
+pub fn pick_file(files: &[RemoteFile], model: &str) -> Option<RemoteFile> {
+    let id = model.to_ascii_lowercase();
+    let mine: Vec<&RemoteFile> = files.iter().filter(|f| f.file.to_ascii_lowercase().starts_with(&id)).collect();
+    let pool: Vec<&RemoteFile> = if mine.is_empty() { files.iter().collect() } else { mine };
+    pool.iter().find(|f| f.file.to_ascii_lowercase().contains("nvfp4")).or(pool.first()).map(|f| (*f).clone())
+}
+
 pub async fn remote_files(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
     let url = format!("https://huggingface.co/api/models/{repo}/tree/main?recursive=true");
     let resp = http.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
@@ -226,6 +235,22 @@ pub fn delete(dirs: &[ModelDir], file: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pack_of_a_model_is_picked_by_its_id() {
+        let f = |n: &str| RemoteFile { file: n.into(), size: 1, sha256: String::new() };
+        let gemma = [
+            f("Gemma-4-12B-it-F8.basalt"),
+            f("Gemma-4-26B-A4B-it-NVFP4-F8.basalt"),
+            f("Gemma-4-31B-it-NVFP4-F8.basalt"),
+        ];
+        assert_eq!(pick_file(&gemma, "Gemma-4-12B").unwrap().file, "Gemma-4-12B-it-F8.basalt");
+        assert_eq!(pick_file(&gemma, "Gemma-4-26B-A4B").unwrap().file, "Gemma-4-26B-A4B-it-NVFP4-F8.basalt");
+        let qwen = [f("Qwen4-35B-A3B-MXFP8.basalt"), f("Qwen4-35B-A3B-NVFP4.basalt")];
+        assert_eq!(pick_file(&qwen, "Qwen4-35B-A3B").unwrap().file, "Qwen4-35B-A3B-NVFP4.basalt");
+        assert_eq!(pick_file(&[f("odd.basalt")], "Qwen4-35B-A3B").unwrap().file, "odd.basalt");
+        assert!(pick_file(&[], "x").is_none());
+    }
+
     use super::*;
 
     fn catalog() -> Value {
