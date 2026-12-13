@@ -161,9 +161,10 @@ export class Convo {
     const counted = usedTokens(this.turns);
     const used = counted || Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
     // book mode searches the docs; no model thinks, so there is nothing to toggle
-    this.tgl.innerHTML = (this.opts.book ? "" : `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`)
+    const bookOnly = this.opts.book && !model;
+    this.tgl.innerHTML = (bookOnly ? "" : `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`)
       + (this.queued ? `<span class="acc">Sends when this reply ends: ${esc(this.queued.text.slice(0, 40))}${this.queued.text.length > 40 ? "..." : ""}</span>` : "")
-      + (this.opts.book ? `<span>Answers come from Basalt's docs</span>` : `${this.opts.agent()?.mode ? `<span>${esc(this.opts.agent()?.mode as string)}</span>` : ""}<span>Sampling: the model's own</span>`)
+      + (bookOnly ? `<span>Answers come from Basalt's docs</span>` : this.opts.book ? `<span>Reads Basalt's docs and this machine's state</span>` : `${this.opts.agent()?.mode ? `<span>${esc(this.opts.agent()?.mode as string)}</span>` : ""}<span>Sampling: the model's own</span>`)
       + (ctx ? `<span class="r">${counted ? "" : "~"}${used >= 1000 ? `${(used / 1000).toFixed(1)}K` : used} / ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}</span>` : "");
   }
 

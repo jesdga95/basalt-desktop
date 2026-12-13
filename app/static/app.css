@@ -157,14 +157,14 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .files .r { margin-left: auto; color: var(--fg-3); }
 
 /* engine */
-.engine { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 32px 36px 0; overflow: hidden; }
-.engine .heroes { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 40px; }
+.engine { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 32px 36px 0; overflow: hidden; }
+.engine .heroes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; }
 .engine canvas.chart { width: 100%; height: 130px; display: block; margin-top: 22px; }
 .engine canvas.honey { width: 100%; height: 140px; display: block; margin-top: 22px; }
 .legend { display: flex; gap: 14px; font: 400 11.5px/1 var(--mono); color: var(--fg-3); }
 .legend b { font-weight: 400; color: var(--fg-2); }
 .legend .sw { display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--c); }
-.engine .lower { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.4fr 1fr; gap: 40px; margin-top: 24px; }
+.engine .lower { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 40px; margin-top: 24px; }
 .engine .tabpane { overflow-y: auto; overflow-x: hidden; min-height: 0; padding: 0 12px; margin: 0 -12px; }
 .log { font: 400 12px/1.65 var(--mono); color: var(--fg-2); overflow: auto; min-height: 0; padding: 14px 0; user-select: text; white-space: pre-wrap; word-break: break-all; }
 .log .w { color: var(--sulfur); } .log .e { color: var(--garnet); } .log .m { color: var(--fg-3); }
