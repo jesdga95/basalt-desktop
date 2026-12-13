@@ -1,0 +1,138 @@
+//! Recommended setups from the configurations Basalt's docs measured (docs/configuration/examples.md and the model
+//! guides). A setup measured on this machine's card class is marked measured; anything else is offered as unmeasured
+//! and never preselected. The app does no memory math: the engine's own checks run when the config is written.
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::hw::Machine;
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Setup {
+    pub title: String,
+    pub model: String,
+    pub measured: bool,
+    /// Where the setup was measured: the docs page and section.
+    pub source: String,
+    /// The model entry this setup writes, without the pack path.
+    pub entry: Value,
+}
+
+const QWEN4: &str = "Qwen4-35B-A3B";
+
+pub fn setups(m: &Machine) -> Vec<Setup> {
+    let blackwell: Vec<_> = m.gpus.iter().filter(|g| g.sm == "12.0" || g.sm == "12.1").collect();
+    let Some(main) = blackwell.first() else { return Vec::new() };
+    let second = blackwell.get(1);
+    let mut out = Vec::new();
+    if main.vram_mib >= 30_000 {
+        out.push(Setup {
+            title: "One 32 GB card, every expert resident".into(),
+            model: QWEN4.into(),
+            measured: true,
+            source: "configuration/examples.md#one-gpu-32-gb-and-ram".into(),
+            entry: json!({"gpu": main.index.to_string(), "kv": "int8", "max-context": 262144}),
+        });
+        if let Some(peer) = second {
+            out.push(Setup {
+                title: format!("{} with {} as the peer expert tier", main.name, peer.name),
+                model: QWEN4.into(),
+                measured: false,
+                source: "configuration/examples.md#a-gpu-and-a-smaller-second-card-peer-expert-tier".into(),
+                entry: json!({"gpu": format!("{},{}", main.index, peer.index), "gpu-mode": "peer", "kv": "int8",
+                              "max-context": 262144, "vision": 1}),
+            });
+        }
+    } else if main.vram_mib >= 15_000 {
+        out.push(Setup {
+            title: "One 16 GB card, experts that do not fit in RAM".into(),
+            model: QWEN4.into(),
+            measured: true,
+            source: "models/qwen4-35b-a3b.md".into(),
+            entry: json!({"gpu": main.index.to_string(), "kv": "int8", "max-context": 131072}),
+        });
+    } else {
+        out.push(Setup {
+            title: "A low-VRAM card".into(),
+            model: QWEN4.into(),
+            measured: true,
+            source: "configuration/examples.md#a-low-vram-card".into(),
+            entry: json!({"gpu": main.index.to_string(), "kv": "nvfp4", "max-context": 65536, "vram-reserve-mib": 1024}),
+        });
+    }
+    out
+}
+
+/// A config text with this setup's entry for the pack at `model_path`, keeping the other models and blocks of
+/// `current`. An entry for the same pack is replaced.
+pub fn apply(current: &Value, setup: &Setup, model_path: &str, alias: &str) -> Value {
+    let mut cfg = if current.is_object() { current.clone() } else { json!({"version": 2}) };
+    let mut entry = json!({"model": model_path, "alias": alias});
+    if let (Some(e), Some(s)) = (entry.as_object_mut(), setup.entry.as_object()) {
+        e.extend(s.clone());
+    }
+    let models = cfg["models"].as_array().cloned().unwrap_or_default();
+    let mut kept: Vec<Value> = models.into_iter().filter(|m| m["model"] != model_path).collect();
+    kept.insert(0, entry);
+    cfg["models"] = Value::Array(kept);
+    if cfg.get("version").is_none() {
+        cfg["version"] = json!(2);
+    }
+    cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hw::Gpu;
+
+    fn machine(gpus: &[(u64, &str)]) -> Machine {
+        Machine {
+            os: "linux".into(),
+            os_name: String::new(),
+            arch: "x64".into(),
+            glibc: None,
+            cpu: String::new(),
+            cores: 1,
+            ram_mib: 0,
+            ram_free_mib: 0,
+            disks: vec![],
+            gpus: gpus
+                .iter()
+                .enumerate()
+                .map(|(i, (v, sm))| Gpu {
+                    index: i as u32,
+                    name: format!("g{i}"),
+                    sm: sm.to_string(),
+                    vram_mib: *v,
+                    used_mib: 0,
+                })
+                .collect(),
+            driver: None,
+            cuda: None,
+            cublas: None,
+            problems: vec![],
+        }
+    }
+
+    #[test]
+    fn measured_setups_by_card_class() {
+        let s = setups(&machine(&[(32607, "12.0"), (16311, "12.0")]));
+        assert!(s[0].measured && s[0].entry["max-context"] == 262144);
+        assert!(!s[1].measured, "the peer pair is offered, not preselected");
+        assert_eq!(s[1].entry["gpu"], "0,1");
+        assert_eq!(setups(&machine(&[(16311, "12.0")]))[0].entry["max-context"], 131072);
+        assert_eq!(setups(&machine(&[(12000, "12.0")]))[0].entry["kv"], "nvfp4");
+        assert!(setups(&machine(&[(24000, "8.9")])).is_empty());
+    }
+
+    #[test]
+    fn apply_replaces_the_same_pack_and_keeps_the_rest() {
+        let s = &setups(&machine(&[(32607, "12.0")]))[0];
+        let cur = json!({"version": 2, "engine": {"idle-sleep": 300}, "models": [{"model": "/m/a.basalt"}, {"model": "/m/q.basalt", "kv": "fp16"}]});
+        let out = apply(&cur, s, "/m/q.basalt", "qwen4");
+        assert_eq!(out["models"].as_array().unwrap().len(), 2);
+        assert_eq!(out["models"][0]["kv"], "int8");
+        assert_eq!(out["models"][0]["alias"], "qwen4");
+        assert_eq!(out["engine"]["idle-sleep"], 300);
+    }
+}

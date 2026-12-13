@@ -1,0 +1,272 @@
+//! Engine builds side by side under `engines/<tag>/`, the active one named in `engines/active`. An install fetches the
+//! release archive (hash-checked), unpacks it, and makes the server's Python environment with `uv sync`, as Basalt's
+//! own install steps say.
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use serde::Serialize;
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+use super::source::{self, Asset};
+use crate::events::Hub;
+use crate::fetch;
+use crate::settings::{write_atomic, Paths};
+
+#[derive(Debug, Serialize)]
+pub struct Installed {
+    pub tag: String,
+    pub path: PathBuf,
+    pub python: bool,
+}
+
+fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+pub fn installed(paths: &Paths) -> Vec<Installed> {
+    let mut out: Vec<Installed> =
+        std::fs::read_dir(paths.engines())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .filter_map(|e| {
+                let tag = e.file_name().to_string_lossy().into_owned();
+                let path = e.path();
+                (valid_tag(&tag) && !tag.ends_with(".unpack") && source::engine_binary(&path).exists())
+                    .then(|| Installed { python: source::python(&path).exists(), tag, path })
+            })
+            .collect();
+    out.sort_by(|a, b| b.tag.cmp(&a.tag));
+    out
+}
+
+pub fn active(paths: &Paths) -> Option<(String, PathBuf)> {
+    let tag = std::fs::read_to_string(paths.active_engine()).ok()?.trim().to_string();
+    let dir = paths.engines().join(&tag);
+    (valid_tag(&tag) && source::engine_binary(&dir).exists()).then_some((tag, dir))
+}
+
+pub fn activate(paths: &Paths, tag: &str) -> Result<(), String> {
+    let dir = paths.engines().join(tag);
+    if !valid_tag(tag) || !source::engine_binary(&dir).exists() {
+        return Err(format!("engine {tag} is not installed"));
+    }
+    write_atomic(&paths.active_engine(), tag.as_bytes())
+}
+
+fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
+    let f = std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+    if archive.extension().map(|e| e == "zip").unwrap_or(false) {
+        let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+        for i in 0..z.len() {
+            let mut entry = z.by_index(i).map_err(|e| e.to_string())?;
+            let Some(rel) = entry.enclosed_name() else { return Err(format!("unsafe path in {}", archive.display())) };
+            let out = into.join(rel);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            } else {
+                if let Some(p) = out.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                let mut w = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+                std::io::copy(&mut entry, &mut w).map_err(|e| e.to_string())?;
+            }
+        }
+    } else {
+        let mut t = tar::Archive::new(flate2::read::GzDecoder::new(f));
+        t.set_preserve_permissions(true);
+        for entry in t.entries().map_err(|e| e.to_string())? {
+            let mut entry = entry.map_err(|e| e.to_string())?;
+            if !entry.unpack_in(into).map_err(|e| e.to_string())? {
+                return Err(format!("unsafe path in {}", archive.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The folder that holds `bin/`: the unpack folder itself, or its single top-level folder.
+fn engine_root(unpacked: &Path) -> PathBuf {
+    let entries: Vec<PathBuf> =
+        std::fs::read_dir(unpacked).into_iter().flatten().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    match entries.as_slice() {
+        [one] if one.is_dir() && !source::engine_binary(unpacked).exists() => one.clone(),
+        _ => unpacked.to_path_buf(),
+    }
+}
+
+/// uv from PATH, the usual user folders, or the Manager's tools folder (where `fetch_uv` puts it).
+pub fn find_uv(paths: &Paths) -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "uv.exe" } else { "uv" };
+    let mut dirs: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        dirs.push(PathBuf::from(&home).join(".local").join("bin"));
+        dirs.push(PathBuf::from(&home).join(".cargo").join("bin"));
+    }
+    dirs.push(paths.tools());
+    dirs.into_iter().map(|d| d.join(exe)).find(|p| p.is_file())
+}
+
+/// Fetch uv's own release archive for this platform (sha256 from GitHub) into the tools folder.
+async fn fetch_uv(paths: &Paths, http: &reqwest::Client, hub: &Hub) -> Result<PathBuf, String> {
+    let name = match (crate::hw::os(), crate::hw::arch()) {
+        ("windows", "x64") => "uv-x86_64-pc-windows-msvc.zip",
+        ("windows", _) => "uv-aarch64-pc-windows-msvc.zip",
+        (_, "arm64") => "uv-aarch64-unknown-linux-gnu.tar.gz",
+        _ => "uv-x86_64-unknown-linux-gnu.tar.gz",
+    };
+    hub.log("manager", &format!("uv not found: fetching {name}"));
+    let api: serde_json::Value = http
+        .get("https://api.github.com/repos/astral-sh/uv/releases/latest")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let asset = api["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"] == name))
+        .ok_or(format!("uv's latest release has no {name}"))?;
+    let sha =
+        asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).ok_or("uv asset has no sha256 digest")?;
+    let url = asset["browser_download_url"].as_str().ok_or("uv asset has no URL")?;
+    let archive = paths.tools().join(name);
+    fetch::download(http, url, &archive, sha, &AtomicBool::new(false), |_, _| {}).await?;
+    let unpack_dir = paths.tools().join("uv.unpack");
+    let _ = std::fs::remove_dir_all(&unpack_dir);
+    let (a, u) = (archive.clone(), unpack_dir.clone());
+    tokio::task::spawn_blocking(move || unpack(&a, &u)).await.map_err(|e| e.to_string())??;
+    let exe = if cfg!(windows) { "uv.exe" } else { "uv" };
+    let found = walk_find(&unpack_dir, exe).ok_or("uv archive has no uv binary")?;
+    let dest = paths.tools().join(exe);
+    std::fs::rename(&found, &dest).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&unpack_dir);
+    let _ = std::fs::remove_file(&archive);
+    Ok(dest)
+}
+
+fn walk_find(dir: &Path, name: &str) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = walk_find(&p, name) {
+                return Some(f);
+            }
+        } else if p.file_name().map(|n| n == name).unwrap_or(false) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// `uv sync` in the engine folder, its output in the log.
+pub async fn uv_sync(paths: &Paths, http: &reqwest::Client, hub: &Hub, dir: &Path) -> Result<(), String> {
+    let uv = match find_uv(paths) {
+        Some(p) => p,
+        None => fetch_uv(paths, http, hub).await?,
+    };
+    hub.log("manager", &format!("{} sync in {}", uv.display(), dir.display()));
+    let mut child = tokio::process::Command::new(&uv)
+        .arg("sync")
+        .arg("--no-progress")
+        .current_dir(dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", uv.display()))?;
+    let mut lines = BufReader::new(child.stderr.take().expect("piped")).lines();
+    while let Ok(Some(l)) = lines.next_line().await {
+        hub.log("manager", &l);
+    }
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("uv sync failed in {} ({status}): see the log", dir.display()));
+    }
+    Ok(())
+}
+
+/// Download, verify, unpack and set up one engine release. Progress goes to the hub as `job` events.
+pub async fn install(
+    paths: Paths,
+    http: reqwest::Client,
+    hub: Arc<Hub>,
+    tag: String,
+    asset: Asset,
+) -> Result<PathBuf, String> {
+    if !valid_tag(&tag) {
+        return Err(format!("invalid tag {tag}"));
+    }
+    let job = |step: &str, done: u64, total: u64, state: &str, error: Option<&str>| {
+        json!({"type": "job", "id": format!("engine-{tag}"), "kind": "engine", "tag": tag, "step": step,
+               "done": done, "total": total, "state": state, "error": error})
+    };
+    let archive = paths.engines().join(&asset.name);
+    let mut last = std::time::Instant::now();
+    fetch::download(&http, &asset.url, &archive, &asset.sha256, &AtomicBool::new(false), |d, t| {
+        if last.elapsed().as_millis() > 250 {
+            last = std::time::Instant::now();
+            hub.send(job("download", d, t.unwrap_or(asset.size), "running", None));
+        }
+    })
+    .await?;
+    hub.send(job("unpack", 0, 0, "running", None));
+    let unpack_dir = paths.engines().join(format!("{tag}.unpack"));
+    let _ = std::fs::remove_dir_all(&unpack_dir);
+    let (a, u) = (archive.clone(), unpack_dir.clone());
+    tokio::task::spawn_blocking(move || unpack(&a, &u)).await.map_err(|e| e.to_string())??;
+    let dest = paths.engines().join(&tag);
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::rename(engine_root(&unpack_dir), &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let _ = std::fs::remove_dir_all(&unpack_dir);
+    let _ = std::fs::remove_file(&archive);
+    if !source::engine_binary(&dest).exists() {
+        return Err(format!("{} has no {}", asset.name, source::engine_binary(Path::new("")).display()));
+    }
+    hub.send(job("python", 0, 0, "running", None));
+    uv_sync(&paths, &http, &hub, &dest).await?;
+    if active(&paths).is_none() {
+        activate(&paths, &tag)?;
+    }
+    hub.send(job("done", 1, 1, "done", None));
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpacks_a_release_shaped_archive_and_finds_its_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("basalt-v9.9.9-linux-x64.tar.gz");
+        {
+            let f = std::fs::File::create(&archive).unwrap();
+            let mut b = tar::Builder::new(flate2::write::GzEncoder::new(f, flate2::Compression::fast()));
+            let mut h = tar::Header::new_gnu();
+            let data = b"#!/bin/sh\n";
+            h.set_size(data.len() as u64);
+            h.set_mode(0o755);
+            h.set_cksum();
+            b.append_data(&mut h, "basalt-v9.9.9-linux-x64/bin/basalt", &data[..]).unwrap();
+            b.into_inner().unwrap().finish().unwrap();
+        }
+        let into = dir.path().join("out");
+        unpack(&archive, &into).unwrap();
+        let root = engine_root(&into);
+        assert!(root.ends_with("basalt-v9.9.9-linux-x64"));
+        let paths = Paths::new(dir.path().to_path_buf());
+        std::fs::create_dir_all(paths.engines()).unwrap();
+        std::fs::rename(&root, paths.engines().join("v9.9.9")).unwrap();
+        assert_eq!(installed(&paths).len(), 1);
+        assert!(active(&paths).is_none());
+        activate(&paths, "v9.9.9").unwrap();
+        assert_eq!(active(&paths).unwrap().0, "v9.9.9");
+        assert!(activate(&paths, "../etc").is_err());
+    }
+}

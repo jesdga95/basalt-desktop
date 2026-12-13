@@ -1,0 +1,300 @@
+//! The one place the Manager reads what the Basalt engine publishes about itself: its releases, its doctor, its model
+//! list and its config schema. Today these are the GitHub releases API (with GitHub's sha256 digest per asset),
+//! `bin/basalt doctor` text, docs/models/models.json and docs/configuration/basalt_config.schema.json. When Basalt ships
+//! a signed release.json, `doctor --json` and a config check, the bodies here change and nothing else does.
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::hw::Machine;
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct Asset {
+    pub name: String,
+    pub os: String,
+    pub arch: String,
+    pub size: u64,
+    pub sha256: String,
+    pub url: String,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Release {
+    pub tag: String,
+    pub date: String,
+    pub assets: Vec<Asset>,
+    /// The asset for this machine, if one fits.
+    pub pick: Option<Asset>,
+    /// Why this machine cannot run this release, each with its fix.
+    pub problems: Vec<String>,
+}
+
+/// An engine archive name, `basalt-v0.7.3-linux-x64.tar.gz`, as (os, arch).
+pub fn archive_platform(name: &str) -> Option<(String, String)> {
+    let stem = name.strip_suffix(".tar.gz").or_else(|| name.strip_suffix(".zip"))?;
+    let mut parts = stem.rsplitn(3, '-');
+    let arch = parts.next()?;
+    let os = parts.next()?;
+    let rest = parts.next()?;
+    (rest.starts_with("basalt-v") && matches!(os, "linux" | "windows") && matches!(arch, "x64" | "arm64"))
+        .then(|| (os.to_string(), arch.to_string()))
+}
+
+/// The releases from the GitHub API answer. Assets without a sha256 digest are left out: they cannot be verified.
+pub fn parse_releases(api: &Value) -> Vec<(String, String, Vec<Asset>)> {
+    api.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false))
+        .map(|r| {
+            let assets = r["assets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| {
+                    let name = a["name"].as_str()?.to_string();
+                    let (os, arch) = archive_platform(&name)?;
+                    let sha256 = a["digest"].as_str()?.strip_prefix("sha256:")?.to_string();
+                    Some(Asset {
+                        os,
+                        arch,
+                        size: a["size"].as_u64().unwrap_or(0),
+                        sha256,
+                        url: a["browser_download_url"].as_str()?.to_string(),
+                        name,
+                    })
+                })
+                .collect();
+            (
+                r["tag_name"].as_str().unwrap_or("").to_string(),
+                r["published_at"].as_str().unwrap_or("").to_string(),
+                assets,
+            )
+        })
+        .collect()
+}
+
+fn version_tuple(v: &str) -> Vec<u64> {
+    v.split(['.', '-']).map(|p| p.parse().unwrap_or(0)).collect()
+}
+
+/// The platform rules of docs/platforms.md, as problems with their fixes. Empty when the machine fits.
+pub fn platform_problems(m: &Machine) -> Vec<String> {
+    let mut p = Vec::new();
+    let want_sm = if m.arch == "arm64" { "12.1" } else { "12.0" };
+    if m.os == "macos" {
+        p.push("the engine does not run on macOS: pair a Linux or Windows GPU machine instead".to_string());
+        return p;
+    }
+    match m.gpus.first() {
+        None => p.push("no NVIDIA GPU found: Basalt needs a Blackwell card (compute capability 12.0)".into()),
+        Some(g) if g.sm != want_sm => p.push(format!(
+            "GPU 0 is {} (compute capability {}): the main card must be Blackwell, compute capability {want_sm}",
+            g.name, g.sm
+        )),
+        _ => {}
+    }
+    if let Some(d) = &m.driver {
+        let v = version_tuple(d);
+        let min = if m.os == "linux" { vec![580, 95, 5] } else { vec![580] };
+        if v < min {
+            p.push(format!("driver {d} is too old: install the R580 branch or newer from NVIDIA or your distribution"));
+        }
+        if m.os == "linux" && v.first() == Some(&615) && v < vec![615, 71, 9] {
+            p.push(format!("driver {d} loops on every reply: install 615.71.09 or newer"));
+        }
+    }
+    if let Some(g) = &m.glibc {
+        if version_tuple(g) < vec![2, 38] {
+            p.push(format!("glibc {g} is older than 2.38: the prebuilt archives need Ubuntu 24.04 or newer, or the container image"));
+        }
+    }
+    p
+}
+
+pub fn choose(m: &Machine, tag: String, date: String, assets: Vec<Asset>) -> Release {
+    let mut problems = platform_problems(m);
+    let pick = assets.iter().find(|a| a.os == m.os && a.arch == m.arch).cloned();
+    if pick.is_none() && m.os != "macos" {
+        problems.push(format!("{tag} has no archive for {}-{}", m.os, m.arch));
+    }
+    Release { tag, date, assets, pick: if problems.is_empty() { pick } else { None }, problems }
+}
+
+pub async fn releases(http: &reqwest::Client, repo: &str, m: &Machine) -> Result<Vec<Release>, String> {
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=8");
+    let resp = http
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("{url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("{url}: HTTP {}", resp.status()));
+    }
+    let api: Value = resp.json().await.map_err(|e| format!("{url}: {e}"))?;
+    Ok(parse_releases(&api).into_iter().map(|(t, d, a)| choose(m, t, d, a)).collect())
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct DoctorLine {
+    /// "ok" or "error".
+    pub level: String,
+    pub what: String,
+    pub fix: String,
+    pub text: String,
+}
+
+/// `basalt doctor` prints `TAG: error: <what>: <fix>` for a problem and `TAG: <what>` for a passed check.
+pub fn parse_doctor(text: &str) -> Vec<DoctorLine> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let body = l.split_once(": ").map(|(_, b)| b).unwrap_or(l);
+            match body.strip_prefix("error: ") {
+                Some(rest) => {
+                    let (what, fix) = rest.split_once(": ").unwrap_or((rest, ""));
+                    DoctorLine { level: "error".into(), what: what.into(), fix: fix.into(), text: l.into() }
+                }
+                None => DoctorLine { level: "ok".into(), what: body.into(), fix: String::new(), text: l.into() },
+            }
+        })
+        .collect()
+}
+
+pub fn engine_binary(dir: &Path) -> PathBuf {
+    dir.join("bin").join(if cfg!(windows) { "basalt.exe" } else { "basalt" })
+}
+
+pub fn python(dir: &Path) -> PathBuf {
+    if cfg!(windows) {
+        dir.join(".venv").join("Scripts").join("python.exe")
+    } else {
+        dir.join(".venv").join("bin").join("python")
+    }
+}
+
+pub async fn doctor(dir: &Path, config: &Path) -> Result<(bool, Vec<DoctorLine>, String), String> {
+    let bin = engine_binary(dir);
+    let out = tokio::process::Command::new(&bin)
+        .arg("doctor")
+        .arg("--config")
+        .arg(config)
+        .current_dir(dir)
+        .output()
+        .await
+        .map_err(|e| format!("{}: {e}", bin.display()))?;
+    let raw = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let lines = parse_doctor(&raw);
+    Ok((out.status.success(), lines, raw))
+}
+
+/// The engine's model list as shipped with the installed engine.
+pub fn models_json(dir: &Path) -> Result<Value, String> {
+    let p = dir.join("docs").join("models").join("models.json");
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// The catalog: the installed engine's models.json, or the repository's current one before any engine is installed.
+pub async fn catalog(http: &reqwest::Client, repo: &str, engine: Option<&Path>) -> Result<Value, String> {
+    if let Some(dir) = engine {
+        return models_json(dir);
+    }
+    let url = format!("https://raw.githubusercontent.com/{repo}/main/docs/models/models.json");
+    let resp = http.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("{url}: HTTP {}", resp.status()));
+    }
+    resp.json().await.map_err(|e| format!("{url}: {e}"))
+}
+
+pub fn config_schema(dir: &Path) -> Option<Value> {
+    let p = dir.join("docs").join("configuration").join("basalt_config.schema.json");
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hw::Gpu;
+
+    fn machine() -> Machine {
+        Machine {
+            os: "linux".into(),
+            os_name: "Ubuntu 26.04".into(),
+            arch: "x64".into(),
+            glibc: Some("2.42".into()),
+            cpu: String::new(),
+            cores: 16,
+            ram_mib: 1 << 17,
+            ram_free_mib: 1 << 16,
+            disks: vec![],
+            gpus: vec![Gpu { index: 0, name: "RTX 5090".into(), sm: "12.0".into(), vram_mib: 32607, used_mib: 0 }],
+            driver: Some("580.95.05".into()),
+            cuda: Some("13.0".into()),
+            cublas: None,
+            problems: vec![],
+        }
+    }
+
+    fn api() -> Value {
+        serde_json::json!([
+            {"tag_name": "v0.7.4-rc1", "prerelease": true, "assets": []},
+            {"tag_name": "v0.7.3", "published_at": "2026-12-11", "assets": [
+                {"name": "basalt-v0.7.3-linux-x64.tar.gz", "size": 84640150, "digest": "sha256:800395a6", "browser_download_url": "https://x/l"},
+                {"name": "basalt-v0.7.3-windows-x64.zip", "size": 81687865, "digest": "sha256:7da2e73c", "browser_download_url": "https://x/w"},
+                {"name": "basalt-v0.7.3-linux-arm64.tar.gz", "size": 1, "browser_download_url": "https://x/a"}
+            ]}
+        ])
+    }
+
+    #[test]
+    fn picks_the_archive_for_this_machine() {
+        let rel = parse_releases(&api());
+        assert_eq!(rel.len(), 1, "prereleases are skipped");
+        assert_eq!(rel[0].2.len(), 2, "assets without a digest are skipped");
+        let (t, d, a) = rel.into_iter().next().unwrap();
+        let r = choose(&machine(), t.clone(), d.clone(), a.clone());
+        assert_eq!(r.pick.unwrap().url, "https://x/l");
+        let mut win = machine();
+        win.os = "windows".into();
+        win.glibc = None;
+        assert_eq!(choose(&win, t, d, a).pick.unwrap().sha256, "7da2e73c");
+    }
+
+    #[test]
+    fn refuses_machines_the_engine_cannot_run_on() {
+        let (t, d, a) = parse_releases(&api()).into_iter().next().unwrap();
+        let mut old = machine();
+        old.driver = Some("575.51.03".into());
+        old.glibc = Some("2.35".into());
+        old.gpus[0].sm = "8.9".into();
+        let r = choose(&old, t.clone(), d.clone(), a.clone());
+        assert!(r.pick.is_none());
+        assert_eq!(r.problems.len(), 3);
+        let mut looping = machine();
+        looping.driver = Some("615.40.01".into());
+        assert!(choose(&looping, t.clone(), d.clone(), a.clone()).problems[0].contains("loops"));
+        let mut arm = machine();
+        arm.arch = "arm64".into();
+        arm.gpus[0].sm = "12.1".into();
+        assert!(choose(&arm, t, d, a).problems.iter().any(|p| p.contains("no archive for linux-arm64")));
+    }
+
+    #[test]
+    fn archive_names() {
+        assert_eq!(archive_platform("basalt-v0.7.3-linux-x64.tar.gz"), Some(("linux".into(), "x64".into())));
+        assert_eq!(archive_platform("basalt-v0.7.3-windows-arm64.zip"), Some(("windows".into(), "arm64".into())));
+        assert_eq!(archive_platform("notes.txt"), None);
+    }
+
+    #[test]
+    fn parses_doctor_lines() {
+        let l = parse_doctor("basalt: GPU 0: RTX 5090 (12.0)\nbasalt: error: cuBLAS 13 is not on the loader path: install the CUDA 13 toolkit\n");
+        assert_eq!(l[0].level, "ok");
+        assert_eq!(l[1].what, "cuBLAS 13 is not on the loader path");
+        assert_eq!(l[1].fix, "install the CUDA 13 toolkit");
+    }
+}

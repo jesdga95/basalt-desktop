@@ -1,0 +1,286 @@
+//! Model packs: the `.basalt` files in the model folders, the engine's model catalog, pack files on Hugging Face with
+//! their sizes and hashes, and resumable downloads into the writable folder.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::events::Hub;
+use crate::fetch;
+use crate::settings::ModelDir;
+
+#[derive(Debug, Serialize, Clone)]
+pub struct LocalPack {
+    pub file: String,
+    pub path: PathBuf,
+    pub dir: PathBuf,
+    pub size: u64,
+    pub writable: bool,
+    /// The catalog id this pack belongs to, when its name says so.
+    pub model: Option<String>,
+}
+
+/// Catalog id for a pack file name: the longest id the file name starts with.
+pub fn match_model(file: &str, catalog: &Value) -> Option<String> {
+    catalog["models"]
+        .as_array()?
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .filter(|id| file.to_ascii_lowercase().starts_with(&id.to_ascii_lowercase()))
+        .max_by_key(|id| id.len())
+        .map(str::to_string)
+}
+
+pub fn local(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
+    let mut out = Vec::new();
+    for d in dirs {
+        for e in std::fs::read_dir(&d.path).into_iter().flatten().filter_map(|e| e.ok()) {
+            let file = e.file_name().to_string_lossy().into_owned();
+            if !file.ends_with(".basalt") {
+                continue;
+            }
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push(LocalPack {
+                model: match_model(&file, catalog),
+                path: e.path(),
+                dir: d.path.clone(),
+                size,
+                writable: d.writable,
+                file,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.file.cmp(&b.file));
+    out
+}
+
+pub fn writable_dir(dirs: &[ModelDir]) -> Option<&ModelDir> {
+    dirs.iter().find(|d| d.writable)
+}
+
+/// `https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt` as `jesdga/Qwen4-35B-A3B-Basalt`.
+pub fn repo_of(pack_url: &str) -> Option<String> {
+    let rest = pack_url.strip_prefix("https://huggingface.co/")?;
+    let mut parts = rest.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    (!owner.is_empty() && !name.is_empty()).then(|| format!("{owner}/{name}"))
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct RemoteFile {
+    pub file: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// The `.basalt` files of a Hugging Face tree listing, with their LFS sha256.
+pub fn parse_tree(tree: &Value) -> Vec<RemoteFile> {
+    tree.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let path = e["path"].as_str()?;
+            if !path.ends_with(".basalt") {
+                return None;
+            }
+            let lfs = &e["lfs"];
+            Some(RemoteFile {
+                file: path.to_string(),
+                size: lfs["size"].as_u64().or_else(|| e["size"].as_u64())?,
+                sha256: lfs["oid"].as_str()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+pub async fn remote_files(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
+    let url = format!("https://huggingface.co/api/models/{repo}/tree/main?recursive=true");
+    let resp = http.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("{url}: HTTP {}", resp.status()));
+    }
+    Ok(parse_tree(&resp.json().await.map_err(|e| format!("{url}: {e}"))?))
+}
+
+struct Download {
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct Downloads {
+    running: Mutex<HashMap<String, Download>>,
+}
+
+/// A safe file name inside a repo: no parent folders or absolute paths.
+fn safe_name(file: &str) -> Option<&str> {
+    let name = Path::new(file).file_name()?.to_str()?;
+    (name.ends_with(".basalt") && !name.starts_with('.')).then_some(name)
+}
+
+impl Downloads {
+    /// Start (or resume) a download; its progress goes to the hub as `download` events.
+    pub fn start(
+        self: &Arc<Self>,
+        http: reqwest::Client,
+        hub: Arc<Hub>,
+        repo: String,
+        remote: RemoteFile,
+        into: PathBuf,
+        free_mib: Option<u64>,
+    ) -> Result<String, String> {
+        let name = safe_name(&remote.file).ok_or(format!("{} is not a .basalt file name", remote.file))?.to_string();
+        let dest = into.join(&name);
+        if dest.exists() {
+            return Err(format!("{} is already downloaded", dest.display()));
+        }
+        let have = std::fs::metadata(fetch::part_path(&dest)).map(|m| m.len()).unwrap_or(0);
+        let need_mib = remote.size.saturating_sub(have) >> 20;
+        if let Some(free) = free_mib {
+            if need_mib + 1024 > free {
+                return Err(format!("{name} needs {need_mib} MiB and {} has {free} MiB free", into.display()));
+            }
+        }
+        let id = name.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut running = self.running.lock().unwrap();
+            if running.contains_key(&id) {
+                return Err(format!("{name} is already downloading"));
+            }
+            running.insert(id.clone(), Download { stop: stop.clone() });
+        }
+        let me = self.clone();
+        let url = format!("https://huggingface.co/{repo}/resolve/main/{}", remote.file);
+        let id2 = id.clone();
+        tokio::spawn(async move {
+            let ev = |done: u64, rate: f64, state: &str, error: Option<String>| {
+                json!({"type": "download", "id": id2, "file": name, "repo": repo, "done": done, "total": remote.size,
+                       "rate": rate, "state": state, "error": error})
+            };
+            let (mut last, mut last_done) = (std::time::Instant::now(), 0u64);
+            let started = std::time::Instant::now();
+            let result = fetch::download(&http, &url, &dest, &remote.sha256, &stop, |d, _| {
+                if last.elapsed().as_millis() >= 500 {
+                    let rate = (d - last_done.min(d)) as f64 / last.elapsed().as_secs_f64();
+                    last = std::time::Instant::now();
+                    last_done = d;
+                    hub.send(ev(d, rate, if d >= remote.size { "verifying" } else { "running" }, None));
+                }
+            })
+            .await;
+            me.running.lock().unwrap().remove(&id2);
+            let _ = started;
+            match result {
+                Ok(fetch::Outcome::Done) => hub.send(ev(remote.size, 0.0, "done", None)),
+                Ok(fetch::Outcome::Paused) => hub.send(ev(last_done, 0.0, "paused", None)),
+                Err(e) => hub.send(ev(last_done, 0.0, "failed", Some(e))),
+            }
+        });
+        Ok(id)
+    }
+
+    pub fn pause(&self, id: &str) -> bool {
+        match self.running.lock().unwrap().get(id) {
+            Some(d) => {
+                d.stop.store(true, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn running(&self) -> Vec<String> {
+        self.running.lock().unwrap().keys().cloned().collect()
+    }
+}
+
+/// Paused downloads: `.part` files in the writable folder.
+pub fn partials(dir: &Path) -> Vec<(String, u64)> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let file = n.strip_suffix(".part")?.to_string();
+            file.ends_with(".basalt").then(|| (file, e.metadata().map(|m| m.len()).unwrap_or(0)))
+        })
+        .collect()
+}
+
+/// Delete a pack, only inside the writable folder.
+pub fn delete(dirs: &[ModelDir], file: &str) -> Result<(), String> {
+    let dir = writable_dir(dirs).ok_or("no writable models folder")?;
+    let name = safe_name(file).ok_or(format!("{file} is not a .basalt file name"))?;
+    let path = dir.path.join(name);
+    if !path.exists() {
+        return Err(format!("{name} is not in the writable models folder {}", dir.path.display()));
+    }
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let _ = std::fs::remove_file(fetch::part_path(&path));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog() -> Value {
+        json!({"models": [{"id": "Qwen4-35B-A3B"}, {"id": "Qwen3.6-35B-A3B"}, {"id": "Gemma-4-31B"}]})
+    }
+
+    #[test]
+    fn lists_packs_and_matches_the_catalog() {
+        let ro = tempfile::tempdir().unwrap();
+        let rw = tempfile::tempdir().unwrap();
+        std::fs::write(ro.path().join("Qwen4-35B-A3B-NVFP4.basalt"), b"x").unwrap();
+        std::fs::write(ro.path().join("notes.txt"), b"x").unwrap();
+        std::fs::write(rw.path().join("Gemma-4-31B-it-NVFP4-F8.basalt"), b"xy").unwrap();
+        let dirs = vec![
+            ModelDir { path: ro.path().into(), writable: false },
+            ModelDir { path: rw.path().into(), writable: true },
+        ];
+        let packs = local(&dirs, &catalog());
+        assert_eq!(packs.len(), 2);
+        assert_eq!(packs[0].model.as_deref(), Some("Gemma-4-31B"));
+        assert_eq!(packs[1].model.as_deref(), Some("Qwen4-35B-A3B"));
+        assert!(!packs[1].writable);
+    }
+
+    #[test]
+    fn deletes_only_in_the_writable_folder() {
+        let ro = tempfile::tempdir().unwrap();
+        let rw = tempfile::tempdir().unwrap();
+        std::fs::write(ro.path().join("A.basalt"), b"x").unwrap();
+        std::fs::write(rw.path().join("B.basalt"), b"x").unwrap();
+        let dirs = vec![
+            ModelDir { path: ro.path().into(), writable: false },
+            ModelDir { path: rw.path().into(), writable: true },
+        ];
+        assert!(delete(&dirs, "A.basalt").is_err());
+        assert!(ro.path().join("A.basalt").exists());
+        assert!(delete(&dirs, "../B.basalt").is_ok(), "only the file name counts");
+        assert!(!rw.path().join("B.basalt").exists());
+        assert!(delete(&dirs, "x.txt").is_err());
+    }
+
+    #[test]
+    fn parses_hugging_face_trees() {
+        let tree = json!([
+            {"type": "file", "path": "README.md", "size": 10},
+            {"type": "file", "path": "Qwen4-35B-A3B-NVFP4.basalt", "size": 1, "lfs": {"oid": "abc", "size": 22000000000u64}}
+        ]);
+        assert_eq!(
+            parse_tree(&tree),
+            vec![RemoteFile { file: "Qwen4-35B-A3B-NVFP4.basalt".into(), size: 22000000000, sha256: "abc".into() }]
+        );
+        assert_eq!(
+            repo_of("https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt").as_deref(),
+            Some("jesdga/Qwen4-35B-A3B-Basalt")
+        );
+        assert_eq!(repo_of("https://example.com/x"), None);
+    }
+}
