@@ -149,7 +149,7 @@ body.wc-on .top { padding-right: 137px; }
 @keyframes blink { 50% { opacity: 0; } }
 .think { margin: 0; display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; }
 .think > div { flex-basis: 100%; }
-.think > .anow { color: var(--fg3); font-size: 13px; padding: 2px 0; }
+.think > .anow { color: var(--fg3); font-size: 14px; padding: 2px 0; line-height: inherit; }
 .think > .anow:hover { color: var(--fg); }
 .think > .anow:disabled { opacity: .5; }
 .think .spin { width: 14px; height: 14px; border-width: 1.5px; }
