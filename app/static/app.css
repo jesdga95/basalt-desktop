@@ -276,4 +276,4 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .code3 input:focus { border-color: var(--accent-line); }
 .card { border: 1px solid var(--line); border-radius: 6px; background: #090B0D; padding: 16px 16px 14px; display: grid; gap: 12px; max-width: 440px; }
 .steps { display: grid; gap: 4px; font: 400 12px/1.5 var(--mono); color: var(--fg-2); user-select: text; }
-.steps .o { color: var(--fg-3); white-space: pre-wrap; padding-left: 14px; }
+.steps .o { color: var(--fg-3); white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 14px; }

@@ -128,7 +128,8 @@ export function machinesView(): View {
       if (!ssh.target.trim()) { ssh.error = "Type the box as user@host, or a Host from your ssh config."; drawLeft(); return; }
       ssh.busy = true; ssh.error = ""; ssh.steps = []; drawLeft();
       const args = ssh.args.trim() ? ssh.args.trim().split(/\s+/) : [];
-      void api.pair.ssh(ssh.target.trim(), args, (p) => { ssh.steps.push(p); drawLeft(); })
+      // each step reports when it starts and again with its output when it ends: keep one row per step
+      void api.pair.ssh(ssh.target.trim(), args, (p) => { if (ssh.steps.at(-1)?.step === p.step) ssh.steps[ssh.steps.length - 1] = p; else ssh.steps.push(p); drawLeft(); })
         .then(paired, (x) => { ssh.error = errText(x); }).finally(() => { ssh.busy = false; draw(); });
     }
   });
