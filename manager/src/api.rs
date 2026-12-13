@@ -41,11 +41,12 @@ pub struct App {
     pub switching: std::sync::atomic::AtomicBool,
     /// The last answer about engine releases, and when it came.
     pub releases: std::sync::Mutex<Option<(std::time::Instant, Vec<source::Release>)>>,
+    pub setup: crate::setup::Progress,
 }
 
 type S = State<Arc<App>>;
 
-struct ApiError(StatusCode, String);
+pub(crate) struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -145,6 +146,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/stream", get(stream))
         .merge(crate::work::api::routes())
         .merge(crate::storage::routes())
+        .merge(crate::setup::routes())
         .route("/v1/{*rest}", any(proxy))
         .route("/api/salty/config", get(proxy))
         .route("/health", get(proxy))
@@ -230,12 +232,15 @@ async fn device_remove(State(app): S, UrlPath(id): UrlPath<String>) -> R {
     }
 }
 
-async fn probe() -> crate::hw::Machine {
+pub(crate) async fn probe() -> crate::hw::Machine {
     tokio::task::spawn_blocking(crate::hw::probe).await.expect("probe")
 }
 
 async fn machine() -> R {
-    Ok(Json(json!(probe().await)))
+    let m = probe().await;
+    let mut v = json!(m);
+    v["blockers"] = json!(source::platform_problems(&m));
+    Ok(Json(v))
 }
 
 async fn settings_get(State(app): S) -> R {
@@ -270,13 +275,13 @@ async fn engine(State(app): S) -> R {
     Ok(Json(json!({"installed": install::installed(&app.paths), "active": active,
                    "previous": versions::previous(&app.paths), "running": app.sup.status().engine,
                    "keep": s.engine_keep, "switching": app.switching.load(std::sync::atomic::Ordering::SeqCst),
-                   "uv": install::find_uv(&app.paths), "repo": s.engine_repo})))
+                   "uv": install::find_uv(&app.paths), "repo": s.engine_repo, "cuda": cuda::ready(&app.paths).is_some()})))
 }
 
 const RELEASES_FRESH: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// The engine's releases for this machine, asked of GitHub at most every ten minutes (its anonymous limit is 60 an hour).
-async fn release_list(app: &App) -> Result<Vec<source::Release>, ApiError> {
+pub(crate) async fn release_list(app: &App) -> Result<Vec<source::Release>, ApiError> {
     if let Some((at, list)) = &*app.releases.lock().unwrap() {
         if at.elapsed() < RELEASES_FRESH {
             return Ok(list.clone());
@@ -389,11 +394,12 @@ async fn doctor(State(app): S) -> R {
     let dir = active_dir(&app).ok_or(bad("no engine installed yet"))?;
     let cfg = app.paths.config();
     let m = probe().await;
-    let d = source::doctor(&dir, cfg.exists().then_some(cfg.as_path()), &m).await.map_err(fail)?;
+    let libs = cuda::ready(&app.paths);
+    let d = source::doctor(&dir, cfg.exists().then_some(cfg.as_path()), &m, libs.as_deref()).await.map_err(fail)?;
     Ok(Json(json!(d)))
 }
 
-async fn catalog(app: &App) -> Value {
+pub(crate) async fn catalog(app: &App) -> Value {
     let repo = app.settings.read().unwrap().engine_repo.clone();
     source::catalog(&app.http, &repo, active_dir(app).as_deref())
         .await
@@ -460,11 +466,11 @@ async fn model_delete(State(app): S, Json(b): Json<FileReq>) -> R {
     Ok(Json(json!({"deleted": b.file})))
 }
 
-fn store(app: &App) -> config::Store {
+pub(crate) fn store(app: &App) -> config::Store {
     config::Store::new(app.paths.config(), app.paths.config_history())
 }
 
-fn schema(app: &App) -> Option<Value> {
+pub(crate) fn schema(app: &App) -> Option<Value> {
     active_dir(app).and_then(|d| source::config_schema(&d))
 }
 
@@ -564,34 +570,36 @@ async fn server_status(State(app): S) -> R {
 }
 
 async fn server_start(State(app): S) -> R {
-    let (tag, dir) =
-        install::active(&app.paths).ok_or(bad("no engine installed yet: install one from the Engine page"))?;
-    let st = store(&app);
+    start_engine(&app).await.map_err(bad)?;
+    Ok(Json(json!(app.sup.status())))
+}
+
+/// Start the active engine with the config, after checking it and fetching cuBLAS if it is not there yet.
+pub(crate) async fn start_engine(app: &App) -> Result<(), String> {
+    let (tag, dir) = install::active(&app.paths).ok_or("no engine installed yet: install one from the Engine page")?;
+    let st = store(app);
     let config_path = switch::config_for(&app.paths, &tag);
-    let text = std::fs::read_to_string(&config_path).or_else(|_| st.read()).map_err(fail)?;
-    let problems = config::check(&text, schema(&app).as_ref(), &st.dir());
+    let text = std::fs::read_to_string(&config_path).or_else(|_| st.read())?;
+    let problems = config::check(&text, schema(app).as_ref(), &st.dir());
     if !problems.is_empty() {
-        return Err(bad(format!(
+        return Err(format!(
             "the config has problems: {}",
             problems.iter().map(|p| format!("{} {}", p.at, p.message)).collect::<Vec<_>>().join("; ")
-        )));
+        ));
     }
     if !app.paths.config().exists() {
-        return Err(bad("there is no config yet: add a model first"));
+        return Err("there is no config yet: add a model first".into());
     }
     let wrapper = app.settings.read().unwrap().engine_wrapper.clone();
-    let libs = cuda::ensure_job(&app.http, &app.paths, &app.hub).await.map_err(bad)?;
-    app.sup
-        .start(Launch {
-            engine_dir: dir,
-            engine_tag: tag,
-            config: config_path,
-            key_file: app.paths.engine_key(),
-            wrapper,
-            libs,
-        })
-        .map_err(bad)?;
-    Ok(Json(json!(app.sup.status())))
+    let libs = cuda::ensure_job(&app.http, &app.paths, &app.hub).await?;
+    app.sup.start(Launch {
+        engine_dir: dir,
+        engine_tag: tag,
+        config: config_path,
+        key_file: app.paths.engine_key(),
+        wrapper,
+        libs,
+    })
 }
 
 async fn server_stop(State(app): S) -> R {

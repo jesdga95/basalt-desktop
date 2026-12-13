@@ -251,17 +251,21 @@ pub struct Doctor {
 }
 
 /// `basalt doctor` of the engine in `dir`; an engine without the command gets the Manager's checks instead, labelled.
-pub async fn doctor(dir: &Path, config: Option<&Path>, m: &Machine) -> Result<Doctor, String> {
+pub async fn doctor(dir: &Path, config: Option<&Path>, m: &Machine, libs: Option<&Path>) -> Result<Doctor, String> {
     let bin = engine_binary(dir);
     let mut cmd = tokio::process::Command::new(&bin);
     cmd.arg("doctor").current_dir(dir);
+    if let Some(l) = libs {
+        let (var, value) = crate::engine::cuda::env(l);
+        cmd.env(var, value);
+    }
     if let Some(c) = config {
         cmd.arg("--config").arg(c);
     }
     let out = cmd.output().await.map_err(|e| format!("{}: {e}", bin.display()))?;
     let raw = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     if raw.contains("unknown argument: doctor") {
-        let lines = manager_checks(m, python(dir).exists());
+        let lines = manager_checks(m, python(dir).exists(), libs);
         let ok = lines.iter().all(|l| l.level == "ok");
         let raw = lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
         return Ok(Doctor { source: "manager".into(), ok, lines, raw });
@@ -281,7 +285,7 @@ fn line(level: &str, what: String, fix: &str) -> DoctorLine {
 }
 
 /// The pieces `basalt doctor` checks, as the Manager sees them: GPU, driver, glibc, cuBLAS and the Python environment.
-pub fn manager_checks(m: &Machine, python_env: bool) -> Vec<DoctorLine> {
+pub fn manager_checks(m: &Machine, python_env: bool, libs: Option<&Path>) -> Vec<DoctorLine> {
     let mut v: Vec<DoctorLine> = platform_problems(m)
         .into_iter()
         .map(|p| match p.split_once(": ") {
@@ -299,12 +303,12 @@ pub fn manager_checks(m: &Machine, python_env: bool) -> Vec<DoctorLine> {
     if let Some(d) = &m.driver {
         v.push(line("ok", format!("driver {d}"), ""));
     }
-    match &m.cublas {
-        Some(p) => v.push(line("ok", format!("cuBLAS 13 at {p}"), "")),
+    match libs {
+        Some(p) => v.push(line("ok", format!("cuBLAS {} at {}", crate::engine::cuda::VERSION, p.display()), "")),
         None => v.push(line(
             "error",
-            "cuBLAS 13 is not on the loader path".into(),
-            "install the CUDA 13 toolkit or its cuBLAS package",
+            "cuBLAS is not fetched yet".into(),
+            "start the engine once: the Manager fetches it from NVIDIA",
         )),
     }
     if python_env {
@@ -363,7 +367,6 @@ mod tests {
             gpus: vec![Gpu { index: 0, name: "RTX 5090".into(), sm: "12.0".into(), vram_mib: 32607, used_mib: 0 }],
             driver: Some("580.95.05".into()),
             cuda: Some("13.0".into()),
-            cublas: None,
             problems: vec![],
         }
     }
@@ -429,13 +432,13 @@ mod tests {
 
     #[test]
     fn manager_checks_name_each_piece() {
-        let mut m = machine();
-        let l = manager_checks(&m, true);
+        let m = machine();
+        let l = manager_checks(&m, true, None);
         assert!(l.iter().any(|x| x.level == "error" && x.what.contains("cuBLAS")));
         assert!(l.iter().any(|x| x.level == "ok" && x.what.starts_with("GPU 0: RTX 5090")));
-        m.cublas = Some("/usr/lib/libcublas.so.13".into());
-        assert!(manager_checks(&m, true).iter().all(|x| x.level == "ok"));
-        assert!(manager_checks(&m, false).iter().any(|x| x.level == "error"));
+        let libs = Path::new("/d/cuda/13.1.0.3");
+        assert!(manager_checks(&m, true, Some(libs)).iter().all(|x| x.level == "ok"));
+        assert!(manager_checks(&m, false, Some(libs)).iter().any(|x| x.level == "error"));
     }
 
     #[test]

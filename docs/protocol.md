@@ -20,8 +20,8 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | POST /m/v1/pair/finish | `{session, confirm}` | `{token, device}` |
 | GET /m/v1/devices, DELETE /m/v1/devices/{id} | | paired devices; revoke one |
 | POST /m/v1/pair/code | | `{code, expires}`: a new pairing code (owner only) |
-| GET /m/v1/machine | | hardware: `{os, arch, glibc, cpu, cores, ram_mib, disks[], gpus[{index,name,sm,vram_mib,used_mib}], driver, cuda, cublas}` |
-| GET /m/v1/engine | | `{installed[{tag, path, python}], active, previous, running, keep, switching, uv, repo}` |
+| GET /m/v1/machine | | hardware: `{os, arch, glibc, cpu, cores, ram_mib, disks[], gpus[{index,name,sm,vram_mib,used_mib}], driver, cuda, problems, blockers}`: `blockers` are the checks that stop the engine here, each with its fix |
+| GET /m/v1/engine | | `{installed[{tag, path, python}], active, previous, running, keep, switching, uv, repo, cuda}`: `cuda` is true once the Manager has fetched cuBLAS from NVIDIA |
 | GET /m/v1/engine/releases | | `[{tag, date, assets[{name,os,arch,size,sha256,url}], pick}]`: `pick` is this machine's asset |
 | POST /m/v1/engine/install | `{tag}` | starts a job; progress on the stream (`job`) |
 | POST /m/v1/engine/switch | `{tag, config?: "ask"\|"copy"}` | a `switch-{tag}` job: install if needed, check the config against the target, stop, swap, start, wait for health; a failed start rolls back and the job's error says why. 409 with `{keys}` when the installed target cannot read the config and `config` is not `copy` |
@@ -35,6 +35,8 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | DELETE /m/v1/models/download/{id} | | pauses (the partial file is kept and resumes) |
 | DELETE /m/v1/models/file | `{file}` | deletes a pack, only inside the writable models dir |
 | GET /m/v1/storage | | `drives[{mount,total_mib,free_mib,holds}]` for the models folders, the data dir and the conversation folders; `conversations[{path,bytes,files}]` (each model's `~/.cache/basalt/<model>/conversations` and any `conversation-cache-dir` in the config); `hardware{gpus[{index,name,vram_mib,used_mib,util_pct,temp_c}],ram_mib,ram_free_mib,cpu,cores,cpu_pct}` |
+| GET /m/v1/setup | | the one-click setup: `{state: idle\|running\|done\|failed, step: plan\|fetch\|config\|start\|load\|ready, model, alias, error, lanes: [{id, label, detail, done, total, state, step}]}`; each change also comes as a `setup` stream event |
+| POST /m/v1/setup | `{setup}` | runs recommended setup `setup` (an index into `/m/v1/recommend`): engine, cuBLAS and the pack fetched at once, then the config written, the engine started and the model loaded. 400 with the reason when it cannot (no engine for this machine, not enough disk); 409 while one runs |
 | POST /m/v1/storage/clear | | deletes the conversation files; 409 unless the engine is stopped. `{freed_bytes, files}` |
 | GET /m/v1/config | | `{path, text, valid, problems[]}` |
 | POST /m/v1/config/check | `{text}` | `{valid, problems[], diff}` against the current file |

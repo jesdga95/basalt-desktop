@@ -89,6 +89,23 @@ pub fn setups(m: &Machine) -> Vec<Setup> {
     out
 }
 
+/// The short name a model answers to in the config: "Qwen4-35B-A3B" is "qwen4".
+pub fn alias(id: &str) -> String {
+    let first = id
+        .to_lowercase()
+        .split(['-', '.'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>();
+    if first.is_empty() {
+        "model".into()
+    } else {
+        first
+    }
+}
+
 /// A config text with this setup's entry for the pack at `model_path`, keeping the other models and blocks of
 /// `current`. An entry for the same pack is replaced.
 pub fn apply(current: &Value, setup: &Setup, model_path: &str, alias: &str) -> Value {
@@ -136,7 +153,6 @@ mod tests {
                 .collect(),
             driver: None,
             cuda: None,
-            cublas: None,
             problems: vec![],
         }
     }
@@ -158,6 +174,13 @@ mod tests {
 
     /// Every key a setup writes is a flag Basalt declares, and every kv value is one Qwen4-35B-A3B accepts, as
     /// Basalt's data/flags.toml on main says (testdata/flags.toml holds its rows).
+    #[test]
+    fn aliases_are_the_first_word_of_the_id() {
+        assert_eq!(alias("Qwen4-35B-A3B"), "qwen4");
+        assert_eq!(alias("Qwen3.8-Flash-Next"), "qwen3");
+        assert_eq!(alias("-"), "model");
+    }
+
     #[test]
     fn setups_use_keys_and_kv_values_basalt_accepts() {
         let flags = include_str!("testdata/flags.toml");

@@ -1,5 +1,4 @@
 //! What this machine has: GPUs and driver (from nvidia-smi), cuBLAS 13 on the loader path, CPU, RAM, disks, OS, glibc.
-use std::path::PathBuf;
 use std::process::Command;
 
 use serde::Serialize;
@@ -35,8 +34,6 @@ pub struct Machine {
     pub gpus: Vec<Gpu>,
     pub driver: Option<String>,
     pub cuda: Option<String>,
-    /// Where libcublas 13 was found, or None.
-    pub cublas: Option<String>,
     pub problems: Vec<String>,
 }
 
@@ -92,26 +89,6 @@ pub fn parse_cuda(header: &str) -> Option<String> {
     rest.split_whitespace().next().map(|s| s.trim_end_matches('|').to_string())
 }
 
-fn cublas() -> Option<String> {
-    let (name, var) = if cfg!(windows) { ("cublas64_13.dll", "PATH") } else { ("libcublas.so.13", "LD_LIBRARY_PATH") };
-    let mut dirs: Vec<PathBuf> = std::env::var_os(var).map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
-    if let Some(cuda) = std::env::var_os("CUDA_PATH") {
-        dirs.push(PathBuf::from(&cuda).join("bin"));
-        dirs.push(PathBuf::from(&cuda).join("bin").join("x64"));
-    }
-    if !cfg!(windows) {
-        dirs.extend(
-            ["/usr/local/cuda/lib64", "/usr/local/cuda-13/lib64", "/usr/lib/x86_64-linux-gnu"].map(PathBuf::from),
-        );
-        if let Some(p) = run("ldconfig", &["-p"]).and_then(|t| {
-            t.lines().find(|l| l.contains(name)).and_then(|l| l.split("=>").nth(1)).map(|p| p.trim().to_string())
-        }) {
-            return Some(p);
-        }
-    }
-    dirs.into_iter().map(|d| d.join(name)).find(|p| p.exists()).map(|p| p.display().to_string())
-}
-
 fn glibc() -> Option<String> {
     if cfg!(target_os = "linux") {
         run("getconf", &["GNU_LIBC_VERSION"]).map(|s| s.trim().trim_start_matches("glibc ").to_string())
@@ -161,7 +138,6 @@ pub fn probe() -> Machine {
         gpus,
         driver,
         cuda,
-        cublas: cublas(),
         problems,
     }
 }
