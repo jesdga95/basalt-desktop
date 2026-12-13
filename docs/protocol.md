@@ -34,6 +34,8 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | POST /m/v1/models/download | `{repo, file}` | `{id}`; progress on the stream (`download`) |
 | DELETE /m/v1/models/download/{id} | | pauses (the partial file is kept and resumes) |
 | DELETE /m/v1/models/file | `{file}` | deletes a pack, only inside the writable models dir |
+| GET /m/v1/storage | | `drives[{mount,total_mib,free_mib,holds}]` for the models folders, the data dir and the conversation folders; `conversations[{path,bytes,files}]` (each model's `~/.cache/basalt/<model>/conversations` and any `conversation-cache-dir` in the config); `hardware{gpus[{index,name,vram_mib,used_mib,util_pct,temp_c}],ram_mib,ram_free_mib,cpu,cores,cpu_pct}` |
+| POST /m/v1/storage/clear | | deletes the conversation files; 409 unless the engine is stopped. `{freed_bytes, files}` |
 | GET /m/v1/config | | `{path, text, valid, problems[]}` |
 | POST /m/v1/config/check | `{text}` | `{valid, problems[], diff}` against the current file |
 | PUT /m/v1/config | `{text}` | validates, keeps the previous file in history, writes; `{version}` |
