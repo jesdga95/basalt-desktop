@@ -175,19 +175,77 @@ pub fn python(dir: &Path) -> PathBuf {
     }
 }
 
-pub async fn doctor(dir: &Path, config: &Path) -> Result<(bool, Vec<DoctorLine>, String), String> {
+#[derive(Debug, Serialize)]
+pub struct Doctor {
+    /// "engine" when `basalt doctor` answered, "manager" when this engine has no doctor and the Manager's own checks
+    /// of the same pieces stand in.
+    pub source: String,
+    pub ok: bool,
+    pub lines: Vec<DoctorLine>,
+    pub raw: String,
+}
+
+/// `basalt doctor` of the engine in `dir`; an engine without the command gets the Manager's checks instead, labelled.
+pub async fn doctor(dir: &Path, config: Option<&Path>, m: &Machine) -> Result<Doctor, String> {
     let bin = engine_binary(dir);
-    let out = tokio::process::Command::new(&bin)
-        .arg("doctor")
-        .arg("--config")
-        .arg(config)
-        .current_dir(dir)
-        .output()
-        .await
-        .map_err(|e| format!("{}: {e}", bin.display()))?;
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.arg("doctor").current_dir(dir);
+    if let Some(c) = config {
+        cmd.arg("--config").arg(c);
+    }
+    let out = cmd.output().await.map_err(|e| format!("{}: {e}", bin.display()))?;
     let raw = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let lines = parse_doctor(&raw);
-    Ok((out.status.success(), lines, raw))
+    if raw.contains("unknown argument: doctor") {
+        let lines = manager_checks(m, python(dir).exists());
+        let ok = lines.iter().all(|l| l.level == "ok");
+        let raw = lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
+        return Ok(Doctor { source: "manager".into(), ok, lines, raw });
+    }
+    Ok(Doctor { source: "engine".into(), ok: out.status.success(), lines: parse_doctor(&raw), raw })
+}
+
+fn line(level: &str, what: String, fix: &str) -> DoctorLine {
+    let text = if fix.is_empty() { format!("manager: {what}") } else { format!("manager: {level}: {what}: {fix}") };
+    DoctorLine { level: level.into(), what, fix: fix.into(), text }
+}
+
+/// The pieces `basalt doctor` checks, as the Manager sees them: GPU, driver, glibc, cuBLAS and the Python environment.
+pub fn manager_checks(m: &Machine, python_env: bool) -> Vec<DoctorLine> {
+    let mut v: Vec<DoctorLine> = platform_problems(m)
+        .into_iter()
+        .map(|p| match p.split_once(": ") {
+            Some((what, fix)) => line("error", what.into(), fix),
+            None => line("error", p, ""),
+        })
+        .collect();
+    for g in &m.gpus {
+        v.push(line(
+            "ok",
+            format!("GPU {}: {} (compute capability {}, {} MiB)", g.index, g.name, g.sm, g.vram_mib),
+            "",
+        ));
+    }
+    if let Some(d) = &m.driver {
+        v.push(line("ok", format!("driver {d}"), ""));
+    }
+    match &m.cublas {
+        Some(p) => v.push(line("ok", format!("cuBLAS 13 at {p}"), "")),
+        None => v.push(line(
+            "error",
+            "cuBLAS 13 is not on the loader path".into(),
+            "install the CUDA 13 toolkit or its cuBLAS package",
+        )),
+    }
+    if python_env {
+        v.push(line("ok", "the server's Python environment is there".into(), ""));
+    } else {
+        v.push(line(
+            "error",
+            "the server's Python environment is missing".into(),
+            "install the engine again from the Engine page",
+        ));
+    }
+    v
 }
 
 /// The engine's model list as shipped with the installed engine.
@@ -288,6 +346,17 @@ mod tests {
         assert_eq!(archive_platform("basalt-v0.7.3-linux-x64.tar.gz"), Some(("linux".into(), "x64".into())));
         assert_eq!(archive_platform("basalt-v0.7.3-windows-arm64.zip"), Some(("windows".into(), "arm64".into())));
         assert_eq!(archive_platform("notes.txt"), None);
+    }
+
+    #[test]
+    fn manager_checks_name_each_piece() {
+        let mut m = machine();
+        let l = manager_checks(&m, true);
+        assert!(l.iter().any(|x| x.level == "error" && x.what.contains("cuBLAS")));
+        assert!(l.iter().any(|x| x.level == "ok" && x.what.starts_with("GPU 0: RTX 5090")));
+        m.cublas = Some("/usr/lib/libcublas.so.13".into());
+        assert!(manager_checks(&m, true).iter().all(|x| x.level == "ok"));
+        assert!(manager_checks(&m, false).iter().any(|x| x.level == "error"));
     }
 
     #[test]

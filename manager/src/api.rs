@@ -278,11 +278,9 @@ async fn engine_activate(State(app): S, Json(b): Json<Tag>) -> R {
 async fn doctor(State(app): S) -> R {
     let dir = active_dir(&app).ok_or(bad("no engine installed yet"))?;
     let cfg = app.paths.config();
-    if !cfg.exists() {
-        crate::settings::write_atomic(&cfg, config::EMPTY.as_bytes()).map_err(fail)?;
-    }
-    let (ok, lines, raw) = source::doctor(&dir, &cfg).await.map_err(fail)?;
-    Ok(Json(json!({"ok": ok, "lines": lines, "raw": raw})))
+    let m = probe().await;
+    let d = source::doctor(&dir, cfg.exists().then_some(cfg.as_path()), &m).await.map_err(fail)?;
+    Ok(Json(json!(d)))
 }
 
 async fn catalog(app: &App) -> Value {

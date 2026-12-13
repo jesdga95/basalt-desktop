@@ -165,28 +165,44 @@ fn walk_find(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-/// `uv sync` in the engine folder, its output in the log.
+/// The commands that make the server's Python environment, from the files the archive ships: `uv sync` against
+/// `pyproject.toml` and `uv.lock`, or a `.venv` from `requirements.txt` for archives that ship only that.
+pub fn python_steps(dir: &Path) -> Result<Vec<Vec<&'static str>>, String> {
+    if dir.join("pyproject.toml").exists() {
+        Ok(vec![vec!["sync", "--no-progress"]])
+    } else if dir.join("requirements.txt").exists() {
+        Ok(vec![
+            vec!["venv", "--no-progress", "--python", ">=3.12", ".venv"],
+            vec!["pip", "install", "--no-progress", "--python", ".venv", "-r", "requirements.txt"],
+        ])
+    } else {
+        Err(format!("{} has neither pyproject.toml nor requirements.txt", dir.display()))
+    }
+}
+
+/// Make the engine's Python environment with uv, its output in the log.
 pub async fn uv_sync(paths: &Paths, http: &reqwest::Client, hub: &Hub, dir: &Path) -> Result<(), String> {
     let uv = match find_uv(paths) {
         Some(p) => p,
         None => fetch_uv(paths, http, hub).await?,
     };
-    hub.log("manager", &format!("{} sync in {}", uv.display(), dir.display()));
-    let mut child = tokio::process::Command::new(&uv)
-        .arg("sync")
-        .arg("--no-progress")
-        .current_dir(dir)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{}: {e}", uv.display()))?;
-    let mut lines = BufReader::new(child.stderr.take().expect("piped")).lines();
-    while let Ok(Some(l)) = lines.next_line().await {
-        hub.log("manager", &l);
-    }
-    let status = child.wait().await.map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(format!("uv sync failed in {} ({status}): see the log", dir.display()));
+    for args in python_steps(dir)? {
+        hub.log("manager", &format!("{} {} in {}", uv.display(), args.join(" "), dir.display()));
+        let mut child = tokio::process::Command::new(&uv)
+            .args(&args)
+            .current_dir(dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", uv.display()))?;
+        let mut lines = BufReader::new(child.stderr.take().expect("piped")).lines();
+        while let Ok(Some(l)) = lines.next_line().await {
+            hub.log("manager", &l);
+        }
+        let status = child.wait().await.map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err(format!("uv {} failed in {} ({status}): see the log", args[0], dir.display()));
+        }
     }
     Ok(())
 }
@@ -206,9 +222,34 @@ pub async fn install(
         json!({"type": "job", "id": format!("engine-{tag}"), "kind": "engine", "tag": tag, "step": step,
                "done": done, "total": total, "state": state, "error": error})
     };
+    let dest = paths.engines().join(&tag);
+    if !source::engine_binary(&dest).exists() {
+        fetch_and_unpack(&paths, &http, &hub, &tag, &asset, &dest, &job).await?;
+    }
+    hub.send(job("python", 0, 0, "running", None));
+    uv_sync(&paths, &http, &hub, &dest).await?;
+    if active(&paths).is_none() {
+        activate(&paths, &tag)?;
+    }
+    hub.send(job("done", 1, 1, "done", None));
+    Ok(dest)
+}
+
+/// Builds one `job` event: step, bytes done, total, state, error.
+type JobEvent<'a> = dyn Fn(&str, u64, u64, &str, Option<&str>) -> serde_json::Value + Sync + 'a;
+
+async fn fetch_and_unpack(
+    paths: &Paths,
+    http: &reqwest::Client,
+    hub: &Hub,
+    tag: &str,
+    asset: &Asset,
+    dest: &Path,
+    job: &JobEvent<'_>,
+) -> Result<(), String> {
     let archive = paths.engines().join(&asset.name);
     let mut last = std::time::Instant::now();
-    fetch::download(&http, &asset.url, &archive, &asset.sha256, &AtomicBool::new(false), |d, t| {
+    fetch::download(http, &asset.url, &archive, &asset.sha256, &AtomicBool::new(false), |d, t| {
         if last.elapsed().as_millis() > 250 {
             last = std::time::Instant::now();
             hub.send(job("download", d, t.unwrap_or(asset.size), "running", None));
@@ -220,21 +261,14 @@ pub async fn install(
     let _ = std::fs::remove_dir_all(&unpack_dir);
     let (a, u) = (archive.clone(), unpack_dir.clone());
     tokio::task::spawn_blocking(move || unpack(&a, &u)).await.map_err(|e| e.to_string())??;
-    let dest = paths.engines().join(&tag);
-    let _ = std::fs::remove_dir_all(&dest);
-    std::fs::rename(engine_root(&unpack_dir), &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let _ = std::fs::remove_dir_all(dest);
+    std::fs::rename(engine_root(&unpack_dir), dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let _ = std::fs::remove_dir_all(&unpack_dir);
     let _ = std::fs::remove_file(&archive);
-    if !source::engine_binary(&dest).exists() {
+    if !source::engine_binary(dest).exists() {
         return Err(format!("{} has no {}", asset.name, source::engine_binary(Path::new("")).display()));
     }
-    hub.send(job("python", 0, 0, "running", None));
-    uv_sync(&paths, &http, &hub, &dest).await?;
-    if active(&paths).is_none() {
-        activate(&paths, &tag)?;
-    }
-    hub.send(job("done", 1, 1, "done", None));
-    Ok(dest)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -268,5 +302,11 @@ mod tests {
         activate(&paths, "v9.9.9").unwrap();
         assert_eq!(active(&paths).unwrap().0, "v9.9.9");
         assert!(activate(&paths, "../etc").is_err());
+        let engine = paths.engines().join("v9.9.9");
+        assert!(python_steps(&engine).is_err());
+        std::fs::write(engine.join("requirements.txt"), "numpy\n").unwrap();
+        assert_eq!(python_steps(&engine).unwrap().len(), 2);
+        std::fs::write(engine.join("pyproject.toml"), "").unwrap();
+        assert_eq!(python_steps(&engine).unwrap(), vec![vec!["sync", "--no-progress"]]);
     }
 }
