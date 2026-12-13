@@ -171,7 +171,7 @@ async fn download_split(
     };
     progress(ranges.iter().map(|r| r.at.load(Ordering::Relaxed) - r.start).sum(), Some(total));
     let ranges = Arc::new(ranges);
-    let halt = Arc::new(AtomicBool::new(false));
+    let halt = Arc::new(AtomicBool::new(stop.load(Ordering::Relaxed)));
     let mut workers = tokio::task::JoinSet::new();
     for i in 0..ranges.len() {
         let (http, url, part, ranges, halt) =
