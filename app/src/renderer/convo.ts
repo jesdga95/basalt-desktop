@@ -186,6 +186,11 @@ export class Convo {
       if (entry) shell.go("settings", { entry });
       return;
     }
+    if (t.closest("[data-cfgall]")) {
+      const pre = t.closest(".cfg")?.querySelector("pre");
+      shell.go("settings", { config: pre?.dataset.raw ?? pre?.textContent ?? "" });
+      return;
+    }
     const shot = t.closest<HTMLElement>(".shot");
     if (shot) { lightbox((shot.querySelector("img") as HTMLImageElement).src); return; }
     const g = t.closest<HTMLElement>("[data-fold]");

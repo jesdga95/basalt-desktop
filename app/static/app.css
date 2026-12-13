@@ -198,6 +198,7 @@ body.wc-on .win:not(.panel-on) .top, body.wc-on .win.panel-on .ptop { padding-ri
 /* buttons */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 0 18px; border-radius: 8px; border: 1px solid #3a3b40; font-weight: 500; white-space: nowrap; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #111; }
+.btn.primary:disabled { background: var(--card2); border-color: var(--card2); color: var(--fg3); opacity: 1; cursor: default; }
 .btn:hover:not(:disabled) { filter: brightness(1.1); }
 .btn:disabled { opacity: .5; }
 .btn.bare { border-color: transparent; color: var(--fg2); }
@@ -545,3 +546,6 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 .panel .code.wrap div { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 14px; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .panel .code.wrap i { width: auto; padding-right: 0; }
 .ptop .t [data-fsvg] { margin-left: auto; color: var(--icon); flex: none; }
+/* a quiet way to take a failing check to Salty, after its reason */
+.askq { font-size: 13px; color: var(--fg3); padding: 0 2px; }
+.askq:hover { color: var(--fg); }

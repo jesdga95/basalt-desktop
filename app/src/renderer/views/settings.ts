@@ -152,7 +152,8 @@ export function settingsView(): View {
   function drawConfig(): void {
     const dirty = draft !== saved;
     const running = S.server.state === "running";
-    const line = `<div class="cfgline"><b>basalt_config.json</b><code title="${esc(path)}">${esc(midCut(path, 72))}</code><button type="button" class="icon" data-copypath aria-label="Copy the path" title="Copy the path">${ic("copy")}</button></div>`;
+    const line = `<div class="cfgline"><b>basalt_config.json</b><code title="${esc(path)}">${esc(midCut(path, 72))}</code><button type="button" class="icon" data-copypath aria-label="Copy the path" title="Copy the path">${ic("copy")}</button>`
+      + (viewing ? "" : `<button type="button" class="icon" data-askcfg aria-label="Ask Salty about this file" title="Ask Salty about this file">${ic("hex")}</button>`) + `</div>`;
     if (viewing) {
       html(box("config"), `<p class="h2 gap">Config file</p>${line}<div class="code"><div class="diff">${diffRows(viewing.diff) || "<div>Same as the running file</div>"}</div></div>`
         + `<div class="cfgbar"><span class="cfgnote">Save ${esc(viewing.id)} against the running file</span><button type="button" class="btn bare" data-unview>Back to the editor</button>`
@@ -206,6 +207,9 @@ export function settingsView(): View {
       : `<span class="chk">${hs("ready")}Syntax OK</span>`)
       + (syn ? "" : item(!files.length, "Model files OK", files[0] ?? null, files.length))
       + (syn || !schema ? "" : item(!rest.length, "Schema OK", rest[0] ?? null, rest.length));
+    // a failing check can go to Salty, with the file as it stands in the editor
+    const why = syn ? `${syn.message}, line ${syn.line}` : checking ? "" : files[0]?.message ?? (schema ? rest[0]?.message : "") ?? "";
+    if (why) el2.insertAdjacentHTML("beforeend", `<button type="button" class="askq" data-askchk="${esc(why)}">Ask Salty</button>`);
     const save = box("config").querySelector<HTMLButtonElement>("[data-save]");
     if (save) save.disabled = draft === saved || !!busy || !!syn || checking || (check ? !check.valid : true);
   }
@@ -354,6 +358,9 @@ export function settingsView(): View {
     if (t.closest("[data-discard]")) { draft = saved; void runCheck().then(drawConfig); return; }
     const jl = t.closest<HTMLElement>("[data-line]");
     if (jl) { goLine(Number(jl.dataset.line)); return; }
+    if (t.closest("[data-askcfg]")) { askSalty("Look over my config file"); return; }
+    const chk = t.closest<HTMLElement>("[data-askchk]");
+    if (chk) { askSalty(`Why does my config fail this check: ${chk.dataset.askchk}`); return; }
     if (t.closest("[data-copypath]")) { void navigator.clipboard.writeText(path).then(() => shell.toast("Copied the path.", true)); return; }
     if (t.closest("[data-unview]")) { viewing = null; drawConfig(); return; }
     const v = t.closest<HTMLElement>("[data-ver]");
@@ -380,10 +387,16 @@ export function settingsView(): View {
     if (use) { void shell.selectMachine(use.dataset.use as string).catch((x) => shell.toast(errText(x))); return; }
     if (t.closest("[data-add]")) shell.go("machines", "add");
   });
+  /** Ask Salty about the config, the editor's text attached; a config he answers with comes back to the editor. */
+  function askSalty(q: string): void {
+    void shell.salty().send(q, [{ name: "basalt_config.json", size: draft.length, text: draft }]);
+  }
+
   return {
     el,
     mount(arg) {
-      const { add, entry } = (arg ?? {}) as { add?: { model: string; alias: string }; entry?: Entry };
+      const { add, entry, config } = (arg ?? {}) as { add?: { model: string; alias: string }; entry?: Entry; config?: string };
+      if (config) pending.push(() => config);
       if (add) pending.push((t) => addPack(t, add));
       if (entry) pending.push((t) => applyEntry(t, entry));
       draw();

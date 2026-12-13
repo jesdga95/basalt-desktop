@@ -148,6 +148,20 @@ fn decide(b: &Value) -> Step {
         };
     }
     let q = msgs.iter().rev().find(|m| m["role"] == "user").map(text_of).unwrap_or_default();
+    // Salty looking over the config the editor sent: the same file back with a longer context on its first model
+    if system.starts_with("You are Salty") && q.starts_with("Look over my config file") {
+        let body = q.split_once("```\n").and_then(|(_, r)| r.rsplit_once("\n```")).map_or("", |(b, _)| b);
+        let Ok(mut cfg) = serde_json::from_str::<Value>(body) else {
+            return say("I could not read that file as JSON.");
+        };
+        if let Some(m) = cfg["models"].get_mut(0) {
+            m["max-context"] = json!(65536);
+        }
+        let pretty = serde_json::to_string_pretty(&cfg).unwrap_or_default();
+        return say(&format!(
+            "It reads well. One change: give the first model a longer context.\n\n```json\n{pretty}\n```"
+        ));
+    }
     // Salty's checks: [state] answers with the live state his prompt carries, [config] with what live_state returns
     if system.starts_with("You are Salty") && q.contains("[state]") {
         let block = system.find("Live server state").map_or("no live state in the prompt", |i| &system[i..]);

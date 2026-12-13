@@ -82,4 +82,24 @@ module.exports = async (h) => {
   if (await js(`!!document.querySelector(".dlg")`)) throw new Error("starting over asked first");
   if (await js(`!document.querySelector("#drawer [data-snew]").hidden`)) throw new Error("Salty's + still shows after starting over");
   await shot("salty-06-fresh");
+
+  // the config editor asks Salty about the file as it stands; the config he answers with goes into the editor, not the file
+  await require("./onb.cjs").nav(h, "settings");
+  await until(`document.querySelector("[data-askcfg]") && document.querySelector(".cfgbar .chk")`, "the config editor with its checks", 20000);
+  await shot("config-ask-icon", ".cfgline", 12);
+  await click("[data-askcfg]");
+  await until(`document.querySelector("#drawer [data-cfgall]")`, "Salty's config in his answer", 60000);
+  await shot("config-ask-answer");
+  const before = await js(`document.querySelector(".code textarea").value`);
+  await click("#drawer [data-cfgall]");
+  await until(`document.querySelector(".code textarea")?.value.includes("65536")`, "his config in the editor", 20000);
+  if (before.includes("65536")) throw new Error("the editor had his change before Use in the editor");
+  await until(`!document.querySelector("[data-save]").disabled`, "Save once his config checks", 20000);
+  await shot("config-ask-applied", ".cfgbar", 12);
+  // a broken file disables Save in grey, and its reason can go to Salty
+  await js(`(() => { const t = document.querySelector(".code textarea"); t.value = t.value.replace(/}\s*$/, ""); t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await until(`document.querySelector(".cfgbar [data-askchk]") && document.querySelector("[data-save]").disabled`, "the syntax error with Ask Salty", 10000);
+  const grey = await js(`getComputedStyle(document.querySelector("[data-save]")).backgroundColor`);
+  if (/255, 122, 61/.test(grey)) throw new Error(`a disabled Save stays orange: ${grey}`);
+  await shot("config-ask-check", ".cfgbar", 12);
 };

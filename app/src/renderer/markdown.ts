@@ -16,7 +16,9 @@ md.use({
     },
     code(tok: Tokens.Code) {
       const lang = (tok.lang || "").split(/\s/)[0];
-      const entry = modelEntry(tok.text) ? `<button type="button" class="btn primary" data-entry>Save to config</button>` : "";
+      // a model entry saves to the config through its diff; a whole config goes into the editor, for the user to save
+      const entry = wholeConfig(tok.text) ? `<button type="button" class="btn primary" data-cfgall>Use in the editor</button>`
+        : modelEntry(tok.text) ? `<button type="button" class="btn primary" data-entry>Save to config</button>` : "";
       // a diff or patch draws its added and removed lines in colour; Copy still takes the plain text
       const diff = lang === "diff" || lang === "patch";
       const body = diff ? tok.text.split("\n").map((l) => `<span${l.startsWith("+") ? ' class="a"' : l.startsWith("-") ? ' class="d"' : l.startsWith("@@") ? ' class="h"' : ""}>${esc(l)}</span>`).join("\n") : esc(tok.text);
@@ -24,6 +26,11 @@ md.use({
     },
   },
 });
+
+/** A code block that is a whole basalt_config.json: an object with a models list. */
+export function wholeConfig(code: string): boolean {
+  try { const v = JSON.parse(code); return !!v && typeof v === "object" && !Array.isArray(v) && Array.isArray(v.models); } catch { return false; }
+}
 
 export const render = (src: string): string => md.parse(String(src ?? "").replace(/\r\n?/g, "\n")) as string;
 
