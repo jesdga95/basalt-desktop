@@ -4,7 +4,10 @@ Basalt Desktop installs, configures and runs the [Basalt](https://github.com/jes
 computer or on a GPU box elsewhere. It has two parts:
 
 - **The app** (`app/`, Electron and TypeScript) for macOS, Windows and Linux. Its pages are first run, models, engine,
-  chat, Salty, settings and machines.
+  chat, Salty, settings and machines. A chat can work in a folder: the model reads and searches it, and its edits
+  (shown as a diff) and commands wait for your approval. The files and git panel sits beside the chat. Chats are kept
+  on this computer, grouped by folder. Tools follow the folder: a folder on this PC is served by this PC's Manager
+  even while a GPU box elsewhere runs the model.
 - **The Manager** (`manager/`, Rust) is one small binary on each GPU machine, for Linux and Windows. It reads the
   hardware, downloads engine releases and model packs, writes `basalt_config.json` (with a diff and rollback), runs the
   engine and relays its live state. It answers only paired devices, over HTTPS with a pinned certificate.
