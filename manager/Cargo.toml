@@ -10,11 +10,13 @@ axum-server = { version = "0.9.2", features = ["tls-rustls-no-provider"], defaul
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 curve25519-dalek = { version = "5.1.0", features = ["rand_core", "digest"] }
+flate2 = "1.1.11"
 futures-util = "0.3.34"
 hex = "0.4.3"
 hmac = "0.13.0"
+if-addrs = "0.16.0"
 jsonschema = { version = "0.66.0", default-features = false }
-minisign-verify = "0.3.2"
+libc = "0.2.191"
 rand = "0.10.5"
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "json", "http2"] }
@@ -23,8 +25,11 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 similar = "3.3.0"
+sysinfo = "0.40.5"
+tar = "0.4.46"
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

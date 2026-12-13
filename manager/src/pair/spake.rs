@@ -26,6 +26,7 @@ pub fn point_n() -> RistrettoPoint {
 }
 
 /// The code as the user may type it: upper case, separators dropped. None when it is not a code.
+#[cfg(test)]
 pub fn normalize(code: &str) -> Option<String> {
     let c: String = code.chars().filter(|c| !matches!(c, ' ' | '-' | '.')).flat_map(|c| c.to_uppercase()).collect();
     (c.len() == CODE_LEN && c.chars().all(|ch| ALPHABET.contains(ch))).then_some(c)
@@ -74,11 +75,13 @@ pub fn server_respond(code: &str, x_msg: &[u8], y: Scalar) -> Option<Server> {
 }
 
 /// The app's side: X for `code` and secret `x`.
+#[cfg(test)]
 pub fn client_message(code: &str, x: Scalar) -> [u8; 32] {
     (G * x + point_m() * password_scalar(code)).compress().to_bytes()
 }
 
 /// The app's Ke from the Manager's Y. None when Y is not a valid point.
+#[cfg(test)]
 pub fn client_key(code: &str, x: Scalar, y_msg: &[u8]) -> Option<[u8; 32]> {
     let w = password_scalar(code);
     let y_point = decode_point(y_msg)?;
@@ -110,6 +113,7 @@ pub fn confirm_matches(ke: &[u8; 32], role: &str, fingerprint: &[u8; 32], got: &
 }
 
 /// SHA-256 of a certificate's DER encoding.
+#[cfg(test)]
 pub fn fingerprint(der: &[u8]) -> [u8; 32] {
     Sha256::digest(der).into()
 }
