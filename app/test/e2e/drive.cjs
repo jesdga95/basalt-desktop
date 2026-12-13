@@ -60,7 +60,8 @@ app.whenReady().then(async () => {
     return async () => {
       on = false;
       await loop;
-      lines.push("duration 0.066", lines[lines.length - 2]);
+      const lastFile = lines[lines.length - 1];
+      lines.push("duration 0.066", lastFile);
       fs.writeFileSync(path.join(dir, "list.txt"), `${lines.join("\n")}\n`);
       console.log(`recorded ${n} frames`);
     };

@@ -173,14 +173,13 @@ pub struct Edit {
     pub removed: usize,
 }
 
-/// Replace `old` (which must occur exactly once) with `new`; with `old` empty, create the file, which must not exist.
+/// Replace `old` (which must occur exactly once) with `new`; with `old` empty, write the whole file: a new one, or all
+/// of an existing one (the diff shows every line that changes).
 pub fn plan_edit(root: &Path, rel_path: &str, old: &str, new: &str) -> Result<Edit, String> {
     let path = resolve(root, rel_path)?;
     let (before, after) = if old.is_empty() {
-        if path.exists() {
-            return Err(format!("{rel_path} exists: name the text to replace"));
-        }
-        (None, new.to_string())
+        let before = if path.exists() { Some(text_of(&path, rel_path)?) } else { None };
+        (before, new.to_string())
     } else {
         let text = text_of(&path, rel_path)?;
         match text.matches(old).count() {
@@ -264,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn edits_replace_once_and_apply_only_unchanged_files() {
+    fn edits_replace_once_write_whole_files_and_apply_only_unchanged_files() {
         let d = folder();
         let e = plan_edit(d.path(), "src/charts/bench.ts", "legend: top", "legend: bottom").unwrap();
         assert_eq!((e.added, e.removed), (1, 1));
@@ -276,6 +275,9 @@ mod tests {
         assert!(apply_edit(&e).unwrap_err().contains("changed since"));
         let n = plan_edit(d.path(), "src/new.ts", "", "x\n").unwrap();
         apply_edit(&n).unwrap();
-        assert!(plan_edit(d.path(), "src/new.ts", "", "y").unwrap_err().contains("exists"));
+        let whole = plan_edit(d.path(), "src/new.ts", "", "y\n").unwrap();
+        assert!(whole.diff.contains("-x\n+y"));
+        apply_edit(&whole).unwrap();
+        assert_eq!(std::fs::read_to_string(d.path().join("src/new.ts")).unwrap(), "y\n");
     }
 }
