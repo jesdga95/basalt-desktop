@@ -616,28 +616,38 @@ struct DocsQ {
     section: Option<String>,
 }
 
-/// The installed engine's docs, or before any install, the newest release's docs fetched for book mode.
+/// The installed engine's docs, or before any install, the newest release's docs fetched as data for book mode.
 async fn docs_dir(app: &App) -> Result<PathBuf, ApiError> {
     if let Some(dir) = active_dir(app) {
-        return Ok(dir);
+        return Ok(dir.join("docs"));
     }
     let tag =
         release_list(app).await?.first().map(|r| r.tag.clone()).ok_or(bad("no Basalt release to read docs from"))?;
     let repo = app.settings.read().unwrap().engine_repo.clone();
-    crate::docs::book(&app.http, &repo, &tag, &app.paths.book_docs()).await.map_err(fail)
+    let root = app.paths.book_docs();
+    std::fs::create_dir_all(&root).map_err(|e| fail(e.to_string()))?;
+    crate::docs::book::book(&app.http, &crate::docs::book::GITHUB, &repo, &tag, &root).await.map_err(fail)
+}
+
+fn docs_error(e: crate::docs::DocsError) -> ApiError {
+    ApiError(StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST), e.message)
 }
 
 async fn docs_search(State(app): S, Query(q): Query<DocsQ>) -> R {
     let dir = docs_dir(&app).await?;
-    Ok(Json(crate::docs::run(&dir, "search", q.q.as_deref().unwrap_or(""), "").await.map_err(bad)?))
+    let q = q.q.unwrap_or_default();
+    let v =
+        tokio::task::spawn_blocking(move || crate::docs::search(&dir, &q)).await.map_err(|e| fail(e.to_string()))?;
+    Ok(Json(v.map_err(docs_error)?))
 }
 
 async fn docs_read(State(app): S, Query(q): Query<DocsQ>) -> R {
     let dir = docs_dir(&app).await?;
-    let v = crate::docs::run(&dir, "read", q.path.as_deref().unwrap_or(""), q.section.as_deref().unwrap_or(""))
+    let (path, section) = (q.path.unwrap_or_default(), q.section.unwrap_or_default());
+    let v = tokio::task::spawn_blocking(move || crate::docs::read(&dir, &path, &section))
         .await
-        .map_err(bad)?;
-    Ok(Json(v))
+        .map_err(|e| fail(e.to_string()))?;
+    Ok(Json(v.map_err(docs_error)?))
 }
 
 async fn logs(State(app): S) -> R {
