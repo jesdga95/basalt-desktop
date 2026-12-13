@@ -202,8 +202,6 @@ struct Send {
     agent: String,
     #[serde(default)]
     think: bool,
-    #[serde(default)]
-    big: bool,
     /// Drop this turn and everything after it first (edit and regenerate).
     from: Option<usize>,
     /// The machine that runs the model, and the model. Salty reads this machine's state and docs.
@@ -259,7 +257,6 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
         machine: if salty { b.endpoint.clone() } else { Some(ep.clone()) },
         name: b.model.clone(),
         think: b.think,
-        big: b.big && b.agent != "work",
         max_context: b.max_context,
         tz_min: b.tz_min,
         auto: b.mode == "auto",

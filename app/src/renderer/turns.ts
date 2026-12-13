@@ -26,8 +26,6 @@ export interface Turn extends ChatMessage {
   usage?: { prompt: number; completion: number };
   /** A tool result shortened by compaction. */
   compacted?: boolean;
-  /** The first reply's speed, drawn large above it: tokens a second, seconds to the first token, tokens written. */
-  speed?: { tps: number; ttft: number; n: number; done?: boolean };
   /** Files the user attached to a question: a text file's contents, or an image as a data URL. */
   files?: Attachment[];
 }

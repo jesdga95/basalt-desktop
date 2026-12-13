@@ -29,7 +29,7 @@ pub fn describe(name: &str, r: &Value) -> (String, String) {
             let last = n(r, "from") + n(r, "lines") - 1.0;
             (
                 format!("{} lines {}-{} of {}\n{}", text("path"), n(r, "from"), last, n(r, "total"), text("text")),
-                format!("{} lines", n(r, "lines")),
+                plural(n(r, "lines") as usize, "line", "lines"),
             )
         }
         "search" => {
@@ -58,7 +58,7 @@ pub fn describe(name: &str, r: &Value) -> (String, String) {
                 .map(|x| format!("{}{}", x["path"].as_str().unwrap_or(""), if x["dir"] == true { "/" } else { "" }))
                 .collect::<Vec<_>>()
                 .join("\n");
-            (if t.is_empty() { "Empty.".into() } else { t }, format!("{} entries", e.len()))
+            (if t.is_empty() { "Empty.".into() } else { t }, plural(e.len(), "entry", "entries"))
         }
         "edit" => (
             format!("Edited {} (+{} -{}).", text("path"), n(r, "added"), n(r, "removed")),

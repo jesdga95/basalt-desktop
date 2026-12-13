@@ -1,7 +1,7 @@
 // The smoke on a machine without a GPU (CI runners): the app opens on the connect screen, pairs by address with a Manager
 // on 127.0.0.1 (test/e2e/box.sh bare; E2E_BOX_PORT, E2E_BOX_CODE) using a code pasted through the clipboard, names the
-// missing GPU on the welcome with its way out, and then every page renders without an engine.
-const { fits } = require("./onb.cjs");
+// missing GPU on the welcome with its way out, and then, past Skip for now, every page renders without an engine.
+const { fits, nav } = require("./onb.cjs");
 
 module.exports = async (h) => {
   const { js, click, until, shot, paste, press } = h;
@@ -24,14 +24,12 @@ module.exports = async (h) => {
   await until(`!!document.querySelector(".first [data-remote]")`, "the way to another machine", 5000);
   await fits(h, "03-no-gpu");
   await shot("03-first-run-no-gpu");
-  await js(`document.body.classList.contains("onboarding")`);
-  for (const [page, sel, name] of [["engine", ".engine .heroes", "05-engine"], ["machines", ".machines", "06-machines"], ["settings", ".settings textarea, .settings .cc pre", "07-settings"]]) {
-    await click("[data-dots]");
-    await click(`#pop [data-go="${page}"]`);
-    await until(`document.querySelector("${sel}")`, page);
+  if (!(await js(`document.body.classList.contains("onboarding")`))) throw new Error("the first page is not onboarding");
+  await click("#skip");
+  await until(`!document.body.classList.contains("onboarding") && document.querySelector("#view .chatv")`, "the app past Skip for now");
+  await shot("04-chat-no-model");
+  for (const [page, name] of [["models", "05-models"], ["engine", "06-engine"], ["settings", "07-settings"]]) {
+    await nav(h, page);
     await shot(name);
   }
-  await click('#nav [data-go="models"]');
-  await until(`document.querySelector(".models")`, "models");
-  await shot("04-models");
 };

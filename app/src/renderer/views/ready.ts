@@ -4,8 +4,11 @@
 import type { SaltyStatus } from "../../shared/api";
 import { esc } from "../dom";
 import { api } from "../store";
-import { partText, timeLeft } from "./first";
+import { timeLeft } from "./first";
 import { page, type View } from "./view";
+
+/** "0.60 of 1.10 GB". */
+export const gbOf = (done: number, total: number): string => `${(done / 1e9).toFixed(2)} of ${(total / 1e9).toFixed(2)} GB`;
 
 export function readyView(done: () => void): View {
   const el = page("onb", `<section class="screen"></section>`);
@@ -23,9 +26,10 @@ export function readyView(done: () => void): View {
       return;
     }
     const pct = st.total ? (st.done / st.total) * 100 : 0;
-    const left = st.rate ? timeLeft((st.total - st.done) / st.rate) : "";
+    const left = st.rate ? timeLeft((st.total - st.done) / st.rate).replace(/ s left$/, " seconds left") : "";
     s.innerHTML = `<h1>Getting everything ready.</h1><p class="lede">Basalt is downloading Salty, who answers your questions about it. This happens once.</p>`
-      + `<div class="parts"><div class="part"><span>${st.total ? esc(partText(st.done, st.total)) : "Checking"}</span><em>${esc(left)}</em><div class="track${st.total ? "" : " busy"}"><i style="width:${pct}%"></i></div></div></div>`;
+      + `<div class="parts"><div class="part"><span>Salty</span><em>${st.total ? esc(gbOf(st.done, st.total)) : "Checking"}</em><div class="track${st.total ? "" : " busy"}"><i style="width:${pct}%"></i></div></div></div>`
+      + `<p class="note">${esc(left) || "&nbsp;"}</p>`;
   }
 
   async function poll(): Promise<void> {

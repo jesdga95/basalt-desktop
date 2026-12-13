@@ -29,5 +29,18 @@ module.exports.pairBox = async ({ js, click, until, paste, press }) => {
   await js(`document.querySelector('[data-code="0"]').focus()`);
   await paste(code);
   await press("Return");
-  await until(shell, "the app after pairing", 60000);
+  // a box that is not set up opens on the welcome: Skip for now leads to the app
+  await until(`(${shell}) || !!document.querySelector(".first h1")`, "the app after pairing", 60000);
+  if (await js(`!!document.querySelector(".first h1")`)) await click("#skip");
+  await until(shell, "the app", 20000);
+};
+
+/** Opens a page the way a person does: Models and Engine from the server menu, Settings from the cog, a new chat from
+ * the sidebar. Waits for its heading (or the chat's composer). */
+module.exports.nav = async ({ click, until }, page) => {
+  if (page === "settings") await click("#cog");
+  else if (page === "chat") await click("#new");
+  else { await click("#machine"); await click(`#mmenu [data-go="${page}"]`); }
+  const h1 = { models: "Models", engine: "Engine", settings: "Settings" }[page];
+  await until(h1 ? `document.querySelector("#view .page h1")?.textContent === "${h1}"` : `document.querySelector("#view .chatv .box textarea")`, page);
 };

@@ -31,9 +31,6 @@ export interface ConvoOptions {
   branch?: (turns: Turn[]) => void;
   /** The model wrote the chat's title. */
   titled?: (title: string) => void;
-  /** Whether the next reply shows its speed large (the first reply ever); `spoke` is told once it has. */
-  speed?: () => boolean;
-  spoke?: () => void;
   /** The paths git lists as changed in the chat's folder, or null when that is not known (no folder, no repository). */
   uncommitted?: () => Set<string> | null;
   /** Open the Changes panel, from a files-changed card. */
@@ -52,6 +49,7 @@ export class Convo {
   /** The conversation in the agent that this pane shows. */
   chatId: string | null = null;
   // step groups the user folded by hand, by turn index
+  /** Step groups toggled away from their default: open in the chat, folded in Salty's narrow panel. */
   private foldWork = new Set<number>();
   // steps opened to show their diff or output, by call id
   private openRows = new Set<string>();
@@ -201,8 +199,6 @@ export class Convo {
       this.turns.length = Math.min(this.turns.length, ev.from);
       this.turns.push(...(ev.turns as Turn[]));
       this.turns.length = ev.len;
-      // the first reply's speed is on screen once it is final
-      if (this.turns.some((t) => t.speed?.done)) this.opts.spoke?.();
       this.schedule();
     } else if (ev.type === "status") {
       const was = this.streaming;
@@ -388,7 +384,7 @@ export class Convo {
       this.chatId = id;
       const ctx = S.frame?.engine?.max_context;
       await api.agent.request("POST", `/a/v1/chats/${id}/send`, {
-        text, files, from, agent: this.opts.kind(), think: this.think, big: this.opts.speed?.() ?? false, model,
+        text, files, from, agent: this.opts.kind(), think: this.think, model,
         mode: this.opts.mode?.() ?? "ask", max_context: num(ctx) ? ctx : 0, tz_min: new Date().getTimezoneOffset(),
       }, true);
     } catch (e) {
@@ -534,7 +530,7 @@ export class Convo {
     if (rows.length) {
       const took = group.find((x) => num(x.took))?.took;
       const head = live || waiting ? "Working" : `Worked${took ? ` for ${Math.max(1, Math.round(took))} s` : ""} · ${steps} step${steps === 1 ? "" : "s"}`;
-      const open = !this.foldWork.has(i);
+      const open = this.foldWork.has(i) === !!this.opts.own;
       h += `<div class="steps${open ? " open" : ""}"><button type="button" class="ghead" data-fold="${i}" aria-expanded="${open}">${ic("chev")}<span>${esc(head)}</span></button><div class="glist">${rows.join("")}</div></div>`;
     }
     h += held;
@@ -542,7 +538,6 @@ export class Convo {
     const thinkOpen = this.thinkOpen.has(i);
     const tail = thinking ? sp.think.trim().split("\n").pop()?.slice(-140) ?? "" : "";
     const think = sp.think ? `<div class="think${thinkOpen ? " open" : ""}"><button type="button" data-thought="${i}">${ic("chev")}${thinking ? "Thinking" : "Thought"}${tail && !thinkOpen ? `<i>${esc(tail)}</i>` : ""}</button><div>${esc(sp.think)}</div></div>` : "";
-    if (answer.speed) h += speedHead(answer.speed);
     const writing = live && !waiting && !!last;
     if (sp.body || writing || answer.error || answer.stopped || (!live && answer.stats)) {
       const q = this.turns.slice(0, i).reverse().find((x) => x.role === "user");
@@ -604,10 +599,3 @@ export async function readAttachment(f: File, images: boolean): Promise<Attachme
   return { name, size: f.size, text };
 }
 
-/** The first reply's speed, large and calm: live while it streams, the final figures once it ends. */
-export function speedHead(sp: NonNullable<Turn["speed"]>): string {
-  const tps = sp.tps ? Math.round(sp.tps) : 0;
-  return `<div class="stats speed"><div class="stat"><span>Writing</span><b>${tps || "..."}<small>tok/s</small></b><em>${sp.done ? "this reply" : "so far"}</em></div>`
-    + `<div class="stat"><span>First token</span><b>${sp.ttft.toFixed(2)}<small>s</small></b><em>after the question</em></div>`
-    + `<div class="stat"><span>Written</span><b>${sp.n}<small>tokens</small></b><em>${sp.done ? "in all" : "so far"}</em></div></div>`;
-}

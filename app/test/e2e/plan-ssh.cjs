@@ -1,7 +1,7 @@
 // The SSH install smoke against a test box: E2E_SSH_TARGET (user@host) and E2E_SSH_ARGS (ssh options). The app has no
 // Manager of its own to download: the bundled builds are the BASALT_MANAGER_BIN stand-in here; the
 // install copies the box's build from there, checks its hash, starts it and pairs inside the session over SSH.
-const { fits } = require("./onb.cjs");
+const { fits, nav } = require("./onb.cjs");
 
 module.exports = async (h) => {
   const { js, click, until, shot } = h;
@@ -18,15 +18,14 @@ module.exports = async (h) => {
   await shot("ssh-01-installing");
   await until(`!document.querySelector(".machines.onb") || document.querySelector(".obin .err")`, "pairing over SSH", 120000);
   if (await js(`!!document.querySelector(".obin .err")`)) throw new Error(await js(`document.querySelector(".obin .err").textContent`));
-  await until(`document.querySelector(".first h1, .engine .heroes")`, "the paired machine's first page", 60000);
+  await until(`document.querySelector(".first h1") || document.querySelector("#view .page h1")`, "the paired machine's first page", 60000);
   await fits(h, "ssh-02-paired");
   await shot("ssh-02-paired");
-  await click("[data-dots]");
-  await click('#pop [data-go="machines"]');
-  await until(`[...document.querySelectorAll(".machines .mrow .fx")].some((e) => e.textContent.includes("over ssh") && e.textContent.includes("tunnel"))`, "the machine listed as over ssh with a tunnel");
-  await shot("ssh-03-machines");
-  await click("[data-dots]");
-  await click('#pop [data-go="engine"]');
-  await until(`document.querySelector(".engine .heroes")`, "the engine page through the tunnel");
+  if (await js(`!!document.querySelector("#skip") && getComputedStyle(document.querySelector("#skip")).display !== "none"`)) await click("#skip");
+  await nav(h, "settings");
+  await until(`document.querySelector("#view .page")?.textContent.includes("Over SSH")`, "the server listed as over SSH in Settings");
+  await shot("ssh-03-settings-servers");
+  await nav(h, "engine");
+  await until(`document.querySelector("#view .page .sub")?.textContent.includes("on ")`, "the engine page through the tunnel");
   await shot("ssh-04-engine");
 };

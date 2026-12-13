@@ -30,8 +30,8 @@ exports.prepare = () => {
 exports.drivers = ({ js, click, until, wait }, work) => {
   const ask = (box, text) => js(`(() => { const t = document.querySelector("${box} textarea"); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
   const key = (box, k) => js(`document.querySelector("${box} textarea").dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true }))`);
-  const idle = (box, what) => until(`!document.querySelector("${box} .caret") && !document.querySelector("${box} .cin .btn")?.textContent.includes("Stop")`, what, 30000);
-  const lastAnswer = (box) => `[...document.querySelectorAll("${box} .cm.a")].pop()?.textContent || ""`;
+  const idle = (box, what) => until(`!document.querySelector("${box} .caret") && !document.querySelector("${box} .send.stop") && !document.querySelector("${box} .spin")`, what, 30000);
+  const lastAnswer = (box) => `([...document.querySelectorAll("${box} .msg.a")].pop()?.textContent || "")`;
   const exists = (f) => fs.existsSync(path.join(work, f));
   return { ask, key, idle, lastAnswer, exists };
 };

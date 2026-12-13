@@ -28,8 +28,6 @@ pub struct Model {
     pub machine: Option<Endpoint>,
     pub name: String,
     pub think: bool,
-    /// The first reply ever: its speed is measured for the large header.
-    pub big: bool,
     pub max_context: u64,
     /// Minutes the user's clock is behind UTC, for the time Salty tells.
     pub tz_min: i32,
@@ -238,7 +236,7 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
             if let (Some(a), true) = (agent, last) {
                 sent.push(json!({"role": "system", "content": a.last_round}));
             }
-            let res = match stream(ctx, turns, m, agent.filter(|_| !last), sent, main && ctx.model.big).await {
+            let res = match stream(ctx, turns, m, agent.filter(|_| !last), sent).await {
                 Ok(r) => r,
                 Err(Fail::Aborted) => {
                     turns.edit(m, |t| t["stopped"] = json!(true));
@@ -293,7 +291,6 @@ async fn stream(
     m: usize,
     agent: Option<&Agent>,
     sent: Vec<Value>,
-    big: bool,
 ) -> Result<Round, Fail> {
     let model = &ctx.model;
     let mut body = json!({
@@ -376,20 +373,12 @@ async fn stream(
             first.get_or_insert(now);
             end = Some(now);
             chunks += 1;
-            let speed = big.then(|| {
-                let f = first.unwrap_or(now);
-                json!({"tps": if chunks > 1 { (chunks - 1) as f64 / now.duration_since(f).as_secs_f64().max(1e-9) } else { 0.0 },
-                       "ttft": f.duration_since(t0).as_secs_f64(), "n": chunks})
-            });
             turns.edit(m, |t| {
                 if !rc.is_empty() {
                     t["reasoning"] = json!(format!("{}{rc}", s(t, "reasoning")));
                 }
                 if !content.is_empty() {
                     t["content"] = json!(format!("{}{content}", s(t, "content")));
-                }
-                if let Some(sp) = speed {
-                    t["speed"] = sp;
                 }
             });
         }
@@ -416,15 +405,11 @@ async fn stream(
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
-    let ttft = first.map(|f| f.duration_since(t0).as_secs_f64());
     turns.edit(m, |t| {
         if let Some(p) = usage["prompt_tokens"].as_u64() {
             t["usage"] = json!({"prompt": p, "completion": usage["completion_tokens"].as_u64().unwrap_or(n)});
         }
         t["stats"] = json!(stats);
-        if let (true, Some(ttft)) = (big, ttft) {
-            t["speed"] = json!({"tps": rate, "ttft": ttft, "n": n, "done": true});
-        }
     });
     if ctx.cancel.is_cancelled() {
         return Err(Fail::Aborted);

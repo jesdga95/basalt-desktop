@@ -99,7 +99,7 @@ module.exports = async (h) => {
   await until(`document.querySelector("[data-again]").disabled`, "the demo running again");
   await until(`!document.querySelector("[data-again]").disabled`, "the demo done again", 60000);
   await press("Return");
-  await until(`document.querySelector(".chat")`, "the chat", 20000);
+  await until(`document.querySelector("#view .chatv .box textarea")`, "the chat", 20000);
   if (await js(`document.body.classList.contains("onboarding")`)) throw new Error("body.onboarding is still set in the chat");
   await shot("r11-chat");
 };

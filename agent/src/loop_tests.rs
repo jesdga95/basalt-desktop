@@ -86,16 +86,7 @@ async fn rig(replies: Vec<&str>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
     let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
-    let model = Model {
-        ep,
-        machine: None,
-        name: "m".into(),
-        think: true,
-        big: false,
-        max_context: 1000,
-        tz_min: 0,
-        auto: false,
-    };
+    let model = Model { ep, machine: None, name: "m".into(), think: true, max_context: 1000, tz_min: 0, auto: false };
     let ctx = Ctx::new(app.clone(), model);
     let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
     Rig { app, ctx, turns, dir, script, _data: data }
@@ -118,7 +109,7 @@ async fn a_tool_round_then_an_answer() {
     assert_eq!(t[1]["reasoning"], "thinking");
     assert_eq!(t[1]["tool_calls"][0]["function"]["arguments"], r#"{"path":"a.txt"}"#);
     assert_eq!(t[2]["content"], "a.txt lines 1-1 of 1\n1\told");
-    assert_eq!(t[2]["note"], "1 lines");
+    assert_eq!(t[2]["note"], "1 line");
     assert!(t[3]["content"].as_str().unwrap().contains("a.txt"));
     assert_eq!(t[4]["content"], "done");
     assert_eq!(t[4]["reasoning"], "hm ");

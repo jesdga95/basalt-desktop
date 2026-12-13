@@ -24,7 +24,7 @@ app.innerHTML = `<div class="win">`
   + `<aside class="side"><div class="drag"></div><button type="button" class="new" id="new">${ic("plus")}New chat</button><div class="grow" id="chats"></div>`
   + `<div class="mwrap"><div class="mmenu" id="mmenu" hidden></div><button type="button" class="machine" id="machine" aria-haspopup="true" aria-expanded="false"></button>`
   + `<button type="button" class="icon" id="cog" aria-label="Settings" title="Settings">${ic("gear")}</button></div></aside>`
-  + `<section class="main"><div class="top"><div class="title" id="ttl"></div><div class="tools" id="tools">`
+  + `<section class="main"><div class="top"><button type="button" class="btn bare" id="skip">Skip for now</button><div class="title" id="ttl"></div><div class="tools" id="tools">`
   + `<button type="button" class="icon" data-p="files" aria-label="Files" title="Files">${ic("folder")}</button>`
   + `<button type="button" class="icon" data-p="changes" aria-label="Changes" title="Changes">${ic("branch")}<span id="cnum"></span></button>`
   + `<button type="button" class="icon" data-p="salty" aria-label="Salty" title="Salty">${ic("hex")}</button></div></div>`
@@ -52,6 +52,7 @@ function go(p: Page, arg?: unknown): void {
   }
   view?.unmount?.();
   page = p;
+  document.body.dataset.page = p;
   const el = $("#view");
   el.innerHTML = "";
   // the chat is kept across pages; the others are drawn fresh each time
@@ -175,6 +176,8 @@ document.addEventListener("click", (e) => {
   }
   if (ctx && !t.closest(".ctx")) ctx.remove();
   if (t.closest("#new")) { go("chat", { fresh: true }); return; }
+  // out of the onboarding to the app, as it is; the welcome comes back until a model runs
+  if (t.closest("#skip")) { go("chat"); return; }
   const c = t.closest<HTMLElement>("[data-chat]");
   if (c) { go("chat", { open: c.dataset.chat }); return; }
   if (t.closest("#machine")) { if ($("#mmenu").hidden) openMenu(); else closeMenu(); return; }

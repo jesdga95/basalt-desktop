@@ -17,33 +17,29 @@ module.exports = async (h) => {
   for (const [tag, ok] of [["v9.0.1", true], ["v9.0.2", false], ["v9.0.3", true]]) fake(data, tag, ok);
   fs.writeFileSync(path.join(data, "engines", "active"), "v9.0.1");
   await require("./onb.cjs").pairBox(h);
-  await until(`document.querySelector("#mdl .stx")`, "this PC paired", 60000);
-  // the first run page may redraw under the menu while it reads the machine, so open it until the page shows
-  await until(`(() => { if (document.querySelector('.engine [data-tab="versions"]')) return true; document.querySelector("[data-dots]").click(); document.querySelector('#pop [data-go="engine"]')?.click(); return false; })()`, "the engine page", 30000);
-  await click('.engine [data-tab="versions"]');
-  const row = (tag) => `[...document.querySelectorAll(".engine .vrow")].find((r) => r.querySelector(".nm").textContent === "Basalt ${tag}")`;
-  await until(`${row("v9.0.3")}?.querySelector("[data-switch]")`, "v9.0.3 with Switch to this version", 30000);
+  await require("./onb.cjs").nav(h, "engine");
+  await click(".page [data-versions]");
+  const row = (tag) => `[...document.querySelectorAll(".page .eng-ver .mrow")].find((r) => r.querySelector("b").textContent === "Basalt ${tag}")`;
+  await until(`${row("v9.0.3")}?.querySelector("[data-switch]")`, "v9.0.3 with Switch", 30000);
   await shot("switch-01-versions");
 
   await js(`${row("v9.0.3")}.querySelector("[data-switch]").click()`);
-  await until(`document.querySelector(".engine [data-switch-yes]")`, "the confirm row");
+  await until(`document.querySelector(".page [data-switch-yes]")`, "the confirm row");
   await shot("switch-02-confirm");
-  await click(".engine [data-switch-yes]");
-  await until(`${row("v9.0.3")}.textContent.includes("current")`, "v9.0.3 current", 30000);
-  await until(`document.querySelector(".engine [data-previous]")?.textContent.includes("v9.0.1")`, "Previous version v9.0.1");
+  await click(".page [data-switch-yes]");
+  await until(`${row("v9.0.3")}?.querySelector(".tag")?.textContent === "Current"`, "v9.0.3 current", 30000);
+  await until(`document.querySelector(".page [data-previous]")?.textContent.includes("v9.0.1")`, "Go back to v9.0.1");
   await shot("switch-03-switched");
 
   await js(`${row("v9.0.2")}.querySelector("[data-switch]").click()`);
-  await until(`document.querySelector(".engine [data-switch-yes]")`, "the confirm row");
-  await click(".engine [data-switch-yes]");
-  await until(`document.querySelector(".engine .err-line")?.textContent.includes("Back on v9.0.3")`, "the rollback and its reason", 30000);
-  const err = await js(`document.querySelector(".engine .err-line").textContent`);
-  if (!err.includes("libcudart")) throw new Error(`the reason is not plain: ${err}`);
-  if (!(await js(`${row("v9.0.3")}.textContent.includes("current")`))) throw new Error("v9.0.3 is not current after the rollback");
+  await until(`document.querySelector(".page [data-switch-yes]")`, "the confirm row");
+  await click(".page [data-switch-yes]");
+  await until(`document.querySelector(".page .eng-ver .err")?.textContent.includes("libcudart")`, "the rollback and its plain reason", 30000);
+  await until(`${row("v9.0.3")}?.querySelector(".tag")?.textContent === "Current"`, "v9.0.3 current after the rollback", 10000);
   await shot("switch-04-rolled-back");
 
-  await click(".engine [data-previous]");
-  await until(`${row("v9.0.1")}.textContent.includes("current")`, "back on v9.0.1", 30000);
+  await click(".page [data-previous]");
+  await until(`${row("v9.0.1")}?.querySelector(".tag")?.textContent === "Current"`, "back on v9.0.1", 30000);
   await wait(300);
   await shot("switch-05-previous");
 };

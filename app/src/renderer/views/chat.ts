@@ -24,16 +24,8 @@ export function dayGroups(list: ChatSummary[], now = new Date()): { label: strin
   return out.filter((g) => g.chats.length);
 }
 
-/** Set once the first reply ever has been shown with its speed. */
-const FIRST_REPLY = "basalt.firstReply";
-const firstReply = (): boolean => !localStorage.getItem(FIRST_REPLY);
 /** How edits and commands go, kept for every chat: Ask for edits until the user picks Auto. */
 const MODE = "basalt.mode";
-/** Prompts for the very first reply: long enough to show the speed, short to pick. */
-const READY = [
-  "Write a 600-word short story about a lighthouse keeper who finds a radio",
-  "Explain how a GPU runs a transformer, step by step",
-];
 
 export interface Chat {
   view: View;
@@ -79,8 +71,6 @@ function makeChat(): Chat {
     placeholder: () => (loadedModel() ? `Message ${shortName(loadedModel())}` : modelComing() ? "Type now; it sends when the model is ready" : "Message"),
     empty,
     changed: () => { shell.chrome(); if (!convo.streaming) void loadList(); void project.refresh(); },
-    speed: () => firstReply() && !cur.folder,
-    spoke: () => localStorage.setItem(FIRST_REPLY, "1"),
     branch: (turns) => { void api.agent.request("POST", "/a/v1/chats", { folder: cur.folder, turns }).then((r) => { show(r as Open); void loadList(); shell.toast("Branched into a new chat.", true); }); },
     uncommitted: () => project.uncommitted(),
     review: () => shell.panel("changes"),
@@ -90,10 +80,6 @@ function makeChat(): Chat {
   function empty(): string {
     const model = loadedModel();
     const where = `${esc(shortName(model))} on ${esc(S.machine?.name ?? "this PC")}`;
-    if (model && firstReply() && !cur.folder) {
-      return `<div class="hello"><h2>Ready. Pick something to watch it fly.</h2><p>${where} · or type your own below</p>`
-        + `<div class="prompts">${READY.map((p) => `<button type="button" class="sq" data-prompt="${esc(p)}">${esc(p)}</button>`).join("")}</div></div>`;
-    }
     if (model) return `<div class="hello"><h2>What are we working on?</h2><p>${cur.folder ? `${where} · in <code>${esc(cur.folder.name)}</code>` : `${where} · nothing leaves your network`}</p></div>`;
     const coming = modelComing();
     if (coming) return `<div class="hello"><h2>${esc(coming.name || "The model")} is loading${coming.percent != null ? `, ${Math.round(coming.percent)}%` : ""}</h2><p>Type your first message now; it goes as soon as the model is ready.</p></div>`;
@@ -134,14 +120,6 @@ function makeChat(): Chat {
     const t = e.target as HTMLElement;
     const goEl = t.closest<HTMLElement>("[data-go]");
     if (goEl) { shell.go(goEl.dataset.go as "models"); return; }
-    const prompt = t.closest<HTMLElement>("[data-prompt]");
-    if (prompt) {
-      // the first reply writes its answer straight away, without a thought first, so the speed shows in the text
-      const think = convo.think;
-      convo.think = false;
-      void convo.send(prompt.dataset.prompt as string, []).finally(() => { convo.think = think; convo.chrome(); });
-      return;
-    }
     const start = t.closest<HTMLButtonElement>("[data-start]");
     if (start) {
       start.disabled = true; start.textContent = "Starting";
