@@ -45,9 +45,10 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | GET /m/v1/docs/read?path=&section= | | one docs page or section |
 | GET /m/v1/stream | | WebSocket, see below |
 | GET /m/v1/folders, POST /m/v1/folders, DELETE /m/v1/folders/{id} | `{path}` (absolute) | the workspace folders on this machine `[{id, path, name}]` |
+| PATCH /m/v1/folders/{id} | `{auto_edit?, allow?}` | the folder's rules: edits that apply without asking, commands (exact lines) that run without asking |
 | GET /m/v1/folders/{id}/tree?path=&depth= | | `{entries[{path, dir}]}`, folders first, without .git, node_modules and build output |
 | POST /m/v1/folders/{id}/tools/{read,search,list,edit,run} | the tool's arguments | `{result}` now, or `{pending: {id, kind, ...}}` for edit (with its diff) and run |
-| POST /m/v1/folders/{id}/actions/{action} | `{approve}` | approves (does it, `{result}`) or denies a pending action, once |
+| POST /m/v1/folders/{id}/actions/{action} | `{approve, always?}` | approves (does it, `{result}`) or denies a pending action, once; `always` adds an approved command to `allow` |
 | GET /m/v1/folders/{id}/git, /git/diff?path= | | `{branch, upstream, ahead, behind, changes[{path, code, added, removed}]}`; `{diff}` |
 | POST /m/v1/folders/{id}/git/commit | `{message, paths?}` | stages (all, or `paths`) and commits as the user's git identity; `{commit}` |
 | any /v1/*, GET /api/salty/config, /health, /status | | proxied to `basalt serve` on 127.0.0.1 with its key |
