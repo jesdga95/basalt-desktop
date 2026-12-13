@@ -1,5 +1,7 @@
 // Drives the built app headless for the end-to-end smoke: `electron test/e2e/drive.cjs <plan.cjs> <shots dir>`.
-// The plan exports an async function that gets { js, click, until, wait, shot } and walks the app like a person would.
+// The plan exports an async function that gets { js, click, until, wait, shot, record } and walks the app like a person
+// would. `record(dir)` captures frames until the function it returns is called; it resolves to the frame list
+// (`list.txt`, in ffmpeg's concat format with each frame's real duration).
 const { app, BrowserWindow } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -38,9 +40,34 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(shotsDir, `${name}.png`), img.toPNG());
     console.log(`shot ${name}`);
   };
+  const record = (dir) => {
+    fs.mkdirSync(dir, { recursive: true });
+    let on = true, n = 0, last = Date.now();
+    const lines = [];
+    const loop = (async () => {
+      while (on) {
+        const t0 = Date.now();
+        const img = await wc.capturePage();
+        const name = `f${String(n++).padStart(5, "0")}.jpg`;
+        fs.writeFileSync(path.join(dir, name), img.toJPEG(90));
+        const now = Date.now();
+        if (lines.length) lines.push(`duration ${((now - last) / 1000).toFixed(3)}`);
+        lines.push(`file '${name}'`);
+        last = now;
+        await wait(Math.max(0, 66 - (Date.now() - t0)));
+      }
+    })();
+    return async () => {
+      on = false;
+      await loop;
+      lines.push("duration 0.066", lines[lines.length - 2]);
+      fs.writeFileSync(path.join(dir, "list.txt"), `${lines.join("\n")}\n`);
+      console.log(`recorded ${n} frames`);
+    };
+  };
   let code = 0;
   try {
-    await require(path.resolve(planFile))({ js, click, until, wait, shot });
+    await require(path.resolve(planFile))({ js, click, until, wait, shot, record });
   } catch (e) {
     console.log(`FAILED: ${e.message}`);
     await shot("failure").catch(() => {});
