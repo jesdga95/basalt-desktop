@@ -90,10 +90,11 @@ const LABEL: Record<Fixture, string> = { conv: "Conversation", struct: "Structur
 const KEY = "basalt.bench";
 const saved = (): Result | null => { try { return JSON.parse(localStorage.getItem(KEY) || "null") as Result | null; } catch { return null; } };
 
-/** One fixture against the engine, through the Manager's /v1 proxy. */
-async function post(id: Fixture, model: string): Promise<Row> {
+/** One fixture against the engine, through the Manager's /v1 proxy. Aborting `signal` closes the connection all the way to
+ * the engine, which stops the request. */
+async function post(id: Fixture, model: string, signal: AbortSignal): Promise<Row> {
   const t0 = performance.now();
-  const j = await req<StateFrame>("POST", "/v1/chat/completions", benchBody(id, model, Date.now()));
+  const j = await req<StateFrame>("POST", "/v1/chat/completions", benchBody(id, model, Date.now()), signal);
   const T = benchTimings(j, performance.now() - t0);
   if (!T) throw new Error("the engine answered with no tokens");
   return benchRow(id, T);
@@ -111,30 +112,30 @@ export async function benchmark(fresh = false): Promise<void> {
   const rows: Partial<Record<Fixture, Row>> = {};
   const host = document.createElement("div");
   host.className = "dlg-back bench";
-  let stop = false;
+  const ctl = new AbortController();
   const paint = (cur: Fixture | null, t0: number) => {
     host.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" aria-label="Benchmark"><div class="dlg-h"><b>Benchmark</b></div><p>${esc(r.model)}${r.gpu ? ` · ${esc(r.gpu)}` : ""}</p><div class="bt">`
       + BENCH_ORDER.map((id) => `<div class="br"><span>${LABEL[id]}</span><b>${rows[id] ? `${rows[id]!.tps.toLocaleString("en-US", { maximumFractionDigits: id === "prefill" ? 0 : 1, minimumFractionDigits: id === "prefill" ? 0 : 1 })} <small>tok/s</small>` : id === cur ? `${((performance.now() - t0) / 1000).toFixed(1)} s` : ""}</b></div>`).join("")
       + `</div><div class="dlg-acts"><button type="button" class="btn" data-bstop>Cancel</button></div></div>`;
   };
   document.body.append(host);
-  host.addEventListener("click", (e) => { if ((e.target as HTMLElement).closest("[data-bstop]")) stop = true; });
+  host.addEventListener("click", (e) => { if ((e.target as HTMLElement).closest("[data-bstop]")) ctl.abort(); });
   let cur: Fixture | null = null, t0 = performance.now();
-  const tick = setInterval(() => { if (!stop) paint(cur, t0); }, 200);
+  const tick = setInterval(() => { if (!ctl.signal.aborted) paint(cur, t0); }, 200);
   try {
     for (const id of BENCH_ORDER) {
+      if (ctl.signal.aborted) return;
       cur = id; t0 = performance.now(); paint(cur, t0);
-      const row = await post(id, r.model);
-      if (stop) return;
-      rows[id] = row;
+      rows[id] = await post(id, r.model, ctl.signal);
     }
   } catch (x) {
-    if (!stop) await confirmDialog({ title: "The benchmark stopped", text: x instanceof Error ? x.message : String(x), yes: "OK" });
+    if (!ctl.signal.aborted) await confirmDialog({ title: "The benchmark stopped", text: x instanceof Error ? x.message : String(x), yes: "OK" });
     return;
   } finally {
     clearInterval(tick);
     host.remove();
   }
+  if (ctl.signal.aborted) return;
   const result: Result = { model: r.model, gpu: r.gpu, cpu: r.cpu, build: r.build, rows, at: Date.now() };
   localStorage.setItem(KEY, JSON.stringify(result));
   await showCard(result);

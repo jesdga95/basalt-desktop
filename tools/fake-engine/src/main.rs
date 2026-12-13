@@ -1,7 +1,8 @@
 //! A stand-in for the Basalt engine, for the end-to-end tests that run without a GPU: `basalt serve --config C
 //! --api-key-file K --host H --port P`. It reports one loaded model and answers chat completions by the markers in the
 //! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [code], [fast], [think], [docs]; anything else gets a
-//! short greeting. `POST /v1/answer_now` ends a running reply's thinking, by its `x-client-request-id`. A request without streaming that asks for a commit message gets one.
+//! short greeting. `GET /v1/fake/log` lists every chat request as `{id, started_ms, ended_ms, end}` where `end` is "done" or
+//! "cancelled" (its client went away before the reply was whole), null while it runs. `POST /v1/answer_now` ends a running reply's thinking, by its `x-client-request-id`. A request without streaming that asks for a commit message gets one.
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -36,6 +37,40 @@ async fn answer_now(Json(b): Json<Value>) -> Response {
     Json(json!({"object": "answer_now", "request_id": id, "state": "thinking"})).into_response()
 }
 
+/// Every chat request, in order: when it started and ended (ms since the first request) and how it ended.
+static LOG: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// One chat request in the log. Dropped before `finish`, its client went away: the engine's cancel.
+struct Tracked {
+    at: usize,
+    done: bool,
+}
+
+impl Tracked {
+    fn new() -> Tracked {
+        let ms = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
+        let mut l = LOG.lock().unwrap();
+        let id = l.len();
+        l.push(json!({"id": id, "started_ms": ms, "ended_ms": null, "end": null}));
+        Tracked { at: id, done: false }
+    }
+
+    /// The reply went out whole.
+    fn finish(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        let ms = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
+        let mut l = LOG.lock().unwrap();
+        l[self.at]["ended_ms"] = json!(ms);
+        l[self.at]["end"] = json!(if self.done { "done" } else { "cancelled" });
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -59,6 +94,7 @@ async fn main() {
         )
         .route("/v1/chat/completions", post(chat))
         .route("/v1/answer_now", post(answer_now))
+        .route("/v1/fake/log", get(|| async { Json(Value::Array(LOG.lock().unwrap().clone())) }))
         .layer(middleware::from_fn_with_state(Key(key), guard))
         .with_state(());
     let l = tokio::net::TcpListener::bind(format!("{}:{}", arg("--host"), arg("--port"))).await.expect("bind");
@@ -266,6 +302,7 @@ fn decide(b: &Value) -> Step {
 }
 
 async fn chat(headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Response {
+    let tracked = Tracked::new();
     let rid = headers.get("x-client-request-id").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     if b["stream"] != true {
         let commit = b["messages"][0]["content"].as_str().is_some_and(|s| s.contains("commit message"));
@@ -273,7 +310,9 @@ async fn chat(headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Response 
         // the server's figures, as the benchmark reads them: fixed numbers, a short prompt read at 10.4K tok/s
         let prompt_n = b["messages"].as_array().map_or(0, |m| m.iter().map(|x| text_of(x).len()).sum::<usize>()) / 2;
         let n = b["max_tokens"].as_u64().unwrap_or(64).min(600);
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // a longer answer takes longer (4 ms a token), so the benchmark's steps last long enough to cancel
+        tokio::time::sleep(std::time::Duration::from_millis((n * 4).max(300))).await;
+        tracked.finish();
         return Json(json!({"choices": [{"message": {"role": "assistant", "content": text}}],
             "usage": {"prompt_tokens": prompt_n, "completion_tokens": n},
             "timings": {"prompt_n": prompt_n, "prompt_per_second": 10412.0, "predicted_n": n, "predicted_per_second": 548.6,
@@ -324,17 +363,24 @@ async fn chat(headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Response 
             items.push((0, Some("data: [DONE]\n\n".into()), false));
         }
     }
-    let s = stream::unfold(items.into_iter(), move |mut it| {
+    let s = stream::unfold((items.into_iter(), tracked), move |(mut it, tracked)| {
         let rid = rid.clone();
         async move {
-            let mut next = it.next()?;
+            let Some(mut next) = it.next() else {
+                tracked.finish();
+                return None;
+            };
             while next.2 && !rid.is_empty() && ANSWER_NOW.lock().unwrap().contains(&rid) {
-                next = it.next()?;
+                let Some(n) = it.next() else {
+                    tracked.finish();
+                    return None;
+                };
+                next = n;
             }
             let (delay, data, _) = next;
             tokio::time::sleep(Duration::from_millis(delay)).await;
             // a missing frame is a dropped connection
-            Some((data.ok_or_else(|| std::io::Error::other("the engine went away")), it))
+            Some((data.ok_or_else(|| std::io::Error::other("the engine went away")), (it, tracked)))
         }
     });
     ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(s)).into_response()

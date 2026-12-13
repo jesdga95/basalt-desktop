@@ -497,3 +497,62 @@ fn saltys_prompt_names_every_place_of_the_app_and_no_other() {
         assert!(!prompt.contains(gone), "{gone}");
     }
 }
+
+/// Sets its flag when dropped: the engine's side of a request that ended.
+struct Ended(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn stop_closes_the_engine_request_whether_it_answered_yet_or_not() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for answering in [false, true] {
+        let (started, ended) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (s, e) = (started.clone(), ended.clone());
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let (s, g) = (s.clone(), Ended(e.clone()));
+                async move {
+                    s.store(true, Ordering::SeqCst);
+                    if !answering {
+                        std::future::pending::<()>().await;
+                    }
+                    // one frame, then nothing: a reply that is still being generated
+                    let body = futures_util::stream::unfold((g, true), |(g, first)| async move {
+                        if !first {
+                            std::future::pending::<()>().await;
+                        }
+                        let f = frame(json!({"choices": [{"delta": {"content": "w "}}]}));
+                        Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(f)), (g, false)))
+                    });
+                    ([("content-type", "text/event-stream")], axum::body::Body::from_stream(body)).into_response()
+                }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let data = tempfile::tempdir().unwrap();
+        let a = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+        let ep = Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() };
+        let ctx = Ctx::new(a, Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0, auto: false });
+        let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
+        let (c, t) = (ctx.clone(), turns.clone());
+        let task = tokio::spawn(async move { run(&c, &t, None, true).await });
+        while !started.load(Ordering::SeqCst) || (answering && turns.snapshot().len() < 2) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!ended.load(Ordering::SeqCst));
+        ctx.stop();
+        assert_eq!(task.await.unwrap(), Outcome::Stopped);
+        let t0 = std::time::Instant::now();
+        while !ended.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(1) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ended.load(Ordering::SeqCst), "the engine request outlived Stop (answering: {answering})");
+    }
+}

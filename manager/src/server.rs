@@ -366,6 +366,97 @@ fn terminate(pid: u32, force: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Sets its flag when dropped: the engine's side of a request that ended.
+    struct Ended(Arc<AtomicBool>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// An engine stand-in whose `/hold` never answers and whose `/stream` sends one chunk, then nothing; each notes
+    /// when its request ends (axum drops the handler when its client closes the connection).
+    async fn engine(hold: Arc<AtomicBool>, stream: Arc<AtomicBool>) -> u16 {
+        let app = axum::Router::new()
+            .route(
+                "/hold",
+                axum::routing::post(move || {
+                    let g = Ended(hold.clone());
+                    async move {
+                        let _g = g;
+                        std::future::pending::<()>().await;
+                    }
+                }),
+            )
+            .route(
+                "/stream",
+                axum::routing::post(move || {
+                    let g = Ended(stream.clone());
+                    async move {
+                        let s = futures_util::stream::unfold((g, true), |(g, first)| async move {
+                            if !first {
+                                std::future::pending::<()>().await;
+                            }
+                            Some((Ok::<_, std::io::Error>(axum::body::Bytes::from("data: x\n\n")), (g, false)))
+                        });
+                        axum::body::Body::from_stream(s)
+                    }
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        port
+    }
+
+    async fn ended(flag: &AtomicBool) -> bool {
+        for _ in 0..20 {
+            if flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn the_proxy_closes_the_engine_request_when_its_client_goes_away() {
+        basalt_common::fetch::install_tls_provider();
+        let (hold, stream) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let sup = Supervisor::new(engine(hold.clone(), stream.clone()).await, "k".into(), Arc::new(Hub::default()));
+        sup.set(State::Running, None);
+        let app = axum::Router::new().fallback(move |m: axum::http::Method, r: axum::extract::Request| {
+            let sup = sup.clone();
+            async move {
+                let pq = r.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
+                let h = r.headers().clone();
+                sup.forward(m, &pq, &h, r.into_body()).await
+            }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        for (path, flag) in [("/hold", &hold), ("/stream", &stream)] {
+            let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            c.write_all(format!("POST {path} HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{{}}").as_bytes())
+                .await
+                .unwrap();
+            if path == "/stream" {
+                // the first chunk is in the client's hands: the reply is streaming
+                let mut buf = [0u8; 512];
+                let n = c.read(&mut buf).await.unwrap();
+                assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200"));
+            } else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            assert!(!flag.load(Ordering::SeqCst), "{path} ended before its client left");
+            drop(c);
+            assert!(ended(flag).await, "{path}: the engine request outlived its client");
+        }
+    }
 
     #[test]
     fn the_engine_listens_on_loopback_only() {

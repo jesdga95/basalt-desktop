@@ -96,6 +96,8 @@ Other plans:
 - `plan-remote.cjs`: the whole onboarding against `test/e2e/box.sh <dir> <port>` (a stand-in RTX 5090 and engine): the
   connect list, a code pasted through the real clipboard in four forms, the welcome, setup, Ready with the speed measured
   from the stream, and the chat. `BASALT_E2E_FOUND` stands in for what mDNS would list.
+- `plan-benchcancel.cjs`: Cancel in the benchmark and Stop in the chat end the request on the stand-in engine within a second
+  (it logs requests at `/v1/fake/log`), and the benchmark starts no later step. Needs the variables of `plan-agent.cjs`.
 - `plan-onboard16.cjs`: a 16 GB card, and a pack already in the Downloads folder.
 - `plan-ssh.cjs`: installs over SSH. `test/e2e/ssh-testbox.sh <dir>` (with `MANAGER_PORT` if 7443 is taken) starts a throwaway sshd as the current user, with
   its own HOME and stand-ins for systemctl and loginctl. It prints the env the plan reads.

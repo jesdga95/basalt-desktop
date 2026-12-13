@@ -71,7 +71,16 @@ export const emit = (why: string): void => listeners.forEach((cb) => cb(why));
 
 // read from globalThis so modules that import the store also load in tests, where no preload runs
 export const api: BasaltApi = (globalThis as unknown as { basalt: BasaltApi }).basalt;
-export const req = <T = unknown>(method: string, path: string, body?: unknown): Promise<T> => api.manager.request(method, path, body) as Promise<T>;
+let nextReq = 1;
+/** A Manager route. Aborting `signal` closes the request all the way to the engine (a signal cannot cross the bridge, so the
+ * page numbers the request and asks the main process to abort that number). */
+export function req<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  if (!signal) return api.manager.request(method, path, body) as Promise<T>;
+  signal.throwIfAborted();
+  const id = nextReq++, abort = () => void api.manager.abort(id).catch(() => undefined);
+  signal.addEventListener("abort", abort, { once: true });
+  return (api.manager.request(method, path, body, id) as Promise<T>).finally(() => signal.removeEventListener("abort", abort));
+}
 
 export function handle(m: StreamMessage): void {
   switch (m.type) {

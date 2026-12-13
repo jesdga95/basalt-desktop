@@ -59,7 +59,19 @@ export function registerIpc(service: Service, agent: AgentProcess): void {
   handle("pair:ssh", (e, target, sshArgs, progressId) =>
     service.pairSsh(target, sshArgs, (p: InstallProgress) => push(e.sender, PUSH.progress, { progressId, ...p })),
   );
-  handle("manager:request", (_e, method, path, body) => service.request(method, path, body));
+  // a request the page can abort: its controller is kept under the window and the id the page chose
+  const inflight = new Map<string, AbortController>();
+  handle("manager:request", async (e, method, path, body, requestId) => {
+    if (requestId === undefined) return service.request(method, path, body);
+    const key = `${e.sender.id}:${requestId}`, ctl = new AbortController();
+    inflight.set(key, ctl);
+    try {
+      return await service.request(method, path, body, ctl.signal);
+    } finally {
+      inflight.delete(key);
+    }
+  });
+  handle("manager:abort", (e, requestId) => inflight.get(`${e.sender.id}:${requestId}`)?.abort());
   handle("agent:request", async (_e, method, path, body, withMachine) => {
     // the model's machine goes with the question; its token stays in this process
     if (withMachine) body = { ...(body as object), endpoint: await service.endpoint() };

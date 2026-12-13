@@ -101,8 +101,10 @@ export interface BasaltApi {
     ssh(target: string, sshArgs: string[], onProgress: (p: InstallProgress) => void): Promise<MachineInfo>;
   };
   manager: {
-    /** A Manager route on the current machine. */
-    request(method: string, path: string, body?: unknown): Promise<unknown>;
+    /** A Manager route on the current machine. With a `requestId` (the page's own number), `abort(requestId)` closes the
+     * connection, so the Manager closes its own to the engine and the engine stops the request; the promise then rejects. */
+    request(method: string, path: string, body?: unknown, requestId?: number): Promise<unknown>;
+    abort(requestId: number): Promise<void>;
     /** Subscribe to the current machine's stream; returns the unsubscribe function. */
     onStream(cb: (m: StreamMessage) => void, onStatus?: (s: StreamStatus) => void): () => void;
   };

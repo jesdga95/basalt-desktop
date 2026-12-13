@@ -19,7 +19,8 @@ export interface Invocations {
   "pair:gpu": [[], unknown];
   "pair:lan": [[host: string, port: number, code: string], unknown];
   "pair:ssh": [[target: string, sshArgs: string[], progressId: number], unknown];
-  "manager:request": [[method: string, path: string, body?: unknown], unknown];
+  "manager:request": [[method: string, path: string, body?: unknown, requestId?: number], unknown];
+  "manager:abort": [[requestId: number], void];
   "agent:request": [[method: string, path: string, body?: unknown, withMachine?: boolean], unknown];
   "agent:subscribe": [[], void];
   "stream:subscribe": [[], void];

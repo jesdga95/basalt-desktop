@@ -33,6 +33,25 @@ describe("ManagerClient", () => {
     await expect(client.request("PUT", "/m/v1/config", { text: "x" })).rejects.toThrow("bad config: fix line 3");
   });
 
+  it("aborting a request closes its connection, before and after the Manager answers", async () => {
+    const closed: string[] = [];
+    // /wait never answers; /part sends its headers and one chunk, then nothing
+    const { client } = await manager((req, res) => {
+      req.on("close", () => { if (!res.writableFinished) closed.push(req.url!); });
+      if (req.url === "/part") { res.writeHead(200); res.write("{"); }
+    });
+    for (const path of ["/wait", "/part"]) {
+      const ctl = new AbortController();
+      const p = client.request("POST", path, { a: 1 }, true, ctl.signal);
+      const failed = expect(p).rejects.toThrow(/abort/i);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(closed).not.toContain(path);
+      ctl.abort();
+      await failed;
+      await expect.poll(() => closed).toContain(path);
+    }
+  });
+
   it("hello needs no token", async () => {
     const { client } = await manager((req, res) => res.end(JSON.stringify({ auth: req.headers.authorization ?? null, product: "basalt-manager" })));
     expect(await client.hello()).toMatchObject({ auth: null, product: "basalt-manager" });

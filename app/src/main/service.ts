@@ -114,8 +114,8 @@ export class Service {
   // Requests and chat
 
   /** A Manager route on the current machine. */
-  async request(method: string, path: string, body?: unknown): Promise<unknown> {
-    return (await this.connection()).client.request(method, path, body);
+  async request(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+    return (await this.connection()).client.request(method, path, body, true, signal);
   }
 
   /** Where the agent reaches the current machine's Manager and engine: the host and port the app itself uses (an SSH

@@ -60,12 +60,13 @@ export class ManagerClient {
   }
 
   /** One JSON request. Throws an Error carrying the Manager's `error` text on a non-2xx answer. */
-  async request(method: string, path: string, body?: unknown, auth = true): Promise<unknown> {
+  async request(method: string, path: string, body?: unknown, auth = true, signal?: AbortSignal): Promise<unknown> {
     const res = await send(this.target, this.agent, {
       method,
       path,
       headers: this.headers(auth, body !== undefined),
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
     const text = await readText(res);
     const status = res.statusCode ?? 0;
