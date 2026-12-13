@@ -77,11 +77,24 @@ async fn tree(State(app): S, UrlPath(id): UrlPath<String>, Query(q): Query<TreeQ
 #[derive(Deserialize)]
 struct FileQ {
     path: String,
+    /// The file as bytes (base64) for the image viewer, instead of text.
+    #[serde(default)]
+    bytes: bool,
 }
 
-/// One text file of the folder, whole, for the files panel's viewer (and to attach it to a question).
+/// One text file of the folder, whole, for the files panel's viewer (and to attach it to a question); with `bytes`,
+/// an image as base64 with its type, or only its size when it is over the preview cap.
 async fn file(State(app): S, UrlPath(id): UrlPath<String>, Query(q): Query<FileQ>) -> R {
     let f = app.work.folder(&id)?;
+    if q.bytes {
+        use base64::Engine;
+        let mime = fs::image_type(&q.path).ok_or_else(|| format!("{} is not an image the viewer shows", q.path))?;
+        return Ok(Json(match fs::bytes(&f.path, &q.path)? {
+            (size, Some(b)) => json!({"path": q.path, "size": size, "mime": mime,
+                                      "base64": base64::engine::general_purpose::STANDARD.encode(b)}),
+            (size, None) => json!({"path": q.path, "size": size, "mime": mime, "too_large": true}),
+        }));
+    }
     let text = fs::content(&f.path, &q.path)?;
     Ok(Json(json!({"path": q.path, "text": text, "size": text.len()})))
 }

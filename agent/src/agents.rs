@@ -74,6 +74,7 @@ pub fn work(f: &Folder, machine: &str, auto: bool) -> Agent {
         } else {
             "Edits and commands wait for the user's approval. If the user denies one, do not retry it the same way; ask what they want instead.".into()
         },
+        "The app shows the folder's files in its Files panel, images included: a file you write or edit opens there from its step. Point the user to it; never tell them to open a file in a browser or an image viewer.".into(),
         "When you are done, say briefly what you changed and why.".into(),
     ]
     .join("\n\n");

@@ -50,9 +50,9 @@ module.exports = async (h) => {
 
   // a new chat in a folder: the picker with the recent folder, tool steps, an edit waiting, the edit applied
   await nav("chat");
-  await until(`document.querySelector("${C} .pick .fold[data-fold]")`, "the recent folder", 20000);
+  await until(`document.querySelector("${C} .pick .fold[data-pickf]")`, "the recent folder", 20000);
   await shot("folder-recent");
-  await click(`${C} .pick .fold[data-fold]`);
+  await click(`${C} .pick .fold[data-pickf]`);
   await until(`document.querySelector("${C} .fold[aria-current=true]") && !document.querySelector("${C} textarea").disabled`, "the recent folder picked", 20000);
   await click('[data-p="files"]');
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
@@ -88,6 +88,42 @@ module.exports = async (h) => {
   await until(`document.querySelector("#p-changes .diff .a")`, "the diff");
   await until(`document.querySelector("#p-changes [data-msg]")?.value.length > 0`, "the commit message", 20000);
   await shot("app-p-changes");
+
+  // the Files panel's image viewer: a photo-like PNG, a transparent PNG over the checkerboard, and an SVG the model
+  // writes, opened from its step, shown as a picture (its script never runs) and as code
+  const png = (w, hgt, px) => {
+    const zlib = require("node:zlib");
+    const chunk = (type, data) => { const b = Buffer.alloc(8 + data.length + 4); b.writeUInt32BE(data.length, 0); b.write(type, 4); data.copy(b, 8); b.writeUInt32BE(zlib.crc32(Buffer.concat([Buffer.from(type), data])) >>> 0, 8 + data.length); return b; };
+    const raw = Buffer.alloc((w * 4 + 1) * hgt);
+    for (let y = 0; y < hgt; y++) for (let x = 0; x < w; x++) Buffer.from(px(x, y)).copy(raw, y * (w * 4 + 1) + 1 + x * 4);
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(hgt, 4); ihdr[8] = 8; ihdr[9] = 6;
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+  };
+  fs.writeFileSync(path.join(work, "sunset.png"), png(320, 200, (x, y) => [255 - y, 90 + (x >> 2), 40 + (y >> 1), 255]));
+  fs.writeFileSync(path.join(work, "badge.png"), png(160, 160, (x, y) => { const d = Math.hypot(x - 80, y - 80); return d < 60 ? [255, 122, 61, 255] : d < 70 ? [255, 181, 71, 140] : [0, 0, 0, 0]; }));
+  await click('[data-p="files"]');
+  await until(`document.querySelector('#p-files [data-file="sunset.png"]')`, "the PNGs in the tree", 20000);
+  await click('#p-files [data-file="sunset.png"]');
+  await until(`document.querySelector("#p-files .imeta")?.textContent.startsWith("320 × 200 px")`, "the PNG with its size", 10000);
+  await shot("files-png");
+  await click("#p-files [data-fback]");
+  await click('#p-files [data-file="badge.png"]');
+  await until(`document.querySelector("#p-files .imeta")?.textContent.startsWith("160 × 160 px")`, "the transparent PNG", 10000);
+  await shot("files-png-transparent");
+  await click("#p-files [data-x]");
+  await ask(C, "[img] draw a logo");
+  await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the SVG write waiting", 20000);
+  await click(`${C} .dock [data-allow=once]`);
+  await until(`document.querySelector('${C} [data-img="logo.svg"]')`, "the image step", 20000);
+  await idle(C, "the image turn to end");
+  await click(`${C} [data-img="logo.svg"]`);
+  await until(`document.querySelector("#p-files.on .imgv img")?.naturalWidth > 0`, "the SVG as a picture", 10000);
+  if (await js(`document.title === "ran"`)) throw new Error("the SVG's script ran");
+  await shot("files-svg-image");
+  await click("#p-files [data-fsvg]");
+  await until(`document.querySelector("#p-files .code.wrap")`, "the SVG as code", 10000);
+  await shot("files-svg-code");
+  await click("#p-files [data-x]");
   await click('[data-p="salty"]');
   await until(`document.querySelector("#drawer.on .sconv textarea")`, "Salty's panel");
   await wait(300);

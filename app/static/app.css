@@ -534,3 +534,14 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 .bench .shr .note { color: var(--fg3); font-size: 13px; min-height: 18px; }
 .bench .dlg-acts .grow { flex: 1; }
 .bench .dlg-h .icon { margin: -8px -8px 0 0; }
+/* the files panel's image viewer: the picture fitted and centred over a quiet checkerboard (for transparency), its
+   pixel and file size under it; a click opens it full size */
+.imgv { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.imgbox { display: grid; place-items: center; width: 100%; padding: 12px; border-radius: 8px; cursor: zoom-in;
+  background: repeating-conic-gradient(#1b1c1f 0 25%, #151618 0 50%) 0 0 / 16px 16px; }
+.imgbox img { display: block; max-width: 100%; max-height: calc(100vh - 220px); object-fit: contain; }
+.imeta { margin: 0; color: var(--fg3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+/* text files wrap long lines in the viewer instead of scrolling sideways */
+.panel .code.wrap div { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 14px; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.panel .code.wrap i { width: auto; padding-right: 0; }
+.ptop .t [data-fsvg] { margin-left: auto; color: var(--icon); flex: none; }

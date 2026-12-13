@@ -22,14 +22,14 @@ module.exports = async (h) => {
   await click(`${C} .pick [data-start]`);
   await until(`document.querySelector("#machine .hs.ready")`, "the engine ready", 90000);
   // every chat works in a folder: nothing sends until one is picked
-  await until(`document.querySelector("${C} .pick [data-fold-other]")`, "the folder picker", 20000);
+  await until(`document.querySelector("${C} .pick [data-pickf-other]")`, "the folder picker", 20000);
   const gate = await js(`(() => { const t = document.querySelector("${C} textarea"); return { off: t.disabled, says: t.placeholder, send: document.querySelector("${C} .send").disabled, h: document.querySelector("${C} .pick h2").textContent }; })()`);
   if (!gate.off || !gate.send || gate.says !== "Pick a folder to start" || gate.h !== "What are we working on?") throw new Error(`the composer is not waiting for a folder: ${JSON.stringify(gate)}`);
   await js(`(() => { const t = document.querySelector("${C} textarea"); t.value = "hello"; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
   await wait(500);
   if (await js(`!!document.querySelector("${C} .msg")`)) throw new Error("a message went out before a folder was picked");
   await shot("folder-01-picker");
-  await click(`${C} [data-fold-other]`);
+  await click(`${C} [data-pickf-other]`);
   await until(`document.querySelector("${C} .fold[aria-current=true]") && !document.querySelector("${C} textarea").disabled`, "the folder picked", 20000);
   if (await js(`document.querySelector("#ttl .in")?.textContent !== ${JSON.stringify(require("node:path").basename(work))}`)) throw new Error("the title bar does not name the folder");
   await shot("folder-02-picked");

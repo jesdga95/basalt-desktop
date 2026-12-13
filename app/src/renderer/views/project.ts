@@ -2,7 +2,7 @@
 // commit message the model drafts, Commit and Push). Everything is read on this computer by the agent, and only inside
 // the opened folder; git runs as the user, with their identity and keys.
 import type { ChatFolder } from "../../shared/api";
-import { counts, diffRows, errText, esc, ic } from "../dom";
+import { counts, diffRows, errText, esc, ic, lightbox, size } from "../dom";
 import { api, loadedModel } from "../store";
 
 interface Entry { path: string; dir: boolean }
@@ -10,6 +10,9 @@ interface Change { path: string; code: string; added: number | null; removed: nu
 interface Git { branch: string; upstream: string | null; ahead: number; behind: number; remote: boolean; changes: Change[] }
 
 const NOT_REPO = /not a git repository/i;
+/** The files the viewer shows as images, by extension. */
+export const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
+interface Viewing { path: string; text: string; error: string; image?: { url: string; size: number }; big?: number; code?: boolean }
 
 /** A changed file's counts as the tree and the Changes panel show them; "new" for a file git does not track yet. */
 const changeCounts = (c: Change): string => (c.added == null ? `<span class="add">${c.code === "??" ? "new" : "changed"}</span>` : counts(c.added, c.removed ?? 0));
@@ -20,7 +23,7 @@ class Project {
   private open = new Set<string>([""]);
   private git: Git | null = null;
   private gitErr = "";
-  private viewing: { path: string; text: string; error: string } | null = null;
+  private viewing: Viewing | null = null;
   private diffs = new Map<string, string>();
   private unfolded = new Set<string>();
   private message = "";
@@ -127,12 +130,22 @@ class Project {
     const f = this.folder, g = this.git;
     const ft = this.files.querySelector(".t") as HTMLElement, fb = this.files.querySelector(".pbody") as HTMLElement;
     const fadd = this.files.querySelector("[data-fadd]") as HTMLElement;
-    fadd.hidden = !this.viewing || !!this.viewing.error;
+    fadd.hidden = !this.viewing || !!this.viewing.error || (!!this.viewing.image && !this.viewing.code) || this.viewing.big != null;
     if (!f) { ft.innerHTML = `${ic("folder")}<b>Files</b>`; fb.innerHTML = this.openFolder(); }
     else if (this.viewing) {
-      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button><b class="mono">${esc(this.viewing.path)}</b>`;
-      fb.innerHTML = this.viewing.error ? `<p class="empty">${esc(this.viewing.error)}</p>`
-        : `<div class="code">${this.viewing.text.replace(/\n$/, "").split("\n").map((l, i) => `<div><i>${i + 1}</i>${esc(l)}</div>`).join("")}</div>`;
+      const v = this.viewing, svg = /\.svg$/i.test(v.path) && !!v.image;
+      // an SVG flips between its picture and its source
+      const flip = svg ? `<button type="button" class="icon" data-fsvg aria-label="${v.code ? "Image" : "Code"}" title="${v.code ? "Show the image" : "Show the code"}">${ic(v.code ? "image" : "code")}</button>` : "";
+      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button><b class="mono">${esc(v.path)}</b>${flip}`;
+      if (v.error) fb.innerHTML = `<p class="empty">${esc(v.error)}</p>`;
+      else if (v.big != null) fb.innerHTML = `<p class="empty">Too large to preview, ${esc(size(v.big))}</p>`;
+      // an image goes in as an <img> from a data URL, never inlined into the page, so an SVG's scripts cannot run
+      else if (v.image && !v.code) {
+        fb.innerHTML = `<div class="imgv"><button type="button" class="imgbox" data-fzoom title="Open full size"><img alt="${esc(v.path)}" src="${esc(v.image.url)}"></button><p class="imeta">${esc(size(v.image.size))}</p></div>`;
+        const img = fb.querySelector("img") as HTMLImageElement, meta = fb.querySelector(".imeta") as HTMLElement;
+        const say = () => { if (img.naturalWidth) meta.textContent = `${img.naturalWidth} × ${img.naturalHeight} px · ${size(v.image!.size)}`; };
+        if (img.complete) say(); else img.addEventListener("load", say, { once: true });
+      } else fb.innerHTML = `<div class="code wrap">${v.text.replace(/\n$/, "").split("\n").map((l, i) => `<div><i>${i + 1}</i>${esc(l)}</div>`).join("")}</div>`;
     } else {
       ft.innerHTML = `${ic("folder")}<b title="${esc(f.path)}">${esc(f.name)}</b>${g ? `${ic("branch")}<span>${esc(g.branch)}</span>` : ""}`;
       fb.innerHTML = `<div class="tree">${this.treeRows("", 0) || '<p class="empty">This folder is empty</p>'}</div>`;
@@ -175,6 +188,8 @@ class Project {
   private clickFiles(e: Event): void {
     const t = e.target as HTMLElement;
     if (t.closest("[data-fback]")) { this.viewing = null; this.draw(); return; }
+    if (t.closest("[data-fzoom]") && this.viewing?.image) { lightbox(this.viewing.image.url); return; }
+    if (t.closest("[data-fsvg]") && this.viewing) { void this.flipSvg(); return; }
     if (t.closest("[data-fadd]") && this.viewing) { this.attach(this.viewing.path.split("/").pop() || this.viewing.path, this.viewing.text); return; }
     const d = t.closest<HTMLElement>("[data-dir]");
     if (d) {
@@ -183,12 +198,33 @@ class Project {
       return;
     }
     const f = t.closest<HTMLElement>("[data-file]");
-    if (f) {
-      const p = f.dataset.file as string;
-      void this.req<{ text: string }>("GET", `${this.base()}/file?path=${encodeURIComponent(p)}`)
-        .then((r) => { this.viewing = { path: p, text: r.text, error: "" }; }, (x) => { this.viewing = { path: p, text: "", error: errText(x) }; })
-        .finally(() => this.draw());
+    if (f) void this.openFile(f.dataset.file as string);
+  }
+
+  /** A file of the folder in the viewer: an image as a picture (up to the agent's preview cap), anything else as text. */
+  async openFile(p: string): Promise<void> {
+    if (!this.folder) return;
+    try {
+      if (IMAGE.test(p)) {
+        const r = await this.req<{ size: number; mime: string; base64?: string; too_large?: boolean }>("GET", `${this.base()}/file?path=${encodeURIComponent(p)}&bytes=true`);
+        this.viewing = r.too_large || !r.base64 ? { path: p, text: "", error: "", big: r.size } : { path: p, text: "", error: "", image: { url: `data:${r.mime};base64,${r.base64}`, size: r.size } };
+      } else {
+        const r = await this.req<{ text: string }>("GET", `${this.base()}/file?path=${encodeURIComponent(p)}`);
+        this.viewing = { path: p, text: r.text, error: "" };
+      }
+    } catch (x) { this.viewing = { path: p, text: "", error: errText(x) }; }
+    this.draw();
+  }
+
+  /** An SVG's picture or its source, read as text the first time. */
+  private async flipSvg(): Promise<void> {
+    const v = this.viewing;
+    if (!v) return;
+    if (!v.code && !v.text) {
+      try { v.text = (await this.req<{ text: string }>("GET", `${this.base()}/file?path=${encodeURIComponent(v.path)}`)).text; } catch (x) { v.error = errText(x); }
     }
+    v.code = !v.code;
+    this.draw();
   }
 
   private clickChanges(e: Event): void {

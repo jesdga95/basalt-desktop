@@ -7,6 +7,7 @@ import { chatLevel, fit, levels, rememberLevel, think } from "./thinking";
 import { counts, diffRows, esc, ic, lightbox, num } from "./dom";
 import { render, split } from "./markdown";
 import { rowFor, type AgentKind, type Mode } from "./rows";
+import { IMAGE } from "./views/project";
 import { usedTokens, type Attachment, type Turn } from "./turns";
 import { api, loadedModel, modelComing, S } from "./store";
 import { modelEntry } from "./entry";
@@ -17,6 +18,8 @@ export interface ConvoOptions {
   kind: () => AgentKind;
   /** The chat folder's name, for the steps that act on the folder itself. */
   folder?: () => string;
+  /** Show a file of the chat's folder in the Files panel (a step that wrote an image opens it there). */
+  openFile?: (path: string) => void;
   /** The composer's attach button, mode picker and thinking switch (the chat has them; Salty does not). */
   tools?: boolean;
   /** How edits and commands go in this chat, and a change to it from the picker. */
@@ -196,6 +199,8 @@ export class Convo {
     }
     if (th) { const i = Number(th.dataset.thought); if (this.thinkOpen.has(i)) this.thinkOpen.delete(i); else this.thinkOpen.add(i); this.draw(); return; }
     const row = t.closest<HTMLButtonElement>("[data-row]");
+    const img = t.closest<HTMLElement>("[data-img]");
+    if (img) { this.opts.openFile?.(img.dataset.img as string); return; }
     if (row && !row.disabled) { const id = row.dataset.row as string; if (this.openRows.has(id)) this.openRows.delete(id); else this.openRows.add(id); this.draw(); return; }
     const act = t.closest<HTMLElement>("[data-act]");
     if (act) { this.act(act.dataset.act as string, Number(act.dataset.i)); return; }
@@ -505,6 +510,12 @@ export class Convo {
     const detail = res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
       : c.function.name === "run" && res?.output != null ? `<div class="term">${esc(`$ ${res.command ?? r.arg}\n${res.output}`.trimEnd())}</div>`
         : res?.content ? `<div class="term">${esc(clip(res.content))}</div>` : "";
+    // a written or edited image opens in the Files panel's viewer
+    const image = c.function.name === "edit" && !running && !failed && !denied && !waits && !!this.opts.openFile && IMAGE.test(r.arg) ? r.arg : "";
+    if (image) {
+      return `<div class="st"><button type="button" class="srow" data-img="${esc(image)}" title="Open in Files">${ic(r.icon)}`
+        + `<span>${esc(verb)} <code>${esc(r.arg)}</code></span><em>${meta}</em>${ic("image", "chev")}</button></div>`;
+    }
     const can = !running && !!detail;
     // a command shows its output while it runs
     const open = (running && c.function.name === "run" && !!res?.output) || (can && this.openRows.has(c.id));

@@ -63,6 +63,7 @@ function makeChat(): Chat {
   const convo = new Convo(el, {
     kind: () => (cur.folder ? "work" : "none"),
     folder: () => cur.folder?.name ?? "",
+    openFile: (p) => { shell.panel("files"); void project.openFile(p); },
     tools: true,
     mode: () => (localStorage.getItem(MODE) === "auto" ? "auto" : "ask"),
     setMode: (m: Mode) => localStorage.setItem(MODE, m),
@@ -84,12 +85,12 @@ function makeChat(): Chat {
 
   /** The recent folders (up to five) and "Choose another folder"; the chat's folder, once picked, is marked. */
   function picker(): string {
-    const rows = recent.slice(0, 5).map((f) => `<button type="button" class="fold" data-fold="${esc(f.path)}"${cur.folder?.path === f.path ? ' aria-current="true"' : ""} title="${esc(f.path)}">${ic("folder")}<b>${esc(f.name)}</b><span>${esc(home(f.path))}</span></button>`);
+    const rows = recent.slice(0, 5).map((f) => `<button type="button" class="fold" data-pickf="${esc(f.path)}"${cur.folder?.path === f.path ? ' aria-current="true"' : ""} title="${esc(f.path)}">${ic("folder")}<b>${esc(f.name)}</b><span>${esc(home(f.path))}</span></button>`);
     // a folder picked from the dialog that is not among the five still shows, marked
     if (cur.folder && !recent.slice(0, 5).some((f) => f.path === cur.folder?.path)) {
-      rows.unshift(`<button type="button" class="fold" data-fold="${esc(cur.folder.path)}" aria-current="true" title="${esc(cur.folder.path)}">${ic("folder")}<b>${esc(cur.folder.name)}</b><span>${esc(home(cur.folder.path))}</span></button>`);
+      rows.unshift(`<button type="button" class="fold" data-pickf="${esc(cur.folder.path)}" aria-current="true" title="${esc(cur.folder.path)}">${ic("folder")}<b>${esc(cur.folder.name)}</b><span>${esc(home(cur.folder.path))}</span></button>`);
     }
-    return `<div class="recent">${rows.join("")}<button type="button" class="fold other" data-fold-other>${ic("plus")}<b>Choose another folder</b></button></div>`;
+    return `<div class="recent">${rows.join("")}<button type="button" class="fold other" data-pickf-other>${ic("plus")}<b>Choose another folder</b></button></div>`;
   }
 
   function empty(): string {
@@ -147,9 +148,9 @@ function makeChat(): Chat {
 
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
-    const fold = t.closest<HTMLElement>("[data-fold]");
-    if (fold) { void pickFolder(fold.dataset.fold as string).then(() => convo.focus()); return; }
-    if (t.closest("[data-fold-other]")) { void pickFolder(null).then(() => convo.focus()); return; }
+    const fold = t.closest<HTMLElement>("[data-pickf]");
+    if (fold) { void pickFolder(fold.dataset.pickf as string).then(() => convo.focus()); return; }
+    if (t.closest("[data-pickf-other]")) { void pickFolder(null).then(() => convo.focus()); return; }
     const goEl = t.closest<HTMLElement>("[data-go]");
     if (goEl) { shell.go(goEl.dataset.go as "models"); return; }
     const start = t.closest<HTMLButtonElement>("[data-start]");

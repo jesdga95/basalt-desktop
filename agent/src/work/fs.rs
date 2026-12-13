@@ -61,6 +61,35 @@ pub fn content(root: &Path, rel: &str) -> Result<String, String> {
     text_of(&resolve(root, rel)?, rel)
 }
 
+/// The largest file the files panel previews as an image.
+pub const PREVIEW_MAX: u64 = 20 << 20;
+
+/// A file's size and, up to `PREVIEW_MAX`, its bytes (for the files panel's image viewer).
+pub fn bytes(root: &Path, rel: &str) -> Result<(u64, Option<Vec<u8>>), String> {
+    let p = resolve(root, rel)?;
+    let size = std::fs::metadata(&p).map_err(|e| format!("{rel}: {e}"))?.len();
+    if size > PREVIEW_MAX {
+        return Ok((size, None));
+    }
+    Ok((size, Some(std::fs::read(&p).map_err(|e| format!("{rel}: {e}"))?)))
+}
+
+/// The image type of a path by its extension, for the ones the viewer shows; None for anything else.
+pub fn image_type(rel: &str) -> Option<&'static str> {
+    let ext = Path::new(rel).extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    })
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Read {
     pub path: String,
