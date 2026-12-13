@@ -26,8 +26,8 @@ pub struct Run {
     pub quant: String,
     pub card: String,
     pub date: String,
-    /// Decode tokens a second on conversation text: the chat speed.
-    pub conv_tps: f64,
+    /// Decode tokens a second on prose, the lowest of the three decode measures: the conservative speed.
+    pub prose_tps: f64,
 }
 
 /// The speed of one model and quant on one card, with how many runs it stands on.
@@ -46,20 +46,20 @@ pub fn card_key(name: &str) -> String {
     n.trim_start_matches("nvidia ").trim_start_matches("geforce ").to_string()
 }
 
-/// A run file as a `Run`; None unless it ran on one card and measured a chat speed.
+/// A run file as a `Run`; None unless it ran on one card and measured a prose decode speed.
 pub fn parse(text: &str) -> Option<Run> {
     let v: Value = serde_json::from_str(text).ok()?;
     let gpus = v["gpus"].as_array()?;
     if gpus.len() != 1 {
         return None;
     }
-    let conv = v["decode_conv_tps"].as_f64().filter(|t| *t > 0.0 && t.is_finite())?;
+    let conv = v["decode_prose_tps"].as_f64().filter(|t| *t > 0.0 && t.is_finite())?;
     Some(Run {
         model: v["model"].as_str()?.to_string(),
         quant: v["quant"].as_str()?.to_string(),
         card: card_key(gpus[0]["name"].as_str()?),
         date: v["date"].as_str().unwrap_or("").to_string(),
-        conv_tps: conv,
+        prose_tps: conv,
     })
 }
 
@@ -80,7 +80,7 @@ fn median(v: &mut [f64]) -> f64 {
     }
 }
 
-/// One speed per (model, quant, card): the median chat speed of the recent runs, with clear outliers (under half or
+/// One speed per (model, quant, card): the median prose decode speed of the recent runs, with clear outliers (under half or
 /// over double the median) set aside first. A group with fewer than three runs left has no speed.
 pub fn aggregate(runs: &[Run]) -> Vec<Speed> {
     let mut groups: BTreeMap<(&str, &str, &str), Vec<&Run>> = BTreeMap::new();
@@ -96,7 +96,7 @@ pub fn aggregate(runs: &[Run]) -> Vec<Speed> {
                 (Some(n), Some(d)) => n - d <= STALE_DAYS,
                 _ => newest.is_none(),
             })
-            .map(|r| r.conv_tps)
+            .map(|r| r.prose_tps)
             .collect();
         if recent.is_empty() {
             continue;
@@ -236,23 +236,25 @@ mod tests {
     use serde_json::json;
 
     fn run(model: &str, quant: &str, card: &str, date: &str, tps: f64) -> Run {
-        Run { model: model.into(), quant: quant.into(), card: card_key(card), date: date.into(), conv_tps: tps }
+        Run { model: model.into(), quant: quant.into(), card: card_key(card), date: date.into(), prose_tps: tps }
     }
 
     fn file(card: &str, date: &str, conv: Value) -> String {
         json!({"model": "Qwen4-35B-A3B", "quant": "NVFP4", "date": date, "gpus": [{"name": card, "vram_gib": 16}],
-               "decode_conv_tps": conv})
+               "decode_prose_tps": conv})
         .to_string()
     }
 
     #[test]
     fn a_run_file_is_one_card_with_a_chat_speed() {
         let r = parse(&file("RTX 5060 Ti", "2026-11-29", json!(158.5))).unwrap();
-        assert_eq!((r.card.as_str(), r.conv_tps, r.quant.as_str()), ("rtx 5060 ti", 158.5, "NVFP4"));
+        assert_eq!((r.card.as_str(), r.prose_tps, r.quant.as_str()), ("rtx 5060 ti", 158.5, "NVFP4"));
         assert!(parse(&file("RTX 5060 Ti", "2026-11-29", json!(null))).is_none());
         assert!(parse(&file("RTX 5060 Ti", "2026-11-29", json!(0))).is_none());
-        let two = json!({"model": "m", "quant": "q", "gpus": [{"name": "a"}, {"name": "b"}], "decode_conv_tps": 9});
+        let two = json!({"model": "m", "quant": "q", "gpus": [{"name": "a"}, {"name": "b"}], "decode_prose_tps": 9});
         assert!(parse(&two.to_string()).is_none(), "a two-card run is not a one-card speed");
+        let conv_only = json!({"model": "m", "quant": "q", "gpus": [{"name": "a"}], "decode_conv_tps": 150});
+        assert!(parse(&conv_only.to_string()).is_none(), "the speed is the prose decode, not the chat one");
         assert!(parse("not json").is_none());
         assert_eq!(card_key("NVIDIA GeForce RTX 5060 Ti"), card_key("RTX 5060 Ti"));
         assert_ne!(card_key("RTX 5090"), card_key("RTX 5090 Laptop GPU"));

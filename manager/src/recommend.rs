@@ -26,7 +26,7 @@ pub struct Setup {
     pub pack_gib: f64,
     pub vram_gib: u64,
     pub ram_gib: u64,
-    /// Chat tokens a second from the community runs for this card, rounded (to 10 below 1,000, to 50 above); None when there are no runs.
+    /// Conservative tokens a second (the median prose decode) from the community runs for this card, rounded (to 10 below 1,000, to 50 above); None when there are no runs.
     pub speed_tps: Option<u32>,
     pub recommended: bool,
     /// For the recommended setup: what was chosen and why.
@@ -300,7 +300,7 @@ fn why(s: &Setup, rest: &[Setup], card: &str, vram: f64, ram: f64) -> String {
     let head = format!("The {card} has {:.0} GB and this PC has {:.0} GB of free RAM.", vram.round(), ram.round());
     if let Some(t) = s.speed_tps {
         return format!(
-            "{head} Of the models that fit, this one is the fastest on this card: about {t} tokens a second in chat."
+            "{head} Of the models that fit, this one is the fastest on this card: up to {t} tokens a second."
         );
     }
     let qwen4_no = rest.iter().find(|r| r.model == QWEN4 && r.fit == "no");
@@ -438,7 +438,7 @@ mod tests {
         let table = [speed("Gemma-4-12B", "FP8", 153, 3), speed(QWEN4, "NVFP4", 88, 12)];
         let s = setups(&m, &table);
         assert_eq!((s[0].model.as_str(), s[0].speed_tps), ("Gemma-4-12B", Some(150)));
-        assert!(s[0].why.contains("about 150 tokens a second") && !s[0].why.contains("people"), "{}", s[0].why);
+        assert!(s[0].why.contains("up to 150 tokens a second") && !s[0].why.contains("people"), "{}", s[0].why);
         assert_eq!((about(143), about(7), about(1234), about(1260)), (140, 10, 1250, 1250));
         assert_eq!(s.iter().find(|x| x.model == QWEN4).unwrap().speed_tps, Some(90));
         // a speed for another card, or for a quant Basalt does not download, is not used

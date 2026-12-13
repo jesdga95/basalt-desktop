@@ -15,7 +15,7 @@ export interface Setup {
   title: string; measured: boolean; model: string; source: string; entry: Record<string, unknown>; reasons: Record<string, string>;
   /** vram: all on the card; ram: the experts that do not fit stay in RAM; no: does not fit this machine. */
   fit: "vram" | "ram" | "no"; fit_note: string; pack_gib: number; vram_gib: number; ram_gib: number;
-  /** Decode tokens a second, only when measured for this card class. */
+  /** Conservative tokens a second from the community runs for this card; null when there are no runs. */
   speed_tps: number | null; recommended: boolean; why: string;
 }
 export interface CatalogModel { id: string; name: string; type: string; input: string[]; maxContext: number; repo?: string; guide?: string; expertsInRam?: boolean; maxGpus?: number }
@@ -184,7 +184,7 @@ export function firstView(): View {
     const disk = writableDir() ? freeAt(m, writableDir()!) : null;
     const short = alias(s.model) === "qwen4" ? "Qwen4" : name;
     return `<div class="eyebrow">${esc(eyebrow)}</div>`
-      + `<h1>Your ${esc(card())} can run<br><em>${esc(name)}</em>${s.speed_tps ? ` at about ${s.speed_tps} tok/s` : ""}.</h1>`
+      + `<h1>Your ${esc(card())} can run<br><em>${esc(name)}</em>${s.speed_tps ? ` at up to ${s.speed_tps} tok/s` : ""}.</h1>`
       + `<p class="lede">One click gets the engine, NVIDIA's CUDA libraries and the model, all at once, each file checked against its hash. Then you are chatting.</p>`
       + (s.recommended && s.why ? `<p class="why">${esc(s.why)}</p>` : own)
       + `<div class="obcard"><div><div class="mname">${esc(name)}</div><div class="msub">${esc(facts)}</div>`
@@ -208,7 +208,7 @@ export function firstView(): View {
       const needs = s.fit === "no" ? "" : `about ${s.vram_gib} GB on the card${s.fit === "ram" ? `, ${s.ram_gib} GB of RAM` : ""}`;
       return `<div class="orow${s.fit === "no" ? " no" : ""}"><div><div class="nm">${esc(name)}</div><div class="fx">${esc(facts)}</div></div>`
         + `<div class="fit">${esc(s.fit_note)}${needs ? `<div class="fx">${esc(needs)}</div>` : ""}</div>`
-        + `<div class="spd">${s.speed_tps ? `about ${s.speed_tps} tok/s` : ""}</div><div class="sz">${s.pack_gib ? esc(size(s.pack_gib * 1073741824)) : ""}</div>`
+        + `<div class="spd">${s.speed_tps ? `up to ${s.speed_tps} tok/s` : ""}</div><div class="sz">${s.pack_gib ? esc(size(s.pack_gib * 1073741824)) : ""}</div>`
         + `<div>${s.fit === "no" ? "" : `<button type="button" class="btn${s.recommended ? "" : " q"}" data-get="${i}">Get</button>`}</div></div>`;
     }).join("");
     return `<div class="eyebrow">Other models for ${esc(where() === "this PC" ? "this PC" : where())}</div><h1>Every model, with how it fits here.</h1>`

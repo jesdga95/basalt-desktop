@@ -762,7 +762,7 @@ pub(crate) async fn recommend_for(app: &App, m: &crate::hw::Machine) -> Vec<crat
     crate::recommend::setups(m, &speeds(app).await)
 }
 
-/// `GET /m/v1/speeds`: the approximate chat speed of each model on this machine's main card, the one number the
+/// `GET /m/v1/speeds`: the approximate (conservative) speed of each model on this machine's main card, the one number the
 /// welcome and Other models show. A model with no runs for this card is absent.
 async fn speeds_route(State(app): S) -> R {
     let m = probe().await;
