@@ -197,7 +197,7 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .wp .cc pre { max-height: 320px; font-size: 11.5px; }
 .wp > * { flex: none; }
 .wp .note { white-space: normal; }
-.wp .foot { margin-top: auto; padding-top: 14px; }
+.wp .wfoot { margin-top: auto; padding-top: 14px; }
 .appr { margin: 4px 0 10px 28px; display: grid; gap: 8px; }
 .appr .cc pre { max-height: 360px; }
 .appr .act, .wp .act { display: flex; gap: 8px; }
@@ -213,6 +213,7 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .conv .ch > b, .conv .ch > span:not(.r) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .conv .ch > b { flex: 0 1 auto; max-width: 50%; } .conv .ch > span.dim { flex: 1 1 0; }
 .conv .ch .r { margin-left: auto; font: 400 12px/1 var(--mono); color: var(--fg-3); }
+.conv .ch .btn { height: 26px; padding: 0 10px; font-size: 12px; flex: none; }
 .msgs { flex: 1; overflow: auto; padding: 22px 22px 10px; display: flex; flex-direction: column; gap: 14px; }
 .cm { display: flex; flex-direction: column; max-width: 88%; }
 .cm.u { align-self: flex-end; align-items: flex-end; }

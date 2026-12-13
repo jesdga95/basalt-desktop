@@ -86,7 +86,7 @@ export class WorkPanel {
     const r = rules.get(f.id) ?? { auto_edit: false, allow: [] };
     h += `<div class="lbl">Approvals</div><p class="note">${r.auto_edit ? "Edits apply without asking." : "Edits ask first."}</p><div class="act"><button type="button" class="btn q" data-autoedit>${r.auto_edit ? "Ask before edits" : "Apply edits without asking"}</button></div>`
       + (r.allow.length ? r.allow.map((c, i) => `<div class="gr" style="cursor:default"><span class="fi">${ICON.run}</span><span class="fn">${esc(c)}</span><span class="nums"><button type="button" class="btn q" data-unallow="${i}">Remove</button></span></div>`).join("") : `<p class="note">Commands always ask. "Always allow" on a command adds it here.</p>`);
-    h += `<p class="note foot">Commits run as you, with your git identity, on ${esc(machine)}.</p>`;
+    h += `<p class="note wfoot">Commits run as you, with your git identity, on ${esc(machine)}.</p>`;
     html(this.el, h);
     this.commitState();
   }

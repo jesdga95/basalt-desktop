@@ -91,7 +91,8 @@ export function chatView(): View {
     const fm = cur.folder ? S.machines.find((m) => m.id === cur.folder?.machine) : undefined;
     const where = cur.folder ? `${cur.folder.path} · tools on ${fm?.kind === "local" ? "this PC" : fm?.name || "a machine no longer paired"}` : `${S.machine?.name ?? ""}${model ? ` · ${model}` : ""}`;
     html(head, `<b>${esc(cur.turns.length ? titleOf(cur.turns) : cur.folder ? `New chat in ${cur.folder.name}` : "New chat")}</b><span class="dim mono" style="font-size:12px">${esc(where)}</span>`
-      + `<span class="r">${ctx ? `context ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}` : ""}</span>`);
+      + `<span class="r">${ctx ? `context ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}` : ""}</span>`
+      + (cur.id ? `<button type="button" class="btn q" data-delchat>Delete</button>` : ""));
   }
 
   function show(o: Open): void {
@@ -124,6 +125,13 @@ export function chatView(): View {
     if (t.closest("[data-newin]")) { pick.dataset.on = "1"; drawPick(); (pick.querySelector("input") as HTMLInputElement | null)?.focus(); return; }
     if (t.closest("[data-cancelf]")) { picking = { path: "", error: "", busy: false }; pick.dataset.on = ""; drawPick(); return; }
     if (t.closest("[data-browse]")) { void api.pickFolder().then((p) => { if (p) { picking.path = p; void openFolder(); } }); return; }
+    const del = t.closest<HTMLElement>("[data-delchat]");
+    if (del && cur.id && !convo.streaming) {
+      // one row: the button asks, a second click deletes
+      if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = "Delete this chat?"; return; }
+      void api.chats.remove(cur.id).then(async () => { show({ title: "", folder: cur.folder, turns: [] }); await loadList(); }, (x) => shell.toast(errText(x)));
+      return;
+    }
     const of = t.closest<HTMLElement>("[data-openf]");
     if (of) { void openFolder(of.dataset.openf); return; }
     const c = t.closest<HTMLElement>("[data-chat]");
