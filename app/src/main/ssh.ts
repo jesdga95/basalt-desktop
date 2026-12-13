@@ -163,8 +163,10 @@ type Step = <T>(name: string, fn: () => Promise<T>, show?: (r: T) => string) => 
 const out = (r: Output): string => (r.stdout + r.stderr).trim();
 
 async function installLinux(o: InstallOptions, binary: string, step: Step, pairDelayMs: number): Promise<PairedBySsh> {
-  await step("Create folders", () => sh(o, `mkdir -p ~/${LINUX_DIR} ~/.config/systemd/user`), out);
-  await step("Upload the Manager", () => upload(o, binary, `${LINUX_BIN}.new`));
+  // scp may start in a different folder than the shell's home, so the upload names the folder in full.
+  const dir = (await step("Create folders", () => sh(o, `mkdir -p ~/${LINUX_DIR} ~/.config/systemd/user && cd ~/${LINUX_DIR} && pwd`), out)).stdout.trim();
+  if (!dir.startsWith("/")) throw new Error(`The remote machine did not report its install folder (${dir || "nothing"}).`);
+  await step("Upload the Manager", () => upload(o, binary, `${dir}/basalt-manager.new`));
   await step("Install the Manager", () => sh(o, `chmod 755 ~/${LINUX_BIN}.new && mv -f ~/${LINUX_BIN}.new ~/${LINUX_BIN}`), out);
   await step(
     "Start the service",

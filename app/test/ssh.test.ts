@@ -41,12 +41,13 @@ describe("install over ssh: Linux", () => {
   it("runs the exact steps and reports a refused linger without failing", async () => {
     progress.length = 0;
     let pairTries = 0;
-    handler = (file, args) => {
+    handler = (_file, args) => {
       const cmd = args.at(-1)!;
       if (cmd === "sh -c 'uname -sm'") return { stdout: "Linux x86_64\n" };
       if (cmd.includes("enable-linger")) return { error: "Access denied" };
       if (cmd.includes(" pair --direct")) return ++pairTries < 3 ? { error: "connection refused" } : { stdout: `warming up\n${pairJson}\n` };
-      return { stdout: file === "scp" ? "" : "" };
+      if (cmd.includes("mkdir -p")) return { stdout: "/home/me/.local/share/basalt-manager/bin\n" };
+      return { stdout: "" };
     };
     const r = await installOverSsh(opts, 1);
     expect(r).toMatchObject({ token: "t", device: "d_1", os: "linux", arch: "x64" });
@@ -54,8 +55,8 @@ describe("install over ssh: Linux", () => {
 
     const base = ["-o", "BatchMode=yes", "-p", "2222", "-o", "UserKnownHostsFile=/tmp/kh", "me@box"];
     expect(calls[0]).toEqual({ file: "ssh", args: [...base, "sh -c 'uname -sm'"] });
-    expect(remoteCmd(calls[1]!)).toBe("sh -c 'mkdir -p ~/.local/share/basalt-manager/bin ~/.config/systemd/user'");
-    expect(calls[2]).toEqual({ file: "scp", args: ["-o", "BatchMode=yes", "-P", "2222", "-o", "UserKnownHostsFile=/tmp/kh", "/local/basalt-manager", "me@box:.local/share/basalt-manager/bin/basalt-manager.new"] });
+    expect(remoteCmd(calls[1]!)).toBe("sh -c 'mkdir -p ~/.local/share/basalt-manager/bin ~/.config/systemd/user && cd ~/.local/share/basalt-manager/bin && pwd'");
+    expect(calls[2]).toEqual({ file: "scp", args: ["-o", "BatchMode=yes", "-P", "2222", "-o", "UserKnownHostsFile=/tmp/kh", "/local/basalt-manager", "me@box:/home/me/.local/share/basalt-manager/bin/basalt-manager.new"] });
     expect(remoteCmd(calls[3]!)).toContain("chmod 755 ~/.local/share/basalt-manager/bin/basalt-manager.new && mv -f");
     const unit = remoteCmd(calls[4]!);
     expect(unit).toContain("ExecStart=%h/.local/share/basalt-manager/bin/basalt-manager serve");
