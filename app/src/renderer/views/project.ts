@@ -27,6 +27,8 @@ class Project {
   private git: Git | null = null;
   private gitErr = "";
   private viewing: Viewing | null = null;
+  /** Keeps the picture fitted to the panel as it changes size. */
+  private fit: ResizeObserver | null = null;
   private diffs = new Map<string, string>();
   private unfolded = new Set<string>();
   private message = "";
@@ -132,6 +134,9 @@ class Project {
     if (!this.files || !this.changes) return;
     const f = this.folder, g = this.git;
     const ft = this.files.querySelector(".t") as HTMLElement, fb = this.files.querySelector(".pbody") as HTMLElement;
+    this.fit?.disconnect(); this.fit = null;
+    // a picture, a page or a message fills the panel and sits in its middle; code and the tree scroll
+    fb.classList.toggle("vfill", !!f && !!this.viewing && (!!this.viewing.error || this.viewing.big != null || !this.viewing.code && !!(this.viewing.image || this.viewing.page)));
     const fadd = this.files.querySelector("[data-fadd]") as HTMLElement;
     fadd.hidden = !this.viewing || !!this.viewing.error || ((!!this.viewing.image || !!this.viewing.page) && !this.viewing.code) || this.viewing.big != null;
     if (!f) { ft.innerHTML = `${ic("folder")}<b>Files</b>`; fb.innerHTML = this.openFolder(); }
@@ -141,19 +146,34 @@ class Project {
       const flip = svg ? `<button type="button" class="icon" data-fsvg aria-label="${v.code ? "Image" : "Code"}" title="${v.code ? "Show the image" : "Show the code"}">${ic(v.code ? "image" : "code")}</button>`
         : v.page ? `<button type="button" class="icon" data-fsvg aria-label="${v.code ? "Preview" : "Code"}" title="${v.code ? "Show the preview" : "Show the code"}">${ic(v.code ? "eye" : "code")}</button>` : "";
       const reload = v.page && !v.code ? `<button type="button" class="icon" data-freload aria-label="Reload" title="Reload">${ic("redo")}</button>` : "";
-      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button><b class="mono">${esc(v.path)}</b>${flip}${reload}`;
-      if (v.error) fb.innerHTML = `<p class="empty">${esc(v.error)}</p>`;
-      else if (v.big != null) fb.innerHTML = `<p class="empty">Too large to preview, ${esc(size(v.big))}</p>`;
+      // copy and save, for what the viewer has: a picture saves as the file; its source (and any text) copies as text
+      const canCopy = !v.error && v.big == null && (!v.image || svg);
+      const canSave = !v.error && v.big == null;
+      const copy = canCopy ? `<button type="button" class="icon" data-fcopy aria-label="Copy contents" title="Copy contents">${ic("copy")}</button>` : "";
+      const save = canSave ? `<button type="button" class="icon" data-fsave aria-label="Save a copy" title="Save a copy">${ic("dl")}</button>` : "";
+      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button><b class="mono">${esc(v.path)}</b><span class="fgrp">${flip}${reload}${copy}${save}</span>`;
+      const parts = v.path.split("/"), file = parts.pop() as string;
+      const pathLine = `<p class="fpath"><span>${esc([f.name, ...parts].join(" / "))}</span> / ${esc(file)}</p>`;
+      if (v.error) fb.innerHTML = pathLine + `<p class="empty">${esc(v.error)}</p>`;
+      else if (v.big != null) fb.innerHTML = pathLine + `<p class="empty">Too large to preview, ${esc(size(v.big))}</p>`;
       // an image goes in as an <img> from a data URL, never inlined into the page, so an SVG's scripts cannot run
       else if (v.image && !v.code) {
-        fb.innerHTML = `<div class="imgv"><button type="button" class="imgbox" data-fzoom title="Open full size"><img alt="${esc(v.path)}" src="${esc(v.image.url)}"></button><p class="imeta">${esc(size(v.image.size))}</p></div>`;
-        const img = fb.querySelector("img") as HTMLImageElement, meta = fb.querySelector(".imeta") as HTMLElement;
-        const say = () => { if (img.naturalWidth) meta.textContent = `${img.naturalWidth} × ${img.naturalHeight} px · ${size(v.image!.size)}`; };
+        fb.innerHTML = pathLine + `<div class="imgv"><button type="button" class="imgbox" data-fzoom title="Open full size"><img alt="${esc(v.path)}" src="${esc(v.image.url)}"></button><p class="imeta">${esc(size(v.image.size))}</p></div>`;
+        const img = fb.querySelector("img") as HTMLImageElement, meta = fb.querySelector(".imeta") as HTMLElement, area = fb.querySelector(".imgv") as HTMLElement;
+        // contain in the room the panel leaves (less the size line), never past twice its own size
+        const place = () => {
+          if (!img.naturalWidth) return;
+          const r = area.getBoundingClientRect(), w = r.width - 24, h = r.height - 24 - meta.offsetHeight - 8;
+          const k = Math.max(0.05, Math.min(2, w / img.naturalWidth, h / img.naturalHeight));
+          img.style.width = `${Math.round(img.naturalWidth * k)}px`; img.style.height = `${Math.round(img.naturalHeight * k)}px`;
+        };
+        this.fit = new ResizeObserver(place); this.fit.observe(area);
+        const say = () => { if (img.naturalWidth) meta.textContent = `${img.naturalWidth} × ${img.naturalHeight} px · ${size(v.image!.size)}`; place(); };
         if (img.complete) say(); else img.addEventListener("load", say, { once: true });
       } else if (v.page && !v.code) {
         // the page runs sandboxed to scripts alone, served with a CSP that blocks the network (see main/preview.ts)
-        fb.innerHTML = `<iframe class="htmlv" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(v.path)}" src="${esc(v.page)}"></iframe>`;
-      } else fb.innerHTML = `<div class="code wrap">${v.text.replace(/\n$/, "").split("\n").map((l, i) => `<div><i>${i + 1}</i>${esc(l)}</div>`).join("")}</div>`;
+        fb.innerHTML = pathLine + `<iframe class="htmlv" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(v.path)}" src="${esc(v.page)}"></iframe>`;
+      } else fb.innerHTML = pathLine + `<div class="code wrap">${v.text.replace(/\n$/, "").split("\n").map((l, i) => `<div><i>${i + 1}</i><span>${esc(l)}</span></div>`).join("")}</div>`;
     } else {
       ft.innerHTML = `${ic("folder")}<b title="${esc(f.path)}">${esc(f.name)}</b>${g ? `${ic("branch")}<span>${esc(g.branch)}</span>` : ""}`;
       fb.innerHTML = `<div class="tree">${this.treeRows("", 0) || '<p class="empty">This folder is empty</p>'}</div>`;
@@ -197,6 +217,8 @@ class Project {
     const t = e.target as HTMLElement;
     if (t.closest("[data-fback]")) { this.viewing = null; this.draw(); return; }
     if (t.closest("[data-fzoom]") && this.viewing?.image) { lightbox(this.viewing.image.url); return; }
+    if (t.closest("[data-fcopy]") && this.viewing) { void this.copyFile(); return; }
+    if (t.closest("[data-fsave]") && this.viewing) { void this.saveFile(); return; }
     if (t.closest("[data-fsvg]") && this.viewing) { void this.flipSvg(); return; }
     if (t.closest("[data-freload]") && this.viewing?.page) { void this.openFile(this.viewing.path); return; }
     if (t.closest("[data-fadd]") && this.viewing) { this.attach(this.viewing.path.split("/").pop() || this.viewing.path, this.viewing.text); return; }
@@ -236,6 +258,31 @@ class Project {
         return r.base64 ? `data:${r.mime};base64,${r.base64}` : "";
       },
     };
+  }
+
+  /** The file's text, read when the viewer shows a picture instead. */
+  private async textOf(v: Viewing): Promise<string> {
+    if (!v.text && v.image) v.text = (await this.req<{ text: string }>("GET", `${this.base()}/file?path=${encodeURIComponent(v.path)}`)).text;
+    return v.text;
+  }
+
+  private async copyFile(): Promise<void> {
+    const v = this.viewing;
+    if (!v) return;
+    try { await navigator.clipboard.writeText(await this.textOf(v)); } catch (x) { v.error = errText(x); this.draw(); }
+  }
+
+  /** Hands the file to the system's download, named as it is in the folder. */
+  private async saveFile(): Promise<void> {
+    const v = this.viewing;
+    if (!v) return;
+    try {
+      const href = v.image && !/\.svg$/i.test(v.path) ? v.image.url : URL.createObjectURL(new Blob([await this.textOf(v)], { type: "text/plain" }));
+      const a = document.createElement("a");
+      a.href = href; a.download = v.path.split("/").pop() as string;
+      a.click();
+      if (href.startsWith("blob:")) setTimeout(() => URL.revokeObjectURL(href), 10000);
+    } catch (x) { v.error = errText(x); this.draw(); }
   }
 
   /** An SVG's picture or its source, read as text the first time. */

@@ -101,6 +101,7 @@ module.exports = async (h) => {
   };
   fs.writeFileSync(path.join(work, "sunset.png"), png(320, 200, (x, y) => [255 - y, 90 + (x >> 2), 40 + (y >> 1), 255]));
   fs.writeFileSync(path.join(work, "badge.png"), png(160, 160, (x, y) => { const d = Math.hypot(x - 80, y - 80); return d < 60 ? [255, 122, 61, 255] : d < 70 ? [255, 181, 71, 140] : [0, 0, 0, 0]; }));
+  fs.writeFileSync(path.join(work, "long.txt"), `short first line\n${"a very long line without a break that goes on and on ".repeat(60)}\nthird line\nfourth line\n`);
   fs.mkdirSync(path.join(work, "site", "img"), { recursive: true });
   fs.writeFileSync(path.join(work, "site", "style.css"), "body{margin:0;font:15px system-ui;background:#f6f1ea;color:#2a2622}header{background:#1c1d20 url(img/stripe.png) repeat-x bottom;color:#fff;padding:28px 32px}h1{margin:0;font-size:26px}main{padding:24px 32px}.card{background:#fff;border-radius:10px;padding:18px;display:flex;gap:18px;align-items:center;box-shadow:0 1px 3px rgba(0,0,0,.08)}");
   fs.writeFileSync(path.join(work, "site", "img", "stripe.png"), png(8, 6, () => [255, 122, 61, 255]));
@@ -111,6 +112,25 @@ module.exports = async (h) => {
   await click('#p-files [data-file="sunset.png"]');
   await until(`document.querySelector("#p-files .imeta")?.textContent.startsWith("320 × 200 px")`, "the PNG with its size", 10000);
   await shot("files-png");
+  // the picture sits in the middle of the panel, both ways, with the size line just under it
+  const mid = await js(`(() => { const p = document.querySelector("#p-files .pbody").getBoundingClientRect(), i = document.querySelector("#p-files .imgbox").getBoundingClientRect(), m = document.querySelector("#p-files .imeta").getBoundingClientRect();
+    return { dx: Math.abs((i.left + i.right) / 2 - (p.left + p.right) / 2), dy: Math.abs((i.top + m.bottom) / 2 - (p.top + 20 + p.bottom) / 2), gap: m.top - i.bottom }; })()`);
+  if (mid.dx > 3 || mid.dy > 60 || mid.gap > 16) throw new Error(`the picture is not centred: ${JSON.stringify(mid)}`);
+  await click("#p-files [data-fback]");
+  // a text file with one very long line: the numbers in their own column, one per line, the code column wide, the
+  // long line wrapped (Salty shares the one right panel, so it is never open beside the file)
+  await click('#p-files [data-file="long.txt"]');
+  await until(`document.querySelector("#p-files .code.wrap")`, "the long-line file", 10000);
+  const lines = () => js(`(() => { const d = [...document.querySelectorAll("#p-files .code.wrap > div")]; const r = (e) => e.getBoundingClientRect();
+    return { code: r(d[0].querySelector("span")).width, n1: r(d[0].querySelector("i")).top, n2: r(d[1].querySelector("i")).top, n3: r(d[2].querySelector("i")).top, l2: r(d[1]).top, l2h: r(d[1]).height, l3: r(d[2]).top, path: document.querySelector("#p-files .fpath")?.textContent }; })()`);
+  const checkLines = (o, when) => {
+    if (o.code < 200 || !(o.n2 > o.n1) || !(o.n3 > o.n2) || Math.abs(o.n2 - o.l2) > 14 || o.l2h < 60) throw new Error(`the code view ${when}: ${JSON.stringify(o)}`);
+  };
+  const l = await lines();
+  checkLines(l, "at the default width");
+  if (!/ \/ long\.txt$/.test(l.path)) throw new Error(`the path line: ${l.path}`);
+  await shot("files-long-line");
+  if (await js(`!document.querySelector("#p-files [data-fcopy]") || !document.querySelector("#p-files [data-fsave]")`)) throw new Error("the viewer has no copy or save");
   await click("#p-files [data-fback]");
   await click('#p-files [data-file="badge.png"]');
   await until(`document.querySelector("#p-files .imeta")?.textContent.startsWith("160 × 160 px")`, "the transparent PNG", 10000);
