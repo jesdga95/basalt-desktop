@@ -37,6 +37,21 @@ describe("pinned https", () => {
     expect(seen).toEqual(["Bearer t"]);
   });
 
+  it("a DELETE with a body arrives with its length and its body", async () => {
+    let got: { len?: string; body: string } | null = null;
+    const server = https.createServer({ key: cert.key, cert: cert.cert }, async (req, res) => {
+      got = { len: req.headers["content-length"], body: await readText(req) };
+      res.end("{}");
+    });
+    closers.push(() => server.closeAllConnections());
+    const port = await listen(server);
+    const agent = new PinnedAgent(cert.fingerprint);
+    closers.push(() => agent.destroy());
+    const body = JSON.stringify({ file: "qwen4.basalt" });
+    await readText(await send({ host: "127.0.0.1", port, fingerprint: cert.fingerprint }, agent, { method: "DELETE", path: "/m/v1/models/partial", headers: { "content-type": "application/json" }, body }));
+    expect(got).toEqual({ len: String(body.length), body });
+  });
+
   it("refuses a different certificate and the server receives no bytes", async () => {
     let received = 0;
     const server = tls.createServer({ key: cert.key, cert: cert.cert }, (s) => {

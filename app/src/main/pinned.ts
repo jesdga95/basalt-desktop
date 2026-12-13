@@ -63,7 +63,9 @@ export interface Request {
 export function send(target: Target, agent: PinnedAgent, req: Request): Promise<http.IncomingMessage> {
   return new Promise((resolve, reject) => {
     const r = https.request(
-      { host: target.host, port: target.port, method: req.method, path: req.path, agent, headers: req.headers, signal: req.signal },
+      // a body always carries its length: Node sends DELETE bodies without chunking, so with no length the Manager reads none
+      { host: target.host, port: target.port, method: req.method, path: req.path, agent, signal: req.signal,
+        headers: req.body === undefined ? req.headers : { ...req.headers, "content-length": String(Buffer.byteLength(req.body)) } },
       resolve,
     );
     r.once("error", reject);
