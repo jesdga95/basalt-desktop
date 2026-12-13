@@ -93,7 +93,7 @@ export function firstView(): View {
     const dl = (!engineTag && release?.pick ? release.pick.size : 0) + (!l && file() ? file()!.size : 0);
     const progress = [...S.jobs.values(), ...S.downloads.values()].filter((j) => j.state === "running" || j.state === "verifying");
     html(plan, `<div class="lbl">Will be installed</div><div class="inst">${rows.join("")}</div>`
-      + `<div style="display:flex;align-items:baseline;margin-top:14px"><span class="note">${dl ? `About ${Math.max(1, Math.round(dl / 40e6 / 60))} minutes at 40 MB/s` : "Nothing to download"}</span><span class="v" style="font-size:22px;margin-left:auto">${hero((dl / 1e9).toFixed(1))}<small>GB</small></span></div>`
+      + `<div style="display:flex;align-items:baseline;margin-top:14px"><span class="note">${dl ? "To download, checked against each file's SHA-256" : "Nothing to download"}</span><span class="v" style="font-size:22px;margin-left:auto">${hero((dl / 1e9).toFixed(1))}<small>GB</small></span></div>`
       + `<p class="note" style="margin-top:16px;max-width:460px">Then the engine starts with this file, loads the model and opens Chat. Nothing else runs on this machine.</p>`
       + (progress.length ? `<div class="steps" style="margin-top:16px">${progress.map((j) => `<div>${esc(j.file || j.step || j.id)} ${j.total ? `${Math.floor((j.done / j.total) * 100)}%` : ""}</div><div class="bar4 e"><i style="width:${j.total ? (j.done / j.total) * 100 : 0}%"></i></div>`).join("")}</div>` : "")
       + (step ? `<div class="steps" style="margin-top:12px"><div>${esc(step)}</div></div>` : "")
