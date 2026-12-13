@@ -14,8 +14,6 @@ pub const GITHUB_API: &str = "https://api.github.com";
 pub const GITHUB_RAW: &str = "https://raw.githubusercontent.com";
 const MAX_RUN_FILE: u64 = 64 << 10;
 const MAX_FILES: usize = 800;
-/// Runs older than this, against the newest run of the same model, quant and card, are not counted: the engine moved on.
-const STALE_DAYS: u32 = 90;
 /// Fewer runs than this are not a speed: one or two machines say little about a card.
 const MIN_RUNS: usize = 3;
 
@@ -46,13 +44,11 @@ pub fn card_key(name: &str) -> String {
     n.trim_start_matches("nvidia ").trim_start_matches("geforce ").to_string()
 }
 
-/// A run file as a `Run`; None unless it ran on one card and measured a prose decode speed.
+/// A run file as a `Run`, under its main card (the first of `gpus`, also on a multi-card run); None unless it measured a
+/// prose decode speed.
 pub fn parse(text: &str) -> Option<Run> {
     let v: Value = serde_json::from_str(text).ok()?;
     let gpus = v["gpus"].as_array()?;
-    if gpus.len() != 1 {
-        return None;
-    }
     let conv = v["decode_prose_tps"].as_f64().filter(|t| *t > 0.0 && t.is_finite())?;
     Some(Run {
         model: v["model"].as_str()?.to_string(),
@@ -61,13 +57,6 @@ pub fn parse(text: &str) -> Option<Run> {
         date: v["date"].as_str().unwrap_or("").to_string(),
         prose_tps: conv,
     })
-}
-
-/// Days since year 0, near enough to tell months apart: dates are `YYYY-MM-DD`.
-fn days(date: &str) -> Option<u32> {
-    let mut p = date.split('-').map(|x| x.parse::<u32>().ok());
-    let (y, m, d) = (p.next()??, p.next()??, p.next()??);
-    Some(y * 372 + (m.saturating_sub(1)) * 31 + d)
 }
 
 fn median(v: &mut [f64]) -> f64 {
@@ -80,40 +69,20 @@ fn median(v: &mut [f64]) -> f64 {
     }
 }
 
-/// One speed per (model, quant, card): the median prose decode speed of the recent runs, with clear outliers (under half or
-/// over double the median) set aside first. A group with fewer than three runs left has no speed.
+/// One speed per (model, quant, main card): the median prose decode speed of its runs, rounded down. A group with fewer
+/// than three runs has no speed.
 pub fn aggregate(runs: &[Run]) -> Vec<Speed> {
-    let mut groups: BTreeMap<(&str, &str, &str), Vec<&Run>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, &str, &str), Vec<f64>> = BTreeMap::new();
     for r in runs {
-        groups.entry((&r.model, &r.quant, &r.card)).or_default().push(r);
+        groups.entry((r.model.to_lowercase(), &r.quant, &r.card)).or_default().push(r.prose_tps);
     }
     let mut out = Vec::new();
-    for ((model, quant, card), rs) in groups {
-        let newest = rs.iter().filter_map(|r| days(&r.date)).max();
-        let recent: Vec<f64> = rs
-            .iter()
-            .filter(|r| match (newest, days(&r.date)) {
-                (Some(n), Some(d)) => n - d <= STALE_DAYS,
-                _ => newest.is_none(),
-            })
-            .map(|r| r.prose_tps)
-            .collect();
-        if recent.is_empty() {
+    for ((model, quant, card), mut tps) in groups {
+        if tps.len() < MIN_RUNS {
             continue;
         }
-        let m = median(&mut recent.clone());
-        let mut kept: Vec<f64> = recent.into_iter().filter(|t| *t >= m / 2.0 && *t <= m * 2.0).collect();
-        if kept.len() < MIN_RUNS {
-            continue;
-        }
-        let tps = median(&mut kept);
-        out.push(Speed {
-            model: model.into(),
-            quant: quant.into(),
-            card: card.into(),
-            tps: tps.round() as u32,
-            runs: kept.len(),
-        });
+        let runs = tps.len();
+        out.push(Speed { model, quant: quant.into(), card: card.into(), tps: median(&mut tps).floor() as u32, runs });
     }
     out
 }
@@ -251,8 +220,8 @@ mod tests {
         assert_eq!((r.card.as_str(), r.prose_tps, r.quant.as_str()), ("rtx 5060 ti", 158.5, "NVFP4"));
         assert!(parse(&file("RTX 5060 Ti", "2026-11-29", json!(null))).is_none());
         assert!(parse(&file("RTX 5060 Ti", "2026-11-29", json!(0))).is_none());
-        let two = json!({"model": "m", "quant": "q", "gpus": [{"name": "a"}, {"name": "b"}], "decode_prose_tps": 9});
-        assert!(parse(&two.to_string()).is_none(), "a two-card run is not a one-card speed");
+        let two = json!({"model": "m", "quant": "q", "gpus": [{"name": "RTX 5090"}, {"name": "RTX 5060 Ti"}], "decode_prose_tps": 9});
+        assert_eq!(parse(&two.to_string()).unwrap().card, "rtx 5090", "a two-card run counts for its main card");
         let conv_only = json!({"model": "m", "quant": "q", "gpus": [{"name": "a"}], "decode_conv_tps": 150});
         assert!(parse(&conv_only.to_string()).is_none(), "the speed is the prose decode, not the chat one");
         assert!(parse("not json").is_none());
@@ -261,28 +230,43 @@ mod tests {
     }
 
     #[test]
-    fn the_median_of_recent_runs_without_clear_outliers() {
+    fn the_median_of_at_least_three_runs_rounded_down() {
         let q = "Qwen4-35B-A3B";
         let mut runs = vec![
             run(q, "NVFP4", "RTX 5060 Ti", "2026-11-20", 150.0),
-            run(q, "NVFP4", "RTX 5060 Ti", "2026-11-25", 160.0),
+            run(q, "NVFP4", "RTX 5060 Ti", "2026-11-25", 160.9),
             run(q, "NVFP4", "RTX 5060 Ti", "2026-11-28", 170.0),
-            run(q, "NVFP4", "RTX 5060 Ti", "2026-11-29", 900.0), // a clear outlier
-            run(q, "NVFP4", "RTX 5060 Ti", "2026-03-01", 40.0),  // an old engine
             run(q, "NVFP4", "RTX 5090", "2026-11-29", 450.0),
+            run(q, "NVFP4", "RTX 5090", "2026-11-29", 460.0),
             run(q, "MXFP8", "RTX 5060 Ti", "2026-11-29", 80.0),
         ];
         let s = aggregate(&runs);
         let one = |model: &str, quant: &str, card: &str| {
-            s.iter().find(|x| x.model == model && x.quant == quant && x.card == card_key(card))
+            s.iter().find(|x| x.model == model.to_lowercase() && x.quant == quant && x.card == card_key(card))
         };
         let ti = one(q, "NVFP4", "RTX 5060 Ti").unwrap();
         assert_eq!((ti.tps, ti.runs), (160, 3));
-        assert!(one(q, "NVFP4", "RTX 5090").is_none(), "one run is not a speed");
+        assert!(one(q, "NVFP4", "RTX 5090").is_none(), "two runs are not a speed");
         assert!(one(q, "MXFP8", "RTX 5060 Ti").is_none(), "a quant is its own group");
         assert!(one(q, "NVFP4", "RTX 5080").is_none(), "no runs for a card: no number");
         runs.clear();
         assert!(aggregate(&runs).is_empty());
+    }
+
+    /// The community's own run files for a box whose main card is an RTX 5090.
+    #[test]
+    fn real_runs_on_a_5090_box() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/runs");
+        let s = aggregate(&read_dir(&dir));
+        let on = |m: &str| {
+            s.iter().find(|x| x.model == m && x.quant == "NVFP4" && x.card == card_key("NVIDIA GeForce RTX 5090"))
+        };
+        let flash = on("qwen3.8-flash-next").expect("Qwen3.8-Flash-Next has runs on an RTX 5090");
+        assert!(flash.runs >= 10, "multi-card runs count for their main card: {}", flash.runs);
+        for m in ["qwen3.8-27b", "inkling-2-mini", "hy4-flash"] {
+            assert!(on(m).is_some_and(|x| x.runs >= 3 && x.tps > 0), "{m} on an RTX 5090: {:?}", on(m));
+        }
+        assert!(on("gemma-4-12b").is_none() || on("gemma-4-12b").unwrap().runs >= 3);
     }
 
     #[test]

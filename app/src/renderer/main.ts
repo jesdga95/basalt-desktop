@@ -11,6 +11,7 @@ import { machinesView } from "./views/machines";
 import { modelsView } from "./views/models";
 import { project } from "./views/project";
 import { readyView } from "./views/ready";
+import { confirmDialog, formDialog } from "./dialog";
 import { settingsView } from "./views/settings";
 import { bindShell, type Page, type Panel, type View } from "./views/view";
 import { openSwitcher } from "./views/switcher";
@@ -32,7 +33,7 @@ app.innerHTML = `<div class="win">`
   + `<aside class="panel">`
   + `<div class="pane" id="p-files"><div class="ptop"><div class="t"></div><button type="button" class="icon" data-fadd aria-label="Add to chat" title="Add to chat" hidden>${ic("plus")}</button>${close}</div><div class="pbody"></div></div>`
   + `<div class="pane" id="p-changes"><div class="ptop"><div class="t"></div>${close}</div><div class="pbody"></div><div class="pfoot" hidden></div></div>`
-  + `<div class="pane spanel" id="drawer"><div class="ptop"><div class="t"></div>${close}</div><div class="sconv"></div></div>`
+  + `<div class="pane spanel" id="drawer"><div class="ptop"><div class="t"></div><button type="button" class="icon" data-snew aria-label="New conversation" title="New conversation" hidden>${ic("plus")}</button>${close}</div><div class="sconv"></div></div>`
   + `</aside></div>`
   + (mac ? "" : `<div class="wc"><button type="button" data-win="minimize" aria-label="Minimize" title="Minimize">${ic("min")}</button><button type="button" data-win="maximize" aria-label="Maximize" title="Maximize">${ic("max")}</button><button type="button" data-win="close" aria-label="Close" title="Close">${ic("x")}</button></div>`)
   + `<div class="lb" id="lb"><img alt=""></div><div id="toast"></div>`;
@@ -78,7 +79,8 @@ function chrome(): void {
   $("#tools").querySelectorAll<HTMLElement>("[data-p]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.p === panel)));
   const cur = page === "chat" ? c.cur().id : undefined;
   html($("#chats"), dayGroups(c.list()).map((g) => `<div class="group">${g.label}</div>`
-    + g.chats.map((x) => `<button type="button" class="chat" data-chat="${esc(x.id)}" title="${esc(x.title)}"${x.id === cur ? ' aria-current="true"' : ""}>${esc(x.title)}</button>`).join("")).join(""));
+    + g.chats.map((x) => `<div class="crow"><button type="button" class="chat" data-chat="${esc(x.id)}" title="${esc(x.title)}"${x.id === cur ? ' aria-current="true"' : ""}>${esc(x.title)}</button>`
+      + `<button type="button" class="cdots" data-cmenu="${esc(x.id)}" aria-haspopup="true" aria-expanded="${document.querySelector(`.ctx [data-del="${CSS.escape(x.id)}"]`) ? "true" : "false"}" aria-label="More for ${esc(x.title)}">${ic("dots")}</button></div>`).join("")).join(""));
   drawMachine();
 }
 
@@ -146,35 +148,46 @@ function setPanel(p: Panel | null): void {
 }
 
 /* ---- a chat's menu: right-click a chat to delete it ---- */
-function chatMenu(id: string, x: number, y: number): void {
-  document.querySelector(".ctx")?.remove();
+/** A chat's menu, under its ⋯: Rename and Delete, each asked in the dialog. */
+function chatMenu(dots: HTMLElement, keyboard: boolean): void {
+  closeChatMenu();
+  const id = dots.dataset.cmenu as string, r = dots.getBoundingClientRect();
   const m = document.createElement("div");
   m.className = "ctx";
-  m.style.left = `${Math.min(x, innerWidth - 210)}px`;
-  m.style.top = `${Math.min(y, innerHeight - 60)}px`;
-  m.innerHTML = `<button type="button" data-del="${esc(id)}">${ic("trash")}<span>Delete chat</span></button>`;
+  m.style.left = `${Math.min(r.right - 200, innerWidth - 210)}px`;
+  m.style.top = `${Math.min(r.bottom + 4, innerHeight - 100)}px`;
+  m.innerHTML = `<button type="button" data-ren="${esc(id)}">${ic("edit")}<span>Rename</span></button><button type="button" data-del="${esc(id)}">${ic("trash")}<span>Delete</span></button>`;
   document.body.appendChild(m);
+  dots.setAttribute("aria-expanded", "true");
+  if (keyboard) m.querySelector("button")?.focus();
 }
-
-document.addEventListener("contextmenu", (e) => {
-  const c = (e.target as HTMLElement).closest<HTMLElement>("[data-chat]");
-  if (!c) return;
-  e.preventDefault();
-  chatMenu(c.dataset.chat as string, e.clientX, e.clientY);
-});
+function closeChatMenu(): void {
+  document.querySelector(".ctx")?.remove();
+  document.querySelectorAll("[data-cmenu][aria-expanded=true]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+}
 
 document.addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
   const ctx = document.querySelector(".ctx");
-  const del = t.closest<HTMLElement>("[data-del]");
-  if (del) {
-    // one row: the first click asks, the check on the same row deletes
-    if (!del.dataset.armed) { del.dataset.armed = "1"; del.innerHTML = `${ic("trash")}<span>Delete this chat?</span><span class="ok">${ic("check")}</span>`; return; }
-    ctx?.remove();
-    void chat().remove(del.dataset.del as string).catch((x) => toast(errText(x)));
+  const dots = t.closest<HTMLElement>("[data-cmenu]");
+  if (dots) { e.stopPropagation(); if (dots.getAttribute("aria-expanded") === "true") closeChatMenu(); else chatMenu(dots, (e as MouseEvent).detail === 0); return; }
+  const ren = t.closest<HTMLElement>("[data-ren]");
+  if (ren) {
+    closeChatMenu();
+    const id = ren.dataset.ren as string, title = chat().list().find((c) => c.id === id)?.title || "";
+    void formDialog({ title: "Rename this chat", text: "The name shows in the sidebar and the title bar.", fields: [{ name: "title", label: "Name", value: title }], yes: "Rename",
+      check: (v) => (v.title ? "" : "Give it a name.") }).then((v) => { if (v) void chat().rename(id, v.title).catch((x) => toast(errText(x))); });
     return;
   }
-  if (ctx && !t.closest(".ctx")) ctx.remove();
+  const del = t.closest<HTMLElement>("[data-del]");
+  if (del) {
+    closeChatMenu();
+    const id = del.dataset.del as string, title = chat().list().find((c) => c.id === id)?.title || "this chat";
+    void confirmDialog({ title: "Delete this chat?", text: `"${title}" and its replies are deleted. Files it changed stay as they are.`, yes: "Delete", danger: true })
+      .then((yes) => { if (yes) void chat().remove(id).catch((x) => toast(errText(x))); });
+    return;
+  }
+  if (ctx && !t.closest(".ctx")) closeChatMenu();
   if (t.closest("#new")) { go("chat", { fresh: true }); return; }
   // out of the onboarding to the app, as it is; the welcome comes back until a model runs
   if (t.closest("#skip")) { go("chat"); return; }
@@ -201,7 +214,7 @@ document.addEventListener("click", (e) => {
   if (t.closest("#lb")) $("#lb").classList.remove("on");
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeMenu(); document.querySelector(".ctx")?.remove(); $("#lb").classList.remove("on"); }
+  if (e.key === "Escape") { closeMenu(); closeChatMenu(); $("#lb").classList.remove("on"); }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); openSwitcher(); }
 });
 
@@ -221,7 +234,7 @@ function openSalty(): void {
   const d = $("#drawer");
   if (!salty) {
     salty = new Convo($(".sconv", d), {
-      kind: () => "salty", own: true, empty: saltyEmpty,
+      kind: () => "salty", own: true, empty: saltyEmpty, changed: saltyNew,
       // Salty's conversation is not kept: the agent holds it for this session only
       ensureChat: async () => salty?.chatId ?? ((await api.agent.request("POST", "/a/v1/chats", { ephemeral: true })) as { id: string }).id,
       placeholder: () => (document.body.classList.contains("onb-setup") ? `Ask Salty about ${S.machine?.name ?? "this server"}` : "Ask Salty"),
@@ -229,9 +242,22 @@ function openSalty(): void {
     d.addEventListener("click", (e) => {
       const ask = (e.target as HTMLElement).closest<HTMLElement>("[data-ask]");
       if (ask) void salty?.send(ask.textContent || "");
+      if ((e.target as HTMLElement).closest("[data-snew]")) resetSalty();
     });
   }
-  salty.chrome(); salty.draw(); salty.focus();
+  salty.chrome(); salty.draw(); salty.focus(); saltyNew();
+}
+/** Salty's + shows once his conversation has a question in it. */
+function saltyNew(): void { $("#drawer [data-snew]").hidden = !salty?.turns.length; }
+/** A fresh conversation with Salty: the old one is stopped and dropped from the agent, and his greeting is back. Its runtime
+ * keeps one conversation's state, which the next question replaces (keeping the system prompt they share). */
+function resetSalty(): void {
+  if (!salty) return;
+  const old = salty.chatId;
+  if (salty.streaming) salty.stop();
+  if (old) void api.agent.request("DELETE", `/a/v1/chats/${old}`).catch((x: Error) => toast(x.message));
+  salty.load(null, []);
+  saltyNew(); salty.focus();
 }
 
 /* ---- machines ---- */

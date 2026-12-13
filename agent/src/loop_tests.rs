@@ -12,7 +12,7 @@ use crate::agents;
 use crate::app::App;
 use crate::model::{Endpoint, CUT_OFF};
 use crate::paths::Paths;
-use crate::runloop::{compact, messages, run, Ctx, Decision, Model, Outcome};
+use crate::runloop::{compact, messages, run, think_fields, Ctx, Decision, Model, Outcome, Think};
 use crate::turns::Turns;
 
 type Script = Arc<Mutex<(Vec<String>, Vec<Value>)>>;
@@ -86,7 +86,7 @@ async fn rig(replies: Vec<&str>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
     let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
-    let model = Model { ep, machine: None, name: "m".into(), think: true, max_context: 1000, tz_min: 0, auto: false };
+    let model = Model { ep, machine: None, name: "m".into(), think: None, max_context: 1000, tz_min: 0, auto: false };
     let ctx = Ctx::new(app.clone(), model);
     let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
     Rig { app, ctx, turns, dir, script, _data: data }
@@ -131,14 +131,37 @@ async fn a_tool_round_then_an_answer() {
 #[tokio::test]
 async fn thinking_off_is_asked_for_in_both_fields() {
     let mut r = rig(vec![&text_reply("hi")]).await;
-    r.ctx = Ctx::new(r.app.clone(), Model { think: false, ..r.ctx.model.clone() });
+    r.ctx = Ctx::new(r.app.clone(), Model { think: Some(Think::Off), ..r.ctx.model.clone() });
     run(&r.ctx, &r.turns, None, true).await;
     let b = r.script.lock().unwrap().1[0].clone();
-    assert_eq!(
-        (b["reasoning_effort"].as_str(), &b["chat_template_kwargs"]["enable_thinking"]),
-        (Some("none"), &json!(false))
-    );
+    assert_eq!((&b["enable_thinking"], &b["chat_template_kwargs"]["enable_thinking"]), (&json!(false), &json!(false)));
     assert!(b.get("tools").is_none());
+}
+
+#[test]
+fn each_thinking_level_sends_its_fields() {
+    let body = |t: Option<Think>| {
+        let mut b = json!({});
+        think_fields(&mut b, t.as_ref());
+        b
+    };
+    let parse = |v: Value| serde_json::from_value::<Think>(v).unwrap();
+    assert_eq!(parse(json!("off")), Think::Off);
+    assert_eq!(parse(json!({"effort": "minimal"})), Think::Effort("minimal".into()));
+    assert_eq!(parse(json!({"budget": 4096})), Think::Budget(4096));
+    assert_eq!(
+        body(Some(Think::Off)),
+        json!({"enable_thinking": false, "chat_template_kwargs": {"enable_thinking": false}})
+    );
+    assert_eq!(
+        body(Some(Think::Effort("minimal".into()))),
+        json!({"reasoning_effort": "minimal", "chat_template_kwargs": {"enable_thinking": true}})
+    );
+    assert_eq!(
+        body(Some(Think::Budget(16384))),
+        json!({"reasoning_budget_tokens": 16384, "chat_template_kwargs": {"enable_thinking": true}})
+    );
+    assert_eq!(body(None), json!({"chat_template_kwargs": {"enable_thinking": true}}), "Salty: the template's default");
 }
 
 #[tokio::test]
@@ -342,7 +365,7 @@ async fn the_api_runs_a_chat_end_to_end() {
         call(reqwest::Method::POST, "/a/v1/chats").json(&json!({})).send().await.unwrap().json().await.unwrap();
     let id = made["id"].as_str().unwrap().to_string();
     let mut events = app.events.subscribe();
-    let body = json!({"text": "say hello to me", "agent": "none", "think": true, "model": "m", "endpoint": {"host": ep.host, "port": ep.port, "token": "t"}});
+    let body = json!({"text": "say hello to me", "agent": "none", "think": {"budget": 1024}, "model": "m", "endpoint": {"host": ep.host, "port": ep.port, "token": "t"}});
     let r = call(reqwest::Method::POST, &format!("/a/v1/chats/{id}/send")).json(&body).send().await.unwrap();
     assert!(r.status().is_success(), "{:?}", r.text().await);
     // a second question while it runs is refused

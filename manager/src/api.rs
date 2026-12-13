@@ -698,7 +698,13 @@ pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
     let runs = if let Some(dir) = active_dir(app) {
         crate::runs::read_dir(&dir.join("docs").join("community").join("runs"))
     } else {
-        let slugs: Vec<String> = crate::recommend::model_ids().iter().map(|m| m.to_lowercase()).collect();
+        // every model the catalog lists, so Models has a speed for each, not only the ones the welcome offers
+        let mut slugs: Vec<String> = crate::recommend::model_ids().iter().map(|m| m.to_lowercase()).collect();
+        for m in catalog(app).await["models"].as_array().into_iter().flatten() {
+            if let Some(id) = m["id"].as_str().map(str::to_lowercase).filter(|id| !slugs.contains(id)) {
+                slugs.push(id);
+            }
+        }
         let repo = app.settings.read().unwrap().engine_repo.clone();
         let root = app.paths.root.join("community-runs");
         match release_list(app).await.ok().and_then(|l| l.first().map(|r| r.tag.clone())) {
@@ -732,14 +738,17 @@ pub(crate) async fn recommend_for(app: &App, m: &crate::hw::Machine) -> Vec<crat
     crate::recommend::setups(m, &speeds(app).await)
 }
 
-/// `GET /m/v1/speeds`: the approximate (conservative) speed of each model on this machine's main card, the one number the
-/// welcome and Other models show. A model with no runs for this card is absent.
+/// `GET /m/v1/speeds`: the (conservative) speed of every model with at least three community runs on this machine's main
+/// card: the median prose decode speed, rounded down, per model (lower-case id) and quant. A model with fewer is absent.
 async fn speeds_route(State(app): S) -> R {
     let m = probe().await;
-    let out: Vec<Value> = recommend_for(&app, &m)
+    let main = m.gpus.iter().find(|g| g.sm == "12.0" || g.sm == "12.1").or(m.gpus.first());
+    let Some(card) = main.map(|g| crate::runs::card_key(&g.name)) else { return Ok(Json(json!({"speeds": []}))) };
+    let out: Vec<Value> = speeds(&app)
         .await
-        .into_iter()
-        .filter_map(|s| s.speed_tps.map(|t| json!({"model": s.model, "tps": t})))
+        .iter()
+        .filter(|s| s.card == card)
+        .map(|s| json!({"model": s.model, "quant": s.quant, "tps": s.tps, "runs": s.runs}))
         .collect();
     Ok(Json(json!({"speeds": out})))
 }

@@ -18,6 +18,8 @@ module.exports = async (h) => {
   await require("./onb.cjs").pairBox(h);
   await js(`document.querySelector('[data-p="salty"]').click()`);
   await until(`document.querySelector("#drawer.on .sconv textarea")`, "Salty's panel");
+  if (await js(`!document.querySelector("#drawer [data-snew]").hidden`)) throw new Error("Salty's + shows on an empty conversation");
+  if (await js(`!!document.querySelector("#drawer [data-think]")`)) throw new Error("Salty has a thinking picker");
   await js(`(() => { const t = document.querySelector("#drawer textarea"); t.value = "What is Basalt?"; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
   await until(`document.querySelector("#drawer .msg.u")`, "the question in Salty's panel", 10000);
   await until(`document.querySelector("#drawer .msg.a .meta") || document.querySelector("#drawer .msg.a .err")`, "Salty's answer", 300000);
@@ -49,4 +51,14 @@ module.exports = async (h) => {
   if (m.list > 0 || m.pane > 0 || m.wide.length) throw new Error(`Salty's panel overflows sideways: ${JSON.stringify(m)}`);
   if (m.firstTop > 52 + 40) throw new Error(`the first message does not start under the bar: ${JSON.stringify(m)}`);
   await shot("salty-04-narrow-steps");
+
+  // + starts over: his greeting and suggestions are back, with no dialog
+  await h.resize(1440, 900);
+  if (await js(`document.querySelector("#drawer [data-snew]").hidden`)) throw new Error("Salty's + is hidden with a conversation");
+  await shot("salty-05-new-button");
+  await js(`document.querySelector("#drawer [data-snew]").click()`);
+  await until(`!document.querySelector("#drawer .msg") && document.querySelectorAll("#drawer .sq").length === 2`, "Salty's greeting again");
+  if (await js(`!!document.querySelector(".dlg")`)) throw new Error("starting over asked first");
+  if (await js(`!document.querySelector("#drawer [data-snew]").hidden`)) throw new Error("Salty's + still shows after starting over");
+  await shot("salty-06-fresh");
 };

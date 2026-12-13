@@ -3,10 +3,12 @@
 // the conversation cache, the model files, the drives and cards, the servers this app knows, the devices that may
 // reach this one, and the versions kept. Everything comes from the server's Manager, so it reads the same remotely.
 import type { MachineInfo } from "../../shared/api";
-import { ago, diffRows, errText, esc, gb, hs, html, ic, midCut, size, type Status } from "../dom";
-import { addPack, aliases, applyEngine, applyEntry, engineSetting, entryValue, type Entry } from "../entry";
-import { api, loadedModel, req, S } from "../store";
+import { ago, diffRows, errText, esc, gb, hs, html, ic, midCut, size } from "../dom";
+import { checkJson, highlight, pointerLine, type SyntaxProblem } from "../jsoncode";
+import { addPack, applyEngine, applyEntry, engineSetting, type Entry } from "../entry";
+import { api, req, S } from "../store";
 import type { Machine } from "./first";
+import { confirmDialog, formDialog, type Ask } from "../dialog";
 import { act, page, shell, type View } from "./view";
 
 interface Problem { at: string; message: string }
@@ -22,7 +24,6 @@ interface Device { id: string; name: string; created: number; last_seen: number 
 
 export const RAM_KEY = "conversation-cache-mib";
 export const DISK_KEY = "conversation-cache-disk-mib";
-const CTX_KEY = "max-context";
 
 /** A MiB limit as words: 0 or unset is off. */
 export function limitWords(v: unknown): string {
@@ -51,25 +52,30 @@ export function folders(dirs: ConvDir[]): [string, number, string[]][] {
   return [...out].map(([k, v]) => [k, v.length, v]);
 }
 
-const ctxWords = (n: number): string => (n >= 1024 ? `${Math.round(n / 1024)}K` : String(n));
+
+/** A problem's message, short enough for the checks line. */
+const short = (m: string): string => (m.length > 60 ? `${m.slice(0, 58)}…` : m);
 
 export function settingsView(): View {
   const el = page("scroll", `<div class="page"><h1>Settings</h1><p class="sub"></p>`
     + `<div class="s-top"></div><div class="s-config"></div><div class="s-cache"></div><div class="s-files"></div><div class="s-hw"></div><div class="s-servers"></div><div class="s-devices"></div><div class="s-versions"></div></div>`);
   const box = (k: string) => el.querySelector(`.s-${k}`) as HTMLElement;
   let path = "", saved = "", draft = "", schema = false, check: Check | null = null, history: Saved[] = [];
-  let mode: "edit" | "diff" = "edit", viewing: { id: string; diff: string } | null = null, busy = "";
+  let syn: SyntaxProblem | null = null, checking = false, synTimer = 0;
+  let viewing: { id: string; diff: string } | null = null, busy = "";
   let settings: Settings | null = null, devices: Device[] = [], st: Storage | null = null, packs: Pack[] = [], machine: Machine | null = null, engineTag = "";
   // the row being changed in place ("dir", "ctx"), and the one action waiting for its check on the same row
-  let changing = "", armed = "";
+  /** What each confirming button asks in the dialog, by its key. */
+  const asks = new Map<string, Ask>();
   let checkTimer = 0, hwTimer = 0;
   /** Edits asked for on the way here (a pack to add, Salty's entry), applied to the draft once the file is loaded. */
   const pending: ((text: string) => string)[] = [];
 
-  /** A row's action that asks once: the first click arms it, the check on the same button does it. */
-  const armedBtn = (key: string, label: string, ask: string, cls = "btn"): string => (armed === key
-    ? `<button type="button" class="${cls}" data-yes="${esc(key)}">${esc(ask)}${ic("check")}</button>`
-    : `<button type="button" class="${cls}" data-arm="${esc(key)}">${esc(label)}</button>`);
+  /** A row's action that asks first, in the confirmation dialog. */
+  const askBtn = (key: string, label: string, ask: Ask, cls = "btn"): string => {
+    asks.set(key, ask);
+    return `<button type="button" class="${cls}" data-confirm="${esc(key)}">${esc(label)}</button>`;
+  };
 
   async function loadConfig(): Promise<void> {
     const [c, h] = await Promise.all([
@@ -82,7 +88,6 @@ export function settingsView(): View {
     for (const f of pending.splice(0)) {
       try { draft = f(draft); } catch (e) { shell.toast(errText(e)); }
     }
-    if (draft !== saved) mode = "diff";
     await runCheck();
     drawTop(); drawConfig(); drawCache(); drawFiles();
     if (asked) box("config").scrollIntoView({ block: "start" });
@@ -111,72 +116,109 @@ export function settingsView(): View {
     check = await req<Check>("POST", "/m/v1/config/check", { text: draft }).catch((e: Error) => ({ valid: false, problems: [{ at: "", message: e.message }], diff: "" }));
   }
 
-  /** The model entry the context length belongs to: the loaded model's, else the first. */
-  function ctxAlias(): string {
-    const all = aliases(saved), m = loadedModel().toLowerCase();
-    return all.find((a) => a.toLowerCase() === m) ?? all[0] ?? "";
-  }
-
   function drawTop(): void {
     (el.querySelector(".sub") as HTMLElement).textContent = `For ${S.machine?.name ?? "this server"}.`;
     const dirs = settings?.model_dirs || [];
     const home = dirs.find((d) => d.writable), picked = dirs.find((d) => !d.writable);
     const local = S.machine?.kind === "local";
-    const dirRow = changing === "dir"
-      ? `<div class="mrow"><div><b>Models folder</b><span>A folder on ${esc(S.machine?.name ?? "the server")} that already holds models</span></div><div class="fld wide"><input class="mono" data-dirpath placeholder="/path/on/the/server" spellcheck="false" aria-label="Folder path"></div><button type="button" class="btn" data-dirgo>Use</button></div>`
-      : `<div class="mrow"><div><b>Models folder</b><span>${picked ? `Loads models from here too; downloads go to ${esc(home?.path ?? "the data folder")}` : `Where ${esc(S.machine?.name ?? "the server")} keeps its models`}</span></div><code title="${esc((picked ?? home)?.path ?? "")}">${esc(midCut((picked ?? home)?.path ?? "", 48))}</code><button type="button" class="btn" data-dir="${local ? "pick" : "type"}">Change</button></div>`;
-    const alias = ctxAlias();
-    const set = Number(entryValue(saved, alias, CTX_KEY) || 0), live = Number(S.frame?.engine?.max_context || 0);
-    const ctx = set || live;
-    const ctxRow = changing === "ctx"
-      ? `<div class="mrow"><div><b>Context length</b><span>For ${esc(alias)}, in tokens; the change opens as a diff of the config</span></div><div class="fld"><input type="number" min="1024" step="1024" data-ctx value="${ctx || 131072}" aria-label="Context length in tokens"></div><button type="button" class="btn" data-ctxgo>Review</button></div>`
-      : `<div class="mrow"><div><b>Context length</b><span>Longer uses more memory</span></div><div class="spd">${ctx ? `<b>${ctxWords(ctx)}</b> tokens` : "Set by the engine"}</div><button type="button" class="btn" data-change="ctx" ${alias ? "" : "disabled"}>Change</button></div>`;
-    html(box("top"), `<div class="list">${dirRow}${ctxRow}`
+    const dirRow = `<div class="mrow"><div><b>Models folder</b><span>${picked ? `Loads models from here too; downloads go to ${esc(home?.path ?? "the data folder")}` : `Where ${esc(S.machine?.name ?? "the server")} keeps its models`}</span></div><code title="${esc((picked ?? home)?.path ?? "")}">${esc(midCut((picked ?? home)?.path ?? "", 48))}</code><button type="button" class="btn" data-dir="${local ? "pick" : "type"}">Change</button></div>`;
+    html(box("top"), `<div class="list">${dirRow}`
       + `<div class="mrow"><div><b>Engine version</b><span>Updates install when nothing is running</span></div><div class="spd"><b>${esc(engineTag || "None")}</b></div><button type="button" class="btn" data-checkver>Check</button></div></div>`);
   }
 
-  function drawConfig(): void {
-    const changes = check?.diff ? check.diff.split("\n").filter((l) => /^[+-][^+-]/.test(l) || l === "+" || l === "-").length : 0;
-    const dirty = draft !== saved;
-    const running = S.server.state === "running";
-    let body: string, acts: string;
-    if (viewing) {
-      body = `<div class="diff">${diffRows(viewing.diff) || "<div>Same as the running file</div>"}</div>`;
-      acts = armedBtn(`rollback:${viewing.id}`, "Roll back to this save", "Roll back now?") + `<button type="button" class="btn bare" data-unview>Back to the editor</button>`;
-    } else {
-      body = mode === "diff" && dirty ? `<div class="diff">${diffRows(check?.diff || "")}</div>` : `<textarea spellcheck="false" aria-label="basalt_config.json">${esc(draft)}</textarea>`;
-      acts = `<button type="button" class="btn primary" data-save ${!dirty || busy || !check?.valid ? "disabled" : ""}>${busy === "save" ? "Saving" : running ? "Save and reload" : "Save"}</button>`
-        + `<button type="button" class="btn bare" data-discard ${dirty ? "" : "disabled"}>Discard</button>`
-        + (dirty ? `<button type="button" class="btn bare" data-mode>${mode === "diff" ? "Edit" : "Show the diff"}</button>` : "")
-        + `<button type="button" class="btn bare" data-ask>Ask Salty about this file</button>`;
-    }
-    html(box("config"), `<p class="h2 gap">Config file</p><div class="editor"><div class="head"><b>basalt_config.json</b><span title="${esc(path)}">${esc(midCut(path, 64))}${viewing ? ` · save ${esc(viewing.id)} against the running file` : dirty ? ` · ${changes} change${changes === 1 ? "" : "s"}` : ""}</span></div>${body}</div>`
-      + `<div class="checks"></div><div class="pact">${acts}</div>`
-      + `<p class="h2 gap">Earlier saves</p><div class="list">${history.length ? history.slice(0, 12).map((h) => `<div class="mrow two${viewing?.id === h.id ? " cur" : ""}"><div><b>Save ${esc(h.id)}</b><span>${esc(ago(h.time))} · ${esc(size(h.size))}</span></div><button type="button" class="btn" data-ver="${esc(h.id)}">View</button></div>`).join("") : `<p class="pnull">No earlier saves yet. The running file is kept here before every save.</p>`}</div>`);
-    const ta = box("config").querySelector("textarea");
-    if (ta) ta.addEventListener("input", () => {
-      draft = ta.value;
-      clearTimeout(checkTimer);
-      checkTimer = window.setTimeout(() => void runCheck().then(drawChecks), 350);
-      const save = box("config").querySelector<HTMLButtonElement>("[data-save]");
-      if (save) save.disabled = draft === saved || !check?.valid;
-      const dis = box("config").querySelector<HTMLButtonElement>("[data-discard]");
-      if (dis) dis.disabled = draft === saved;
-    });
-    drawChecks();
+  /** Paint the editor from the draft: line numbers (the error's in red), the highlighted text under the textarea. */
+  function paint(): void {
+    const ed = box("config").querySelector(".code");
+    if (!ed) return;
+    const n = draft.split("\n").length;
+    (ed.querySelector(".gut") as HTMLElement).innerHTML = Array.from({ length: n }, (_, i) => `<i${syn?.line === i + 1 ? ' class="synerr"' : ""}>${i + 1}</i>`).join("");
+    (ed.querySelector("pre") as HTMLElement).innerHTML = highlight(draft, syn?.pos ?? -1);
   }
 
+  /** Check the draft's syntax here, at once; the Manager's checks (model files, schema) after a longer pause. */
+  function edited(): void {
+    clearTimeout(synTimer); clearTimeout(checkTimer);
+    synTimer = window.setTimeout(() => {
+      syn = checkJson(draft).error;
+      paint(); drawChecks();
+      if (syn) return;
+      checking = true; drawChecks();
+      checkTimer = window.setTimeout(() => void runCheck().then(() => { checking = false; drawChecks(); }), 650);
+    }, 150);
+    const save = box("config").querySelector<HTMLButtonElement>("[data-save]");
+    if (save) save.disabled = true;
+  }
+
+  function drawConfig(): void {
+    const dirty = draft !== saved;
+    const running = S.server.state === "running";
+    const line = `<div class="cfgline"><b>basalt_config.json</b><code title="${esc(path)}">${esc(midCut(path, 72))}</code><button type="button" class="icon" data-copypath aria-label="Copy the path" title="Copy the path">${ic("copy")}</button></div>`;
+    if (viewing) {
+      html(box("config"), `<p class="h2 gap">Config file</p>${line}<div class="code"><div class="diff">${diffRows(viewing.diff) || "<div>Same as the running file</div>"}</div></div>`
+        + `<div class="cfgbar"><span class="cfgnote">Save ${esc(viewing.id)} against the running file</span><button type="button" class="btn bare" data-unview>Back to the editor</button>`
+        + askBtn(`rollback:${viewing.id}`, "Roll back to this save", { title: "Roll back the config?", text: "The running config goes back to this save, and the engine restarts on it if it runs.", yes: "Roll back" }, "btn primary") + `</div>` + historyHtml());
+      return;
+    }
+    html(box("config"), `<p class="h2 gap">Config file</p>${line}`
+      + `<div class="code"><div class="gut" aria-hidden="true"></div><div class="stack"><pre aria-hidden="true"></pre><textarea spellcheck="false" wrap="off" autocapitalize="off" aria-label="basalt_config.json">${esc(draft)}</textarea></div></div>`
+      + `<div class="cfgbar"><div class="checks"></div>${dirty ? `<button type="button" class="btn bare" data-discard>Discard</button>` : ""}`
+      + `<button type="button" class="btn primary" data-save disabled>${busy === "save" ? "Saving" : running ? "Save and restart" : "Save"}</button></div>` + historyHtml());
+    const ta = box("config").querySelector("textarea") as HTMLTextAreaElement;
+    ta.addEventListener("input", () => {
+      const was = draft !== saved;
+      draft = ta.value; paint(); edited();
+      if (was !== (draft !== saved)) {
+        const bar = box("config").querySelector(".cfgbar") as HTMLElement, dis = bar.querySelector("[data-discard]");
+        if (draft !== saved && !dis) bar.querySelector("[data-save]")?.insertAdjacentHTML("beforebegin", `<button type="button" class="btn bare" data-discard>Discard</button>`);
+        else if (draft === saved) dis?.remove();
+      }
+    });
+    ta.addEventListener("keydown", (e) => {
+      if (e.key !== "Tab" || e.shiftKey) return;
+      e.preventDefault();
+      ta.setRangeText("  ", ta.selectionStart, ta.selectionEnd, "end");
+      ta.dispatchEvent(new Event("input"));
+    });
+    syn = checkJson(draft).error;
+    paint(); drawChecks();
+  }
+
+  function historyHtml(): string {
+    return `<p class="h2 gap">Earlier saves</p><div class="list">${history.length ? history.slice(0, 12).map((h) => `<div class="mrow two${viewing?.id === h.id ? " cur" : ""}"><div><b>Save ${esc(h.id)}</b><span>${esc(ago(h.time))} · ${esc(size(h.size))}</span></div><button type="button" class="btn" data-ver="${esc(h.id)}">View</button></div>`).join("") : `<p class="pnull">No earlier saves yet. The running file is kept here before every save.</p>`}</div>`;
+  }
+
+  /** One line of checks under the editor: syntax (here, live), model files and schema (the Manager's); a problem jumps to its line. */
   function drawChecks(): void {
     const el2 = box("config").querySelector(".checks");
     if (!el2) return;
-    const probs = check?.problems || [];
-    const syntax = probs.filter((p) => !p.at || p.at === "/"), files = probs.filter((p) => /does not exist/.test(p.message)), rest = probs.filter((p) => !syntax.includes(p) && !files.includes(p));
-    const card = (name: string, ok: Status, word: string, fx: string) => `<div class="check">${hs(ok, word)}<div><b>${esc(name)}</b><span>${esc(fx || word)}</span></div></div>`;
-    el2.innerHTML = card("Syntax", syntax.length ? "offline" : "ready", syntax.length ? "Error" : "OK", syntax.map((p) => p.message).join("; "))
-      + card("Schema", !schema ? "idle" : rest.length ? "offline" : "ready", !schema ? "Not shipped" : rest.length ? `${rest.length} problem${rest.length === 1 ? "" : "s"}` : "OK", schema ? rest.map((p) => `${p.at}: ${p.message}`).join("; ") : "This engine version ships no schema; Basalt checks the file when it starts")
-      + card("Model files", files.length ? "offline" : "ready", files.length ? "Missing" : "OK", files.map((p) => p.message).join("; "));
+    const probs = (check?.problems || []).filter((p) => p.at && p.at !== "/");
+    const files = probs.filter((p) => /does not exist/.test(p.message)), rest = probs.filter((p) => !files.includes(p));
+    const parsed = syn ? null : checkJson(draft);
+    const lineOf = (p: Problem): number => (parsed ? pointerLine(draft, parsed.at, p.at) : 0);
+    const item = (ok: boolean, okWord: string, bad: Problem | null, n: number) => {
+      if (checking && !syn) return `<span class="chk">${hs("starting", "Checking")}${esc(okWord.replace(/ OK$/, ""))}</span>`;
+      if (ok || !bad) return `<span class="chk">${hs("ready")}${esc(okWord)}</span>`;
+      const ln = lineOf(bad);
+      return `<button type="button" class="chk bad" data-line="${ln}" title="${esc(bad.message)}">${hs("offline", "Problem")}${esc(short(bad.message))}${n > 1 ? ` and ${n - 1} more` : ""}${ln ? `, line ${ln}` : ""}</button>`;
+    };
+    el2.innerHTML = (syn
+      ? `<button type="button" class="chk bad" data-line="${syn.line}">${hs("offline", "Syntax error")}${esc(syn.message)}, line ${syn.line}</button>`
+      : `<span class="chk">${hs("ready")}Syntax OK</span>`)
+      + (syn ? "" : item(!files.length, "Model files OK", files[0] ?? null, files.length))
+      + (syn || !schema ? "" : item(!rest.length, "Schema OK", rest[0] ?? null, rest.length));
     const save = box("config").querySelector<HTMLButtonElement>("[data-save]");
-    if (save) save.disabled = draft === saved || !!busy || !check?.valid;
+    if (save) save.disabled = draft === saved || !!busy || !!syn || checking || (check ? !check.valid : true);
+  }
+
+  /** Jump the editor to a line: the caret at its start, scrolled into view. */
+  function goLine(n: number): void {
+    const ta = box("config").querySelector("textarea"), ed = box("config").querySelector<HTMLElement>(".code");
+    if (!ta || !ed || !n) return;
+    const at = draft.split("\n").slice(0, n - 1).reduce((a, l) => a + l.length + 1, 0);
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(at, at);
+    const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+    ed.scrollTop = Math.max(0, (n - 4) * lh);
   }
 
   function drawCache(): void {
@@ -186,7 +228,8 @@ export function settingsView(): View {
     const lim = (key: string, label: string, says: string) => {
       const s = engineSetting(saved, key);
       const own = s.own.map((o) => `${o.alias} sets ${limitWords(o.value)}, which wins for it`).join("; ");
-      return `<div class="mrow two"><div><b>${label}</b><span>${esc(own || says)}</span></div><div class="fld"><input type="number" min="0" step="1024" data-lim="${key}" value="${esc(Number(s.value ?? 0))}" aria-label="${label} in MiB"><span class="tag dim">MiB</span></div></div>`;
+      const v = Number(s.value ?? 0);
+      return `<div class="mrow"><div><b>${label}</b><span>${esc(own || says)}</span></div><div class="spd">${v ? `<b>${esc(v.toLocaleString("en-US"))}</b> MiB` : "Off"}</div><button type="button" class="btn" data-lim="${key}" data-limv="${v}" data-limn="${esc(label)}">Change</button></div>`;
     };
     const dirs = st?.conversations.length ? folders(st.conversations).map(([dir, n]) => `${midCut(dir, 50)}${n > 1 ? ` (one folder for each of ${n} models)` : ""}`).join("; ") : "";
     html(box("cache"), `<p class="h2 gap">Conversation cache</p><div class="list">`
@@ -194,15 +237,14 @@ export function settingsView(): View {
       + lim(DISK_KEY, "Disk limit", "Kept on disk too, if you allow it; 0 turns it off")
       + `<div class="mrow two"><div><b>In use</b><span>${esc(running ? use.ram || "Nothing parked yet" : "Shows while the engine runs; it empties when the engine stops")}</span></div><span class="tag dim">${onDisk.files ? `${esc(size(onDisk.bytes))} on disk` : "Nothing on disk"}</span></div>`
       + (dirs ? `<div class="mrow two"><div><b>Folders</b><span title="${esc((st?.conversations || []).map((d) => d.path).join("\n"))}">${esc(dirs)}</span></div></div>` : "")
-      + `</div><div class="pact"><button type="button" class="btn" data-review>Review the change</button>`
-      + (onDisk.files || running ? armedBtn("clear", "Clear the conversation cache", `Clear ${size(onDisk.bytes)}${running ? " and restart" : ""}?`, "btn bare") : "") + `</div>`);
+      + `</div>` + (onDisk.files || running ? `<div class="pact">` + askBtn("clear", "Clear the conversation cache", { title: "Clear the conversation cache?", text: `This removes ${size(onDisk.bytes)} of saved conversations${running ? " and restarts the engine" : ""}. Chats are kept; their next answer starts cold.`, yes: "Clear", danger: true }, "btn bare") + `</div>` : ""));
   }
 
   function drawFiles(): void {
     html(box("files"), `<p class="h2 gap">Model files</p><div class="list">` + (packs.length ? packs.map((p) => {
       const used = saved.includes(p.file);
       return `<div class="mrow two"><div><b title="${esc(p.path)}">${esc(p.file)}</b><span>${esc(size(p.size))} · ${esc(midCut(p.dir, 60))}${used ? " · in the config" : ""}</span></div>`
-        + (p.writable ? armedBtn(`del:${p.file}`, "Delete", used ? "The config uses it. Delete?" : "Delete it?") : `<span class="tag dim">Read-only</span>`) + `</div>`;
+        + (p.writable ? askBtn(`del:${p.file}`, "Delete", { title: `Delete ${p.file}?`, text: `${size(p.size)} goes from ${p.dir}.${used ? " The config uses it, so that entry will not load." : ""}`, yes: "Delete", danger: true }) : `<span class="tag dim">Read-only</span>`) + `</div>`;
     }).join("") : `<p class="pnull">No model files in the models folders.</p>`) + `</div>`);
   }
 
@@ -221,7 +263,7 @@ export function settingsView(): View {
     const where = (m: MachineInfo) => (m.kind === "local" ? "This PC" : m.kind === "ssh" ? `Over SSH, ${m.sshTarget}` : `${m.host}:${m.port}`);
     const rows = S.machines.map((m) => `<div class="mrow${m.id === S.machine?.id ? " cur" : ""}"><div><b>${esc(m.name)}</b><span class="mono">${esc(where(m))} · key ${esc((m.fingerprint.match(/.{4}/g) || []).slice(0, 4).join(" "))}</span></div>`
       + (m.id === S.machine?.id ? `<span class="tag">Current</span>` : `<button type="button" class="btn" data-use="${esc(m.id)}">Switch</button>`)
-      + armedBtn(`forget:${m.id}`, "Forget", "Forget it?", "btn bare") + `</div>`).join("");
+      + askBtn(`forget:${m.id}`, "Forget", { title: `Forget ${m.name}?`, text: "This app stops reaching it. Pairing again needs a new code.", yes: "Forget", danger: true }, "btn bare") + `</div>`).join("");
     const s = settings, mc = machine;
     const facts: [string, string][] = [
       ["Manager", s ? `Port ${s.port}, ${s.lan ? "on this machine and the private network" : "on this machine only"}` : ""],
@@ -236,14 +278,14 @@ export function settingsView(): View {
   }
 
   function drawDevices(): void {
-    html(box("devices"), `<p class="h2 gap">Paired devices</p><div class="list">` + (devices.length ? devices.map((d) => `<div class="mrow two"><div><b>${esc(d.name)}</b><span>Paired ${esc(ago(d.created))} · seen ${esc(ago(d.last_seen))}</span></div>${armedBtn(`revoke:${d.id}`, "Revoke", "Revoke it?")}</div>`).join("")
+    html(box("devices"), `<p class="h2 gap">Paired devices</p><div class="list">` + (devices.length ? devices.map((d) => `<div class="mrow two"><div><b>${esc(d.name)}</b><span>Paired ${esc(ago(d.created))} · seen ${esc(ago(d.last_seen))}</span></div>${askBtn(`revoke:${d.id}`, "Revoke", { title: `Revoke ${d.name}?`, text: "It can no longer reach this server. It needs a new pairing code to come back.", yes: "Revoke", danger: true })}</div>`).join("")
       : `<p class="pnull">No other device can reach ${esc(S.machine?.name ?? "this server")}.</p>`) + `</div><p class="pnull">A revoked device needs a new pairing code to come back.</p>`);
   }
 
   function drawVersions(): void {
     html(box("versions"), `<p class="h2 gap">Versions</p><div class="list">`
       + `<div class="mrow two"><div><b>App</b><span>Basalt for this computer</span></div><div class="spd"><b>0.1.0</b></div></div>`
-      + `<div class="mrow"><div><b>Engine versions kept</b><span>Besides the current one, so switching back needs no download</span></div><div class="fld"><input type="number" min="0" max="50" data-keep value="${esc(settings?.engine_keep ?? 3)}" aria-label="Engine versions kept"></div><button type="button" class="btn" data-keep-save>Save</button></div></div>`);
+      + `<div class="mrow"><div><b>Engine versions kept</b><span>Besides the current one, so switching back needs no download</span></div><div class="spd"><b>${esc(settings?.engine_keep ?? 3)}</b></div><button type="button" class="btn" data-keep>Change</button></div></div>`);
   }
 
   function draw(): void { drawTop(); drawConfig(); drawCache(); drawFiles(); drawHw(); drawServers(); drawDevices(); drawVersions(); }
@@ -257,7 +299,7 @@ export function settingsView(): View {
         await req("POST", "/m/v1/server/start");
         await shell.refreshServer();
       }
-      saved = draft; mode = "edit";
+      saved = draft;
     });
     busy = "";
     await act(loadConfig);
@@ -275,14 +317,12 @@ export function settingsView(): View {
   }
 
   async function setDir(p: string): Promise<void> {
-    changing = "";
     await act(async () => { settings = await req<Settings>("PATCH", "/m/v1/settings", { model_dir: p.trim() }); shell.toast(`Models in ${p.trim()} now show in Models.`, true); });
     drawTop();
   }
 
-  /** The armed action, once its check is clicked. */
+  /** The asked action, once the dialog's primary is chosen. */
   function confirmed(key: string): void {
-    armed = "";
     const [what, id] = [key.split(":")[0], key.slice(key.indexOf(":") + 1)];
     if (what === "rollback") { void act(() => req("POST", "/m/v1/config/rollback", { id })).then(async () => { viewing = null; draft = ""; await act(loadConfig); }); return; }
     if (what === "clear") { void clearCache(); return; }
@@ -295,56 +335,51 @@ export function settingsView(): View {
 
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
-    const arm = t.closest<HTMLElement>("[data-arm]");
-    if (arm) { armed = arm.dataset.arm as string; draw(); return; }
-    const yes = t.closest<HTMLElement>("[data-yes]");
-    if (yes) { confirmed(yes.dataset.yes as string); draw(); return; }
-    if (armed) { armed = ""; draw(); }
+    const ask = t.closest<HTMLElement>("[data-confirm]");
+    if (ask) {
+      const key = ask.dataset.confirm as string, a = asks.get(key);
+      if (a) void confirmDialog(a).then((yes) => { if (yes) { confirmed(key); draw(); } });
+      return;
+    }
     const dir = t.closest<HTMLElement>("[data-dir]");
     if (dir) {
       if (dir.dataset.dir === "pick") void api.pickFolder().then((p) => { if (p) void setDir(p); });
-      else { changing = "dir"; drawTop(); box("top").querySelector<HTMLInputElement>("[data-dirpath]")?.focus(); }
-      return;
-    }
-    if (t.closest("[data-dirgo]")) { const v = box("top").querySelector<HTMLInputElement>("[data-dirpath]")?.value ?? ""; if (v.trim()) void setDir(v); else { changing = ""; drawTop(); } return; }
-    if (t.closest("[data-change]")) { changing = "ctx"; drawTop(); box("top").querySelector<HTMLInputElement>("[data-ctx]")?.focus(); return; }
-    if (t.closest("[data-ctxgo]")) {
-      const n = Math.round(Number(box("top").querySelector<HTMLInputElement>("[data-ctx]")?.value));
-      changing = ""; drawTop();
-      if (n > 0) { pending.push((text) => applyEntry(text, { alias: ctxAlias(), [CTX_KEY]: n })); void act(loadConfig); }
+      else void formDialog({ title: "Models folder", text: `A folder on ${S.machine?.name ?? "the server"} that already holds models. Its models show in Models; downloads still go to the data folder.`,
+        fields: [{ name: "path", label: "Folder path", placeholder: "/path/on/the/server", mono: true, value: (settings?.model_dirs.find((d) => !d.writable)?.path ?? "") }], yes: "Use this folder",
+        check: (v) => (v.path ? "" : "Type the folder's path.") }).then((v) => { if (v) void setDir(v.path); });
       return;
     }
     if (t.closest("[data-checkver]")) { shell.go("engine", { versions: true }); return; }
     if (t.closest("[data-save]")) { void save(); return; }
-    if (t.closest("[data-discard]")) { draft = saved; mode = "edit"; void runCheck().then(drawConfig); return; }
-    if (t.closest("[data-mode]")) { mode = mode === "diff" ? "edit" : "diff"; void runCheck().then(drawConfig); return; }
+    if (t.closest("[data-discard]")) { draft = saved; void runCheck().then(drawConfig); return; }
+    const jl = t.closest<HTMLElement>("[data-line]");
+    if (jl) { goLine(Number(jl.dataset.line)); return; }
+    if (t.closest("[data-copypath]")) { void navigator.clipboard.writeText(path).then(() => shell.toast("Copied the path.", true)); return; }
     if (t.closest("[data-unview]")) { viewing = null; drawConfig(); return; }
-    if (t.closest("[data-ask]")) { void shell.salty().send("Explain the keys in my basalt_config.json and whether they suit this machine."); return; }
     const v = t.closest<HTMLElement>("[data-ver]");
     if (v) { void act(() => req<{ id: string; diff: string }>("GET", `/m/v1/config/history/${v.dataset.ver}`)).then((r) => { if (r) { viewing = r; drawConfig(); box("config").scrollIntoView({ block: "start" }); } }); return; }
-    if (t.closest("[data-review]")) {
-      const keys: Record<string, number | null> = {};
-      box("cache").querySelectorAll<HTMLInputElement>("[data-lim]").forEach((i) => { const n = Math.max(0, Math.round(Number(i.value))); keys[i.dataset.lim as string] = n || null; });
-      pending.push((text) => applyEngine(text, keys));
-      void act(loadConfig);
+    const lim = t.closest<HTMLElement>("[data-lim]");
+    if (lim) {
+      const key = lim.dataset.lim as string;
+      void formDialog({ title: lim.dataset.limn as string, text: "In MiB; 0 turns it off. The change opens as a diff of the config to review.",
+        fields: [{ name: "n", label: "Limit", type: "number", value: lim.dataset.limv, suffix: "MiB" }], yes: "Review",
+        check: (v) => (Number(v.n) >= 0 && v.n !== "" ? "" : "A number of MiB, or 0.") }).then((v) => {
+        if (v) { const n = Math.max(0, Math.round(Number(v.n))); pending.push((text) => applyEngine(text, { [key]: n || null })); void act(loadConfig); }
+      });
       return;
     }
-    if (t.closest("[data-keep-save]")) {
-      const n = Number(box("versions").querySelector<HTMLInputElement>("[data-keep]")?.value);
-      void act(async () => { settings = await req<Settings>("PATCH", "/m/v1/settings", { engine_keep: Math.max(0, Math.round(n)) }); shell.toast(`Keeping ${settings.engine_keep} engine versions besides the current one.`, true); drawVersions(); });
+    if (t.closest("[data-keep]")) {
+      void formDialog({ title: "Engine versions kept", text: "Besides the current one, so switching back needs no download.",
+        fields: [{ name: "n", label: "Versions", type: "number", value: String(settings?.engine_keep ?? 3) }], yes: "Save",
+        check: (v) => (Number(v.n) >= 0 && Number(v.n) <= 50 && v.n !== "" ? "" : "From 0 to 50.") }).then((v) => {
+        if (v) void act(async () => { settings = await req<Settings>("PATCH", "/m/v1/settings", { engine_keep: Math.round(Number(v.n)) }); shell.toast(`Keeping ${settings.engine_keep} engine versions besides the current one.`, true); drawVersions(); });
+      });
       return;
     }
     const use = t.closest<HTMLElement>("[data-use]");
     if (use) { void shell.selectMachine(use.dataset.use as string).catch((x) => shell.toast(errText(x))); return; }
     if (t.closest("[data-add]")) shell.go("machines", "add");
   });
-  el.addEventListener("keydown", (e) => {
-    const t = e.target as HTMLElement;
-    if (e.key === "Enter" && t.matches("[data-dirpath]")) (box("top").querySelector("[data-dirgo]") as HTMLElement).click();
-    if (e.key === "Enter" && t.matches("[data-ctx]")) (box("top").querySelector("[data-ctxgo]") as HTMLElement).click();
-    if (e.key === "Escape" && changing) { changing = ""; drawTop(); }
-  });
-
   return {
     el,
     mount(arg) {
@@ -355,7 +390,7 @@ export function settingsView(): View {
       void act(loadConfig);
       void act(loadRest);
     },
-    unmount() { clearTimeout(hwTimer); clearTimeout(checkTimer); },
+    unmount() { clearTimeout(hwTimer); clearTimeout(checkTimer); clearTimeout(synTimer); },
     update(why) {
       if (why === "config") void act(loadConfig);
       if (why === "server") { drawChecks(); drawCache(); drawTop(); }

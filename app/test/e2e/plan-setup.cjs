@@ -25,7 +25,20 @@ module.exports = async (h) => {
     await nav(h, page);
     await shot(name);
   }
-  await until(`document.querySelector("#view .page .editor textarea")`, "the config editor");
+  await until(`document.querySelector("#view .page .code textarea")`, "the config editor");
+  // the config file: live syntax, a red mark on the error and its line, Save off until it parses again
+  await js(`document.querySelector("#view .page .code").scrollIntoView({ block: "center" })`);
+  await until(`[...document.querySelectorAll(".cfgbar .chk")].some((c) => c.textContent.includes("Syntax OK"))`, "Syntax OK");
+  await until(`!document.querySelector(".cfgbar .hs.starting")`, "the server checks");
+  await shot("06b-config-clean");
+  const good = await js(`document.querySelector(".page .code textarea").value`);
+  await js(`(() => { const t = document.querySelector(".page .code textarea"); t.value = t.value.replace(/,\\n/, "\\n"); t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await until(`document.querySelector(".cfgbar .chk.bad")?.textContent.includes("Missing comma")`, "the syntax error, live", 3000);
+  if (await js(`!document.querySelector(".page .code u.synerr") || !document.querySelector(".page .code .gut i.synerr")`)) throw new Error("the error is not marked in the editor");
+  if (await js(`!document.querySelector(".cfgbar [data-save]").disabled`)) throw new Error("Save is on with a syntax error");
+  await shot("06c-config-syntax-error");
+  await js(`(() => { const t = document.querySelector(".page .code textarea"); t.value = ${JSON.stringify(good)}; t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await until(`[...document.querySelectorAll(".cfgbar .chk")].some((c) => c.textContent.includes("Syntax OK"))`, "Syntax OK again");
   await click('[data-p="salty"]');
   await until(`document.querySelector("#drawer.on textarea")`, "Salty's panel");
   await js(`(() => { const t = document.querySelector("#drawer textarea"); t.value = "What does the KV cache do?"; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);

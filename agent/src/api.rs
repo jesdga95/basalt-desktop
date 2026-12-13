@@ -63,6 +63,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/a/v1/chats/{id}", get(open).delete(remove).patch(change))
         .route("/a/v1/chats/{id}/send", post(send))
         .route("/a/v1/chats/{id}/stop", post(stop))
+        .route("/a/v1/chats/{id}/answer_now", post(answer_now))
         .route("/a/v1/chats/{id}/decide", post(decide))
         .route("/a/v1/chats/{id}/title", post(title))
         .merge(crate::folders::routes())
@@ -167,14 +168,25 @@ async fn open(State(app): S, Path(id): Path<String>) -> R {
 
 #[derive(Deserialize)]
 struct Change {
-    /// The chat's project folder, opened by path; null leaves the chat without one.
-    folder: Value,
+    /// The chat's project folder, opened by path.
+    #[serde(default)]
+    folder: Option<Value>,
+    /// A title the user gave it; the model no longer names it.
+    #[serde(default)]
+    title: Option<String>,
 }
 
-/// Give a chat its project folder (a chat that had none opens one from the files panel).
+/// Give a chat its project folder (a chat that had none opens one from the files panel), or rename it.
 async fn change(State(app): S, Path(id): Path<String>, Json(b): Json<Change>) -> R {
     let s = session(&app, &id)?;
-    *s.folder.lock().unwrap() = folder_of(&app, &b.folder)?;
+    if let Some(f) = &b.folder {
+        *s.folder.lock().unwrap() = folder_of(&app, f)?;
+    }
+    if let Some(t) = b.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        *s.title.lock().unwrap() = t.clone();
+        *s.named.lock().unwrap() = true;
+        app.emit(json!({"type": "title", "chat": s.id, "title": t}));
+    }
     if !s.ephemeral && !s.turns.snapshot().is_empty() {
         app.save(&s)?;
     }
@@ -200,8 +212,8 @@ struct Send {
     /// "work" in the chat's folder, "salty", or "none" for plain chat.
     #[serde(default)]
     agent: String,
-    #[serde(default)]
-    think: bool,
+    /// How long the model thinks; absent leaves the template's default.
+    think: Option<crate::runloop::Think>,
     /// Drop this turn and everything after it first (edit and regenerate).
     from: Option<usize>,
     /// The machine that runs the model, and the model. Salty reads this machine's state and docs.
@@ -221,6 +233,38 @@ struct Send {
 
 fn status(app: &App, s: &Sess, streaming: bool, stopped: bool) {
     app.emit(json!({"type": "status", "chat": s.id, "streaming": streaming, "stopped": stopped}));
+}
+
+/// Answer now: the engine closes the running reply's thinking and goes on to its answer (`POST /v1/answer_now`).
+async fn answer_now(State(app): S, Path(id): Path<String>) -> R {
+    let s = session(&app, &id)?;
+    let ctx = s
+        .running
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| Bad(StatusCode::CONFLICT, "no reply is running in this chat".into()))?;
+    let rid = ctx
+        .request
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| Bad(StatusCode::CONFLICT, "the reply has not started yet".into()))?;
+    let ep = &ctx.model.ep;
+    let r = app
+        .clients
+        .get(ep)?
+        .post(ep.url("/v1/answer_now"))
+        .bearer_auth(&ep.token)
+        .json(&json!({"request_id": rid}))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let (code, text) = (r.status(), r.text().await.unwrap_or_default());
+    if !code.is_success() {
+        return Err(Bad(StatusCode::CONFLICT, crate::model::error_text(code.as_u16(), &text)));
+    }
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
@@ -256,7 +300,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
         ep: ep.clone(),
         machine: if salty { b.endpoint.clone() } else { Some(ep.clone()) },
         name: b.model.clone(),
-        think: b.think,
+        think: if salty { None } else { b.think.clone() },
         max_context: b.max_context,
         tz_min: b.tz_min,
         auto: b.mode == "auto",

@@ -36,6 +36,7 @@ export interface Chat {
   title(): string;
   open(id: string): void;
   fresh(): void;
+  rename(id: string, title: string): Promise<void>;
   remove(id: string): Promise<void>;
   /** Give the chat its project folder, picked by path. */
   setFolder(path: string): Promise<void>;
@@ -72,8 +73,6 @@ function makeChat(): Chat {
     empty,
     changed: () => { shell.chrome(); if (!convo.streaming) void loadList(); void project.refresh(); },
     branch: (turns) => { void api.agent.request("POST", "/a/v1/chats", { folder: cur.folder, turns }).then((r) => { show(r as Open); void loadList(); shell.toast("Branched into a new chat.", true); }); },
-    uncommitted: () => project.uncommitted(),
-    review: () => shell.panel("changes"),
   });
   convo.turns = cur.turns;
 
@@ -145,6 +144,12 @@ function makeChat(): Chat {
     },
     fresh() {
       void leave().then(() => { show({ title: "", folder: null, turns: [] }); convo.focus(); });
+    },
+    async rename(id, title) {
+      await api.agent.request("PATCH", `/a/v1/chats/${id}`, { title });
+      if (id === cur.id) cur.title = title;
+      await loadList();
+      shell.chrome();
     },
     async remove(id) {
       await api.agent.request("DELETE", `/a/v1/chats/${id}`);

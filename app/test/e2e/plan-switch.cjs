@@ -24,16 +24,16 @@ module.exports = async (h) => {
   await shot("switch-01-versions");
 
   await js(`${row("v9.0.3")}.querySelector("[data-switch]").click()`);
-  await until(`document.querySelector(".page [data-switch-yes]")`, "the confirm row");
+  await until(`document.querySelector(".dlg [data-dyes]")`, "the confirm row");
   await shot("switch-02-confirm");
-  await click(".page [data-switch-yes]");
+  await click(".dlg [data-dyes]");
   await until(`${row("v9.0.3")}?.querySelector(".tag")?.textContent === "Current"`, "v9.0.3 current", 30000);
   await until(`document.querySelector(".page [data-previous]")?.textContent.includes("v9.0.1")`, "Go back to v9.0.1");
   await shot("switch-03-switched");
 
   await js(`${row("v9.0.2")}.querySelector("[data-switch]").click()`);
-  await until(`document.querySelector(".page [data-switch-yes]")`, "the confirm row");
-  await click(".page [data-switch-yes]");
+  await until(`document.querySelector(".dlg [data-dyes]")`, "the confirm row");
+  await click(".dlg [data-dyes]");
   await until(`document.querySelector(".page .eng-ver .err")?.textContent.includes("libcudart")`, "the rollback and its plain reason", 30000);
   await until(`${row("v9.0.3")}?.querySelector(".tag")?.textContent === "Current"`, "v9.0.3 current after the rollback", 10000);
   await shot("switch-04-rolled-back");

@@ -27,12 +27,41 @@ pub struct Model {
     /// The machine whose state and docs Salty reads; none before one is paired.
     pub machine: Option<Endpoint>,
     pub name: String,
-    pub think: bool,
+    /// How long the model thinks: off, a level of its own, or a budget; None leaves the template's default (Salty).
+    pub think: Option<Think>,
     pub max_context: u64,
     /// Minutes the user's clock is behind UTC, for the time Salty tells.
     pub tz_min: i32,
     /// Auto mode: edits and commands run without waiting for the user.
     pub auto: bool,
+}
+
+/// A thinking setting as the app sends it: `"off"`, `{"effort": "minimal"}` or `{"budget": 4096}`.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Think {
+    Off,
+    Effort(String),
+    Budget(u32),
+}
+
+/// The request fields of a thinking setting (Basalt's docs/configuration/sampling.md).
+pub fn think_fields(body: &mut Value, think: Option<&Think>) {
+    match think {
+        None => body["chat_template_kwargs"] = json!({"enable_thinking": true}),
+        Some(Think::Off) => {
+            body["enable_thinking"] = json!(false);
+            body["chat_template_kwargs"] = json!({"enable_thinking": false});
+        }
+        Some(Think::Effort(e)) => {
+            body["reasoning_effort"] = json!(e);
+            body["chat_template_kwargs"] = json!({"enable_thinking": true});
+        }
+        Some(Think::Budget(n)) => {
+            body["reasoning_budget_tokens"] = json!(n);
+            body["chat_template_kwargs"] = json!({"enable_thinking": true});
+        }
+    }
 }
 
 pub struct Decision {
@@ -45,11 +74,19 @@ pub struct Ctx {
     pub model: Model,
     pub cancel: CancellationToken,
     pub waiting: std::sync::Mutex<std::collections::HashMap<String, oneshot::Sender<Decision>>>,
+    /// The engine request streaming now, by the `x-client-request-id` it was sent with: what Answer now names.
+    pub request: std::sync::Mutex<Option<String>>,
 }
 
 impl Ctx {
     pub fn new(app: Arc<App>, model: Model) -> Arc<Self> {
-        Arc::new(Ctx { app, model, cancel: CancellationToken::new(), waiting: Default::default() })
+        Arc::new(Ctx {
+            app,
+            model,
+            cancel: CancellationToken::new(),
+            waiting: Default::default(),
+            request: Default::default(),
+        })
     }
 
     /// The user's decision on a held action; false when none waits under that id.
@@ -295,11 +332,13 @@ async fn stream(
     let model = &ctx.model;
     let mut body = json!({
         "model": model.name, "messages": sent, "stream": true, "stream_options": {"include_usage": true},
-        "chat_template_kwargs": {"enable_thinking": model.think},
     });
-    if !model.think {
-        body["reasoning_effort"] = json!("none");
-    }
+    think_fields(&mut body, model.think.as_ref());
+    let rid = format!(
+        "basalt-{:x}-{m}",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    );
+    *ctx.request.lock().unwrap() = Some(rid.clone());
     if let Some(a) = agent {
         body["tools"] = json!(a.tools);
     }
@@ -309,6 +348,7 @@ async fn stream(
         .post(model.ep.url("/v1/chat/completions"))
         .bearer_auth(&model.ep.token)
         .header("accept", "text/event-stream")
+        .header("x-client-request-id", &rid)
         .json(&body)
         .send();
     let resp = tokio::select! { _ = ctx.cancel.cancelled() => return Err(Fail::Aborted), r = send => r.map_err(|e| Fail::Error(e.to_string()))? };

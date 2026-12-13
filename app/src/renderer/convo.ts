@@ -2,6 +2,8 @@
 // which streams the model's reply, runs the tools and keeps the chat; this pane sends questions, decisions and stops,
 // and draws the patches of turns the agent sends back. The chat and Salty's panel each hold one.
 import type { AgentEvent, ToolCall } from "../shared/api";
+import { asking, confirmDialog, drop, formDialog } from "./dialog";
+import { chatLevel, fit, levels, rememberLevel, think } from "./thinking";
 import { counts, diffRows, esc, ic, lightbox, num } from "./dom";
 import { render, split } from "./markdown";
 import { rowFor, type AgentKind, type Mode } from "./rows";
@@ -31,10 +33,6 @@ export interface ConvoOptions {
   branch?: (turns: Turn[]) => void;
   /** The model wrote the chat's title. */
   titled?: (title: string) => void;
-  /** The paths git lists as changed in the chat's folder, or null when that is not known (no folder, no repository). */
-  uncommitted?: () => Set<string> | null;
-  /** Open the Changes panel, from a files-changed card. */
-  review?: () => void;
 }
 
 const MODES: Record<Mode, { icon: "hand" | "bolt"; name: string; says: string }> = {
@@ -45,12 +43,19 @@ const MODES: Record<Mode, { icon: "hand" | "bolt"; name: string; says: string }>
 export class Convo {
   turns: Turn[] = [];
   streaming = false;
-  think = true;
+  /** The thinking level picked for this chat, by id (see thinking.ts). */
+  level = chatLevel(null);
+  private thinkOpenMenu = false;
   /** The conversation in the agent that this pane shows. */
   chatId: string | null = null;
   // step groups the user folded by hand, by turn index
   /** Step groups toggled away from their default: open in the chat, folded in Salty's narrow panel. */
   private foldWork = new Set<number>();
+  /** When each answer's thought started and ended on screen, for "Thought for N s". */
+  private thinkClock = new Map<number, { from: number; to?: number }>();
+  /** The streaming answer: what is on screen of it, so each frame only appends (see fillLive). */
+  private live: { el: Element | null; settled: string; tail: string; think: string } = { el: null, settled: "", tail: "", think: "" };
+  private liveText = { body: "", think: "" };
   // steps opened to show their diff or output, by call id
   private openRows = new Set<string>();
   // thinking sections the user opened, by turn index
@@ -70,7 +75,6 @@ export class Convo {
   // the markup each message was last drawn with, so a redraw replaces only the messages that changed
   private drawn: string[] = [];
   // the user message being edited in place, by turn index
-  private editing = -1;
   private idlers: (() => void)[] = [];
   // a question typed while a reply streams, sent when it ends
   private queued: { text: string; files: Attachment[] } | null = null;
@@ -93,26 +97,8 @@ export class Convo {
     this.ta.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
-        // with the composer empty, Enter answers a held action
-        if (!this.ta.value.trim() && this.decideKey(true)) return;
         void this.send();
-      } else if (e.key === "Escape") {
-        // Escape skips a held action first; otherwise it stops the reply
-        if (this.decideKey(false)) e.preventDefault();
-        else if (this.streaming) { e.preventDefault(); this.stop(); }
-      }
-    });
-    this.thread.addEventListener("keydown", (e) => {
-      if (!(e.target as HTMLElement).closest(".me.ed textarea")) return;
-      const i = this.editing;
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.act("resend", i); }
-      else if (e.key === "Escape") { e.preventDefault(); this.act("cancel", i); }
-    });
-    root.addEventListener("keydown", (e) => {
-      // Enter applies and Escape skips a held action wherever the focus is in this pane, except in a text field
-      if ((e.target as HTMLElement).closest("textarea, input")) return;
-      if (e.key === "Enter" && this.decideKey(true)) e.preventDefault();
-      else if (e.key === "Escape" && this.decideKey(false)) e.preventDefault();
+      } else if (e.key === "Escape" && this.streaming) { e.preventDefault(); this.stop(); }
     });
     this.ta.addEventListener("input", () => { this.resize(); this.sendState(); });
     this.ta.addEventListener("paste", (e) => {
@@ -135,13 +121,15 @@ export class Convo {
     this.left.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t.closest("[data-clip]")) { this.picker.click(); return; }
-      if (t.closest("[data-think]")) { this.think = !this.think; this.chrome(); return; }
-      if (t.closest("[data-mode]")) { this.modeOpen = !this.modeOpen; this.chrome(); return; }
+      if (t.closest("[data-think]")) { this.thinkOpenMenu = !this.thinkOpenMenu; this.modeOpen = false; this.chrome(); return; }
+      const lv = t.closest<HTMLElement>("[data-lv]");
+      if (lv) { this.thinkOpenMenu = false; this.level = lv.dataset.lv as string; rememberLevel(this.chatId, this.level); this.chrome(); return; }
+      if (t.closest("[data-mode]")) { this.modeOpen = !this.modeOpen; this.thinkOpenMenu = false; this.chrome(); return; }
       const m = t.closest<HTMLElement>("[data-m]");
       if (m) { this.modeOpen = false; this.opts.setMode?.(m.dataset.m as Mode); this.chrome(); }
     });
     document.addEventListener("click", (e) => {
-      if (this.modeOpen && !(e.target as HTMLElement).closest(".modew")) { this.modeOpen = false; this.chrome(); }
+      if ((this.modeOpen || this.thinkOpenMenu) && !(e.target as HTMLElement).closest(".modew")) { this.modeOpen = false; this.thinkOpenMenu = false; this.chrome(); }
     });
     this.thread.addEventListener("click", (e) => this.click(e));
     api.agent.onEvent((ev) => this.onEvent(ev));
@@ -166,17 +154,20 @@ export class Convo {
     }
     const shot = t.closest<HTMLElement>(".shot");
     if (shot) { lightbox((shot.querySelector("img") as HTMLImageElement).src); return; }
-    if (t.closest("[data-review]")) { this.opts.review?.(); return; }
     const g = t.closest<HTMLElement>("[data-fold]");
     if (g) { const i = Number(g.dataset.fold); if (this.foldWork.has(i)) this.foldWork.delete(i); else this.foldWork.add(i); this.draw(); return; }
     const th = t.closest<HTMLElement>("[data-thought]");
+    if (t.closest("[data-anow]")) {
+      const b = t.closest<HTMLButtonElement>("[data-anow]") as HTMLButtonElement;
+      b.disabled = true;
+      if (this.chatId) void api.agent.request("POST", `/a/v1/chats/${this.chatId}/answer_now`, {}).catch((x: Error) => { b.disabled = false; shell.toast(x.message); });
+      return;
+    }
     if (th) { const i = Number(th.dataset.thought); if (this.thinkOpen.has(i)) this.thinkOpen.delete(i); else this.thinkOpen.add(i); this.draw(); return; }
     const row = t.closest<HTMLButtonElement>("[data-row]");
     if (row && !row.disabled) { const id = row.dataset.row as string; if (this.openRows.has(id)) this.openRows.delete(id); else this.openRows.add(id); this.draw(); return; }
     const act = t.closest<HTMLElement>("[data-act]");
     if (act) { this.act(act.dataset.act as string, Number(act.dataset.i)); return; }
-    const dec = t.closest<HTMLElement>("[data-decide]");
-    if (dec) { this.decide(dec.dataset.decide as string, dec.dataset.approve !== undefined); return; }
     const ext = t.closest<HTMLAnchorElement>("a[data-ext]");
     if (ext) e.preventDefault();
   }
@@ -224,8 +215,8 @@ export class Convo {
 
   /** Show a conversation of the agent: its turns, with this pane's per-conversation state reset. */
   load(id: string | null, turns: Turn[], streaming = false): void {
-    this.chatId = id;
-    this.turns = turns; this.streaming = streaming; this.foldWork.clear(); this.openRows.clear(); this.thinkOpen.clear(); this.editing = -1;
+    this.chatId = id; this.level = chatLevel(id);
+    this.turns = turns; this.streaming = streaming; this.foldWork.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear();
     this.draw(); this.chrome();
   }
 
@@ -252,6 +243,15 @@ export class Convo {
   }
 
   /** Redraw what depends on the machine: the placeholder, the composer's controls and the context used. */
+  /** The thinking picker: the level's name, and a menu of the model's levels with a line each. None when it does not think. */
+  private thinkPicker(): string {
+    const model = loadedModel(), ls = levels(model);
+    if (!ls) return "";
+    const cur = fit(model, this.level), l = ls.find((x) => x.id === cur) ?? ls[0];
+    return `<div class="modew"><button type="button" class="proj" data-think aria-haspopup="true" aria-expanded="${this.thinkOpenMenu}" title="How long it thinks">${ic("bulb")}${esc(l.id === "off" ? "No thinking" : l.name)}</button>`
+      + `<div class="pop"${this.thinkOpenMenu ? "" : " hidden"}>${ls.map((x) => `<button type="button" data-lv="${x.id}"${x.id === cur ? ' aria-current="true"' : ""}>${ic("bulb")}<span><b>${esc(x.name)}</b>${esc(x.says)}</span></button>`).join("")}</div></div>`;
+  }
+
   chrome(): void {
     const model = loadedModel();
     this.ta.placeholder = this.opts.placeholder();
@@ -272,7 +272,7 @@ export class Convo {
       this.left.innerHTML = `<button type="button" class="icon" data-clip aria-label="Attach" title="Attach">${ic("clip")}</button>`
         + `<div class="modew"><button type="button" class="proj" data-mode aria-haspopup="true" aria-expanded="${this.modeOpen}">${ic(MODES[cur].icon)}${esc(MODES[cur].name)}</button>`
         + `<div class="pop"${this.modeOpen ? "" : " hidden"}>${(Object.keys(MODES) as Mode[]).map((k) => `<button type="button" data-m="${k}"${k === cur ? ' aria-current="true"' : ""}>${ic(MODES[k].icon)}<span><b>${esc(MODES[k].name)}</b>${esc(MODES[k].says)}</span></button>`).join("")}</div></div>`
-        + `<button type="button" class="icon" data-think aria-pressed="${this.think}" aria-label="Thinking" title="${this.think ? "Thinks before it answers" : "Answers without thinking"}">${ic("bulb")}</button>`;
+        + this.thinkPicker();
     }
     const ctx = num(S.frame?.engine?.max_context) ? S.frame?.engine?.max_context : 0;
     const counted = usedTokens(this.turns);
@@ -284,14 +284,10 @@ export class Convo {
   /** A message action: edit, resend, regenerate, branch or copy, on the message at turn index `i`. */
   private act(what: string, i: number): void {
     if (this.streaming && what !== "copy") return;
-    if (what === "edit") { this.editing = i; this.draw(); const ta = this.thread.querySelector<HTMLTextAreaElement>(".me.ed textarea"); ta?.focus(); ta?.setSelectionRange(ta.value.length, ta.value.length); return; }
-    if (what === "cancel") { this.editing = -1; this.draw(); return; }
-    if (what === "resend") {
-      const text = this.thread.querySelector<HTMLTextAreaElement>(".me.ed textarea")?.value.trim();
+    if (what === "edit") {
       const files = this.turns[i].files || [];
-      if (!text && !files.length) return;
-      this.editing = -1;
-      void this.send(text ?? "", files, i);
+      void formDialog({ title: "Edit your question", text: "It is asked again; the answer to it and everything after go.", fields: [{ name: "q", label: "Question", value: this.turns[i].content, multiline: true }],
+        yes: "Send", check: (v) => (v.q || files.length ? "" : "Write the question.") }).then((v) => { if (v) void this.send(v.q, files, i); });
       return;
     }
     if (what === "regen") {
@@ -312,12 +308,27 @@ export class Convo {
     }
   }
 
-  /** Apply or skip the first held action, if one waits; answers whether one did. */
-  private decideKey(yes: boolean): boolean {
-    const held = this.turns.find((t) => t.role === "tool" && t.pending && !t.decided);
-    if (!held?.pending) return false;
-    this.decide(held.pending.id, yes);
-    return true;
+  /** Held edits and commands are asked in the dialog, one at a time; one decided elsewhere or stopped is withdrawn. */
+  private askHeld(): void {
+    const held = this.turns.filter((t) => t.role === "tool" && t.pending && !t.decided);
+    const ids = new Set(held.map((t) => `held:${t.pending?.id}`));
+    for (const k of asking()) if (k.startsWith("held:") && !ids.has(k)) drop(k);
+    if (!this.chatId || !this.visible()) return;
+    for (const t of held) {
+      const p = t.pending as NonNullable<Turn["pending"]>, edit = p.kind === "edit";
+      void confirmDialog({
+        key: `held:${p.id}`,
+        title: edit ? `Edit ${p.path || "a file"}` : "Run a command",
+        text: edit ? `Apply this change (${p.added ?? 0} added, ${p.removed ?? 0} removed)?` : "Run this command in the project folder?",
+        preview: edit ? `<div class="diff">${diffRows(p.diff || "")}</div>` : `<div class="term">${esc(`$ ${p.command || ""}`)}</div>`,
+        yes: edit ? "Apply" : "Run", no: "Skip",
+      }).then((yes) => { if (yes !== null) this.decide(p.id, yes); });
+    }
+  }
+
+  /** Whether this pane is on screen (a dialog for a chat that is not shown would be out of place). */
+  private visible(): boolean {
+    return this.root.isConnected && this.root.getClientRects().length > 0;
   }
 
   /** The index after the message that starts at `i`: a question alone, or an answer with its tool rounds. */
@@ -381,10 +392,11 @@ export class Convo {
     this.chrome(); this.draw(); this.opts.changed?.();
     try {
       const id = await this.opts.ensureChat();
+      if (this.chatId !== id) rememberLevel(id, this.level);
       this.chatId = id;
       const ctx = S.frame?.engine?.max_context;
       await api.agent.request("POST", `/a/v1/chats/${id}/send`, {
-        text, files, from, agent: this.opts.kind(), think: this.think, model,
+        text, files, from, agent: this.opts.kind(), model, ...(this.opts.tools && levels(model) ? { think: think(model, this.level) } : {}),
         mode: this.opts.mode?.() ?? "ask", max_context: num(ctx) ? ctx : 0, tz_min: new Date().getTimezoneOffset(),
       }, true);
     } catch (e) {
@@ -408,9 +420,10 @@ export class Convo {
    * A done step opens to its diff, output or result; a running command streams its output below. */
   private stepRow(c: ToolCall, res: Turn | undefined): string {
     const r = rowFor(this.opts.kind(), c);
-    const running = !res?.content;
+    const waits = !!res?.pending && !res.decided;
+    const running = !res?.content && !waits;
     const failed = !!res?.content.startsWith("Error");
-    const meta = running ? "" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
+    const meta = waits ? "Waiting for you" : running ? "" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
       : esc([res?.note, res?.compacted ? "shortened" : ""].filter(Boolean).join(" · "));
     const detail = res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
       : c.function.name === "run" && res?.output != null ? `<div class="term">${esc(`$ ${res.command ?? r.arg}\n${res.output}`.trimEnd())}</div>`
@@ -419,35 +432,8 @@ export class Convo {
     // a command shows its output while it runs
     const open = (running && c.function.name === "run" && !!res?.output) || (can && this.openRows.has(c.id));
     return `<div class="st"><button type="button" class="srow${open ? " open" : ""}" data-row="${esc(c.id)}"${can ? "" : " disabled"}>${running ? '<i class="spin"></i>' : ic(r.icon)}`
-      + `<span>${esc(r.verb)}${r.arg ? ` <code>${esc(r.arg)}</code>` : ""}</span><em${failed ? ' class="bad"' : ""}>${meta}</em>${ic("chev", `chev${can ? "" : " ghost"}`)}</button>`
+      + `<span>${esc(r.verb)}${r.arg ? ` <code>${esc(r.arg)}</code>` : ""}</span><em${failed ? ' class="bad"' : waits ? ' class="wait"' : ""}>${meta}</em>${ic("chev", `chev${can ? "" : " ghost"}`)}</button>`
       + (open ? `<div class="sdet">${detail}</div>` : "") + `</div>`;
-  }
-
-  /** A held edit or command as a card: its diff or command line, then Skip and Apply while it waits, or what was decided. */
-  private heldCard(res: Turn): string {
-    const p = res.pending as NonNullable<Turn["pending"]>;
-    const edit = p.kind === "edit";
-    const head = edit ? `<b>Edit ${esc(p.path || "")}</b><span>${counts(p.added ?? 0, p.removed ?? 0)}</span>` : `<b>Run a command</b>`;
-    const body = edit ? `<div class="diff">${diffRows(p.diff || "")}</div>`
-      : `<div class="term">${esc(`$ ${p.command || ""}${res.output ? `\n${res.output}` : ""}`.trimEnd())}</div>`;
-    const ask = !res.decided
-      ? `<p>${edit ? "Apply this edit?" : "Run this command?"}</p><button type="button" class="btn" data-decide="${esc(p.id)}">Skip</button><button type="button" class="btn primary" data-decide="${esc(p.id)}" data-approve>${edit ? "Apply" : "Run"}</button>`
-      : res.decided === "denied" ? `<p>Skipped</p>`
-        : edit ? `<p class="done">Applied</p>` : res.content ? `<p class="done">Ran${res.note ? ` · ${esc(res.note)}` : ""}</p>` : `<p>Running</p>`;
-    return `<div class="edit"><div class="head">${head}</div>${body}<div class="ask">${ask}</div></div>`;
-  }
-
-  /** The files an answer changed, with Review to open the Changes panel. */
-  private changesCard(edits: NonNullable<Turn["edit"]>[]): string {
-    const by = new Map<string, [number, number]>();
-    for (const e of edits) { const c = by.get(e.path) ?? [0, 0]; by.set(e.path, [c[0] + e.added, c[1] + e.removed]); }
-    let a = 0, d = 0;
-    by.forEach(([x, y]) => { a += x; d += y; });
-    const open = this.opts.uncommitted?.() ?? null;
-    const still = !open || [...by.keys()].some((p) => open.has(p));
-    return `<div class="edit"><div class="head"><b>${by.size} file${by.size === 1 ? "" : "s"} changed</b><span>${counts(a, d)}</span></div>`
-      + `<div class="files">${[...by].map(([p, [x, y]]) => `<div><span>${esc(p)}</span><span>${counts(x, y)}</span></div>`).join("")}</div>`
-      + `<div class="ask"><p>${still ? "Not committed yet" : "Committed"}</p><button type="button" class="btn" data-review>Review</button></div></div>`;
   }
 
   /** Put the messages' markup on screen, touching only the messages whose markup changed: a selection, an open
@@ -479,25 +465,48 @@ export class Convo {
       i = j;
     }
     this.reconcile(out);
-    // the caret sits at the end of the streamed text, inside its last block
-    if (this.streaming) {
-      const bb = this.thread.querySelector(".msg:last-child .ai.body");
-      const lastBlock = bb?.firstElementChild && !bb.querySelector(".caret") ? deepestLast(bb) : null;
-      if (lastBlock) lastBlock.insertAdjacentHTML("beforeend", '<span class="caret"></span>');
-    }
+    this.thread.classList.toggle("streaming", this.streaming);
+    this.askHeld();
+    this.fillLive();
+    // follow the bottom only while the reader is there
     if (stick) this.scroller.scrollTop = this.scroller.scrollHeight;
   }
 
-  private question(t: Turn, i: number): string {
-    if (i === this.editing) {
-      return `<div class="msg u"><div class="me ed"><textarea rows="3" spellcheck="false" aria-label="Edit the question">${esc(t.content)}</textarea>`
-        + `<div class="row"><span></span><span><button type="button" class="btn bare" data-act="cancel" data-i="${i}">Cancel</button><button type="button" class="btn" data-act="resend" data-i="${i}">Send</button></span></div></div></div>`;
+  /** Bring the streaming answer up to date without redrawing it: blocks that are finished (before the last blank line
+   * outside a code block) are rendered once and appended; only the unfinished last block is rendered again. An open
+   * thought gets its text. The full render replaces all of it when the reply ends. */
+  private fillLive(): void {
+    const msg = this.streaming ? this.thread.lastElementChild : null;
+    const el = msg?.querySelector(".ai.body[data-live]") ?? null;
+    const tb = msg?.querySelector(".think.open [data-tbody]");
+    if (tb && tb.textContent !== this.liveText.think) tb.textContent = this.liveText.think;
+    if (!el) { this.live.el = null; return; }
+    if (this.live.el !== el) {
+      this.live = { el, settled: "", tail: "", think: "" };
+      el.innerHTML = '<div class="settled"></div><div class="tail"></div>';
     }
+    const text = this.liveText.body, cut = settledEnd(text);
+    const settled = text.slice(0, cut), tail = text.slice(cut);
+    const [s, t] = [el.firstElementChild as Element, el.lastElementChild as Element];
+    if (settled !== this.live.settled) {
+      if (this.live.settled && settled.startsWith(this.live.settled)) s.insertAdjacentHTML("beforeend", render(settled.slice(this.live.settled.length)));
+      else s.innerHTML = render(settled);
+      this.live.settled = settled;
+    }
+    if (tail !== this.live.tail || !t.querySelector(".caret")) {
+      t.innerHTML = tail ? render(tail) : "";
+      this.live.tail = tail;
+      const end = t.firstElementChild ? deepestLast(t) : t;
+      end.insertAdjacentHTML("beforeend", '<span class="caret"></span>');
+    }
+  }
+
+  private question(t: Turn, i: number): string {
     const files = (t.files || []).map((a) => a.image
       ? `<button type="button" class="shot" aria-label="Open ${esc(a.name)}"><img src="${esc(a.image)}" alt="${esc(a.name)}"></button>`
       : `<div class="fcard">${ic("file")}<div><b>${esc(a.name)}</b><span>${esc(kb(a.size))}${a.text ? ` · ${((a.text.match(/\n/g)?.length ?? 0) + 1).toLocaleString("en-US")} lines` : ""}</span></div></div>`).join("");
     return `<div class="msg u"><div class="me">${files}${t.content ? `<p>${esc(t.content)}</p>` : ""}</div>`
-      + (this.streaming ? "" : `<div class="acts"><button type="button" data-act="edit" data-i="${i}" aria-label="Edit" title="Edit">${ic("edit")}</button><button type="button" data-act="copy" data-i="${i}" aria-label="Copy" title="Copy">${ic("copy")}</button></div>`) + `</div>`;
+      + (`<div class="acts"><button type="button" data-act="edit" data-i="${i}" aria-label="Edit" title="Edit">${ic("edit")}</button><button type="button" data-act="copy" data-i="${i}" aria-label="Copy" title="Copy">${ic("copy")}</button></div>`) + `</div>`;
   }
 
   /** An answer: the text before its first step, its steps under "Working" (then "Worked for"), held actions as cards,
@@ -507,8 +516,8 @@ export class Convo {
     const answer = group.filter((x) => x.role === "assistant").pop() as Turn;
     const live = this.streaming && j === this.turns.length;
     const result = (c: ToolCall) => group.find((y) => y.role === "tool" && y.tool_call_id === c.id);
-    let intro = "", steps = 0, held = "";
-    const rows: string[] = [], edits: NonNullable<Turn["edit"]>[] = [];
+    let intro = "", steps = 0;
+    const rows: string[] = [];
     for (const x of group) {
       if (x.role !== "assistant" || !x.tool_calls?.length) continue;
       const said = split(x.reasoning || "", x.content || "").body;
@@ -518,9 +527,7 @@ export class Convo {
       for (const c of x.tool_calls) {
         const res = result(c);
         steps++;
-        if (res?.edit) edits.push(res.edit);
-        if (res?.pending) held += this.heldCard(res);
-        else rows.push(this.stepRow(c, res));
+        rows.push(this.stepRow(c, res));
       }
     }
     const waiting = group.some((x) => x.pending && !x.decided);
@@ -533,13 +540,23 @@ export class Convo {
       const open = this.foldWork.has(i) === !!this.opts.own;
       h += `<div class="steps${open ? " open" : ""}"><button type="button" class="ghead" data-fold="${i}" aria-expanded="${open}">${ic("chev")}<span>${esc(head)}</span></button><div class="glist">${rows.join("")}</div></div>`;
     }
-    h += held;
     const thinking = live && !sp.body;
-    const thinkOpen = this.thinkOpen.has(i);
-    const tail = thinking ? sp.think.trim().split("\n").pop()?.slice(-140) ?? "" : "";
-    const think = sp.think ? `<div class="think${thinkOpen ? " open" : ""}"><button type="button" data-thought="${i}">${ic("chev")}${thinking ? "Thinking" : "Thought"}${tail && !thinkOpen ? `<i>${esc(tail)}</i>` : ""}</button><div>${esc(sp.think)}</div></div>` : "";
+    const thinkOpen = this.thinkClock && this.thinkOpen.has(i);
+    let clock = this.thinkClock.get(i);
+    if (sp.think && live && !clock) this.thinkClock.set(i, (clock = { from: performance.now() }));
+    if (clock && !clock.to && (sp.body || !live)) clock.to = performance.now();
+    const secs = clock?.to ? Math.max(1, Math.round((clock.to - clock.from) / 1000)) : 0;
+    // one folded line from the first token: "Thinking" with a spinner, then "Thought for N s"; its text only when opened
+    const now = thinking && this.opts.tools ? `<button type="button" class="anow" data-anow>Answer now</button>` : "";
+    const think = sp.think ? `<div class="think${thinkOpen ? " open" : ""}"><button type="button" data-thought="${i}">${thinking ? '<i class="spin"></i>' : ic("chev")}<span>${thinking ? "Thinking" : secs ? `Thought for ${secs} s` : "Thought"}</span></button>${now}`
+      + `<div data-tbody>${live || !thinkOpen ? "" : esc(sp.think)}</div></div>` : "";
+    if (live) this.liveText = { body: sp.body, think: sp.think };
+    h += think;
     const writing = live && !waiting && !!last;
-    if (sp.body || writing || answer.error || answer.stopped || (!live && answer.stats)) {
+    if (live && writing) {
+      // the answer's block exists from its first character; fillLive puts the text in
+      if (sp.body) h += `<div class="ai body" data-live></div>`;
+    } else if (sp.body || answer.error || answer.stopped || answer.stats) {
       const q = this.turns.slice(0, i).reverse().find((x) => x.role === "user");
       const images = q?.files?.filter((f) => f.image).length ?? 0, files = (q?.files?.length ?? 0) - images;
       const extra = [steps ? `${steps} tool call${steps === 1 ? "" : "s"}` : "", images ? `${images} image${images === 1 ? "" : "s"}` : "", files ? `${files} file${files === 1 ? "" : "s"}` : "", answer.stopped ? "stopped" : ""];
@@ -550,10 +567,9 @@ export class Convo {
           + `<button type="button" data-act="regen" data-i="${i}" aria-label="${retry}" title="${retry}">${ic("redo")}</button>`
           + `${this.opts.branch ? `<button type="button" data-act="branch" data-i="${i}" aria-label="Branch from here" title="Branch from here">${ic("fork")}</button>` : ""}</div>`
         : "";
-      h += `<div class="ai body">${think}${sp.body ? render(sp.body) : writing && !think ? "<p></p>" : ""}`
+      h += `<div class="ai body">${sp.body ? render(sp.body) : ""}`
         + `${answer.error ? `<div class="err">${esc(answer.error)}</div>` : ""}${meta ? `<div class="meta">${meta}</div>` : ""}${acts}</div>`;
-    } else if (think) h += `<div class="ai body">${think}</div>`;
-    if (edits.length && !live) h += this.changesCard(edits);
+    }
     return `<div class="msg a">${h}</div>`;
   }
 }
@@ -567,6 +583,18 @@ export function metaLine(stats: string, extra: string[]): string {
 function clip(text: string): string {
   const lines = text.split("\n");
   return lines.slice(0, 60).join("\n") + (lines.length > 60 ? `\n... ${lines.length - 60} more lines` : "");
+}
+
+/** Where the finished part of streamed markdown ends: after its last blank line outside a code block. */
+export function settledEnd(text: string): number {
+  let fence = false, at = 0, pos = 0;
+  for (const line of text.split("\n")) {
+    const next = pos + line.length + 1;
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    else if (!fence && !line.trim() && next <= text.length) at = next;
+    pos = next;
+  }
+  return at;
 }
 
 /** Where the caret goes in the streamed text: the last block's deepest last inline element. */

@@ -297,7 +297,7 @@ export function firstView(): View {
       try {
         const c = (await api.agent.request("POST", "/a/v1/chats", { ephemeral: true })) as { id: string };
         id = c.id; demoChat = id;
-        await api.agent.request("POST", `/a/v1/chats/${id}/send`, { text: DEMO_ASK, agent: "none", think: false, model: model || "" }, true);
+        await api.agent.request("POST", `/a/v1/chats/${id}/send`, { text: DEMO_ASK, agent: "none", think: "off", model: model || "" }, true);
       } catch (x) { demoErr = (x as Error).message || String(x); finish(); }
     })();
   }

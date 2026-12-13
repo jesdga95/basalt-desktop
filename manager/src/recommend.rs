@@ -115,15 +115,6 @@ const CANDS: &[Cand] = &[
     },
 ];
 
-/// A speed the way a person says it: "about 140", never "143".
-fn about(tps: u32) -> u32 {
-    if tps < 1000 {
-        (tps + 5) / 10 * 10
-    } else {
-        (tps + 25) / 50 * 50
-    }
-}
-
 fn qwen4_entry(main: &crate::hw::Gpu) -> (&'static str, Value, Value) {
     let (title, entry, reasons) = if main.vram_mib >= 30_000 {
         (
@@ -203,9 +194,9 @@ pub fn setups(m: &Machine, speeds: &[Speed]) -> Vec<Setup> {
                 format!("needs a card of about {:.0} GB; the {card} has {:.0}", need.ceil(), vram.round()),
             )
         };
-        let speed = speeds
-            .iter()
-            .find(|x| x.model == c.id && x.quant.eq_ignore_ascii_case(c.quant) && x.card == card_key(&main.name));
+        let speed = speeds.iter().find(|x| {
+            x.model == c.id.to_lowercase() && x.quant.eq_ignore_ascii_case(c.quant) && x.card == card_key(&main.name)
+        });
         let class = if vram >= 30.0 {
             32
         } else if vram >= 15.0 {
@@ -241,7 +232,7 @@ pub fn setups(m: &Machine, speeds: &[Speed]) -> Vec<Setup> {
             pack_gib: c.pack_gib,
             vram_gib: vram_need.ceil() as u64,
             ram_gib: ram_need.ceil() as u64,
-            speed_tps: speed.map(|x| about(x.tps)),
+            speed_tps: speed.map(|x| x.tps),
             recommended: false,
             why: String::new(),
         });
@@ -433,7 +424,7 @@ mod tests {
     fn a_measured_speed_beats_the_default_order_and_shows_only_when_measured() {
         let m = machine_ram(&[(16311, "12.0")], 96); // the card is named "g0" by this helper
         let speed = |model: &str, quant: &str, tps: u32, runs: usize| Speed {
-            model: model.into(),
+            model: model.to_lowercase(),
             quant: quant.into(),
             card: card_key("g0"),
             tps,
@@ -442,10 +433,9 @@ mod tests {
         assert!(setups(&m, &[]).iter().all(|s| s.speed_tps.is_none()), "no runs, no number");
         let table = [speed("Gemma-4-12B", "FP8", 153, 3), speed(QWEN4, "NVFP4", 88, 12)];
         let s = setups(&m, &table);
-        assert_eq!((s[0].model.as_str(), s[0].speed_tps), ("Gemma-4-12B", Some(150)));
-        assert!(s[0].why.contains("up to 150 tokens a second") && !s[0].why.contains("people"), "{}", s[0].why);
-        assert_eq!((about(143), about(7), about(1234), about(1260)), (140, 10, 1250, 1250));
-        assert_eq!(s.iter().find(|x| x.model == QWEN4).unwrap().speed_tps, Some(90));
+        assert_eq!((s[0].model.as_str(), s[0].speed_tps), ("Gemma-4-12B", Some(153)));
+        assert!(s[0].why.contains("up to 153 tokens a second") && !s[0].why.contains("people"), "{}", s[0].why);
+        assert_eq!(s.iter().find(|x| x.model == QWEN4).unwrap().speed_tps, Some(88));
         // a speed for another card, or for a quant Basalt does not download, is not used
         let other = [
             Speed { card: card_key("RTX 5090"), ..speed("Gemma-4-12B", "FP8", 259, 5) },

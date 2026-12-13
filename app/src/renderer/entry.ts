@@ -72,3 +72,8 @@ export function aliases(text: string): string[] {
 export function entryValue(text: string, alias: string, key: string): unknown {
   try { return parse(text).models.find((m) => m.alias === alias)?.[key]; } catch { return undefined; }
 }
+
+/** The entry that loads this model file, or undefined (also when the file does not parse). */
+export function entryFor(text: string, modelPath: string): Entry | undefined {
+  try { return parse(text).models.find((m) => m.model === modelPath) as Entry | undefined; } catch { return undefined; }
+}

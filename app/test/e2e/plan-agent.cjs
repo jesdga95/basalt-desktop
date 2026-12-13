@@ -35,8 +35,9 @@ module.exports = async (h) => {
   await idle(C, "regenerate to end");
   await until(`document.querySelector('${C} [data-act="edit"]')`, "the Edit button after the reply");
   await click(`${C} [data-act="edit"]`);
-  await js(`document.querySelector("${C} .me.ed textarea").value = "hello again"`);
-  await click(`${C} [data-act="resend"]`);
+  await until(`document.querySelector(".dlg textarea")`, "the edit dialog");
+  await js(`document.querySelector(".dlg textarea").value = "hello again"`);
+  await click(".dlg [data-dyes]");
   await until(`document.querySelector("${C} .msg.u .me")?.textContent === "hello again"`, "the edited question");
   await idle(C, "the resent reply");
   if (await js(`document.querySelectorAll("${C} .msg.u").length !== 1`)) throw new Error("the edit left the old question");
@@ -45,6 +46,40 @@ module.exports = async (h) => {
   const before = await js(`document.querySelectorAll("#chats [data-chat]").length`);
   await click(`${C} [data-act="branch"]`);
   await until(`document.querySelectorAll("#chats [data-chat]").length === ${before + 1}`, "the branched chat");
+
+  // a chat's ⋯ is the only way to Rename and Delete; right-click opens nothing
+  await js(`document.querySelector("#chats [data-chat]").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 60, clientY: 200 }))`);
+  if (await js(`!!document.querySelector(".ctx")`)) throw new Error("right-click still opens a menu");
+  await js(`document.querySelector("#chats .crow [data-cmenu]").click()`);
+  await until(`document.querySelector(".ctx [data-ren]")`, "the chat's menu");
+  if (await js(`document.querySelector("#chats [data-cmenu]").getAttribute("aria-expanded") !== "true"`)) throw new Error("the ⋯ does not show its menu is open");
+  await shot("agent-chat-menu");
+  await click(".ctx [data-ren]");
+  await until(`document.querySelector(".dlg input[name=title]")`, "the rename dialog");
+  await js(`(() => { const i = document.querySelector(".dlg input[name=title]"); i.value = "Renamed chat"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await shot("agent-chat-rename");
+  await click(".dlg [data-dyes]");
+  await until(`[...document.querySelectorAll("#chats [data-chat]")].some((c) => c.textContent === "Renamed chat")`, "the renamed chat");
+  const count = await js(`document.querySelectorAll("#chats [data-chat]").length`);
+  await js(`[...document.querySelectorAll("#chats .crow")].find((r) => r.textContent.includes("Renamed chat")).querySelector("[data-cmenu]").click()`);
+  await click(".ctx [data-del]");
+  await until(`document.querySelector(".dlg .btn.danger[data-dyes]")?.textContent === "Delete"`, "the red Delete");
+  await click(".dlg [data-dyes]");
+  await until(`document.querySelectorAll("#chats [data-chat]").length === ${count - 1}`, "the deleted chat");
+
+  // thinking levels: a picker after the mode picker; Answer now ends a long thought
+  await until(`document.querySelector("${C} [data-think]")`, "the thinking picker");
+  await click(`${C} [data-think]`);
+  await until(`document.querySelectorAll("${C} [data-lv]").length === 4`, "Off, Low, Medium and High");
+  await shot("agent-thinking-picker");
+  await click(`${C} [data-lv="high"]`);
+  if (!(await js(`document.querySelector("${C} [data-think]").textContent.includes("High")`))) throw new Error("the picker does not show High");
+  await ask(C, "[think] a while");
+  await until(`document.querySelector("${C} .think [data-anow]")`, "Answer now while it thinks", 20000);
+  await shot("agent-thinking-answer-now");
+  await click(`${C} .think [data-anow]`);
+  await until(`${lastAnswer(C)}.includes("The answer, straight away.")`, "the answer after Answer now", 15000);
+  await idle(C, "the answered reply");
 
   // stop keeps the text; a question typed during a reply goes back to the composer when the reply is stopped
   await ask(C, "[slow] count");

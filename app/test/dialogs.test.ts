@@ -1,0 +1,19 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+// every confirmation and every inline form goes through the one dialog (src/renderer/dialog.ts)
+const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => {
+  const p = path.join(dir, f);
+  return statSync(p).isDirectory() ? files(p) : /\.ts$/.test(p) ? [p] : [];
+});
+
+describe("confirmations", () => {
+  const src = files(path.join(__dirname, "../src/renderer")).map((f) => [f, readFileSync(f, "utf8")] as const);
+  it("never use the browser's confirm, alert or prompt", () => {
+    for (const [f, text] of src) expect(text, f).not.toMatch(/\b(window\.)?(confirm|alert|prompt)\s*\(/);
+  });
+  it("never ask inline: no armed buttons, second clicks or yes/no rows", () => {
+    for (const [f, text] of src) expect(text, f).not.toMatch(/data-arm\b|data-yes\b|data-armed|Are you sure|again to|data-switch-yes|data-decide/);
+  });
+});

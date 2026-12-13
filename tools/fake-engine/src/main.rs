@@ -1,7 +1,7 @@
 //! A stand-in for the Basalt engine, for the end-to-end tests that run without a GPU: `basalt serve --config C
 //! --api-key-file K --host H --port P`. It reports one loaded model and answers chat completions by the markers in the
-//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [salty], [code]; anything else gets a short
-//! greeting. A request without streaming that asks for a commit message gets one.
+//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [code], [fast], [think]; anything else gets a
+//! short greeting. `POST /v1/answer_now` ends a running reply's thinking, by its `x-client-request-id`. A request without streaming that asks for a commit message gets one.
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -18,11 +18,36 @@ use serde_json::{json, Value};
 #[derive(Clone)]
 struct Key(String);
 
+/// The configured model: its alias (the id it is served as) and its file name. Any model but the stand-in "fake" also
+/// gets a real-looking frame (two cards, a request history) for the screenshots.
+static MODEL: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+/// The requests answered so far, newest first, as the engine's state frame lists them.
+static REQUESTS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
+/// Requests asked to answer now, by the id their client sent.
+static ANSWER_NOW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+async fn answer_now(Json(b): Json<Value>) -> Response {
+    let id = b["request_id"].as_str().unwrap_or("").to_string();
+    if id.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"code": "no_target"}}))).into_response();
+    }
+    ANSWER_NOW.lock().unwrap().push(id.clone());
+    Json(json!({"object": "answer_now", "request_id": id, "state": "thinking"})).into_response()
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
     let key = std::fs::read_to_string(arg("--api-key-file")).unwrap_or_default().trim().to_string();
+    let cfg: Value =
+        std::fs::read_to_string(arg("--config")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let first = &cfg["models"][0];
+    *MODEL.lock().unwrap() = (
+        first["alias"].as_str().unwrap_or("fake").to_string(),
+        first["model"].as_str().map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string()).unwrap_or("fake".into()),
+    );
     let app = Router::new()
         .route("/health", get(|| async { Json(json!({"status": "ok", "images": false})) }))
         .route("/api/state/stream", get(state))
@@ -33,6 +58,7 @@ async fn main() {
             }),
         )
         .route("/v1/chat/completions", post(chat))
+        .route("/v1/answer_now", post(answer_now))
         .layer(middleware::from_fn_with_state(Key(key), guard))
         .with_state(());
     let l = tokio::net::TcpListener::bind(format!("{}:{}", arg("--host"), arg("--port"))).await.expect("bind");
@@ -49,8 +75,34 @@ async fn guard(State(Key(k)): State<Key>, req: Request, next: Next) -> Response 
 }
 
 fn frame() -> Value {
-    json!({"engine": {"model": "fake", "version": "fake", "max_context": 8192}, "live": {"state": "idle", "slots": {"total": 1, "active": 0}, "tok_s": 0},
-           "models": [{"id": "fake", "status": {"value": "loaded"}}], "slots": [{"is_processing": false}], "requests": []})
+    let (id, file) = MODEL.lock().unwrap().clone();
+    let reqs: Vec<Value> = REQUESTS.lock().unwrap().iter().take(20).cloned().collect();
+    let mut f = json!({"engine": {"model": file, "version": "fake", "max_context": 8192}, "live": {"state": "idle", "slots": {"total": 1, "active": 0}, "tok_s": 0},
+           "models": [{"id": id, "status": {"value": "loaded"}}], "slots": [{"is_processing": false}], "requests": reqs});
+    if id != "fake" {
+        let best = reqs.iter().filter_map(|r| r["decode_tok_s"].as_f64()).fold(0.0, f64::max);
+        f["engine"]["max_context"] = json!(131072);
+        f["best"] = json!({"decode": {"tok_s": best}});
+        f["hardware_static"] =
+            json!({"gpus": [{"name": "NVIDIA GeForce RTX 5090"}, {"name": "NVIDIA GeForce RTX 5060 Ti"}]});
+        f["hardware"] = json!({"cpu": 7.0, "ram_used": 21474836480u64, "ram_total": 68719476736u64, "gpus": [
+            {"index": 0, "name": "NVIDIA GeForce RTX 5090", "util": 4.0, "mem_used": 28991029248u64, "mem_total": 34359738368u64, "power": 92.0, "temp": 41.0},
+            {"index": 1, "name": "NVIDIA GeForce RTX 5060 Ti", "util": 1.0, "mem_used": 9663676416u64, "mem_total": 17179869184u64, "power": 31.0, "temp": 36.0}]});
+        f["engine"]["gpu_weight_bytes"] = json!(21474836480u64);
+    }
+    f
+}
+
+/// Note a request in the history, with speeds that vary the way a real card's do.
+fn record(prompt: usize, out: usize) {
+    let mut r = REQUESTS.lock().unwrap();
+    let n = r.len() as f64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let prompt = prompt.max(1) + 900 + (n as usize * 137) % 2400;
+    let reused = if r.is_empty() { 0 } else { prompt * 7 / 10 };
+    r.insert(0, json!({"time": now, "path": "/v1/chat/completions", "prompt_tokens": prompt, "reused": reused, "output_tokens": out.max(1) + 40,
+        "decode_tok_s": 540.0 + 30.0 * (n * 1.7).sin(), "prompt_ms": (prompt - reused) as f64 / (9800.0 + 900.0 * (n * 0.9).cos()) * 1000.0,
+        "drafts_offered": 400, "drafts_accepted": 300 + (n as u64 * 13) % 70}));
 }
 
 async fn state() -> Response {
@@ -73,7 +125,7 @@ fn text_of(m: &Value) -> String {
 
 /// What the model does this round: words to say, or calls to make.
 enum Step {
-    Say { words: Vec<String>, delay: u64, cut: bool },
+    Say { words: Vec<String>, delay: u64, cut: bool, think: Vec<String> },
     Call(Vec<(&'static str, String)>),
 }
 
@@ -81,7 +133,12 @@ fn decide(b: &Value) -> Step {
     let msgs = b["messages"].as_array().cloned().unwrap_or_default();
     let last = msgs.last().cloned().unwrap_or(Value::Null);
     let tools = b["tools"].as_array().map_or(0, Vec::len);
-    let say = |t: &str| Step::Say { words: t.split_inclusive(' ').map(String::from).collect(), delay: 30, cut: false };
+    let say = |t: &str| Step::Say {
+        words: t.split_inclusive(' ').map(String::from).collect(),
+        delay: 30,
+        cut: false,
+        think: vec![],
+    };
     let system = msgs.first().map(text_of).unwrap_or_default();
     if system.starts_with("You help a coding assistant") {
         return if last["role"] == "tool" {
@@ -125,19 +182,44 @@ fn decide(b: &Value) -> Step {
     if tools > 0 && q.contains("[task]") {
         return Step::Call(vec![("task", json!({"task": "find Hello"}).to_string())]);
     }
-    if tools > 0 && q.contains("[salty]") {
-        return Step::Call(vec![("live_state", "{}".into())]);
+    if q.contains("[fast]") {
+        // a fast engine (hundreds of tokens a second): a long thought, then a long answer with a list and a code block
+        let think: Vec<String> = (0..240).map(|i| format!("thought{i} ")).collect();
+        let mut body = String::from("Here is the plan.\n\n");
+        for p in 0..8 {
+            body.push_str(&format!("Paragraph {p} says a fair amount about basalt columns, cooling lava and the way cracks meet at angles near one hundred and twenty degrees, so it wraps over several lines.\n\n"));
+        }
+        body.push_str(
+            "- one\n- two\n- three\n\n```sh\nbin/basalt serve --config basalt_config.json\n```\n\nThat is all.",
+        );
+        return Step::Say { words: body.split_inclusive(' ').map(String::from).collect(), delay: 2, cut: false, think };
+    }
+    if q.contains("[think]") {
+        // a long, slow thought (about 30 s) that Answer now cuts short, then a short answer
+        let think: Vec<String> = (0..300).map(|i| format!("pondering{i} ")).collect();
+        return Step::Say {
+            words: "The answer, straight away.".split_inclusive(' ').map(String::from).collect(),
+            delay: 100,
+            cut: false,
+            think,
+        };
     }
     if q.contains("[slow]") {
-        return Step::Say { words: (0..300).map(|i| format!("w{i} ")).collect(), delay: 100, cut: false };
+        return Step::Say {
+            words: (0..300).map(|i| format!("w{i} ")).collect(),
+            delay: 100,
+            cut: false,
+            think: vec![],
+        };
     }
     if q.contains("[cut]") {
-        return Step::Say { words: (0..40).map(|i| format!("w{i} ")).collect(), delay: 50, cut: true };
+        return Step::Say { words: (0..40).map(|i| format!("w{i} ")).collect(), delay: 50, cut: true, think: vec![] };
     }
     say("Hello from the fake engine.")
 }
 
-async fn chat(Json(b): Json<Value>) -> Response {
+async fn chat(headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Response {
+    let rid = headers.get("x-client-request-id").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     if b["stream"] != true {
         let commit = b["messages"][0]["content"].as_str().is_some_and(|s| s.contains("commit message"));
         let text = if commit { "Say Hi instead of Hello in greet.txt" } else { "Fake engine greeting" };
@@ -145,18 +227,24 @@ async fn chat(Json(b): Json<Value>) -> Response {
     }
     let prompt: usize = b["messages"].as_array().map_or(0, |m| m.iter().map(|x| text_of(x).len()).sum()) / 4;
     let chunk = |d: Value| format!("data: {}\n\n", json!({"choices": [{"delta": d}]}));
-    let mut items: Vec<(u64, Option<String>)> = vec![(0, Some(chunk(json!({"reasoning_content": "Let me think. "}))))];
+    // (delay, frame, a thinking frame Answer now skips)
+    record(prompt, 120);
+    let mut items: Vec<(u64, Option<String>, bool)> =
+        vec![(0, Some(chunk(json!({"reasoning_content": "Let me think. "}))), false)];
     match decide(&b) {
-        Step::Say { words, delay, cut } => {
+        Step::Say { words, delay, cut, think } => {
             let n = words.len();
+            for w in think {
+                items.push((delay, Some(chunk(json!({"reasoning_content": w}))), true));
+            }
             for w in words {
-                items.push((delay, Some(chunk(json!({"content": w})))));
+                items.push((delay, Some(chunk(json!({"content": w}))), false));
             }
             if cut {
-                items.push((delay, None));
+                items.push((delay, None, false));
             } else {
-                items.push((0, Some(format!("data: {}\n\n", json!({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": prompt, "completion_tokens": n}})))));
-                items.push((0, Some("data: [DONE]\n\n".into())));
+                items.push((0, Some(format!("data: {}\n\n", json!({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": prompt, "completion_tokens": n}}))), false));
+                items.push((0, Some("data: [DONE]\n\n".into()), false));
             }
         }
         Step::Call(calls) => {
@@ -164,26 +252,35 @@ async fn chat(Json(b): Json<Value>) -> Response {
             let round = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
             for (i, (name, args)) in calls.iter().enumerate() {
                 let id = format!("call_{round}_{i}");
-                items.push((10, Some(chunk(json!({"tool_calls": [{"index": i, "id": id, "type": "function", "function": {"name": name, "arguments": ""}}]})))));
+                items.push((10, Some(chunk(json!({"tool_calls": [{"index": i, "id": id, "type": "function", "function": {"name": name, "arguments": ""}}]}))), false));
                 let mid = args.len() / 2;
                 items.push((
                     10,
                     Some(chunk(json!({"tool_calls": [{"index": i, "function": {"arguments": &args[..mid]}}]}))),
+                    false,
                 ));
                 items.push((
                     10,
                     Some(chunk(json!({"tool_calls": [{"index": i, "function": {"arguments": &args[mid..]}}]}))),
+                    false,
                 ));
             }
-            items.push((0, Some(format!("data: {}\n\n", json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": prompt, "completion_tokens": 5}})))));
-            items.push((0, Some("data: [DONE]\n\n".into())));
+            items.push((0, Some(format!("data: {}\n\n", json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": prompt, "completion_tokens": 5}}))), false));
+            items.push((0, Some("data: [DONE]\n\n".into()), false));
         }
     }
-    let s = stream::unfold(items.into_iter(), |mut it| async move {
-        let (delay, data) = it.next()?;
-        tokio::time::sleep(Duration::from_millis(delay)).await;
-        // a missing frame is a dropped connection
-        Some((data.ok_or_else(|| std::io::Error::other("the engine went away")), it))
+    let s = stream::unfold(items.into_iter(), move |mut it| {
+        let rid = rid.clone();
+        async move {
+            let mut next = it.next()?;
+            while next.2 && !rid.is_empty() && ANSWER_NOW.lock().unwrap().contains(&rid) {
+                next = it.next()?;
+            }
+            let (delay, data, _) = next;
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            // a missing frame is a dropped connection
+            Some((data.ok_or_else(|| std::io::Error::other("the engine went away")), it))
+        }
     });
     ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(s)).into_response()
 }
