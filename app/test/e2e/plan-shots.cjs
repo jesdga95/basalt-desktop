@@ -89,6 +89,10 @@ module.exports = async (h) => {
   await until(`${lastAnswer(C)}.includes("All done.")`, "the edit applied", 20000);
   await idle(C, "the edit to end");
   await shot("app-done");
+  // the edit opened greet.txt in Files by itself; put it away and go back to the tree
+  await until(`document.querySelector("#p-files.on .code")`, "the edited file open in Files");
+  await click("#p-files [data-fback]");
+  await click('#tools [data-p="files"]');
   // two more changed files: the button fits the icon and the count, evenly padded
   fs.writeFileSync(path.join(work, "notes.txt"), "a note\n");
   fs.writeFileSync(path.join(work, "todo.txt"), "a todo\n");

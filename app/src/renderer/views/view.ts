@@ -31,6 +31,8 @@ export interface Shell {
   salty(): Convo;
   /** Open a pane of the right panel, or close the panel. */
   panel(p: Panel | null): void;
+  /** The page on screen and the pane of the right panel that is open, if any. */
+  current(): { page: Page; panel: Panel | null };
   /** Redraw the sidebar's chats and the title bar. */
   chrome(): void;
 }

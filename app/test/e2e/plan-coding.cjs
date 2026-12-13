@@ -66,6 +66,12 @@ module.exports = async (h) => {
   await js(`${lastMsg}.querySelector(".ghead").click()`);
   await until(`${lastMsg}.querySelector(".steps.open .srow")`, "the steps opened");
   await shot("coding-02-edit-applied");
+  // the applied edit opened its file in Files by itself, in the code viewer
+  await until(`document.querySelector("#p-files.on .code")?.textContent.includes("Hi world")`, "greet.txt opened in Files after the edit", 10000);
+  if (await js(`!document.querySelector("#p-files .fpath")?.textContent.endsWith("greet.txt")`)) throw new Error("Files shows another file after the edit");
+  await until(`!document.querySelector("#toast .toast")`, "the toast to clear", 15000);
+  await shot("autoopen-text");
+  await click('#tools [data-p="files"]');
 
   // a command: Deny asks for a reason in the card, and the step says Denied
   await ask(C, "[cmd] say hello");
@@ -93,16 +99,27 @@ module.exports = async (h) => {
   // Auto: the next change lands without asking
   await click(`${C} [data-mode]`);
   await click(`${C} [data-m="auto"]`);
+  // an image written in Auto opens in Files as a picture, with no click
+  await ask(C, "[img] draw a logo");
+  await until(`${lastAnswer(C)}.includes("All done.")`, "the answer after the image", 20000);
+  await idle(C, "the image turn to end");
+  await until(`document.querySelector("#p-files.on .imgv img")?.naturalWidth > 0`, "the written SVG open in Files as a picture", 10000);
+  await shot("autoopen-image");
+  // Salty open: a write leaves him on screen and Files stays unopened
+  await click('[data-p="salty"]');
+  await until(`document.querySelector("#drawer.on") && !document.querySelector("#p-files.on")`, "Salty in the panel");
   await ask(C, "[create] a file");
   await until(`${lastAnswer(C)}.includes("All done.")`, "the answer after the creation", 20000);
   await idle(C, "the creation turn to end");
   if (await js(`!!document.querySelector(".dlg") || !document.querySelector("${C} .dock").hidden`)) throw new Error("Auto asked first");
   if (!exists("fresh.txt")) throw new Error("Auto did not create the file");
+  if (await js(`!document.querySelector("#drawer.on") || !!document.querySelector("#p-files.on")`)) throw new Error("a write took the panel from Salty");
+  await shot("autoopen-salty-kept");
   await shot("coding-03-auto");
 
   // Changes: both files, with a coloured diff; Commit writes a real commit
   await click('[data-p="changes"]');
-  await until(`document.querySelectorAll("#p-changes [data-cf]").length === 2`, "two changed files", 20000);
+  await until(`document.querySelectorAll("#p-changes [data-cf]").length === 3`, "three changed files", 20000);
   await js(`[...document.querySelectorAll("#p-changes [data-cf]")].find((b) => b.textContent.includes("greet.txt")).click()`);
   await until(`document.querySelector("#p-changes .diff .a") && document.querySelector("#p-changes .diff .d")`, "the coloured diff");
   await until(`document.querySelector("#p-changes [data-msg]")?.value.length > 0`, "the drafted commit message", 20000);

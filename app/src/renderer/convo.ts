@@ -16,6 +16,7 @@ import { usedTokens, type Attachment, type Turn } from "./turns";
 import { api, loadedModel, modelComing, S } from "./store";
 import { modelEntry } from "./entry";
 import { shell } from "./views/view";
+import { appliedFiles, mayOpenFiles } from "./autoopen";
 
 export interface ConvoOptions {
   /** The agent the next question goes to. */
@@ -59,6 +60,8 @@ export class Convo {
   /** The thinking level picked for this chat, by id (see thinking.ts). */
   level = chatLevel(null);
   private thinkOpenMenu = false;
+  /** Tool calls whose written file was already shown in Files, so a patch that repeats a step does not open it again. */
+  private opened = new Set<string>();
   /** The conversation in the agent that this pane shows. */
   chatId: string | null = null;
   /** Finished turns whose steps the reader opened, by turn index. */
@@ -235,6 +238,7 @@ export class Convo {
       this.turns.length = Math.min(this.turns.length, ev.from);
       this.turns.push(...(ev.turns as Turn[]));
       this.turns.length = ev.len;
+      this.followWrites(ev.from);
       this.schedule();
     } else if (ev.type === "status") {
       const was = this.streaming;
@@ -245,6 +249,14 @@ export class Convo {
     } else {
       this.opts.titled?.(ev.title);
     }
+  }
+
+  /** A write or edit that just finished opens its file in Files, unless Changes or Salty is on screen. The patches of a
+   * live turn only come here: a chat loaded from the list never does. */
+  private followWrites(from: number): void {
+    const files = appliedFiles(this.turns, from, this.opened);
+    const path = files[files.length - 1];
+    if (path && this.opts.openFile && mayOpenFiles(shell.current().page, shell.current().panel)) this.opts.openFile(path);
   }
 
   /** A reply ended: whoever waited for it is told, and a question typed meanwhile goes, unless the reply was stopped. */
@@ -261,7 +273,7 @@ export class Convo {
   /** Show a conversation of the agent: its turns, with this pane's per-conversation state reset. */
   load(id: string | null, turns: Turn[], streaming = false): void {
     this.chatId = id; this.level = chatLevel(id);
-    this.turns = turns; this.streaming = streaming; this.foldWork.clear(); this.denying.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear();
+    this.turns = turns; this.streaming = streaming; this.opened.clear(); this.foldWork.clear(); this.denying.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear();
     this.draw(); this.chrome();
   }
 

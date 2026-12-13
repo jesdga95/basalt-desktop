@@ -362,7 +362,7 @@ async function refreshServer(): Promise<void> {
 project.attach = (name, text) => { chat().convo.attachText(name, text); if (page !== "chat") go("chat"); };
 project.changed = () => chrome();
 
-bindShell({ go, toast, selectMachine, loadMachines, refreshServer, salty: () => { setPanel("salty"); return salty as Convo; }, panel: setPanel, chrome });
+bindShell({ go, toast, selectMachine, loadMachines, refreshServer, salty: () => { setPanel("salty"); return salty as Convo; }, panel: setPanel, current: () => ({ page, panel }), chrome });
 
 onChange((why) => {
   view?.update(why);

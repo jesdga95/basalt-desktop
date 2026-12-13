@@ -63,7 +63,7 @@ function makeChat(): Chat {
   const convo = new Convo(el, {
     kind: () => (cur.folder ? "work" : "none"),
     folder: () => cur.folder?.name ?? "",
-    openFile: (p) => { shell.panel("files"); void project.openFile(p); },
+    openFile: (p) => { if (shell.current().panel !== "files") shell.panel("files"); void project.openFile(p); },
     tools: true,
     mode: () => (localStorage.getItem(MODE) === "auto" ? "auto" : "ask"),
     setMode: (m: Mode) => localStorage.setItem(MODE, m),
