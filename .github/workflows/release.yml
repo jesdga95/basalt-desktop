@@ -1,0 +1,48 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Build basalt-sign
+        run: cargo build --release -p basalt-sign
+      - name: Manifest
+        run: |
+          target/release/basalt-sign manifest release \
+            --version "${TAG#v}" \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/${TAG}" \
+            --out release.json
+      - name: Sign
+        run: target/release/basalt-sign sign release.json
+        env:
+          BASALT_SIGN_KEY: ${{ secrets.BASALT_SIGN_KEY }}
+      - name: Verify
+        run: target/release/basalt-sign verify release.json --public keys/release.pub
+      - name: Draft release
+        run: |
+          gh release create "$TAG" --draft --title "Basalt Desktop ${TAG#v}" --generate-notes \
+            release/* release.json release.json.minisig
