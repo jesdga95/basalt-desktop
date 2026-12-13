@@ -13,6 +13,7 @@ import { project } from "./views/project";
 import { confirmDialog, formDialog } from "./dialog";
 import { settingsView } from "./views/settings";
 import { bindShell, PLACES, type Page, type Panel, type View } from "./views/view";
+import { trackFullScreen } from "./fullscreen";
 import { openSwitcher } from "./views/switcher";
 
 const PAGES: Record<Page, () => View> = { first: firstView, chat: chatView, models: modelsView, engine: engineView, machines: machinesView, settings: settingsView };
@@ -39,6 +40,7 @@ app.innerHTML = `<div class="win">`
   + (mac ? "" : `<div class="wc"><button type="button" data-win="minimize" aria-label="Minimize" title="Minimize">${ic("min")}</button><button type="button" data-win="maximize" aria-label="Maximize" title="Maximize">${ic("max")}</button><button type="button" data-win="close" aria-label="Close" title="Close">${ic("x")}</button></div>`)
   + `<div class="lb" id="lb"><img alt=""></div><div id="toast"></div>`;
 document.body.classList.toggle("wc-on", !mac);
+trackFullScreen(api.window, document.body);
 project.bind($("#p-files"), $("#p-changes"));
 
 let page: Page = "machines";

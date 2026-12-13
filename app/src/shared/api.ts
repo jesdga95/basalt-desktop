@@ -117,6 +117,10 @@ export interface BasaltApi {
   window: {
     platform: string;
     control(op: WindowOp): Promise<void>;
+    /** Whether the window is full screen now. */
+    isFullScreen(): Promise<boolean>;
+    /** Hear the window enter or leave full screen; returns the unsubscribe function. */
+    onFullScreen(cb: (on: boolean) => void): () => void;
   };
 }
 

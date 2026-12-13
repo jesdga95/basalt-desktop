@@ -6,6 +6,7 @@ import { registerIpc } from "./ipc";
 import { guardFrames, registerPreviewScheme, servePreviews } from "./preview";
 import type { TokenCodec } from "./machines";
 import { Service } from "./service";
+import { PUSH } from "../shared/channels";
 
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -20,6 +21,9 @@ function createWindow(): BrowserWindow {
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.removeMenu();
+  // macOS full screen hides the traffic lights, so the renderer drops the room it keeps for them
+  win.on("enter-full-screen", () => win.webContents.send(PUSH.fullScreen, true));
+  win.on("leave-full-screen", () => win.webContents.send(PUSH.fullScreen, false));
   // links such as the NVIDIA driver page open in the browser, only over https
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("https://")) void shell.openExternal(url);

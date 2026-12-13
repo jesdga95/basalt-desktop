@@ -95,6 +95,7 @@ export function registerIpc(service: Service, agent: AgentProcess): void {
     );
     wc.once("destroyed", () => { subscribed.delete(wc.id); unsubscribe(); });
   });
+  handle("window:fullscreen", (e) => BrowserWindow.fromWebContents(e.sender)?.isFullScreen() ?? false);
   handle("window:control", (e, op) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     if (!win) return;

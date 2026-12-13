@@ -12,6 +12,7 @@ async function call<C extends keyof Invocations>(channel: C, ...args: Invocation
 const streamListeners = new Set<(m: StreamMessage) => void>();
 const statusListeners = new Set<(s: StreamStatus) => void>();
 const agentListeners = new Set<(e: AgentEvent) => void>();
+const fullScreenListeners = new Set<(on: boolean) => void>();
 const progressListeners = new Map<number, (p: InstallProgress) => void>();
 let nextId = 1;
 let subscribed = false;
@@ -20,6 +21,7 @@ let agentSubscribed = false;
 ipcRenderer.on(PUSH.streamMessage, (_e, m: StreamMessage) => streamListeners.forEach((cb) => cb(m)));
 ipcRenderer.on(PUSH.streamStatus, (_e, s: StreamStatus) => statusListeners.forEach((cb) => cb(s)));
 ipcRenderer.on(PUSH.agentEvent, (_e, ev: AgentEvent) => agentListeners.forEach((cb) => cb(ev)));
+ipcRenderer.on(PUSH.fullScreen, (_e, on: boolean) => fullScreenListeners.forEach((cb) => cb(on)));
 ipcRenderer.on(PUSH.progress, (_e, p: InstallProgress & { progressId: number }) => progressListeners.get(p.progressId)?.(p));
 
 const api: BasaltApi = {
@@ -81,6 +83,11 @@ const api: BasaltApi = {
   window: {
     platform: process.platform,
     control: (op) => call("window:control", op),
+    isFullScreen: () => call("window:fullscreen"),
+    onFullScreen(cb) {
+      fullScreenListeners.add(cb);
+      return () => fullScreenListeners.delete(cb);
+    },
   },
 };
 

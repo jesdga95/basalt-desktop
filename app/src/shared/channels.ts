@@ -25,10 +25,12 @@ export interface Invocations {
   "agent:subscribe": [[], void];
   "stream:subscribe": [[], void];
   "window:control": [[op: WindowOp], void];
+  "window:fullscreen": [[], boolean];
 }
 
 /** Messages the main process pushes to the renderer. */
 export const PUSH = {
+  fullScreen: "window:full-screen",
   streamMessage: "stream:message",
   streamStatus: "stream:status",
   agentEvent: "agent:event",

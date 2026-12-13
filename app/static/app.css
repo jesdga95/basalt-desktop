@@ -34,6 +34,8 @@ code, .mono { font-family: var(--mono); font-size: 13px; font-weight: 400; }
 
 /* sidebar */
 .side { background: var(--side); display: flex; flex-direction: column; padding: 0 10px 12px; min-height: 0; }
+/* full screen (macOS) hides the traffic lights, so their band shrinks to the sidebar's own padding */
+body.fs .drag { height: 6px; }
 .drag { height: 52px; flex: none; -webkit-app-region: drag; }
 .new { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 12px; border-radius: 8px; background: var(--card); font-weight: 500; margin: 4px 0 10px; flex: none; }
 .new:hover { background: var(--card2); }
@@ -562,6 +564,8 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 .seg button { padding: 6px 12px; border-radius: 7px; color: var(--fg2); font-size: 13px; }
 .seg button:hover { color: var(--fg); }
 .seg button[aria-pressed=true] { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
+.dlg-note { color: var(--fg2); font-size: 12.5px; }
+.dlg-note[hidden] { display: none; }
 .quick { display: flex; flex-wrap: wrap; gap: 6px; }
 .quick button { padding: 4px 10px; border-radius: 7px; background: var(--card2); color: var(--fg2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .quick button:hover { color: var(--fg); }
