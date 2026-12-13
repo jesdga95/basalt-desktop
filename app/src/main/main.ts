@@ -11,8 +11,10 @@ function createWindow(): BrowserWindow {
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: "#0b0d0f",
+    backgroundColor: "#090b0d",
     title: "Basalt",
+    // the top bar is the title bar: macOS keeps its traffic lights, elsewhere the bar draws its own window buttons
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : { frame: false }),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.removeMenu();

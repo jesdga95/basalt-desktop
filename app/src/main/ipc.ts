@@ -1,5 +1,5 @@
 // Wires the Service to the renderer: every call answers with a Reply, pushes go to the window that asked.
-import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { InstallProgress } from "../shared/api";
 import { PUSH, type Invocations, type Reply } from "../shared/channels";
 import type { Service } from "./service";
@@ -42,4 +42,11 @@ export function registerIpc(service: Service): void {
   });
   handle("chat:start", (e, id, body) => service.chat(id, body, (ev) => push(e.sender, PUSH.chatEvent, ev)));
   handle("chat:abort", (_e, id) => service.abortChat(id));
+  handle("window:control", (e, op) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (!win) return;
+    if (op === "minimize") win.minimize();
+    else if (op === "maximize") { if (win.isMaximized()) win.unmaximize(); else win.maximize(); }
+    else win.close();
+  });
 }

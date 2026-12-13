@@ -1,0 +1,36 @@
+// Model text to markup: marked with raw HTML shown as text, links only http(s), images as their alt text, headings as one
+// bold line, code blocks in the console's copyable frame. The same rules as the console's chat.
+import { Marked, type Tokens } from "marked";
+import { esc, ICON } from "./dom";
+
+const md = new Marked({ gfm: true, breaks: true, async: false });
+md.use({
+  renderer: {
+    html: (tok: Tokens.HTML | Tokens.Tag) => esc(tok.text),
+    image: (tok: Tokens.Image) => esc(tok.text || ""),
+    heading(tok: Tokens.Heading) { return `<p><strong>${this.parser.parseInline(tok.tokens)}</strong></p>`; },
+    link(tok: Tokens.Link) {
+      const text = this.parser.parseInline(tok.tokens);
+      return /^https?:\/\//i.test(tok.href) ? `<a href="${esc(tok.href)}" data-ext>${text}</a>` : text;
+    },
+    code(tok: Tokens.Code) {
+      const lang = (tok.lang || "").split(/\s/)[0];
+      return `<div class="cc"><div class="cch"><span>${esc(lang)}</span><span class="r"><button type="button" class="copy" data-copy title="Copy">${ICON.copy}</button></span></div><pre><code>${esc(tok.text)}</code></pre></div>`;
+    },
+  },
+});
+
+export const render = (src: string): string => md.parse(String(src ?? "").replace(/\r\n?/g, "\n")) as string;
+
+/** A reply's thinking and its answer: the stream's reasoning, else a leading <think> block in the text. */
+export function split(reasoning: string, content: string): { think: string; body: string; closed: boolean } {
+  let think = reasoning || "", body = content || "", closed = true;
+  const open = /^\s*<think>/.exec(body);
+  if (open && !think) {
+    const end = body.indexOf("</think>");
+    closed = end >= 0;
+    think = body.slice(open[0].length, closed ? end : body.length).trim();
+    body = closed ? body.slice(end + 8).replace(/^\s+/, "") : "";
+  } else if (think) closed = !!body;
+  return { think, body, closed };
+}

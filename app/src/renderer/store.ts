@@ -1,0 +1,102 @@
+// What the views draw from: the current machine, its Manager's answers and the live stream. One store, one listener list.
+import type { MachineInfo, StreamMessage } from "../shared/api";
+
+/** The console's state object, one frame of the engine's /api/state/stream; every field may be missing. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type StateFrame = Record<string, any>;
+
+export interface ServerStatus {
+  state: "stopped" | "starting" | "running" | "failed";
+  port?: number;
+  pid?: number | null;
+  error?: string | null;
+}
+
+export interface LogLine {
+  id: number;
+  source?: string;
+  text: string;
+}
+
+export interface Transfer {
+  id: string;
+  file?: string;
+  kind?: string;
+  step?: string;
+  done: number;
+  total: number;
+  rate?: number;
+  state: string;
+  error?: string | null;
+}
+
+export interface Store {
+  machines: MachineInfo[];
+  machine: MachineInfo | null;
+  connected: boolean;
+  streamError: string;
+  server: ServerStatus;
+  frame: StateFrame | null;
+  logs: LogLine[];
+  downloads: Map<string, Transfer>;
+  jobs: Map<string, Transfer>;
+  configVersion: number;
+}
+
+export const S: Store = {
+  machines: [], machine: null, connected: false, streamError: "",
+  server: { state: "stopped" }, frame: null, logs: [], downloads: new Map(), jobs: new Map(), configVersion: 0,
+};
+
+const LOG_MAX = 2000;
+const listeners = new Set<(why: string) => void>();
+export const onChange = (cb: (why: string) => void): (() => void) => { listeners.add(cb); return () => listeners.delete(cb); };
+export const emit = (why: string): void => listeners.forEach((cb) => cb(why));
+
+export const api = window.basalt;
+export const req = <T = unknown>(method: string, path: string, body?: unknown): Promise<T> => api.manager.request(method, path, body) as Promise<T>;
+
+export function handle(m: StreamMessage): void {
+  switch (m.type) {
+    case "state": {
+      // every frame is the whole state object
+      S.frame = m.data as StateFrame;
+      emit("state");
+      break;
+    }
+    case "log": {
+      const lines = (m.lines as LogLine[]) || [];
+      S.logs.push(...lines);
+      if (S.logs.length > LOG_MAX) S.logs.splice(0, S.logs.length - LOG_MAX);
+      emit("log");
+      break;
+    }
+    case "server": {
+      S.server = { ...S.server, state: m.state as ServerStatus["state"], error: (m.error as string) ?? null };
+      if (S.server.state !== "running") S.frame = null;
+      emit("server");
+      break;
+    }
+    case "download": {
+      S.downloads.set(m.id as string, m as unknown as Transfer);
+      emit("download");
+      break;
+    }
+    case "job": {
+      S.jobs.set(m.id as string, m as unknown as Transfer);
+      emit("job");
+      break;
+    }
+    case "config": {
+      S.configVersion++;
+      emit("config");
+      break;
+    }
+  }
+}
+
+/** Reset what belongs to one machine, after switching to another. */
+export function resetMachine(): void {
+  S.frame = null; S.logs = []; S.downloads.clear(); S.jobs.clear();
+  S.server = { state: "stopped" }; S.connected = false; S.streamError = "";
+}

@@ -73,6 +73,10 @@ const api: BasaltApi = {
     },
     abort: (id) => call("chat:abort", id),
   },
+  window: {
+    platform: process.platform,
+    control: (op) => call("window:control", op),
+  },
 };
 
 contextBridge.exposeInMainWorld("basalt", api);

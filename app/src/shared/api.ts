@@ -27,9 +27,18 @@ export interface StreamStatus {
   error?: string;
 }
 
+export interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+/** One message in OpenAI chat format, tool calls and tool results included. */
 export interface ChatMessage {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool";
   content: string;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
 }
 
 /** The body of the proxied POST /v1/chat/completions; the main process always streams. */
@@ -70,7 +79,13 @@ export interface BasaltApi {
     start(body: ChatBody, onEvent: (e: ChatEvent) => void): Promise<number>;
     abort(id: number): Promise<void>;
   };
+  window: {
+    platform: string;
+    control(op: WindowOp): Promise<void>;
+  };
 }
+
+export type WindowOp = "minimize" | "maximize" | "close";
 
 declare global {
   interface Window {
