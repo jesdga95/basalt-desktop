@@ -18,11 +18,20 @@ export interface Ask {
   key?: string;
 }
 
-export interface Field { name: string; label: string; value?: string; placeholder?: string; mono?: boolean; type?: "text" | "number"; suffix?: string; multiline?: boolean }
+/** One choice of a segmented field or a card of a cards field. */
+export interface Option { value: string; label: string }
+
+/** A form field: a text or number input (with quick values under it), a segmented choice of one, or cards to toggle
+ * with All (at least one stays on; the value is "all" or the numbers, "0,1"). */
+export interface Field {
+  name: string; label: string; value?: string; placeholder?: string; mono?: boolean; type?: "text" | "number" | "choice" | "cards";
+  suffix?: string; multiline?: boolean; options?: Option[]; quick?: Option[];
+}
 
 export interface Form extends Ask {
   fields: Field[];
-  /** The values' problem in a sentence, or "" when they are fine; the dialog stays open on a problem. */
+  /** The values' problem in a sentence, or "" when they are fine; it shows as the values change, and the primary
+   * waits while there is one. */
   check?: (v: Record<string, string>) => string;
 }
 
@@ -75,20 +84,80 @@ function next(): void {
   el.className = "dlg-back";
   el.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-t"><div class="dlg-h"><b id="dlg-t">${esc(a.title)}</b><span class="dlg-n"></span></div>`
     + `<p>${esc(a.text)}</p>${a.preview ? `<div class="dlg-pre">${a.preview}</div>` : ""}`
-    + ("fields" in a ? a.fields.map((f) => f.multiline
-      ? `<label class="dlg-f"><span>${esc(f.label)}</span><textarea name="${esc(f.name)}" rows="5" spellcheck="false">${esc(f.value ?? "")}</textarea></label>`
-      : `<label class="dlg-f"><span>${esc(f.label)}</span><span class="fld wide"><input name="${esc(f.name)}" type="${f.type ?? "text"}"${f.mono ? ' class="mono"' : ""} value="${esc(f.value ?? "")}" placeholder="${esc(f.placeholder ?? "")}" spellcheck="false">${f.suffix ? `<span class="tag dim">${esc(f.suffix)}</span>` : ""}</span></label>`).join("") + `<p class="err dlg-err" hidden></p>` : "")
+    + ("fields" in a ? a.fields.map(fieldHtml).join("") + `<p class="err dlg-err" hidden></p>` : "")
     + `<div class="dlg-acts"><button type="button" class="btn" data-dno>${esc(a.no ?? "Cancel")}</button><button type="button" class="btn ${a.danger ? "danger" : "primary"}" data-dyes>${esc(a.yes)}</button></div></div>`;
   document.body.appendChild(el);
   shown = { q, el, back: document.activeElement };
   count();
-  const first = el.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+  const first = el.querySelector<HTMLInputElement | HTMLTextAreaElement>("input:not([type=hidden]), textarea");
   if (first) { first.focus(); first.select(); } else (el.querySelector("[data-dyes]") as HTMLElement).focus({ focusVisible: false } as FocusOptions);
+  el.addEventListener("input", () => recheck());
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
+    const opt = t.closest<HTMLElement>("[data-opt]");
+    if (opt) { pick(opt); recheck(); return; }
+    const q = t.closest<HTMLElement>("[data-quick]");
+    if (q) { const i = el.querySelector<HTMLInputElement>(`input[name="${CSS.escape(q.dataset.quick as string)}"]`); if (i) { i.value = q.dataset.v as string; i.focus(); } recheck(); return; }
     if (t.closest("[data-dyes]")) yes();
     else if (t.closest("[data-dno]")) close(false);
   });
+}
+
+function fieldHtml(f: Field): string {
+  const label = `<span>${esc(f.label)}</span>`, hidden = `<input type="hidden" name="${esc(f.name)}" value="${esc(f.value ?? "")}">`;
+  if (f.multiline) return `<label class="dlg-f">${label}<textarea name="${esc(f.name)}" rows="5" spellcheck="false">${esc(f.value ?? "")}</textarea></label>`;
+  if (f.type === "choice") {
+    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="seg">${(f.options ?? []).map((o) => `<button type="button" data-opt="${esc(o.value)}" aria-pressed="${o.value === (f.value ?? "")}">${esc(o.label)}</button>`).join("")}</div>${hidden}</div>`;
+  }
+  if (f.type === "cards") {
+    // every card named reads as All too; the value stays as written until a card is pressed
+    const on = new Set((f.value ?? "").split(",").map((x) => x.trim()).filter(Boolean));
+    const all = f.value === "all" || !f.value || (f.options ?? []).every((o) => on.has(o.value));
+    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="seg multi"><button type="button" data-opt="all" aria-pressed="${all}">All</button>`
+      + `${(f.options ?? []).map((o) => `<button type="button" data-opt="${esc(o.value)}" aria-pressed="${all || on.has(o.value)}">${esc(o.label)}</button>`).join("")}</div>${hidden}</div>`;
+  }
+  return `<label class="dlg-f">${label}<span class="fld wide"><input name="${esc(f.name)}" type="${f.type ?? "text"}"${f.mono ? ' class="mono"' : ""} value="${esc(f.value ?? "")}" placeholder="${esc(f.placeholder ?? "")}" spellcheck="false">${f.suffix ? `<span class="tag dim">${esc(f.suffix)}</span>` : ""}</span>`
+    + `${f.quick?.length ? `<span class="quick">${f.quick.map((q) => `<button type="button" data-quick="${esc(f.name)}" data-v="${esc(q.value)}">${esc(q.label)}</button>`).join("")}</span>` : ""}</label>`;
+}
+
+/** A segment pressed: a choice of one moves to it; a card toggles (never the last one off), All turns every card on. */
+function pick(b: HTMLElement): void {
+  const seg = b.closest(".seg") as HTMLElement, input = seg.parentElement?.querySelector<HTMLInputElement>('input[type="hidden"]');
+  if (!input) return;
+  const btns = [...seg.querySelectorAll<HTMLElement>("[data-opt]")];
+  if (!seg.classList.contains("multi")) {
+    btns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    input.value = b.dataset.opt as string;
+    return;
+  }
+  const cards = btns.filter((x) => x.dataset.opt !== "all"), allBtn = btns.find((x) => x.dataset.opt === "all") as HTMLElement;
+  if (b === allBtn) cards.forEach((x) => x.setAttribute("aria-pressed", "true"));
+  else {
+    const allOn = allBtn.getAttribute("aria-pressed") === "true";
+    // from All, a card picks that card alone; otherwise it toggles, and the last one on stays on
+    if (allOn) cards.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    else if (!(b.getAttribute("aria-pressed") === "true" && cards.filter((x) => x.getAttribute("aria-pressed") === "true").length === 1)) b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"));
+  }
+  const on = cards.filter((x) => x.getAttribute("aria-pressed") === "true");
+  const every = on.length === cards.length;
+  allBtn.setAttribute("aria-pressed", String(every));
+  input.value = every ? "all" : on.map((x) => x.dataset.opt).join(",");
+}
+
+function values(): Record<string, string> {
+  const v: Record<string, string> = {};
+  shown?.el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[name]").forEach((i) => { v[i.name] = i.value.trim(); });
+  return v;
+}
+
+/** The form's problem as the values change: said under the fields, and the primary waits. */
+function recheck(): string {
+  if (!shown || !("fields" in shown.q.ask)) return "";
+  const problem = shown.q.ask.check?.(values()) ?? "";
+  const err = shown.el.querySelector(".dlg-err") as HTMLElement;
+  err.textContent = problem; err.hidden = !problem;
+  (shown.el.querySelector("[data-dyes]") as HTMLButtonElement).disabled = !!problem;
+  return problem;
 }
 
 /** The primary: a confirmation is answered; a form's values are checked first. */
@@ -96,12 +165,8 @@ function yes(): void {
   if (!shown) return;
   const a = shown.q.ask;
   if (!("fields" in a)) { close(true); return; }
-  const v: Record<string, string> = {};
-  shown.el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[name]").forEach((i) => { v[i.name] = i.value.trim(); });
-  const problem = a.check?.(v) ?? "";
-  const err = shown.el.querySelector(".dlg-err") as HTMLElement;
-  if (problem) { err.textContent = problem; err.hidden = false; return; }
-  close(v);
+  if (recheck()) return;
+  close(values());
 }
 
 function close(v: Answer): void {
@@ -117,7 +182,7 @@ function close(v: Answer): void {
 // keys while a dialog is up: Escape is the secondary, Enter the primary (or the focused button), Tab stays inside
 function onKey(e: KeyboardEvent): void {
   if (!shown) return;
-  const btns = [...shown.el.querySelectorAll<HTMLElement>("input, textarea, button")];
+  const btns = [...shown.el.querySelectorAll<HTMLElement>("input:not([type=hidden]), textarea, button:not(:disabled)")];
   if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(false); }
   else if (e.key === "Enter" && !(e.shiftKey && (e.target as HTMLElement).matches("textarea"))) { e.preventDefault(); e.stopImmediatePropagation(); if (document.activeElement?.hasAttribute("data-dno")) close(false); else yes(); }
   else if (e.key === "Tab") {

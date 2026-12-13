@@ -4,10 +4,10 @@
 // save). The loaded model shows its live speed and has the benchmark. A model on the server also has its
 // settings (its entry in basalt_config.json: context length, KV cache, cards), edited in the dialog.
 import { benchmark } from "../bench";
-import { confirmDialog, formDialog } from "../dialog";
+import { confirmDialog, formDialog, type Field } from "../dialog";
 import { esc, ic, size } from "../dom";
 import { applyEntry, entryFor } from "../entry";
-import { loadedModel, req, S, type Transfer } from "../store";
+import { loadedModel, req, S, type Hardware, type Transfer } from "../store";
 import { alias, inputs, pickFile, type CatalogModel, type ModelsAnswer, type RemoteFile, type Setup } from "./first";
 import { act, page, shell, type View } from "./view";
 
@@ -127,20 +127,37 @@ export function modelsView(): View {
     if (!cfg) return;
     const e = entryFor(cfg.text, l.path) ?? { alias: alias(m.id), model: l.path };
     const running = S.server.state === "running";
+    const hw = await req<Hardware>("GET", "/m/v1/hardware").catch(() => null);
+    const gpus = hw?.gpus ?? [];
+    // the KV formats the engine lists for this model, after Default (the engine's own choice)
+    const kvs = (m.kv ?? []).map((k) => ({ value: k, label: k }));
+    const curKv = e.kv == null ? "" : String(e.kv);
+    if (curKv && !kvs.some((k) => k.value === curKv)) kvs.push({ value: curKv, label: curKv });
+    const max = m.maxContext;
+    const quick = [32768, 65536, 131072, 262144, 524288, 1048576].filter((n) => n < max).slice(-3).map((n) => ({ value: String(n), label: ctxWord(n) }))
+      .concat(max ? [{ value: String(max), label: `${ctxWord(max)}, the most` }] : []);
+    const gpuNow = e.gpu == null ? "" : String(e.gpu);
+    const fields: Field[] = [
+      { name: "ctx", label: "Context length, in tokens", type: "number", value: e["max-context"] == null ? "" : String(e["max-context"]), placeholder: "Engine default", suffix: max ? `Up to ${max.toLocaleString("en-US")}` : undefined, quick },
+      { name: "kv", label: "KV cache", type: "choice", value: curKv, options: [{ value: "", label: "Default" }, ...kvs] },
+    ];
+    if (gpus.length > 1) fields.push({ name: "gpu", label: "Cards", type: "cards", value: gpuNow, options: gpus.map((g) => ({ value: String(g.index), label: `${g.index} · ${g.name.replace(/^NVIDIA (GeForce )?/, "")}` })) });
     const v = await formDialog({
       title: `${m.name} settings`,
-      text: `Its entry in basalt_config.json on ${S.machine?.name ?? "the server"}. Empty fields leave the engine's default.${running ? " The engine restarts to use them." : ""}`,
-      fields: [
-        { name: "ctx", label: "Context length, in tokens", type: "number", value: e["max-context"] == null ? "" : String(e["max-context"]), placeholder: String(m.maxContext) },
-        { name: "kv", label: "KV cache type, such as int8 or nvfp4", value: e.kv == null ? "" : String(e.kv), placeholder: "Engine default", mono: true },
-        { name: "gpu", label: "Cards, by number: 0, 0,1 or all", value: e.gpu == null ? "" : String(e.gpu), placeholder: "Engine default", mono: true },
-      ],
+      text: `Its entry in basalt_config.json on ${S.machine?.name ?? "the server"}.${running ? " The engine restarts to use them." : ""}`,
+      fields,
       yes: running ? "Save and restart" : "Save",
-      check: (x) => (x.ctx && !(Number(x.ctx) >= 1024) ? "The context length is at least 1024 tokens." : x.kv && !/^[a-z0-9_]+$/.test(x.kv) ? "A KV cache type is one word, such as int8." : x.gpu && !/^(all|\d+(,\d+)*)$/.test(x.gpu) ? "Cards are numbers, such as 0 or 0,1, or all." : ""),
+      check: (x) => {
+        if (!x.ctx) return "";
+        const n = Number(x.ctx);
+        if (!Number.isInteger(n) || n < 1024) return "The context length is a whole number of at least 1,024 tokens.";
+        if (max && n > max) return `${m.name} reads at most ${max.toLocaleString("en-US")} tokens.`;
+        return "";
+      },
     });
     if (!v) return;
     await act(async () => {
-      const text = applyEntry(cfg.text, { alias: e.alias, model: l.path, "max-context": v.ctx ? Math.round(Number(v.ctx)) : null, kv: v.kv || null, gpu: v.gpu || null });
+      const text = applyEntry(cfg.text, { alias: e.alias, model: l.path, "max-context": v.ctx ? Math.round(Number(v.ctx)) : null, kv: v.kv || null, gpu: v.gpu == null ? e.gpu ?? null : v.gpu === "all" && !gpuNow ? null : v.gpu || null });
       await req("PUT", "/m/v1/config", { text });
       if (running) { await req("POST", "/m/v1/server/stop"); await req("POST", "/m/v1/server/start"); await shell.refreshServer(); }
       shell.toast(`Saved ${m.name}'s settings${running ? "; the engine is starting again" : ""}.`, true);

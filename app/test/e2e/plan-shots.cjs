@@ -184,7 +184,23 @@ module.exports = async (h) => {
   await until(`document.querySelector("[data-msettings]")`, "a model's settings cog", 20000);
   await click("[data-msettings]");
   await until(`document.querySelector(".dlg input[name=ctx]")`, "the model's settings");
+  // KV from the engine with Default first, the cards with All (one always stays on), the context with quick values
+  // up to the model's most, checked as it is typed
+  const kv = await js(`[...document.querySelectorAll(".dlg [name=kv] ~ *, .dlg .seg:not(.multi) button")].map((b) => b.textContent)`);
+  if (kv[0] !== "Default" || !kv.includes("int8")) throw new Error(`the KV choices: ${kv}`);
+  await click('.dlg .seg:not(.multi) [data-opt="int8"]');
+  await until(`document.querySelector('.dlg .seg.multi [data-opt="all"]')?.getAttribute("aria-pressed") === "true"`, "the cards, all on", 5000);
+  await click('.dlg .seg.multi [data-opt="1"]');
+  await click('.dlg .seg.multi [data-opt="1"]');
+  if ((await js(`document.querySelector(".dlg input[name=gpu]").value`)) !== "1") throw new Error("the last card on turned off");
+  await click('.dlg .seg.multi [data-opt="0"]');
+  await js(`(() => { const i = document.querySelector(".dlg input[name=ctx]"); i.value = "99999999"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await until(`!document.querySelector(".dlg .dlg-err").hidden && document.querySelector(".dlg [data-dyes]").disabled`, "too long a context refused in the modal", 5000);
+  await shot("model-settings-invalid", ".dlg", 16);
+  await click(".dlg [data-quick]:last-of-type");
+  await until(`document.querySelector(".dlg .dlg-err").hidden && !document.querySelector(".dlg [data-dyes]").disabled`, "the most, accepted", 5000);
   await shot("app-model-settings");
+  await shot("model-settings", ".dlg", 16);
   await click(".dlg [data-dno]");
 
   // the loaded row: its live speed, the benchmark and the cog, no "Loaded"; a paused download: Resume and Cancel

@@ -557,3 +557,12 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 /* the HTML preview: the page on its own white, the panel around it stays dark */
 .htmlv { display: block; width: 100%; height: calc(100vh - 92px); border: 0; border-radius: 8px; background: #fff; }
 .ptop .t [data-freload] { color: var(--icon); flex: none; }
+/* the dialog's segmented choices and card toggles, and the quick values under a number */
+.seg { display: flex; flex-wrap: wrap; gap: 4px; background: var(--card2); border-radius: 9px; padding: 3px; align-self: flex-start; }
+.seg button { padding: 6px 12px; border-radius: 7px; color: var(--fg2); font-size: 13px; }
+.seg button:hover { color: var(--fg); }
+.seg button[aria-pressed=true] { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
+.quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.quick button { padding: 4px 10px; border-radius: 7px; background: var(--card2); color: var(--fg2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.quick button:hover { color: var(--fg); }
+.dlg input[type=number]::-webkit-inner-spin-button, .dlg input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
