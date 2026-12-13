@@ -65,7 +65,11 @@ export class Convo {
         // with the composer empty, Enter answers a held action
         if (!this.ta.value.trim() && this.decideKey(true)) return;
         void this.send();
-      } else if (e.key === "Escape" && this.decideKey(false)) e.preventDefault();
+      } else if (e.key === "Escape") {
+        // Escape denies a held action first; otherwise it stops the reply
+        if (this.decideKey(false)) e.preventDefault();
+        else if (this.streaming) { e.preventDefault(); this.stop(); }
+      }
     });
     this.msgs.addEventListener("keydown", (e) => {
       const ta = (e.target as HTMLElement).closest(".cm.u.ed textarea");
