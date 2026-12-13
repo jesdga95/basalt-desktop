@@ -36,6 +36,10 @@ export interface Turn extends ChatMessage {
   pending?: { id: string; kind: "edit" | "run"; path?: string; diff?: string; added?: number; removed?: number; command?: string };
   /** What the user decided on a held action, shown on its row. */
   decided?: "approved" | "denied";
+  /** The server's token counts for the round that wrote this turn: the prompt it read and what it wrote. */
+  usage?: { prompt: number; completion: number };
+  /** A tool result shortened by compaction. */
+  compacted?: boolean;
 }
 
 /** The conversation as sent: the system prompt, then every turn; a call without all its results goes as plain text. */
@@ -100,10 +104,13 @@ export async function run(opts: {
   stream: (m: Turn, sent: ChatMessage[], last: boolean) => Promise<Round>;
   /** Runs one call; `t` is its tool turn, already shown, for the agent to annotate. */
   exec: (c: ToolCall, t: Turn) => Promise<string>;
+  /** Called before every round, so the owner can compact the turns when the context fills. */
+  prepare?: () => void;
   changed: () => void;
 }): Promise<"done" | "stopped" | "capped"> {
   const { turns, agent } = opts;
   for (let round = 0; ; round++) {
+    opts.prepare?.();
     const m: Turn = { role: "assistant", content: "", reasoning: "" };
     turns.push(m);
     const last = !!agent && round >= agent.maxRounds;
@@ -131,3 +138,34 @@ export async function run(opts: {
   }
 }
 
+/** The context the conversation used at its last round, as the server counted it (0 before any round). */
+export function usedTokens(turns: Turn[]): number {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const u = turns[i].usage;
+    if (u) return u.prompt + u.completion;
+  }
+  return 0;
+}
+
+export const COMPACT_AT = 0.7;
+const KEEP_CHARS = 300;
+
+/**
+ * Shorten long tool results from before the latest question, once, when the last round used more than COMPACT_AT of
+ * the context. Everything after the cut point is sent as before, so the server's cache holds from the next round on.
+ * Answers how many results were shortened.
+ */
+export function compact(turns: Turn[], maxContext: number): number {
+  if (!maxContext || usedTokens(turns) < COMPACT_AT * maxContext) return 0;
+  let lastUser = -1;
+  turns.forEach((t, i) => { if (t.role === "user") lastUser = i; });
+  let n = 0;
+  for (let i = 0; i < lastUser; i++) {
+    const t = turns[i];
+    if (t.role !== "tool" || t.compacted || t.content.length <= KEEP_CHARS * 2) continue;
+    t.content = `${t.content.slice(0, KEEP_CHARS)}\n[shortened to save context; call the tool again for the rest]`;
+    t.compacted = true;
+    n++;
+  }
+  return n;
+}

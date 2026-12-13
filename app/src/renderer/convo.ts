@@ -3,7 +3,7 @@
 import type { ChatEvent, ToolCall } from "../shared/api";
 import { diffLines, esc, ICON, num } from "./dom";
 import { render, split } from "./markdown";
-import { calls, run, toolDeltas, type Agent, type Round, type Turn } from "./agent";
+import { calls, compact, run, toolDeltas, usedTokens, type Agent, type Round, type Turn } from "./agent";
 import { bestHeading, plainLine, type DocHit } from "./salty";
 import { api, loadedModel, req, S } from "./store";
 import { decideAction, denyAll } from "./work";
@@ -82,10 +82,11 @@ export class Convo {
     this.sendBtn.textContent = this.streaming ? "Stop" : "Send";
     this.sendBtn.disabled = !this.streaming && !model && !this.opts.book;
     const ctx = num(S.frame?.engine?.max_context) ? S.frame?.engine?.max_context : 0;
-    const used = Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
+    const counted = usedTokens(this.turns);
+    const used = counted || Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
     this.tgl.innerHTML = `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`
       + (this.opts.book ? `<span class="acc">Salty</span>` : `${this.opts.agent()?.mode ? `<span>${esc(this.opts.agent()?.mode as string)}</span>` : ""}<span>Sampling: the model's own</span>`)
-      + (ctx ? `<span class="r">~${used >= 1000 ? `${(used / 1000).toFixed(1)}K` : used} / ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}</span>` : "");
+      + (ctx ? `<span class="r">${counted ? "" : "~"}${used >= 1000 ? `${(used / 1000).toFixed(1)}K` : used} / ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}</span>` : "");
   }
 
   stop(): void {
@@ -112,6 +113,7 @@ export class Convo {
       turns: this.turns, agent,
       stream: (m, sent, last) => this.round(model, agent, m, sent, last),
       exec: (c, t) => (agent as Agent).exec(c, t, () => this.draw()),
+      prepare: () => { if (compact(this.turns, num(S.frame?.engine?.max_context) ? (S.frame?.engine?.max_context as number) : 0)) this.chrome(); },
       changed: () => this.draw(),
     });
     this.streaming = false; this.chatId = 0;
@@ -150,7 +152,7 @@ export class Convo {
     const acc: ToolCall[] = [];
     const t0 = performance.now();
     let first = 0, end = 0, chunks = 0, finish = "";
-    let usage: { completion_tokens?: number } | null = null;
+    let usage: { completion_tokens?: number; prompt_tokens?: number } | null = null;
     return new Promise<Round>((resolve, reject) => {
       const onEvent = (ev: ChatEvent): void => {
         if (ev.type === "chunk") {
@@ -172,6 +174,7 @@ export class Convo {
           return;
         }
         const n = usage?.completion_tokens ?? chunks;
+        if (usage?.prompt_tokens != null) m.usage = { prompt: usage.prompt_tokens, completion: usage.completion_tokens ?? n };
         const rate = first && end > first && n > 1 ? (n - 1) / ((end - first) / 1000) : 0;
         m.stats = [rate ? `${Math.round(rate)} tok/s` : "", first ? `${((first - t0) / 1000).toFixed(2)} s to first token` : "", n ? `${n} tokens` : ""].filter(Boolean).join(" · ");
         if (this.stopping) { const e = new Error("stopped"); e.name = "AbortError"; reject(e); }
@@ -195,7 +198,7 @@ export class Convo {
   /** One tool call as a row; a held edit or command adds its diff or command line and the approve and deny buttons. */
   private toolRow(c: ToolCall, res: Turn | undefined): string {
     const r = this.opts.agent()?.row(c) ?? { verb: c.function.name, arg: "", icon: ICON.pulse };
-    const state = !res || (!res.content && !res.pending) ? "running" : res.pending ? "waiting for you" : res.content.startsWith("Error") ? "error" : res.decided === "denied" ? "denied" : res.note || "";
+    const state = !res || (!res.content && !res.pending) ? "running" : res.pending ? "waiting for you" : res.content.startsWith("Error") ? "error" : res.decided === "denied" ? "denied" : [res.note, res.compacted ? "shortened" : ""].filter(Boolean).join(" · ");
     let h = `<div class="tch"><span class="ti">${r.icon}</span><span>${esc(r.verb)}</span><span class="ta">${esc(r.arg)}</span><span class="to${state === "running" || state === "waiting for you" ? " run" : ""}">${esc(state)}</span></div>`;
     const p = res?.pending;
     if (p) {

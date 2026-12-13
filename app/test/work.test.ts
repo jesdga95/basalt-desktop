@@ -95,3 +95,31 @@ describe("workspace agent", async () => {
     expect([" M", "??", "A ", " D", "R "].map(changeMark)).toEqual(["M", "U", "A", "D", "R"]);
   });
 });
+
+describe("context", async () => {
+  const { compact, usedTokens } = await import("../src/renderer/agent");
+  const long = "x".repeat(2000);
+  const convo = (): Turn[] => [
+    { role: "user", content: "first" },
+    { role: "assistant", content: "", tool_calls: [{ id: "a", type: "function", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "a", content: long },
+    { role: "assistant", content: "done", usage: { prompt: 6000, completion: 500 } },
+    { role: "user", content: "second" },
+    { role: "tool", tool_call_id: "b", content: long },
+  ];
+
+  it("counts what the server counted at the last round", () => {
+    expect(usedTokens(convo())).toBe(6500);
+    expect(usedTokens([{ role: "user", content: "hi" }])).toBe(0);
+  });
+
+  it("shortens old long tool results once the context is mostly used, and only once", () => {
+    const t = convo();
+    expect(compact(t, 100000)).toBe(0);
+    expect(compact(t, 8000)).toBe(1);
+    expect(t[2]!.content).toMatch(/^x{300}\n\[shortened/);
+    expect(t[2]!.compacted).toBe(true);
+    expect(t[5]!.content).toBe(long);
+    expect(compact(t, 8000)).toBe(0);
+  });
+});
