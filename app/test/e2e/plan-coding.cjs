@@ -32,6 +32,7 @@ module.exports = async (h) => {
   await ask(C, "[edit] say hi");
   await until(`document.querySelector("${card} [data-allow=once]")`, "the edit waiting in the docked card", 20000);
   await until(`[...document.querySelectorAll("${C} .srow em.wait")].some((e) => e.textContent === "Waiting for you")`, "Waiting for you on the step");
+  if (!(await js(`[...document.querySelectorAll("${C} .srow")].some((r) => r.textContent.startsWith("Edit greet.txt"))`))) throw new Error("the waiting step is not in the pending form");
   if (await js(`!!document.querySelector(".dlg")`)) throw new Error("an approval opened the dialog");
   if (!(await js(`document.querySelector("${card} .phead").textContent.includes("Wants to change a file") && !!document.querySelector("${card} .diff .a")`))) throw new Error("the card has no title or diff");
   if (!(await js(`document.querySelector("${C} textarea").disabled && document.querySelector("${C} textarea").placeholder === "Answer the request above first"`))) throw new Error("the field takes questions while a card waits");
@@ -47,6 +48,7 @@ module.exports = async (h) => {
   // the finished turn folds its steps into one line above the answer
   const lastMsg = `[...document.querySelectorAll("${C} .msg.a")].pop()`;
   if (!(await js(`${lastMsg}.firstElementChild.classList.contains("steps") && !${lastMsg}.querySelector(".steps.open") && ${lastMsg}.querySelector(".ghead").textContent.includes("1 step")`))) throw new Error("the finished steps are not one folded line on top");
+  await shot("coding-02a-folded");
   await js(`${lastMsg}.querySelector(".ghead").click()`);
   await until(`${lastMsg}.querySelector(".steps.open .srow")`, "the steps opened");
   await shot("coding-02-edit-applied");
@@ -63,7 +65,7 @@ module.exports = async (h) => {
   await click(`${card} [data-allow=send]`);
   await idle(C, "the denied turn to end");
   await js(`(() => { const m = ${lastMsg}; if (!m.querySelector(".steps.open")) m.querySelector(".ghead").click(); })()`);
-  await until(`[...${lastMsg}.querySelectorAll(".srow em")].some((e) => e.textContent === "Denied")`, "Denied on the step");
+  await until(`[...${lastMsg}.querySelectorAll(".srow.denied")].some((e) => e.textContent.startsWith("Denied: run echo hello there"))`, "Denied on the step");
   // Allow always: the next run of a command with that start goes without asking
   await ask(C, "[cmd] say hello");
   await until(`document.querySelector("${card} [data-allow=always]")`, "the command waiting again", 20000);

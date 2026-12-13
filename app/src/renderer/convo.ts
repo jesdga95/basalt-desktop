@@ -483,7 +483,10 @@ export class Convo {
     const waits = !!res?.pending && !res.decided;
     const running = !res?.content && !waits;
     const failed = !!res?.content.startsWith("Error");
-    const meta = waits ? "Waiting for you" : running ? "" : res?.decided === "denied" ? "Denied" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
+    const denied = res?.decided === "denied";
+    // a held step reads as what it would do until it is allowed, and says so once denied
+    const verb = waits ? r.ask ?? r.verb : denied ? `Denied: ${(r.ask ?? r.verb).toLowerCase()}` : r.verb;
+    const meta = waits ? "Waiting for you" : running || denied ? "" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
       : esc([res?.note, res?.compacted ? "shortened" : ""].filter(Boolean).join(" · "));
     const detail = res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
       : c.function.name === "run" && res?.output != null ? `<div class="term">${esc(`$ ${res.command ?? r.arg}\n${res.output}`.trimEnd())}</div>`
@@ -491,8 +494,8 @@ export class Convo {
     const can = !running && !!detail;
     // a command shows its output while it runs
     const open = (running && c.function.name === "run" && !!res?.output) || (can && this.openRows.has(c.id));
-    return `<div class="st"><button type="button" class="srow${open ? " open" : ""}" data-row="${esc(c.id)}"${can ? "" : " disabled"}>${running ? '<i class="spin"></i>' : ic(r.icon)}`
-      + `<span>${esc(r.verb)}${r.arg ? ` <code>${esc(r.arg)}</code>` : ""}</span><em${failed ? ' class="bad"' : waits ? ' class="wait"' : ""}>${meta}</em>${ic("chev", `chev${can ? "" : " ghost"}`)}</button>`
+    return `<div class="st"><button type="button" class="srow${open ? " open" : ""}${denied ? " denied" : ""}" data-row="${esc(c.id)}"${can ? "" : " disabled"}>${running ? '<i class="spin"></i>' : ic(r.icon)}`
+      + `<span>${esc(verb)}${r.arg ? ` <code>${esc(r.arg)}</code>` : ""}</span><em${failed ? ' class="bad"' : waits ? ' class="wait"' : ""}>${meta}</em>${ic("chev", `chev${can ? "" : " ghost"}`)}</button>`
       + (open ? `<div class="sdet">${detail}</div>` : "") + `</div>`;
   }
 

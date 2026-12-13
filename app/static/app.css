@@ -182,6 +182,7 @@ body.wc-on .win:not(.panel-on) .top, body.wc-on .win.panel-on .ptop { padding-ri
 .srow em { margin-left: auto; font-style: normal; font-size: 13px; color: var(--fg3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .srow em.bad { color: var(--del); }
 .srow em.wait { color: var(--fg3); }
+.srow.denied, .srow.denied code { color: var(--fg3); }
 .sdet { margin: 2px 0 8px; border-radius: 8px; overflow: hidden; }
 .term { font: 12.5px/1.7 var(--mono); background: var(--term); padding: 10px 14px; color: #c9ccd1; white-space: pre; overflow: auto; max-height: 220px; }
 .spin { width: 16px; height: 16px; border: 1.6px solid var(--fg3); border-top-color: transparent; border-radius: 50%; animation: sp .8s linear infinite; flex: none; }

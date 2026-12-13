@@ -8,7 +8,8 @@ export type AgentKind = "work" | "salty" | "none";
 /** How edits and commands go: they wait for the user's OK, or they run and git keeps the changes. */
 export type Mode = "ask" | "auto";
 
-export interface Row { verb: string; arg: string; icon: IconName }
+/** A step's verb (past tense, once done), its target and icon; `ask` is the verb while it waits for the user. */
+export interface Row { verb: string; arg: string; icon: IconName; ask?: string }
 
 export function args(c: ToolCall): Record<string, unknown> {
   try {
@@ -34,8 +35,8 @@ export function rowFor(kind: AgentKind, c: ToolCall): Row {
     case "read": return { verb: "Read", arg: s("path"), icon: "file" };
     case "search": return { verb: "Searched for", arg: `${s("query")}${a.path ? ` in ${s("path")}` : ""}`, icon: "search" };
     case "list": return { verb: "Listed", arg: s("path") || ".", icon: "folder" };
-    case "edit": return { verb: a.old ? "Edited" : "Wrote", arg: s("path"), icon: "edit" };
-    case "run": return { verb: "Ran", arg: s("command"), icon: "run" };
+    case "edit": return a.old ? { verb: "Edited", ask: "Edit", arg: s("path"), icon: "edit" } : { verb: "Wrote", ask: "Write", arg: s("path"), icon: "edit" };
+    case "run": return { verb: "Ran", ask: "Run", arg: s("command"), icon: "run" };
     case "task": return { verb: "Asked a helper", arg: s("task"), icon: "search" };
     default: return { verb: c.function.name, arg: "", icon: "gauge" };
   }
