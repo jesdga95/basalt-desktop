@@ -2,6 +2,7 @@
 //! and commands that wait for the user's approval before they happen.
 pub mod fs;
 pub mod git;
+pub mod image;
 pub mod run;
 
 use std::collections::HashMap;
@@ -147,6 +148,7 @@ impl Work {
             "list" => {
                 done(fs::tree(&f.path, s("path").unwrap_or(""), n("depth").unwrap_or(2)).map(|t| json!({"entries": t})))
             }
+            "view_image" => done(image::view(&f.path, need("path")?).map(|v| json!(v))),
             "edit" => {
                 let e = fs::plan_edit(&f.path, need("path")?, s("old").unwrap_or(""), need("new")?)?;
                 if auto {
@@ -162,7 +164,7 @@ impl Work {
                 }
                 Ok(Answer::Pending(self.hold(folder, Action::Run(command))))
             }
-            _ => Err(format!("no tool {name}: the tools are read, search, list, edit and run")),
+            _ => Err(format!("no tool {name}: the tools are read, search, list, view_image, edit and run")),
         }
     }
 

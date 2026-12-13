@@ -131,4 +131,23 @@ module.exports = async (h) => {
   if (git("status", "--porcelain").trim()) throw new Error("the commit left changes behind");
   console.log(`recorded commit ${log.split("\n")[0]}`);
   await shot("coding-05-committed");
+
+  // view_image: the model writes a picture, then looks at it. The step reads View/Viewed and unfolds to a thumbnail, and
+  // what the model got after the tool message is the picture as an image part (the stand-in engine says it saw one)
+  await click('#tools [data-p="changes"]');
+  await ask(C, "[img] draw a logo");
+  await until(`${lastAnswer(C)}.includes("All done.")`, "the logo written", 20000);
+  await idle(C, "the logo turn to end");
+  if (!exists("logo.svg")) throw new Error("the logo was not written");
+  await ask(C, "[view] look at the logo");
+  await until(`${lastAnswer(C)}.includes("I can see the image: an orange hexagon.")`, "the answer after looking", 20000);
+  await idle(C, "the viewing turn to end");
+  await js(`(() => { const m = ${lastMsg}; if (!m.querySelector(".steps.open")) m.querySelector(".ghead").click(); })()`);
+  await until(`[...${lastMsg}.querySelectorAll(".srow")].some((e) => e.textContent.startsWith("Viewed logo.svg"))`, "Viewed logo.svg on the step");
+  await js(`[...${lastMsg}.querySelectorAll(".srow")].find((e) => e.textContent.startsWith("Viewed logo.svg")).click()`);
+  await until(`${lastMsg}.querySelector(".thumb img")?.naturalWidth > 0`, "the thumbnail of the image");
+  const note = await js(`${lastMsg}.querySelector(".srow em").textContent`);
+  if (note !== "256\u00d7256") throw new Error(`the step does not note the size: ${note}`);
+  await shot("viewimage-01-step");
+  await shot("viewimage-02-thumb", `${C} .thumb`, 140);
 };

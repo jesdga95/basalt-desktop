@@ -3,7 +3,7 @@
 // and draws the patches of turns the agent sends back. The chat and Salty's panel each hold one.
 import type { AgentEvent, ToolCall } from "../shared/api";
 import { formDialog } from "./dialog";
-import { chatLevel, fit, levels, rememberLevel, think } from "./thinking";
+import { chatLevel, fit, levels, rememberLevel, takesImages, think } from "./thinking";
 import { counts, diffRows, esc, ic, lightbox, num } from "./dom";
 import { render, split } from "./markdown";
 import { rowFor, type AgentKind, type Mode } from "./rows";
@@ -502,7 +502,7 @@ export class Convo {
       const ctx = S.frame?.engine?.max_context;
       await api.agent.request("POST", `/a/v1/chats/${id}/send`, {
         text, files, from, agent: this.opts.kind(), model, ...(this.opts.tools && think(model, S.frame, this.level) ? { think: think(model, S.frame, this.level) } : {}),
-        mode: this.opts.mode?.() ?? "ask", max_context: num(ctx) ? ctx : 0, tz_min: new Date().getTimezoneOffset(),
+        mode: this.opts.mode?.() ?? "ask", max_context: num(ctx) ? ctx : 0, vision: takesImages(model, S.frame), tz_min: new Date().getTimezoneOffset(),
       }, true);
     } catch (e) {
       this.streaming = false;
@@ -529,11 +529,11 @@ export class Convo {
     const running = !res?.content && !waits;
     const failed = !!res?.content.startsWith("Error");
     const denied = res?.decided === "denied";
-    // a held or failed step reads as what it would do (it did not happen), and says so once denied
-    const verb = waits || failed ? r.ask ?? r.verb : denied ? `Denied: ${(r.ask ?? r.verb).toLowerCase()}` : r.verb;
+    // a held or failed step reads as what it would do (it did not happen), a running one as what it does, and a denied one says so
+    const verb = waits || failed ? r.ask ?? r.verb : running && r.doing ? r.doing : denied ? `Denied: ${(r.ask ?? r.verb).toLowerCase()}` : r.verb;
     const meta = waits ? "Waiting for you" : running || denied ? "" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
       : esc([res?.note, res?.compacted ? "shortened" : ""].filter(Boolean).join(" · "));
-    const detail = res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
+    const detail = res?.image && !failed ? `<div class="thumb"><img src="${esc(res.image)}" alt="${esc(r.arg)}"></div>` : res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
       : c.function.name === "run" && res?.output != null ? `<div class="term">${esc(`$ ${res.command ?? r.arg}\n${res.output}`.trimEnd())}</div>`
         // documentation and a helper's answer are prose: markdown in the text face; everything else is output, in mono
         : res?.content && PROSE.has(c.function.name) && !failed ? `<div class="tdoc">${render(clip(res.content))}</div>`

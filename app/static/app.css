@@ -209,6 +209,7 @@ body.wc-on .top { padding-right: 137px; }
 .sdet { margin: 2px 0 8px; border-radius: 8px; overflow: hidden; }
 .term { font: 12.5px/1.7 var(--mono); background: var(--term); padding: 10px 14px; color: #c9ccd1; white-space: pre; overflow: auto; max-height: calc(12 * 1.7 * 12.5px + 20px); }
 /* a prose result (docs, a helper's answer): markdown in the text face, at most about twelve lines, then it scrolls */
+.thumb { background: var(--term); padding: 10px 14px; } .thumb img { display: block; max-width: 220px; max-height: 160px; border-radius: 6px; }
 .tdoc { background: var(--term); padding: 10px 14px; color: var(--fg2); font-size: 13.5px; line-height: 1.55; overflow: auto; max-height: calc(12 * 1.55 * 13.5px + 20px); overflow-wrap: anywhere; user-select: text; }
 .tdoc > :first-child { margin-top: 0; } .tdoc > :last-child { margin-bottom: 0; }
 .tdoc p, .tdoc ul, .tdoc ol { margin: 0 0 8px; } .tdoc code { font: 12.5px var(--mono); color: var(--fg); }

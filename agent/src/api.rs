@@ -224,6 +224,9 @@ struct Send {
     model: String,
     #[serde(default)]
     max_context: u64,
+    /// The model's row lists image input: the coding agent gets view_image.
+    #[serde(default)]
+    vision: bool,
     #[serde(default)]
     tz_min: i32,
     /// "auto": edits and commands run without asking; anything else, they wait for the user.
@@ -289,7 +292,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     let agent: Option<Agent> = match (b.agent.as_str(), folder) {
         ("salty", _) => Some(agents::salty()),
         ("work", Some(f)) if !f.is_null() => {
-            Some(agents::work(&app.work.folder(f["id"].as_str().unwrap_or(""))?, &app.name, b.mode == "auto"))
+            Some(agents::work(&app.work.folder(f["id"].as_str().unwrap_or(""))?, &app.name, b.mode == "auto", b.vision))
         }
         _ => None,
     };

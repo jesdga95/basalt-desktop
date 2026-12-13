@@ -10,6 +10,8 @@ pub const SALTY_MAX_ROUNDS: usize = 6;
 const WORK_LAST_ROUND: &str = "Tool budget used up. Tell the user what you did, what is left, and stop calling tools.";
 const SALTY_LAST_ROUND: &str = "Tool budget used up. Answer the question now from the tool results above, without calling any tools. If something is still unknown, say so.";
 const READ_TOOLS: [&str; 3] = ["read", "search", "list"];
+/// What the tools list leaves out for a model that takes no images.
+pub const VIEW_TOOL: &str = "view_image";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -33,7 +35,8 @@ impl Agent {
     /// Whether a call may run at the same time as its neighbours: reads and helpers, never edits or commands.
     pub fn parallel(&self, c: &Value) -> bool {
         let n = c["function"]["name"].as_str().unwrap_or("");
-        matches!(self.kind, Kind::Work(_) | Kind::Helper(_)) && (READ_TOOLS.contains(&n) || n == "task")
+        matches!(self.kind, Kind::Work(_) | Kind::Helper(_))
+            && (READ_TOOLS.contains(&n) || n == "task" || n == VIEW_TOOL)
     }
 }
 
@@ -53,6 +56,8 @@ fn work_tools() -> Vec<Value> {
             json!({"query": {"type": "string"}, "path": {"type": "string", "description": "A subfolder or file to search in; the whole folder when left out"}}), &["query"]),
         tool("list", "List files and subfolders.",
             json!({"path": {"type": "string", "description": "A subfolder; the folder itself when left out"}, "depth": {"type": "integer", "description": "Levels to go down, default 2"}}), &[]),
+        tool("view_image", "Look at an image file in the folder (png, jpg, gif, webp or svg): it is shown to you. Large images are scaled down.",
+            json!({"path": {"type": "string", "description": "Path of the image, relative to the folder"}}), &["path"]),
         tool("edit", "Change a file: replace one exact piece of text (it must occur once) with new text. With old left empty, write the whole file (a new one, or all of an existing one). The user sees the diff and approves it first.",
             json!({"path": {"type": "string"}, "old": {"type": "string", "description": "The exact text to replace, with enough around it to be unique"}, "new": {"type": "string"}}), &["path", "new"]),
         tool("task", "Hand a self-contained question to a helper that can list, search and read the folder (not change it) and get its findings back. Use it for wide searches, so your own context stays small.",
@@ -62,8 +67,9 @@ fn work_tools() -> Vec<Value> {
     ]
 }
 
-/// The workspace agent in folder `f`; with `auto`, its edits and commands run without waiting for the user.
-pub fn work(f: &Folder, machine: &str, auto: bool) -> Agent {
+/// The workspace agent in folder `f`; with `auto`, its edits and commands run without waiting for the user; with
+/// `vision` (the model takes images), it can look at the folder's images.
+pub fn work(f: &Folder, machine: &str, auto: bool, vision: bool) -> Agent {
     let prompt = [
         "You are a coding assistant working in a folder on the user's computer, inside Basalt Desktop.".to_string(),
         format!("The folder is {} on {machine}. Every path you give is relative to it.", f.path.display()),
@@ -75,13 +81,21 @@ pub fn work(f: &Folder, machine: &str, auto: bool) -> Agent {
             "Edits and commands wait for the user's approval. If the user denies one, do not retry it the same way; ask what they want instead.".into()
         },
         "The app shows the folder's files in its Files panel, images included: a file you write or edit opens there as you save it. Point the user to it; never tell them to open a file in a browser or an image viewer.".into(),
+        if vision {
+            "You can look at images in the folder with view_image, including ones you just wrote, to check your work.".into()
+        } else {
+            String::new()
+        },
         "When you are done, say briefly what you changed and why.".into(),
     ]
+    .into_iter()
+    .filter(|l| !l.is_empty())
+    .collect::<Vec<_>>()
     .join("\n\n");
     Agent {
         name: "The assistant",
         prompt,
-        tools: work_tools(),
+        tools: work_tools().into_iter().filter(|t| vision || t["function"]["name"] != VIEW_TOOL).collect(),
         max_rounds: WORK_MAX_ROUNDS,
         last_round: WORK_LAST_ROUND,
         kind: Kind::Work(f.clone()),

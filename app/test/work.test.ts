@@ -16,6 +16,7 @@ describe("steps and the chat list", async () => {
   it("shows each tool call as an icon, a verb and its target", () => {
     expect(rowFor("work", call("search", { query: "legend", path: "src" }))).toEqual({ verb: "Searched for", arg: "legend in src", icon: "search" });
     expect(rowFor("work", call("edit", { path: "a.ts", old: "x", new: "y" })).verb).toBe("Edited");
+    expect(rowFor("work", call("view_image", { path: "pelican.svg" }))).toEqual({ verb: "Viewed", doing: "View", arg: "pelican.svg", icon: "image" });
     expect(rowFor("work", call("edit", { path: "a.ts", new: "y" })).verb).toBe("Wrote");
     expect(rowFor("work", call("run", { command: "cargo test" }))).toEqual({ verb: "Ran", ask: "Run", arg: "cargo test", icon: "run" });
     expect(rowFor("work", call("edit", { path: "a.ts", old: "x", new: "y" })).ask).toBe("Edit");

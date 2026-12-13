@@ -28,6 +28,13 @@ export function efforts(model: string, frame: StateFrame | null): string[] {
   return Array.isArray(e) ? e.map(String).filter((x) => x !== "none") : [];
 }
 
+/** Whether the engine reports image input for a model: its row's `architecture.input_modalities` lists "image". */
+export function takesImages(model: string, frame: StateFrame | null): boolean {
+  const row = ((frame?.models || []) as StateFrame[]).find((m) => m.id === model);
+  const m = row?.architecture?.input_modalities;
+  return Array.isArray(m) && m.includes("image");
+}
+
 /** The levels the picker offers: Off, then the reported tiers from the lowest; Off and On when none are reported;
  * null without a model. */
 export function levels(model: string, frame: StateFrame | null): Level[] | null {

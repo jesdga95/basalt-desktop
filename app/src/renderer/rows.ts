@@ -9,7 +9,7 @@ export type AgentKind = "work" | "salty" | "none";
 export type Mode = "ask" | "auto";
 
 /** A step's verb (past tense, once done), its target and icon; `ask` is the verb while it waits for the user. */
-export interface Row { verb: string; arg: string; icon: IconName; ask?: string }
+export interface Row { verb: string; arg: string; icon: IconName; ask?: string; /** the verb while it runs, when it differs from the past tense */ doing?: string }
 
 export function args(c: ToolCall): Record<string, unknown> {
   try {
@@ -39,6 +39,7 @@ export function rowFor(kind: AgentKind, c: ToolCall, folder = ""): Row {
       const rel = s("path").replace(/^(\.\/)+/, "").replace(/\/+$/, "");
       return { verb: "Listed", arg: rel && rel !== "." ? rel : folder || "the folder", icon: "folder" };
     }
+    case "view_image": return { verb: "Viewed", doing: "View", arg: s("path"), icon: "image" };
     case "edit": return a.old ? { verb: "Edited", ask: "Edit", arg: s("path"), icon: "edit" } : { verb: "Wrote", ask: "Write", arg: s("path"), icon: "edit" };
     case "run": return { verb: "Ran", ask: "Run", arg: s("command"), icon: "run" };
     case "task": return { verb: "Asked a helper", arg: s("task"), icon: "search" };

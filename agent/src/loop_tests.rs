@@ -130,7 +130,7 @@ async fn rig(replies: Vec<&str>) -> Rig {
 
 fn work_agent(r: &Rig) -> agents::Agent {
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
-    agents::work(&f, "box", r.ctx.model.auto)
+    agents::work(&f, "box", r.ctx.model.auto, false)
 }
 
 #[tokio::test]
@@ -558,4 +558,92 @@ async fn stop_closes_the_engine_request_whether_it_answered_yet_or_not() {
         }
         assert!(ended.load(Ordering::SeqCst), "the engine request outlived Stop (answering: {answering})");
     }
+}
+
+fn png_file(dir: &std::path::Path, name: &str, w: u32, h: u32) {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(w, h, image::Rgba([10, 120, 200, 255]))
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(dir.join(name), out.into_inner()).unwrap();
+}
+
+fn tool_names(a: &agents::Agent) -> Vec<String> {
+    a.tools.iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn view_image_is_offered_only_to_a_model_that_takes_images() {
+    let r = rig(vec![]).await;
+    let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
+    assert!(!tool_names(&agents::work(&f, "box", false, false)).contains(&"view_image".to_string()));
+    let with = agents::work(&f, "box", false, true);
+    assert!(tool_names(&with).contains(&"view_image".to_string()));
+    assert!(with.prompt.contains("view_image"));
+    assert!(!agents::work(&f, "box", false, false).prompt.contains("view_image"));
+    assert!(!tool_names(&agents::helper(&f)).contains(&"view_image".to_string()));
+    assert!(!tool_names(&agents::salty()).contains(&"view_image".to_string()));
+}
+
+#[tokio::test]
+async fn a_call_to_view_image_without_the_tool_is_refused() {
+    let call = call_reply(&[("c1", "view_image", r#"{"path":"p.png"}"#)]);
+    let r = rig(vec![&call, &text_reply("ok")]).await;
+    png_file(r.dir.path(), "p.png", 4, 4);
+    let agent = work_agent(&r);
+    run(&r.ctx, &r.turns, Some(&agent), true).await;
+    let t = r.turns.snapshot();
+    assert!(t[2]["content"].as_str().unwrap().starts_with("Error: this model takes no images"));
+    assert!(t[2].get("image").is_none());
+}
+
+#[tokio::test]
+async fn a_viewed_image_goes_to_the_model_as_a_user_part_after_the_tool_results() {
+    let call = call_reply(&[("c1", "view_image", r#"{"path":"big.png"}"#), ("c2", "read", r#"{"path":"a.txt"}"#)]);
+    let r = rig(vec![&call, &text_reply("I see blue")]).await;
+    png_file(r.dir.path(), "big.png", 3000, 1000);
+    let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
+    let agent = agents::work(&f, "box", false, true);
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
+    let t = r.turns.snapshot();
+    assert_eq!(t[2]["content"], "Image attached below: big.png (1568\u{d7}523, scaled down from 3000\u{d7}1000)");
+    assert_eq!(t[2]["note"], "1568\u{d7}523");
+    assert!(t[2]["image"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    let sent = r.script.lock().unwrap().1.clone();
+    assert_eq!(sent[0]["tools"].as_array().unwrap().len(), 7);
+    let m = sent[1]["messages"].as_array().unwrap();
+    assert_eq!(
+        m.iter().map(|x| x["role"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["system", "user", "assistant", "tool", "tool", "user"]
+    );
+    assert!(m[3]["content"].as_str().unwrap().starts_with("Image attached below: big.png"));
+    let parts = m[5]["content"].as_array().unwrap();
+    assert_eq!(parts[1]["type"], "image_url");
+    assert_eq!(parts[1]["image_url"]["url"], t[2]["image"]);
+}
+
+#[test]
+fn an_old_image_result_is_shortened_to_its_line_and_its_picture_is_not_sent_again() {
+    let turns = Turns::new(
+        vec![
+            json!({"role": "user", "content": "q1"}),
+            json!({"role": "assistant", "content": "", "usage": {"prompt": 900, "completion": 10},
+                   "tool_calls": [{"id": "a", "type": "function", "function": {"name": "view_image", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "a", "content": "Image attached below: p.png (4\u{d7}4)", "image": "data:image/png;base64,AAA"}),
+            json!({"role": "user", "content": "q2"}),
+        ],
+        None,
+    );
+    let f = crate::work::Folder { id: "f".into(), path: ".".into(), name: "x".into(), allow: vec![], used: 0 };
+    let a = agents::work(&f, "box", false, true);
+    let before = turns.read(|t| messages(t, Some(&a)));
+    assert_eq!(before.iter().filter(|m| m["role"] == "user" && m["content"].is_array()).count(), 1);
+    assert_eq!(compact(&turns, 1000), 1);
+    let t = turns.snapshot();
+    assert_eq!(t[2]["compacted"], true);
+    assert!(t[2]["content"].as_str().unwrap().starts_with("Image shown earlier: p.png (4\u{d7}4)"));
+    assert_eq!(t[2]["image"], "data:image/png;base64,AAA", "the step on screen keeps its thumbnail");
+    let after = turns.read(|t| messages(t, Some(&a)));
+    assert!(after.iter().all(|m| !m["content"].is_array()), "the picture is gone from what is sent");
+    assert_eq!(compact(&turns, 1000), 0);
 }

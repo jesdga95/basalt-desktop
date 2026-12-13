@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatLevel, fit, levels, rememberLevel, think } from "../src/renderer/thinking";
+import { chatLevel, fit, levels, rememberLevel, takesImages, think } from "../src/renderer/thinking";
 
 // the levels come from the engine: the loaded model's row's reasoning.supported_efforts, highest first, none last
 const frame = (efforts?: string[]) => ({ models: [{ id: "qwen4", status: { value: "loaded" }, ...(efforts ? { reasoning: { supported_efforts: efforts } } : {}) }] });
@@ -38,5 +38,17 @@ describe("the picked level", () => {
     rememberLevel("b", "off");
     expect(chatLevel("a")).toBe("high");
     expect(chatLevel(null)).toBe("off");
+  });
+});
+
+describe("image input", () => {
+  // the engine's row says it: architecture.input_modalities lists "image" when vision is on
+  const row = (input_modalities?: string[]) => ({ models: [{ id: "qwen4", ...(input_modalities ? { architecture: { input_modalities } } : {}) }] });
+  it("is read from the model's row", () => {
+    expect(takesImages("qwen4", row(["text", "image"]))).toBe(true);
+    expect(takesImages("qwen4", row(["text"]))).toBe(false);
+    expect(takesImages("qwen4", row())).toBe(false);
+    expect(takesImages("other", row(["text", "image"]))).toBe(false);
+    expect(takesImages("qwen4", null)).toBe(false);
   });
 });

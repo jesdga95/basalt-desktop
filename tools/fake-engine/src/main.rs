@@ -114,7 +114,8 @@ fn frame() -> Value {
     let (id, file) = MODEL.lock().unwrap().clone();
     let reqs: Vec<Value> = REQUESTS.lock().unwrap().iter().take(20).cloned().collect();
     let mut f = json!({"engine": {"model": file, "version": "fake", "max_context": 8192}, "live": {"state": "idle", "slots": {"total": 1, "active": 0}, "tok_s": 0},
-           "models": [{"id": id, "status": {"value": "loaded"}, "reasoning": {"supported_efforts": ["xhigh", "high", "low", "none"]}}], "slots": [{"is_processing": false}], "requests": reqs});
+           "models": [{"id": id, "status": {"value": "loaded"}, "reasoning": {"supported_efforts": ["xhigh", "high", "low", "none"]},
+                         "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}}], "slots": [{"is_processing": false}], "requests": reqs});
     if id != "fake" {
         // a model that takes --kv: its formats, as the engine reports them on a checked row (the "fake" model takes none)
         f["models"][0]["kv"] =
@@ -186,7 +187,14 @@ fn decide(b: &Value) -> Step {
             Step::Call(vec![("search", json!({"query": "Hello"}).to_string())])
         };
     }
-    let q = msgs.iter().rev().find(|m| m["role"] == "user").map(text_of).unwrap_or_default();
+    // the question, not the picture message the agent adds after a view_image result
+    let q = msgs
+        .iter()
+        .rev()
+        .filter(|m| m["role"] == "user")
+        .map(text_of)
+        .find(|t| !t.starts_with("Image attached below"))
+        .unwrap_or_default();
     // Salty looking over the config the editor sent: the same file back with a longer context on its first model
     if system.starts_with("You are Salty") && q.starts_with("Look over my config file") {
         let body = q.split_once("```\n").and_then(|(_, r)| r.rsplit_once("\n```")).map_or("", |(b, _)| b);
@@ -223,6 +231,15 @@ fn decide(b: &Value) -> Step {
             2 => Step::Call(vec![("edit", json!({"path": "greet.txt", "old": "Hello", "new": "Hi"}).to_string())]),
             3 => Step::Call(vec![("run", json!({"command": test}).to_string())]),
             _ => say("Done. greet.txt now says Hi, and the 3 tests pass."),
+        };
+    }
+    if tools > 0 && q.contains("[view]") {
+        // looking at the image written earlier: the call, then a word on the picture that follows its result
+        let shown = last["content"].as_array().is_some_and(|p| p.iter().any(|x| x["type"] == "image_url"));
+        return if shown {
+            say("I can see the image: an orange hexagon.")
+        } else {
+            Step::Call(vec![("view_image", json!({"path": "logo.svg"}).to_string())])
         };
     }
     if last["role"] == "tool" {

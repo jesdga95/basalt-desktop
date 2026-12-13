@@ -26,6 +26,8 @@ export interface Turn extends ChatMessage {
   decided?: "approved" | "denied";
   /** The server's token counts for the round that wrote this turn: the prompt it read and what it wrote. */
   usage?: { prompt: number; completion: number };
+  /** A picture the view_image tool showed the model, as a data URL: the step unfolds to it. */
+  image?: string;
   /** A tool result shortened by compaction. */
   compacted?: boolean;
   /** Files the user attached to a question: a text file's contents, or an image as a data URL. */

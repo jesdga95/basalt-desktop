@@ -161,7 +161,12 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
         out.push(json!({"role": "system", "content": a.prompt}));
     }
     let mut allowed: Option<HashSet<String>> = None;
+    // a tool message cannot carry a picture: the ones looked at go in one user message after the batch's results
+    let mut seen: Vec<Value> = Vec::new();
     for (i, m) in turns.iter().enumerate() {
+        if s(m, "role") != "tool" && !seen.is_empty() {
+            out.push(json!({"role": "user", "content": std::mem::take(&mut seen)}));
+        }
         match s(m, "role") {
             "user" => {
                 allowed = None;
@@ -189,10 +194,17 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
                 let id = s(m, "tool_call_id");
                 if allowed.as_mut().is_some_and(|a| a.remove(id)) {
                     out.push(json!({"role": "tool", "tool_call_id": id, "content": s(m, "content")}));
+                    if !s(m, "image").is_empty() && m["compacted"] != true {
+                        seen.push(json!({"type": "text", "text": s(m, "content")}));
+                        seen.push(json!({"type": "image_url", "image_url": {"url": m["image"]}}));
+                    }
                 }
             }
             _ => {}
         }
+    }
+    if !seen.is_empty() {
+        out.push(json!({"role": "user", "content": seen}));
     }
     out
 }
@@ -252,6 +264,16 @@ pub fn compact(turns: &Arc<Turns>, max_context: u64) -> usize {
             return false;
         }
         let text = s(t, "content").to_string();
+        // a picture's result is one short line; what goes is the picture, which the step on screen keeps
+        if !s(t, "image").is_empty() {
+            t["content"] = json!(format!(
+                "{}\n[picture removed to save context; call view_image again to see it]",
+                text.replacen("attached below", "shown earlier", 1)
+            ));
+            t["compacted"] = json!(true);
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return true;
+        }
         if text.chars().count() <= KEEP_CHARS * 2 {
             return false;
         }

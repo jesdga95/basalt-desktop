@@ -60,6 +60,14 @@ pub fn describe(name: &str, r: &Value) -> (String, String) {
                 .join("\n");
             (if t.is_empty() { "Empty.".into() } else { t }, plural(e.len(), "entry", "entries"))
         }
+        "view_image" => {
+            let (w, h) = (n(r, "width"), n(r, "height"));
+            let from = match r["from"].as_array() {
+                Some(f) => format!(", scaled down from {}\u{d7}{}", f[0], f[1]),
+                None => String::new(),
+            };
+            (format!("Image attached below: {} ({w}\u{d7}{h}{from})", text("path")), format!("{w}\u{d7}{h}"))
+        }
         "edit" => (
             format!("Edited {} (+{} -{}).", text("path"), n(r, "added"), n(r, "removed")),
             format!("+{} \u{2212}{}", n(r, "added"), n(r, "removed")),
@@ -112,6 +120,9 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
         Kind::Work(f) => (f, false),
         Kind::Helper(f) => (f, true),
     };
+    if name == agents::VIEW_TOOL && !agent.tools.iter().any(|t| t["function"]["name"] == name) {
+        return Ok("Error: this model takes no images, so view_image is not available".into());
+    }
     if helper && !matches!(name, "read" | "search" | "list") {
         return Ok("Error: the helper can only list, search and read".into());
     }
@@ -192,6 +203,11 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
         result = json!({});
     }
     let (text, note) = describe(name, &result);
+    // the picture stays on the turn: the loop sends it after the tool messages, and the step shows it
+    if name == agents::VIEW_TOOL {
+        let img = result["image"].clone();
+        turns.edit(t, |x| x["image"] = img);
+    }
     turns.edit(t, |x| x["note"] = json!(note));
     Ok(text)
 }
