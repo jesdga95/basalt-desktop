@@ -57,95 +57,20 @@ pub fn local(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
     out
 }
 
-/// The places a pack usually ends up when a person downloaded it by hand: Downloads, a `models` folder in the home
-/// folder, and a `models` folder at the top of each mounted drive on Linux.
-pub fn usual_dirs() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
-        for d in ["Downloads", "models", "Models", "Documents/models", "Desktop"] {
-            v.push(home.join(d));
-        }
-    }
-    for root in ["/mnt", "/media"] {
-        for e in std::fs::read_dir(root).into_iter().flatten().filter_map(|e| e.ok()) {
-            v.push(e.path().join("models"));
-        }
-    }
-    v
-}
-
-/// The model folders an existing Basalt install already uses: the folder of each `model` in a `basalt_config.json`, read
-/// only and never written. A relative `model` resolves against the config's own folder, as the engine does. The configs
-/// looked at are the Manager's own and the ones a hand-made install keeps in the home folder.
-pub fn config_dirs(configs: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    for cfg in configs {
-        let Ok(text) = std::fs::read_to_string(cfg) else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&crate::config::strip_comments(&text)) else { continue };
-        let base = cfg.parent().unwrap_or(Path::new("."));
-        for m in v["models"].as_array().into_iter().flatten() {
-            let Some(file) = m["model"].as_str() else { continue };
-            if let Some(dir) = base.join(file).parent().map(Path::to_path_buf) {
-                if dir.is_dir() && !out.contains(&dir) {
-                    out.push(dir);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Everywhere a pack may already be: the usual places and the folders an existing config names.
-pub fn known_dirs(paths: &crate::settings::Paths) -> Vec<PathBuf> {
-    let mut configs = vec![paths.config()];
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
-        for d in ["basalt", "Basalt", ".basalt", ".config/basalt"] {
-            configs.push(home.join(d).join("basalt_config.json"));
-        }
-    }
-    let mut out = config_dirs(&configs);
-    for u in usual_dirs() {
-        if !out.contains(&u) {
-            out.push(u);
-        }
-    }
-    out
-}
-
-/// The folder that already holds part of `file`, so a download picks up where it stopped instead of starting again
-/// somewhere else.
-pub fn resume_dir(known: &[PathBuf], file: &str) -> Option<PathBuf> {
-    known
-        .iter()
-        .find(|d| {
-            partials(d).iter().any(|(f, have)| f == file && *have > 0) && !is_readonly(&d.join(format!("{file}.part")))
+/// The packs in the Manager's folders: its own models folder, and any folder the person picked. A pack in a picked
+/// (read-only) folder counts when its size is near what the model's pack should be, so a half-copied file does not.
+/// Nothing outside these folders is looked at.
+pub fn local_found(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
+    let mut out: Vec<LocalPack> = local(dirs, catalog)
+        .into_iter()
+        .filter(|p| {
+            p.writable
+                || p.model
+                    .as_deref()
+                    .and_then(crate::recommend::pack_gib)
+                    .is_some_and(|gib| p.size as f64 >= gib * 1073741824.0 * 0.9)
         })
-        .cloned()
-}
-
-fn is_readonly(p: &Path) -> bool {
-    std::fs::metadata(p).map(|m| m.permissions().readonly()).unwrap_or(false)
-}
-
-/// The packs in the Manager's folders, and the packs a person already put in the usual places. A pack found only in a
-/// usual place counts when its size is near what the model's pack should be, so a half-copied file does not.
-pub fn local_found(dirs: &[ModelDir], catalog: &Value, usual: &[PathBuf]) -> Vec<LocalPack> {
-    let mut out = local(dirs, catalog);
-    let extra: Vec<ModelDir> = usual
-        .iter()
-        .filter(|u| !dirs.iter().any(|d| &d.path == *u))
-        .map(|u| ModelDir { path: u.clone(), writable: false })
         .collect();
-    for p in local(&extra, catalog) {
-        let whole = p
-            .model
-            .as_deref()
-            .and_then(crate::recommend::pack_gib)
-            .is_some_and(|gib| p.size as f64 >= gib * 1073741824.0 * 0.9);
-        if whole {
-            out.push(p);
-        }
-    }
     out.sort_by(|a, b| a.file.cmp(&b.file));
     out
 }
@@ -377,47 +302,40 @@ mod tests {
         json!({"models": [{"id": "Qwen4-35B-A3B"}, {"id": "Qwen3.6-35B-A3B"}, {"id": "Gemma-4-31B"}]})
     }
 
-    #[test]
-    fn an_existing_config_names_the_folder_that_already_has_the_model() {
-        let home = tempfile::tempdir().unwrap();
-        let models = home.path().join("my-models");
-        std::fs::create_dir_all(&models).unwrap();
-        let id = crate::recommend::model_ids()[0];
-        let gib = crate::recommend::pack_gib(id).unwrap();
-        let pack = models.join(format!("{id}-NVFP4.basalt"));
-        std::fs::File::create(&pack).unwrap().set_len((gib * 1073741824.0) as u64).unwrap();
-        // a fake existing config, with a comment as the engine allows, one absolute and one relative model
-        let cfg = home.path().join("basalt_config.json");
-        let text = format!(
-            "{{\n // my models\n \"models\": [{{\"alias\": \"a\", \"model\": {:?}}}, {{\"alias\": \"b\", \"model\": \"my-models/other.basalt\"}}]}}\n",
-            pack.display().to_string()
-        );
-        std::fs::write(&cfg, &text).unwrap();
-        let dirs = config_dirs(&[home.path().join("missing.json"), cfg.clone()]);
-        assert_eq!(dirs, vec![models.clone()]);
-        // the config is only read
-        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), text);
-        // the pack in that folder is the model, so nothing is downloaded for it
-        let found = local_found(&[], &json!({"models": [{"id": id}]}), &dirs);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].model.as_deref(), Some(id));
-        assert!(found[0].path.starts_with(&models));
+    fn pack(dir: &Path, id: &str, bytes: u64) {
+        std::fs::File::create(dir.join(format!("{id}-NVFP4.basalt"))).unwrap().set_len(bytes).unwrap();
     }
 
     #[test]
-    fn finds_a_pack_in_a_usual_place_by_name_and_size() {
-        let dir = std::env::temp_dir().join(format!("basalt-usual-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn with_no_folder_picked_nothing_outside_the_models_folder_is_looked_at() {
         let id = crate::recommend::model_ids()[0];
         let gib = crate::recommend::pack_gib(id).unwrap();
-        let f = std::fs::File::create(dir.join(format!("{id}-NVFP4.basalt"))).unwrap();
-        f.set_len((gib * 1073741824.0) as u64).unwrap();
-        let short = std::fs::File::create(dir.join(format!("{id}-short.basalt"))).unwrap();
-        short.set_len(1000).unwrap();
-        let found = local_found(&[], &json!({"models": [{"id": id}]}), std::slice::from_ref(&dir));
-        std::fs::remove_dir_all(&dir).ok();
+        let elsewhere = tempfile::tempdir().unwrap();
+        pack(elsewhere.path(), id, (gib * 1073741824.0) as u64);
+        let own = tempfile::tempdir().unwrap();
+        let dirs = vec![ModelDir { path: own.path().to_path_buf(), writable: true }];
+        // a whole pack sits in another folder, but the Manager only knows its own
+        assert!(local_found(&dirs, &json!({"models": [{"id": id}]})).is_empty());
+    }
+
+    #[test]
+    fn a_picked_folder_that_holds_the_whole_model_is_used_in_place_and_a_short_one_is_not() {
+        let id = crate::recommend::model_ids()[0];
+        let gib = crate::recommend::pack_gib(id).unwrap();
+        let own = tempfile::tempdir().unwrap();
+        let picked = tempfile::tempdir().unwrap();
+        let dirs = vec![
+            ModelDir { path: own.path().to_path_buf(), writable: true },
+            ModelDir { path: picked.path().to_path_buf(), writable: false },
+        ];
+        let cat = json!({"models": [{"id": id}]});
+        pack(picked.path(), id, 1000);
+        assert!(local_found(&dirs, &cat).is_empty(), "a half-copied pack is not the model");
+        pack(picked.path(), id, (gib * 1073741824.0) as u64);
+        let found = local_found(&dirs, &cat);
         assert_eq!(found.len(), 1);
-        assert!(found[0].file.ends_with("NVFP4.basalt") && !found[0].writable);
+        assert_eq!(found[0].model.as_deref(), Some(id));
+        assert!(found[0].path.starts_with(picked.path()) && !found[0].writable);
     }
 
     #[test]

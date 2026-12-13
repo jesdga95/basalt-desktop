@@ -109,9 +109,7 @@ async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
     let entry = catalog["models"].as_array().into_iter().flatten().find(|m| m["id"] == setup.model.as_str());
     let model_name = entry.and_then(|m| m["name"].as_str()).unwrap_or(&setup.model).to_string();
     let dirs = app.settings.read().unwrap().model_dirs.clone();
-    let local = models::local_found(&dirs, &catalog, &models::known_dirs(&app.paths))
-        .into_iter()
-        .find(|l| l.model.as_deref() == Some(&setup.model));
+    let local = models::local_found(&dirs, &catalog).into_iter().find(|l| l.model.as_deref() == Some(&setup.model));
     let mut lanes = Vec::new();
     let mut need: u64 = 0;
     let engine = if install::active(&app.paths).is_some() {
@@ -149,11 +147,7 @@ async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
             let files = models::remote_files(&app.http, &repo).await?;
             let file = models::pick_file(&files, &setup.model)
                 .ok_or(format!("{repo} has no .basalt file for {}", setup.model))?;
-            // a folder that already holds part of this file wins, so nothing is downloaded twice
-            let into = match models::resume_dir(&models::known_dirs(&app.paths), &file.file) {
-                Some(d) => d,
-                None => models::writable_dir(&dirs).ok_or("no writable models folder in manager.json")?.path.clone(),
-            };
+            let into = models::writable_dir(&dirs).ok_or("no writable models folder in manager.json")?.path.clone();
             std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
             let left = file.size.saturating_sub(basalt_common::fetch::have(&into.join(&file.file)));
             lanes.push(Lane {

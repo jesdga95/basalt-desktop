@@ -1,7 +1,6 @@
 // A 16 GB card (stand-in nvidia-smi in fake-gpu-16gb/), this PC's own Manager: the welcome names the card and says the
-// experts that do not fit stay in RAM, the model list shows what runs here fastest first, and a pack that is already on
-// disk is found by itself in the usual places (E2E_HOME/Downloads holds a sparse Qwen4 pack of the right size, and the
-// Manager runs with HOME set to it), so the welcome says it is already there. Nothing is downloaded or started.
+// experts that do not fit stay in RAM, and the model list shows what runs here fastest first. Nothing is downloaded or
+// started, and nothing outside the Manager's own folders is read.
 const { fits } = require("./onb.cjs");
 
 module.exports = async (h) => {
@@ -11,8 +10,6 @@ module.exports = async (h) => {
   if (!/^Your RTX 5060 Ti can run Qwen4/.test(title)) throw new Error(`welcome headline: ${title}`);
   const card = await js(`document.querySelector(".first .pick p").textContent`);
   if (!/experts that don't fit the GPU stay in RAM/.test(card)) throw new Error(`the card does not say where the experts go: ${card}`);
-  await until(`document.querySelector(".first .lede").textContent.includes("already on this PC")`, "the pack found on disk", 20000);
-  if (await js(`!!document.querySelector("[data-have], [data-remote]")`)) throw new Error("the welcome offers the file picker or another machine");
   await fits(h, "onboard3-01-welcome-16gb");
   await shot("onboard3-01-welcome-16gb");
   await click(".first [data-models]");

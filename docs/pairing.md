@@ -15,7 +15,7 @@ The app runs it inside the SSH session it already trusts (remote) or as a child 
 
 ## With a short code (LAN)
 
-`basalt-manager pair` on the box prints a new code; `basalt-manager code` prints the one that is open (and makes one when none is). Both print a code of 9 characters from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, shown as
+`basalt-manager pair` on the box prints the code that is open, and makes a new one when none is. It prints a code of 9 characters from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, shown as
 `KX4 9TM R2Q`, and the certificate fingerprint. A code expires after 10 minutes, works once and dies after 5 attempts.
 The app normalizes what the user types: upper case, spaces, dots and dashes dropped.
 

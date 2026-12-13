@@ -20,7 +20,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | POST /m/v1/pair/finish | `{session, confirm}` | `{token, device}` |
 | GET /m/v1/devices, DELETE /m/v1/devices/{id} | | paired devices; revoke one |
 | POST /m/v1/pair/code | | `{code, expires}`: a new pairing code |
-| GET /m/v1/pair/code | | `{code, expires}`: the code that is open now, or a new one (`basalt-manager code`) |
+| GET /m/v1/pair/code | | `{code, expires}`: the code that is open now, or a new one (`basalt-manager pair`) |
 | GET /m/v1/machine | | hardware: `{os, arch, glibc, cpu, cores, ram_mib, disks[], gpus[{index,name,sm,vram_mib,used_mib}], driver, cuda, problems, blockers}`: `blockers` are the checks that stop the engine here, each with its fix |
 | GET /m/v1/engine | | `{installed[{tag, path, python}], active, previous, running, keep, switching, uv, repo, cuda}`: `cuda` is true once the Manager has fetched cuBLAS from NVIDIA |
 | GET /m/v1/engine/releases | | `[{tag, date, assets[{name,os,arch,size,sha256,url}], pick}]`: `pick` is this machine's asset |
