@@ -113,7 +113,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/hello", get(hello))
         .route("/m/v1/pair/start", post(pair_start))
         .route("/m/v1/pair/finish", post(pair_finish))
-        .route("/m/v1/pair/code", post(pair_code))
+        .route("/m/v1/pair/code", post(pair_code).get(pair_code_current))
         .route("/m/v1/pair/direct", post(pair_direct))
         .route("/m/v1/devices", get(devices))
         .route("/m/v1/devices/{id}", delete(device_remove))
@@ -208,6 +208,13 @@ async fn pair_finish(State(app): S, Json(b): Json<PairFinish>) -> R {
 
 async fn pair_code(State(app): S) -> R {
     let (code, expires) = app.pairing.new_code();
+    Ok(Json(json!({"code": code, "display": crate::pair::spake::display(&code), "expires": expires,
+                   "fingerprint": app.fingerprint})))
+}
+
+/// The code that is open now (a new one when none is), for `basalt-manager code`.
+async fn pair_code_current(State(app): S) -> R {
+    let (code, expires) = app.pairing.current_code();
     Ok(Json(json!({"code": code, "display": crate::pair::spake::display(&code), "expires": expires,
                    "fingerprint": app.fingerprint})))
 }
@@ -429,7 +436,7 @@ async fn models_list(State(app): S) -> R {
     let dirs = app.settings.read().unwrap().model_dirs.clone();
     let partials = models::writable_dir(&dirs).map(|d| models::partials(&d.path)).unwrap_or_default();
     Ok(Json(json!({
-        "dirs": dirs, "local": models::local(&dirs, &cat), "catalog": cat,
+        "dirs": dirs, "local": models::local_found(&dirs, &cat, &models::usual_dirs()), "catalog": cat,
         "downloading": app.downloads.running(),
         "paused": partials.into_iter().map(|(f, n)| json!({"file": f, "done": n})).collect::<Vec<_>>(),
     })))

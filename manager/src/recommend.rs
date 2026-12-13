@@ -164,13 +164,18 @@ fn short_card(name: &str) -> String {
     name.trim_start_matches("NVIDIA ").trim_start_matches("GeForce ").to_string()
 }
 
-/// Every setup this machine's main card could run, the recommended one first, then the rest with those that fit before
-/// those that do not. The recommendation is the fastest measured setup that fits; with nothing measured it is Qwen4
-/// when the card and the free RAM take it, else a model that sits on the card, else one with its experts in RAM.
+/// The size of a model's pack in GiB, from its guide.
+pub fn pack_gib(id: &str) -> Option<f64> {
+    CANDS.iter().find(|c| c.id == id).map(|c| c.pack_gib)
+}
+
 pub fn model_ids() -> Vec<&'static str> {
     CANDS.iter().map(|c| c.id).collect()
 }
 
+/// Every setup this machine's main card could run, the recommended one first, then the rest with those that fit before
+/// those that do not. The recommendation is the fastest measured setup that fits; with nothing measured it is Qwen4
+/// when the card and the free RAM take it, else a model that sits on the card, else one with its experts in RAM.
 pub fn setups(m: &Machine, speeds: &[Speed]) -> Vec<Setup> {
     let blackwell: Vec<_> = m.gpus.iter().filter(|g| g.sm == "12.0" || g.sm == "12.1").collect();
     let Some(main) = blackwell.first() else { return Vec::new() };

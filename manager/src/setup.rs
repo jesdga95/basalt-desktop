@@ -109,7 +109,9 @@ async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
     let entry = catalog["models"].as_array().into_iter().flatten().find(|m| m["id"] == setup.model.as_str());
     let model_name = entry.and_then(|m| m["name"].as_str()).unwrap_or(&setup.model).to_string();
     let dirs = app.settings.read().unwrap().model_dirs.clone();
-    let local = models::local(&dirs, &catalog).into_iter().find(|l| l.model.as_deref() == Some(&setup.model));
+    let local = models::local_found(&dirs, &catalog, &models::usual_dirs())
+        .into_iter()
+        .find(|l| l.model.as_deref() == Some(&setup.model));
     let mut lanes = Vec::new();
     let mut need: u64 = 0;
     let engine = if install::active(&app.paths).is_some() {

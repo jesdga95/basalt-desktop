@@ -57,6 +57,46 @@ pub fn local(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
     out
 }
 
+/// The places a pack usually ends up when a person downloaded it by hand: Downloads, a `models` folder in the home
+/// folder, and a `models` folder at the top of each mounted drive on Linux.
+pub fn usual_dirs() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
+        for d in ["Downloads", "models", "Models", "Documents/models", "Desktop"] {
+            v.push(home.join(d));
+        }
+    }
+    for root in ["/mnt", "/media"] {
+        for e in std::fs::read_dir(root).into_iter().flatten().filter_map(|e| e.ok()) {
+            v.push(e.path().join("models"));
+        }
+    }
+    v
+}
+
+/// The packs in the Manager's folders, and the packs a person already put in the usual places. A pack found only in a
+/// usual place counts when its size is near what the model's pack should be, so a half-copied file does not.
+pub fn local_found(dirs: &[ModelDir], catalog: &Value, usual: &[PathBuf]) -> Vec<LocalPack> {
+    let mut out = local(dirs, catalog);
+    let extra: Vec<ModelDir> = usual
+        .iter()
+        .filter(|u| !dirs.iter().any(|d| &d.path == *u))
+        .map(|u| ModelDir { path: u.clone(), writable: false })
+        .collect();
+    for p in local(&extra, catalog) {
+        let whole = p
+            .model
+            .as_deref()
+            .and_then(crate::recommend::pack_gib)
+            .is_some_and(|gib| p.size as f64 >= gib * 1073741824.0 * 0.9);
+        if whole {
+            out.push(p);
+        }
+    }
+    out.sort_by(|a, b| a.file.cmp(&b.file));
+    out
+}
+
 pub fn writable_dir(dirs: &[ModelDir]) -> Option<&ModelDir> {
     dirs.iter().find(|d| d.writable)
 }
@@ -255,6 +295,22 @@ mod tests {
 
     fn catalog() -> Value {
         json!({"models": [{"id": "Qwen4-35B-A3B"}, {"id": "Qwen3.6-35B-A3B"}, {"id": "Gemma-4-31B"}]})
+    }
+
+    #[test]
+    fn finds_a_pack_in_a_usual_place_by_name_and_size() {
+        let dir = std::env::temp_dir().join(format!("basalt-usual-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = crate::recommend::model_ids()[0];
+        let gib = crate::recommend::pack_gib(id).unwrap();
+        let f = std::fs::File::create(dir.join(format!("{id}-NVFP4.basalt"))).unwrap();
+        f.set_len((gib * 1073741824.0) as u64).unwrap();
+        let short = std::fs::File::create(dir.join(format!("{id}-short.basalt"))).unwrap();
+        short.set_len(1000).unwrap();
+        let found = local_found(&[], &json!({"models": [{"id": id}]}), std::slice::from_ref(&dir));
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].file.ends_with("NVFP4.basalt") && !found[0].writable);
     }
 
     #[test]

@@ -41,6 +41,21 @@ impl Pairing {
         (code, CODE_LIFE.as_secs())
     }
 
+    /// The code that is open now with the seconds it has left, or a new one when none is open, it expired or it ran
+    /// out of tries.
+    pub fn current_code(&self) -> (String, u64) {
+        {
+            let slot = self.code.lock().unwrap();
+            if let Some(c) = slot.as_ref() {
+                let age = c.made.elapsed();
+                if age < CODE_LIFE && c.attempts < MAX_ATTEMPTS {
+                    return (c.code.clone(), (CODE_LIFE - age).as_secs());
+                }
+            }
+        }
+        self.new_code()
+    }
+
     /// The first message: counts an attempt, answers Y and the server's confirmation bound to `fingerprint`.
     pub fn start(&self, x_msg: &[u8], name: &str, fingerprint: &[u8; 32]) -> Result<Started, String> {
         let code = {
@@ -99,6 +114,20 @@ mod tests {
         let (code, _) = p.new_code();
         assert_eq!(run(&p, &code, &fp).unwrap(), "laptop");
         assert!(run(&p, &code, &fp).unwrap_err().contains("no pairing code"));
+    }
+
+    #[test]
+    fn the_current_code_is_kept_until_it_is_spent() {
+        let p = Pairing::default();
+        let (a, _) = p.current_code();
+        assert_eq!(p.current_code().0, a);
+        let (b, _) = p.new_code();
+        assert_eq!(p.current_code().0, b);
+        let fp = [7u8; 32];
+        for _ in 0..MAX_ATTEMPTS {
+            let _ = run(&p, "WRONGCODE", &fp);
+        }
+        assert_ne!(p.current_code().0, b);
     }
 
     #[test]
