@@ -340,7 +340,7 @@ mod tests {
         let url = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         let root = tempfile::tempdir().unwrap();
-        let http = crate::fetch::client();
+        let http = basalt_common::fetch::client();
         let slugs = vec!["qwen4-35b-a3b".to_string()];
         let dir = fetch(&http, &url, &url, "o/r", "v1.0.0", root.path(), &slugs).await.unwrap();
         assert_eq!(dir, root.path().join(SHA));
