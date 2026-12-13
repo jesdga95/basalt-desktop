@@ -287,7 +287,8 @@ mod tests {
             h.set_size(data.len() as u64);
             h.set_mode(0o755);
             h.set_cksum();
-            b.append_data(&mut h, "basalt-v9.9.9-linux-x64/bin/basalt", &data[..]).unwrap();
+            let exe = if cfg!(windows) { "basalt.exe" } else { "basalt" };
+            b.append_data(&mut h, format!("basalt-v9.9.9-linux-x64/bin/{exe}"), &data[..]).unwrap();
             b.into_inner().unwrap().finish().unwrap();
         }
         let into = dir.path().join("out");

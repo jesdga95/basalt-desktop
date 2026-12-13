@@ -334,7 +334,7 @@ mod tests {
         };
         let argv = command_line(&l, 18080);
         assert_eq!(argv[0], "systemd-run");
-        assert_eq!(argv[4], format!("/e/bin/{}", if cfg!(windows) { "basalt.exe" } else { "basalt" }));
+        assert_eq!(argv[4], crate::engine::source::engine_binary(std::path::Path::new("/e")).display().to_string());
         let tail = &argv[argv.len() - 4..];
         assert_eq!(tail, ["--host", "127.0.0.1", "--port", "18080"]);
         assert!(argv.windows(2).any(|w| w[0] == "--api-key-file" && w[1] == "/d/engine.key"));
