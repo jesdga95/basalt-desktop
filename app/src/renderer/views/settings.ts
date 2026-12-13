@@ -1,7 +1,7 @@
 // Settings, for the current server: the models folder, the context length and the engine version first; then the
 // engine's basalt_config.json (edited with a diff before every save, its checks, the earlier saves to roll back to),
 // the conversation cache, the model files, the drives and cards, the servers this app knows, the devices that may
-// reach this one, and the versions kept. Everything comes from the server's Manager, so it reads the same remotely.
+// reach this one, and the versions kept; a quiet support line at the foot. Everything comes from the server's Manager, so it reads the same remotely.
 import type { MachineInfo } from "../../shared/api";
 import { ago, diffRows, errText, esc, gb, hs, html, ic, midCut, size } from "../dom";
 import { checkJson, highlight, pointerLine, type SyntaxProblem } from "../jsoncode";
@@ -59,7 +59,7 @@ const short = (m: string): string => (m.length > 60 ? `${m.slice(0, 58)}…` : m
 
 export function settingsView(): View {
   const el = page("scroll", `<div class="page"><h1>Settings</h1><p class="sub"></p>`
-    + `<div class="s-top"></div><div class="s-config"></div><div class="s-cache"></div><div class="s-files"></div><div class="s-hw"></div><div class="s-servers"></div><div class="s-devices"></div><div class="s-versions"></div></div>`);
+    + `<div class="s-top"></div><div class="s-config"></div><div class="s-cache"></div><div class="s-files"></div><div class="s-hw"></div><div class="s-servers"></div><div class="s-devices"></div><div class="s-versions"></div><p class="support">Basalt is free. If it helps you, you can support its development on <a href="https://github.com/sponsors/jesdga95" target="_blank" rel="noopener noreferrer">GitHub Sponsors</a>, <a href="https://ko-fi.com/jesdga" target="_blank" rel="noopener noreferrer">Ko-fi</a> or <a href="https://paypal.me/jesdga" target="_blank" rel="noopener noreferrer">PayPal</a>.</p></div>`);
   const box = (k: string) => el.querySelector(`.s-${k}`) as HTMLElement;
   let path = "", saved = "", draft = "", schema = false, check: Check | null = null, history: Saved[] = [];
   let syn: SyntaxProblem | null = null, checking = false, synTimer = 0;

@@ -534,6 +534,10 @@ body.wc-on .top { padding-right: 137px; }
 .logbox { max-height: 300px; margin-top: 6px; border-radius: 8px; }
 .logbox .e { color: var(--del); } .logbox .w { color: var(--warn); } .logbox .m { color: var(--fg3); }
 .pnull { color: var(--fg3); font-size: 14px; padding: 12px 0; }
+/* the support line at the foot of Settings: quiet text, links underlined only on hover */
+.support { color: var(--fg3); font-size: 13px; margin: 40px 0 8px; }
+.support a { color: var(--fg2); text-decoration: none; }
+.support a:hover { color: var(--fg); text-decoration: underline; }
 .fld { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; background: var(--card2); border-radius: 8px; }
 .fld input { flex: 1; border: 0; background: none; outline: none; font: 14px var(--sans); height: 100%; width: 100%; }
 .fld input.mono { font: 13px var(--mono); }
