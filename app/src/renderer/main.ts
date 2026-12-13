@@ -9,6 +9,7 @@ import { engineView } from "./views/engine";
 import { firstView } from "./views/first";
 import { machinesView } from "./views/machines";
 import { modelsView } from "./views/models";
+import { closeMenus } from "./views/changes";
 import { project } from "./views/project";
 import { confirmDialog, formDialog } from "./dialog";
 import { settingsView } from "./views/settings";
@@ -177,7 +178,7 @@ function setPanel(p: Panel | null): void {
 /* ---- a chat's menu: right-click a chat to delete it ---- */
 /** A chat's menu, under its ⋯: Rename and Delete, each asked in the dialog. */
 function chatMenu(dots: HTMLElement, keyboard: boolean): void {
-  closeChatMenu();
+  closeMenus();
   const id = dots.dataset.cmenu as string, r = dots.getBoundingClientRect();
   const m = document.createElement("div");
   m.className = "ctx";
@@ -188,19 +189,15 @@ function chatMenu(dots: HTMLElement, keyboard: boolean): void {
   dots.setAttribute("aria-expanded", "true");
   if (keyboard) m.querySelector("button")?.focus();
 }
-function closeChatMenu(): void {
-  document.querySelector(".ctx")?.remove();
-  document.querySelectorAll("[data-cmenu][aria-expanded=true]").forEach((b) => b.setAttribute("aria-expanded", "false"));
-}
 
 document.addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
   const ctx = document.querySelector(".ctx");
   const dots = t.closest<HTMLElement>("[data-cmenu]");
-  if (dots) { e.stopPropagation(); if (dots.getAttribute("aria-expanded") === "true") closeChatMenu(); else chatMenu(dots, (e as MouseEvent).detail === 0); return; }
+  if (dots) { e.stopPropagation(); if (dots.getAttribute("aria-expanded") === "true") closeMenus(); else chatMenu(dots, (e as MouseEvent).detail === 0); return; }
   const ren = t.closest<HTMLElement>("[data-ren]");
   if (ren) {
-    closeChatMenu();
+    closeMenus();
     const id = ren.dataset.ren as string, title = chat().list().find((c) => c.id === id)?.title || "";
     void formDialog({ title: "Rename this chat", text: "The name shows in the sidebar and the title bar.", fields: [{ name: "title", label: "Name", value: title }], yes: "Rename",
       check: (v) => (v.title ? "" : "Give it a name.") }).then((v) => { if (v) void chat().rename(id, v.title).catch((x) => toast(errText(x))); });
@@ -208,13 +205,13 @@ document.addEventListener("click", (e) => {
   }
   const del = t.closest<HTMLElement>("[data-del]");
   if (del) {
-    closeChatMenu();
+    closeMenus();
     const id = del.dataset.del as string, title = chat().list().find((c) => c.id === id)?.title || "this chat";
     void confirmDialog({ title: "Delete this chat?", text: `"${title}" and its replies are deleted. Files it changed stay as they are.`, yes: "Delete", danger: true })
       .then((yes) => { if (yes) void chat().remove(id).catch((x) => toast(errText(x))); });
     return;
   }
-  if (ctx && !t.closest(".ctx")) closeChatMenu();
+  if (ctx && !t.closest(".ctx")) closeMenus();
   if (t.closest("#new")) { go("chat", { fresh: true }); return; }
   // out of the onboarding to the app, as it is; the welcome comes back until a model runs
   if (t.closest("#skip")) { go("chat"); return; }
@@ -244,7 +241,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     // Escape puts away what is on top: a menu, the lightbox, else the open panel (unless a dialog or a stop took the key)
     const top = !$("#mmenu").hidden || !!document.querySelector(".ctx") || $("#lb").classList.contains("on");
-    closeMenu(); closeChatMenu(); $("#lb").classList.remove("on");
+    closeMenu(); closeMenus(); $("#lb").classList.remove("on");
     if (!top && !e.defaultPrevented && !document.querySelector(".dlg")) setPanel(null);
   }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); openSwitcher(); }

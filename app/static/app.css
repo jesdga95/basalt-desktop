@@ -357,13 +357,62 @@ body.wc-on .top { padding-right: 137px; }
 .panel .code i { display: inline-block; width: 40px; padding-right: 14px; text-align: right; color: var(--fg3); font-style: normal; user-select: none; }
 .chg { display: flex; flex-direction: column; gap: 6px; }
 .cf { background: var(--card); border-radius: 8px; overflow: hidden; flex: none; }
-.cf > button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; font: 13px var(--mono); color: var(--fg); text-align: left; }
-.cf > button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cf > button .ic { width: 12px; height: 12px; color: var(--fg3); transition: transform .15s; }
-.cf.open > button .ic { transform: rotate(90deg); }
-.cf > button em { margin-left: auto; font: 12px var(--sans); font-style: normal; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cfh { display: flex; align-items: center; position: relative; }
+.cft { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 10px 12px; font: 13px var(--mono); color: var(--fg); text-align: left; }
+.cft > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cft .fdir { color: var(--fg3); }
+.cft > .ic { width: 12px; height: 12px; color: var(--fg3); transition: transform .15s; }
+.cf.open .cft > .ic { transform: rotate(90deg); }
+.cft em { margin-left: auto; font: 12px var(--sans); font-style: normal; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cf .diff { display: none; max-height: none; }
 .cf.open .diff { display: block; }
+/* git: a file's status letter, a section's head, a row's actions (on hover or focus, over the counts) */
+.gl { flex: none; width: 12px; font: 600 11.5px var(--sans); font-style: normal; text-align: center; color: var(--fg2); }
+.gl.M { color: var(--warn); } .gl.A, .gl.U { color: var(--add); } .gl.D, .gl.C { color: var(--del); }
+.gsec { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 2px 0 6px; margin-top: 6px; font-size: 13px; color: var(--fg2); }
+.gsec:first-child { margin-top: 0; }
+.gsec b { font-weight: 500; color: var(--fg); }
+.gsec > span:not(.gacts) { color: var(--fg3); font-variant-numeric: tabular-nums; }
+.gacts { margin-left: auto; display: flex; gap: 2px; }
+.icon.gi { height: 28px; min-width: 28px; padding: 0 6px; border-radius: 7px; }
+.icon.gi .ic { width: 16px; height: 16px; }
+.cfa { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: flex; gap: 2px; padding-left: 8px; background: var(--card); opacity: 0; }
+.cfh:hover .cfa, .cfh:focus-within .cfa { opacity: 1; }
+.cfa .icon.gi:hover { background: var(--hover); }
+/* the git pane's header: the branch as a menu button, ahead and behind, then the view, refresh and "…" */
+.ptop .t .gbr { display: inline-flex; align-items: center; gap: 8px; height: 32px; margin-left: -8px; padding: 0 8px; border-radius: 8px; min-width: 0; }
+.ptop .t .gbr:hover, .ptop .t .gbr[aria-expanded=true] { background: var(--card); }
+.ptop .t .gbr b { font: 500 13px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ptop .t .gbr .ic.dn { width: 12px; height: 12px; transform: rotate(90deg); }
+.gsync { display: flex; gap: 6px; font-size: 12.5px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.ptop .t .fgrp .icon.gi { color: var(--icon); }
+.ptop .t .fgrp .icon.gi:hover, .ptop .t .fgrp .icon.gi[aria-pressed=true], .ptop .t .fgrp .icon.gi[aria-expanded=true] { color: var(--fg); background: var(--card); }
+/* git popovers: the one popover style, with section labels, mono names and a quiet count or check at the end */
+.ctx.gpop { overflow: auto; }
+.ctx.gpop .lab { font-size: 12.5px; color: var(--fg3); padding: 8px 10px 4px; }
+.ctx.gpop button span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx.gpop button em { margin-left: auto; display: flex; align-items: center; gap: 6px; font-style: normal; font-size: 12.5px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.ctx.gpop button em .ic { color: var(--fg2); }
+.ctx.gpop button:disabled { color: var(--fg3); cursor: default; }
+.ctx.gpop button:disabled:hover { background: none; }
+/* the history: a commit per card, its files and diffs unfolding under it */
+.ghist { display: flex; flex-direction: column; gap: 6px; }
+.gc { background: var(--card); border-radius: 8px; overflow: hidden; flex: none; }
+.gct { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 10px 12px; text-align: left; }
+.gct .gs { font-size: 14px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gct .gm { display: flex; gap: 8px; font-size: 12.5px; color: var(--fg3); white-space: nowrap; overflow: hidden; }
+.gct .gm code { font-size: 12px; color: var(--fg2); }
+.gct .gm .gnp { margin-left: auto; color: var(--warn); }
+.gc.open .gct, .gct:hover { background: var(--card2); }
+.gcd { padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+.gcd .gbody { color: var(--fg2); font-size: 13px; white-space: pre-wrap; padding: 4px 4px 2px; user-select: text; }
+.gcd .cf { background: var(--card2); }
+.gcd .gwait { color: var(--fg3); font-size: 13px; padding: 4px; }
+.gcacts { display: flex; align-items: center; gap: 4px; }
+.glink { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 7px; font-size: 13px; color: var(--fg2); }
+.glink .ic { width: 15px; height: 15px; color: var(--icon); }
+.glink:hover { background: var(--hover); color: var(--fg); }
+.gmore { margin: 8px auto 0; display: flex; }
 .pfoot textarea { background: var(--card); border: 0; border-radius: 8px; color: var(--fg); font: 14px/1.5 var(--sans); padding: 10px 12px; resize: none; height: 66px; outline: none; }
 .pfoot small { color: var(--fg3); font-size: 12.5px; text-align: center; }
 .okcard { background: var(--card); border-radius: 8px; padding: 14px 16px; }

@@ -3,5 +3,5 @@
   { "id": "engine", "kind": "page", "name": "Engine", "reach": "the server menu", "says": "writing and reading speeds, recent requests, slots, the cards and CPU, the doctor, stop, sleep and unload, engine versions, the log" },
   { "id": "settings", "kind": "page", "name": "Settings", "reach": "the cog beside the server's name", "says": "the models folder, the engine version, the config file editor with its earlier saves, the conversation cache limits" },
   { "id": "files", "kind": "panel", "name": "Files", "reach": "the folder icon at the top right", "says": "the chat's project folder, to open one and add its files to the chat" },
-  { "id": "changes", "kind": "panel", "name": "Changes", "reach": "the branch icon at the top right", "says": "the project's uncommitted git changes as diffs, and Commit" }
+  { "id": "changes", "kind": "panel", "name": "Changes", "reach": "the branch icon at the top right", "says": "the project's git: staged and unstaged changes as diffs (stage, unstage, discard), Commit, the history, branches, and fetch, pull and push" }
 ]
