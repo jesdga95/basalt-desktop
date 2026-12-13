@@ -49,7 +49,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | GET /m/v1/folders/{id}/tree?path=&depth= | | `{entries[{path, dir}]}`, folders first, without .git, node_modules and build output |
 | POST /m/v1/folders/{id}/tools/{read,search,list,edit,run} | the tool's arguments | `{result}` now, or `{pending: {id, kind, ...}}` for edit (with its diff) and run |
 | POST /m/v1/folders/{id}/actions/{action} | `{approve, always?}` | approves (does it, `{result}`) or denies a pending action, once; `always` adds an approved command to `allow` |
-| GET /m/v1/folders/{id}/git, /git/diff?path= | | `{branch, upstream, ahead, behind, changes[{path, code, added, removed}]}`; `{diff}` |
+| GET /m/v1/folders/{id}/git, /git/diff?path= | | `{branch, upstream, ahead, behind, remote, changes[{path, code, added, removed}]}`; `{diff}` |
 | POST /m/v1/folders/{id}/git/commit | `{message, paths?}` | stages (all, or `paths`) and commits as the user's git identity; `{commit}` |
 | POST /m/v1/folders/{id}/git/push | | pushes the branch with the user's own keys (sets `origin` as upstream when there is none); never prompts, gives up after 120 s; `{report}` |
 | any /v1/*, GET /api/salty/config, /health, /status | | proxied to `basalt serve` on 127.0.0.1 with its key |
