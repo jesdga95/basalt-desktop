@@ -161,7 +161,18 @@ pub struct Kernels {
     pub q4k1: Dot1<Q4K>,
     pub q6k4: Dot4<Q6K>,
     pub q6k1: Dot1<Q6K>,
+    /// Repacked 16-column Q4_K panel kernels (8 rows, 1 row), where the CPU has them.
+    pub panel: Option<Panels>,
 }
+
+/// Panel kernels for Q4_K and Q6_K: (8 rows, 1 row) each.
+pub struct Panels {
+    pub q4: (Panel8, Panel1),
+    pub q6: (Panel8, Panel1),
+}
+
+pub type Panel8 = unsafe fn(&[u8], &[&[Q8K]; MR_MAIN]) -> [[f32; 16]; MR_MAIN];
+pub type Panel1 = unsafe fn(&[u8], &[&[Q8K]; 1]) -> [[f32; 16]; 1];
 
 #[cfg(target_arch = "x86_64")]
 pub fn kernels() -> Result<&'static Kernels> {
@@ -180,6 +191,10 @@ pub fn kernels() -> Result<&'static Kernels> {
                 q4k1: q4k_512::<1>,
                 q6k4: q6k_512::<MR_MAIN>,
                 q6k1: q6k_512::<1>,
+                panel: Some(Panels {
+                    q4: (q4k_panel::<MR_MAIN, 1>, q4k_panel_row),
+                    q6: (q6k_panel::<MR_MAIN, 1>, q6k_panel::<1, 4>),
+                }),
             })
         } else if is_x86_feature_detected!("avxvnni")
             && is_x86_feature_detected!("avx2")
@@ -192,6 +207,7 @@ pub fn kernels() -> Result<&'static Kernels> {
                 q4k1: q4k_vnni::<1>,
                 q6k4: q6k_vnni::<MR_MAIN>,
                 q6k1: q6k_vnni::<1>,
+                panel: None,
             })
         } else if is_x86_feature_detected!("avx2")
             && is_x86_feature_detected!("fma")
@@ -203,6 +219,7 @@ pub fn kernels() -> Result<&'static Kernels> {
                 q4k1: q4k_avx2::<1>,
                 q6k4: q6k_avx2::<MR_MAIN>,
                 q6k1: q6k_avx2::<1>,
+                panel: None,
             })
         } else {
             None
@@ -224,6 +241,7 @@ pub fn kernels() -> Result<&'static Kernels> {
                 q4k1: q4k_neon::<1>,
                 q6k4: q6k_neon::<MR_MAIN>,
                 q6k1: q6k_neon::<1>,
+                panel: None,
             })
         } else {
             None
@@ -243,6 +261,8 @@ pub struct QWeight {
     pub dtype: GgmlDType,
     pub n: usize,
     pub k: usize,
+    /// Q4_K weights repacked into 16-column panels, when the selected kernels use them (then the block data is not read).
+    packed: Option<Vec<u8>>,
 }
 
 struct QRows(*mut Q8K);
@@ -292,7 +312,126 @@ fn run_tile<W>(
     }
 }
 
+/// Repack Q4_K rows [n, nb] into 16-column panels: per (group, block) 2368 bytes, see `kern_x86::q4k_panel`.
+/// Repack Q6_K rows [n, nb] into 16-column panels (3360 bytes per group and block), see `kern_x86::q6k_panel`.
+fn pack_q6k(w: &[Q6K], n: usize, nb: usize) -> Vec<u8> {
+    const BLK: usize = 3360;
+    let mut out = vec![0u8; n / 16 * nb * BLK];
+    for gi in 0..n / 16 {
+        for bi in 0..nb {
+            let dst = &mut out[(gi * nb + bi) * BLK..(gi * nb + bi + 1) * BLK];
+            for col in 0..16 {
+                let b = &w[(gi * 16 + col) * nb + bi];
+                for v in 0..32 {
+                    dst[v * 64 + col * 4..][..4].copy_from_slice(&b.ql[4 * v..4 * v + 4]);
+                }
+                for v in 0..16 {
+                    dst[2048 + v * 64 + col * 4..][..4].copy_from_slice(&b.qh[4 * v..4 * v + 4]);
+                }
+                for s in 0..16 {
+                    dst[3072 + 32 * (s / 2) + 2 * col + (s % 2)] = b.scales[s] as u8;
+                }
+                dst[3328 + 2 * col..][..2].copy_from_slice(&b.d.to_bits().to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+fn pack_q4k(w: &[Q4K], n: usize, nb: usize) -> Vec<u8> {
+    const BLK: usize = 2368;
+    let mut out = vec![0u8; n / 16 * nb * BLK];
+    for gi in 0..n / 16 {
+        for bi in 0..nb {
+            let dst = &mut out[(gi * nb + bi) * BLK..(gi * nb + bi + 1) * BLK];
+            for col in 0..16 {
+                let b = &w[(gi * 16 + col) * nb + bi];
+                for c in 0..4 {
+                    for g in 0..8 {
+                        for j in 0..4 {
+                            dst[c * 512 + g * 64 + col * 4 + j] = b.qs[32 * c + 4 * g + j];
+                        }
+                    }
+                }
+                let (sc, mn) = q4k_scales(&b.scales);
+                let (sc, mn) = (sc.to_le_bytes(), mn.to_le_bytes());
+                for sb in 0..8 {
+                    dst[2048 + 16 * sb + col] = sc[sb];
+                }
+                for p in 0..4 {
+                    dst[2176 + 32 * p + 2 * col] = mn[2 * p];
+                    dst[2176 + 32 * p + 2 * col + 1] = mn[2 * p + 1];
+                }
+                dst[2304 + 2 * col..][..2].copy_from_slice(&b.d.to_bits().to_le_bytes());
+                dst[2336 + 2 * col..][..2].copy_from_slice(&b.dmin.to_bits().to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
 impl QWeight {
+    pub fn unpacked(dtype: GgmlDType, n: usize, k: usize) -> Self {
+        QWeight { dtype, n, k, packed: None }
+    }
+
+    /// Describe a weight; with panel kernels available, Q4_K data is repacked now so `matmul` never reads `wbytes` for it.
+    /// Returns true if the weight was repacked (the caller may then drop the block data).
+    pub fn new(dtype: GgmlDType, n: usize, k: usize, wbytes: &[u8]) -> Result<(Self, bool)> {
+        let mut packed = None;
+        if n.is_multiple_of(16) && k.is_multiple_of(QK_K) && kernels()?.panel.is_some() {
+            match dtype {
+                GgmlDType::Q4K => packed = Some(pack_q4k(cast::<Q4K>(wbytes), n, k / QK_K)),
+                GgmlDType::Q6K => packed = Some(pack_q6k(cast::<Q6K>(wbytes), n, k / QK_K)),
+                _ => {}
+            }
+        }
+        let was = packed.is_some();
+        Ok((QWeight { dtype, n, k, packed }, was))
+    }
+
+    fn matmul_panels(&self, p: &[u8], acts: &[Q8K], m: usize, optr: &SyncPtr) {
+        let (n, nb) = (self.n, self.k / QK_K);
+        let ps = kernels().unwrap().panel.as_ref().unwrap();
+        let ((p8, p1), blk) = if self.dtype == GgmlDType::Q4K { (ps.q4, 2368) } else { (ps.q6, 3360) };
+        let threads = crate::pool::threads();
+        let ng = n / 16;
+        let gt = if m < 8 {
+            (ng / (threads * 4)).clamp(1, 16)
+        } else if nb <= 8 {
+            4
+        } else {
+            2
+        };
+        let mc = ((256 * 1024 / (nb * 292)) / MR_MAIN * MR_MAIN).clamp(MR_MAIN, m.max(MR_MAIN));
+        let (ct, rt) = (ng.div_ceil(gt), m.div_ceil(mc));
+        let stride = nb * blk;
+        crate::pool::global().run(ct * rt, &|t| {
+            let (c, rc) = (t % ct, t / ct);
+            let (r0, r1) = (rc * mc, ((rc + 1) * mc).min(m));
+            let mut r = r0;
+            while r + MR_MAIN <= r1 {
+                let a = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| &acts[(r + i) * nb..(r + i + 1) * nb]);
+                for gi in c * gt..((c + 1) * gt).min(ng) {
+                    // SAFETY: kernels were selected by runtime feature detection; output cells are disjoint per tile.
+                    let d = unsafe { p8(&p[gi * stride..(gi + 1) * stride], &a) };
+                    for (i, row) in d.iter().enumerate() {
+                        unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), optr.0.add((r + i) * n + gi * 16), 16) };
+                    }
+                }
+                r += MR_MAIN;
+            }
+            while r < r1 {
+                let a = [&acts[r * nb..(r + 1) * nb]];
+                for gi in c * gt..((c + 1) * gt).min(ng) {
+                    let d = unsafe { p1(&p[gi * stride..(gi + 1) * stride], &a) };
+                    unsafe { std::ptr::copy_nonoverlapping(d[0].as_ptr(), optr.0.add(r * n + gi * 16), 16) };
+                }
+                r += 1;
+            }
+        });
+    }
+
     /// out[m, n] = x[m, k] . w[n, k]^T. `wbytes` is the raw block data of the weight.
     pub fn matmul(&self, wbytes: &[u8], x: &[f32], m: usize) -> Result<Vec<f32>> {
         let (n, k) = (self.n, self.k);
@@ -324,6 +463,11 @@ impl QWeight {
                 add_ns(0, t_q);
                 let t_d = std::time::Instant::now();
                 let acts = &acts;
+                if let Some(p) = &self.packed {
+                    self.matmul_panels(p, acts, m, optr);
+                    add_ns(1, t_d);
+                    return Ok(out);
+                }
                 let tile = |(c0, c1): (usize, usize), (r0, r1): (usize, usize)| {
                     if self.dtype == GgmlDType::Q4K {
                         run_tile(cast::<Q4K>(wbytes), nb, n, (c0, c1), (r0, r1), acts, (kern.q4k4, kern.q4k1), optr);
@@ -444,6 +588,68 @@ mod tests {
             let s6 = unsafe { (k.q6k1)(&w6, &[rows[i]]) };
             assert_eq!(s4[0], r4[i]);
             assert_eq!(s6[0], r6[i]);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn panel_kernel_matches_reference() {
+        let Some(ps) = &kernels().unwrap().panel else { return };
+        let (p8, p1) = ps.q4;
+        let (nb, n) = (3, 32);
+        let a = acts(nb, MR_MAIN);
+        let rows: Vec<&[Q8K]> = a.chunks(nb).collect();
+        let mut w4 = rand_bytes::<Q4K>(nb * n, 11);
+        fix_f16_q4(&mut w4);
+        let p = pack_q4k(&w4, n, nb);
+        let stride = nb * 2368;
+        for gi in 0..2 {
+            let r8 = unsafe {
+                p8(
+                    &p[gi * stride..(gi + 1) * stride],
+                    &[rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7]],
+                )
+            };
+            for i in 0..MR_MAIN {
+                let r1 = unsafe { p1(&p[gi * stride..(gi + 1) * stride], &[rows[i]]) };
+                for c in 0..16 {
+                    let e = q4k_dot_ref(&w4[(gi * 16 + c) * nb..(gi * 16 + c + 1) * nb], rows[i]);
+                    assert!((r8[i][c] - e).abs() <= 1e-4 * e.abs().max(1.0), "{gi} {i} {c}: {} vs {e}", r8[i][c]);
+                    assert!((r1[0][c] - e).abs() <= 1e-4 * e.abs().max(1.0), "1row {} vs {e}", r1[0][c]);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn q6_panel_kernel_matches_reference() {
+        let Some(ps) = &kernels().unwrap().panel else { return };
+        let (p8, p1) = ps.q6;
+        let (nb, n) = (3, 32);
+        let a = acts(nb, MR_MAIN);
+        let rows: Vec<&[Q8K]> = a.chunks(nb).collect();
+        let mut w6 = rand_bytes::<Q6K>(nb * n, 13);
+        for b in &mut w6 {
+            b.d = f16::from_f32(0.003);
+        }
+        let p = pack_q6k(&w6, n, nb);
+        let stride = nb * 3360;
+        for gi in 0..2 {
+            let r8 = unsafe {
+                p8(
+                    &p[gi * stride..(gi + 1) * stride],
+                    &[rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7]],
+                )
+            };
+            for i in 0..MR_MAIN {
+                let r1 = unsafe { p1(&p[gi * stride..(gi + 1) * stride], &[rows[i]]) };
+                for c in 0..16 {
+                    let e = q6k_dot_ref(&w6[(gi * 16 + c) * nb..(gi * 16 + c + 1) * nb], rows[i]);
+                    assert!((r8[i][c] - e).abs() <= 1e-4 * e.abs().max(1.0), "{gi} {i} {c}: {} vs {e}", r8[i][c]);
+                    assert!((r1[0][c] - e).abs() <= 1e-4 * e.abs().max(1.0), "1row {} vs {e}", r1[0][c]);
+                }
+            }
         }
     }
 

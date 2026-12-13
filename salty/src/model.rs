@@ -100,22 +100,30 @@ thread_local! {
 /// Quantized linear layer. On CPU every row count goes through the tiled int8 kernels in `qgemm`;
 /// other devices use candle's quantized matmul.
 struct Lin {
-    q: QMatMul,
-    w: Arc<QTensor>,
+    q: Option<QMatMul>,
+    w: Option<Arc<QTensor>>,
     qw: qgemm::QWeight,
 }
 
 impl Lin {
-    fn new(w: Arc<QTensor>) -> Result<Self> {
+    fn new(w: Arc<QTensor>, device: &Device) -> Result<Self> {
         let (n, k) = w.shape().dims2()?;
-        Ok(Lin { q: QMatMul::from_arc(w.clone())?, qw: qgemm::QWeight { dtype: w.dtype(), n, k }, w })
+        if !device.is_cpu() {
+            let qw = qgemm::QWeight::unpacked(w.dtype(), n, k);
+            return Ok(Lin { q: Some(QMatMul::from_arc(w.clone())?), qw, w: Some(w) });
+        }
+        let (qw, packed) = qgemm::QWeight::new(w.dtype(), n, k, &w.data()?)?;
+        Ok(Lin { q: None, qw, w: (!packed).then_some(w) })
     }
     fn forward(&self, x: &Tensor) -> Result<Tensor> {
-        if !x.device().is_cpu() {
-            return Ok(self.q.forward(x)?);
+        if let Some(q) = &self.q {
+            return Ok(q.forward(x)?);
         }
         let m = x.dim(0)?;
-        let out = ops::with_f32(&x.contiguous()?, |x| self.qw.matmul(&self.w.data()?, x, m))??;
+        let out = ops::with_f32(&x.contiguous()?, |x| match &self.w {
+            Some(w) => self.qw.matmul(&w.data()?, x, m),
+            None => self.qw.matmul(&[], x, m),
+        })??;
         Ok(Tensor::from_vec(out, (m, self.qw.n), &Device::Cpu)?)
     }
 }
@@ -233,7 +241,7 @@ impl Model {
         let ld = |r: &mut std::fs::File, n: &str| load_q(&content, r, n, device);
         let mm = |r: &mut std::fs::File, n: &str| -> Result<Lin> {
             let w = ld(r, n)?;
-            Lin::new(w)
+            Lin::new(w, device)
         };
         let norm = |r: &mut std::fs::File, n: &str| -> Result<Norm> {
             {
@@ -247,7 +255,7 @@ impl Model {
         let embd_row_bytes = embd.dtype().type_size() * cfg.n_embd / embd.dtype().block_size();
         let out = match content.tensor_infos.get("output.weight") {
             Some(_) => mm(r, "output.weight")?,
-            None => Lin::new(embd.clone())?,
+            None => Lin::new(embd.clone(), device)?,
         };
         let out_norm = norm(r, "output_norm.weight")?;
         // rope_freqs: count of unmasked pairs on full-attention layers.
