@@ -121,8 +121,7 @@ export function chatView(): View {
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
     if (t.closest("[data-engine]")) { shell.go("engine"); return; }
-    if (convo.streaming && (t.closest("[data-new], [data-newin], [data-chat]"))) return;
-    if (t.closest("[data-new]")) { show({ title: "", folder: null, turns: [] }); convo.focus(); return; }
+    if (t.closest("[data-new]")) { void leave().then(() => { show({ title: "", folder: null, turns: [] }); convo.focus(); }); return; }
     if (t.closest("[data-newin]")) { pick.dataset.on = "1"; drawPick(); (pick.querySelector("input") as HTMLInputElement | null)?.focus(); return; }
     if (t.closest("[data-cancelf]")) { picking = { path: "", error: "", busy: false }; pick.dataset.on = ""; drawPick(); return; }
     if (t.closest("[data-browse]")) { void api.pickFolder().then((p) => { if (p) { picking.path = p; void openFolder(); } }); return; }
@@ -139,9 +138,17 @@ export function chatView(): View {
     if (c?.dataset.chat) openChat(c.dataset.chat);
   });
 
+  /** Before showing another chat: a reply still streaming stops, and the chat it belongs to is saved with it. */
+  async function leave(): Promise<void> {
+    if (!convo.streaming) return;
+    convo.stop();
+    await convo.idle();
+    await save();
+  }
+
   function openChat(id: string): void {
-    if (id === cur.id || convo.streaming) return;
-    void api.chats.get(id).then((r) => show({ id: r.id, title: r.title, folder: r.folder, turns: r.turns as Turn[] }), (x) => shell.toast(errText(x)));
+    if (id === cur.id) return;
+    void leave().then(() => api.chats.get(id)).then((r) => show({ id: r.id, title: r.title, folder: r.folder, turns: r.turns as Turn[] }), (x) => shell.toast(errText(x)));
   }
   el.addEventListener("input", (e) => { const t = e.target as HTMLInputElement; if (t.dataset.path !== undefined) picking.path = t.value; });
   el.addEventListener("keydown", (e) => { if ((e.target as HTMLElement).dataset.path !== undefined && e.key === "Enter") void openFolder(); });
@@ -153,7 +160,7 @@ export function chatView(): View {
     mount: (arg) => {
       const a = arg as { open?: string; fresh?: boolean } | undefined;
       if (a?.open) openChat(a.open);
-      else if (a?.fresh && !convo.streaming) show({ title: "", folder: null, turns: [] });
+      else if (a?.fresh) void leave().then(() => show({ title: "", folder: null, turns: [] }));
       convo.focus();
     },
     update(why) {

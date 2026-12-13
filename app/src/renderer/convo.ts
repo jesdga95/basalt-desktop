@@ -46,6 +46,9 @@ export class Convo {
   private thinkOpen = new Map<number, boolean>();
   // the user message being edited in place, by turn index
   private editing = -1;
+  private idlers: (() => void)[] = [];
+  // a question typed while a reply streams, sent when it ends
+  private queued: { text: string; files: Attachment[] } | null = null;
 
   constructor(readonly root: HTMLElement, private readonly opts: ConvoOptions) {
     root.innerHTML = `<div class="msgs"></div><div class="att" hidden></div><div class="cin"><textarea rows="1"></textarea><button type="button" class="btn">Send</button></div><div class="tgl"></div>`;
@@ -98,7 +101,12 @@ export class Convo {
     this.msgs.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       const copy = t.closest<HTMLElement>("[data-copy]");
-      if (copy) { void navigator.clipboard.writeText(copy.closest(".cc")?.querySelector("pre")?.textContent || ""); return; }
+      if (copy) {
+        const pre = copy.closest(".cc")?.querySelector("pre");
+        void navigator.clipboard.writeText(pre?.dataset.raw ?? pre?.textContent ?? "");
+        copy.classList.add("done"); setTimeout(() => copy.classList.remove("done"), 1200);
+        return;
+      }
       if (t.closest("[data-entry]")) { const entry = modelEntry(t.closest(".cc")?.querySelector("pre")?.textContent || ""); if (entry) shell.go("settings", { entry }); return; }
       const w = t.closest<HTMLElement>("[data-work]");
       if (w) { const i = Number(w.dataset.work); if (this.openWork.has(i)) this.openWork.delete(i); else this.openWork.add(i); this.draw(); }
@@ -144,6 +152,7 @@ export class Convo {
     const counted = usedTokens(this.turns);
     const used = counted || Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
     this.tgl.innerHTML = `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`
+      + (this.queued ? `<span class="acc">Sends when this reply ends: ${esc(this.queued.text.slice(0, 40))}${this.queued.text.length > 40 ? "..." : ""}</span>` : "")
       + (this.opts.book ? `<span class="acc">Salty</span>` : `${this.opts.agent()?.mode ? `<span>${esc(this.opts.agent()?.mode as string)}</span>` : ""}<span>Sampling: the model's own</span>`)
       + (ctx ? `<span class="r">${counted ? "" : "~"}${used >= 1000 ? `${(used / 1000).toFixed(1)}K` : used} / ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}</span>` : "");
   }
@@ -197,6 +206,11 @@ export class Convo {
     return j;
   }
 
+  /** Resolves once no reply streams (at once when none does). */
+  idle(): Promise<void> {
+    return this.streaming ? new Promise((r) => this.idlers.push(r)) : Promise.resolve();
+  }
+
   stop(): void {
     if (!this.streaming) return;
     this.stopping = true;
@@ -224,7 +238,15 @@ export class Convo {
   }
 
   async send(text = this.ta.value.trim(), files: Attachment[] = this.attached): Promise<void> {
-    if ((!text && !files.length) || this.streaming) return;
+    if (!text && !files.length) return;
+    if (this.streaming) {
+      // typing never waits on the model: the question goes as soon as this reply ends
+      this.queued = { text, files };
+      this.ta.value = ""; this.resize();
+      if (files === this.attached) { this.attached = []; this.drawAttached(); }
+      this.chrome();
+      return;
+    }
     const model = loadedModel();
     if (!model && !this.opts.book) return;
     this.ta.value = ""; this.resize();
@@ -246,6 +268,11 @@ export class Convo {
     });
     this.streaming = false; this.chatIds.clear();
     this.chrome(); this.draw(); this.opts.changed?.();
+    this.idlers.splice(0).forEach((r) => r());
+    const next = this.queued;
+    this.queued = null;
+    if (next && !this.stopping) void this.send(next.text, next.files);
+    else if (next) { this.ta.value = next.text; this.attached = next.files; this.drawAttached(); this.chrome(); }
   }
 
   /** Book mode: no model is loaded, so Salty answers from the docs alone, as a list of the matching sections. */

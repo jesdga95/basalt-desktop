@@ -347,3 +347,4 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .afs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-bottom: 6px; }
 .afs .ai { max-width: 220px; max-height: 160px; border-radius: 8px; border: 1px solid var(--line); }
 .conv.drop .cin { border-color: var(--accent); }
+.cc .copy.done { color: var(--olivine); }

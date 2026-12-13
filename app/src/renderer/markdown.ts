@@ -2,7 +2,7 @@
 // bold line, code blocks in the console's copyable frame (a model entry also opens as a config diff). The same rules
 // as the console's chat.
 import { Marked, type Tokens } from "marked";
-import { esc, ICON } from "./dom";
+import { diffLines, esc, ICON } from "./dom";
 import { modelEntry } from "./entry";
 
 const md = new Marked({ gfm: true, breaks: true, async: false });
@@ -18,7 +18,9 @@ md.use({
     code(tok: Tokens.Code) {
       const lang = (tok.lang || "").split(/\s/)[0];
       const entry = modelEntry(tok.text) ? `<button type="button" class="btn" data-entry>Open as config diff</button>` : "";
-      return `<div class="cc"><div class="cch"><span>${esc(lang)}</span><span class="r">${entry}<button type="button" class="copy" data-copy title="Copy">${ICON.copy}</button></span></div><pre><code>${esc(tok.text)}</code></pre></div>`;
+      // a diff or patch draws its added and removed lines in colour; Copy still takes the plain text
+      const diff = lang === "diff" || lang === "patch";
+      return `<div class="cc"><div class="cch"><span>${esc(lang)}</span><span class="r">${entry}<button type="button" class="copy" data-copy title="Copy">${ICON.copy}</button></span></div><pre${diff ? ` data-raw="${esc(tok.text)}"` : ""}><code>${diff ? diffLines(tok.text) : esc(tok.text)}</code></pre></div>`;
     },
   },
 });
