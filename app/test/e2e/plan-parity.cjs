@@ -14,6 +14,7 @@ module.exports = async (h) => {
   await require("./onb.cjs").pairBox(h);
   await until(`document.querySelector("#mdl .stx")`, "this PC paired", 60000);
   await until(`document.querySelector("#mdl .stx").textContent === "stopped"`, "the engine stopped", 30000);
+  await until(`document.querySelector(".engine, .first")`, "the first page it opens on");
   await js(`document.querySelector('[data-go="chat"]').click()`);
 
   // 35: stopped engine, a Start button in the chat itself

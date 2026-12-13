@@ -15,6 +15,7 @@ module.exports = async (h) => {
   await until(`document.querySelector("#mdl .stx")`, "this PC paired", 60000);
   if (await js(`document.querySelector("#mdl .stx").textContent === "stopped"`)) { await click("#mdl"); await click('[data-op="start"]'); await click('[data-yes="start"]'); }
   await until(`document.querySelector(".mdl.ready")`, "the fake model loaded", 60000);
+  await until(`document.querySelector(".engine, .first")`, "the first page it opens on");
   await js(`document.querySelector('[data-go="chat"]').click()`);
   await until(`document.querySelector(".chat .body textarea")`, "the chat");
   const C = ".chat .body";

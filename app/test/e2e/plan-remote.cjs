@@ -90,7 +90,7 @@ module.exports = async (h) => {
   await until(`document.querySelector(".first h1.big")`, "the Ready screen", 30000);
   await until(`Number(document.querySelector("#rate").dataset.rate) > 0 && !document.querySelector("[data-again]").disabled`, "a measured speed after the stream ends", 60000);
   const text = await js(`document.querySelector("#out").textContent`);
-  if (!/hexagonal|six-sided|columns/.test(text)) throw new Error(`the demo answer is not the stand-in's: ${text}`);
+  if (!/Hello from the fake engine/.test(text)) throw new Error(`the demo answer is not the stand-in's: ${text}`);
   const label = await js(`document.querySelector(".first .label").textContent`);
   if (!/is ready on server$/.test(label)) throw new Error(`ready label: ${label}`);
   await fits(h, "r10-ready");
