@@ -85,10 +85,24 @@ module.exports = async (h) => {
   await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the edit waiting", 20000);
   await wait(300);
   await shot("app-approve");
+  await shot("grouping-pending");
   await click(`${C} .dock [data-allow=once]`);
   await until(`${lastAnswer(C)}.includes("All done.")`, "the edit applied", 20000);
   await idle(C, "the edit to end");
   await shot("app-done");
+  // one fold per turn: live (the line says what it does now), collapsed, and opened with thoughts, steps and a note
+  await ask(C, "[mix] look around");
+  const mx = `[...document.querySelectorAll("${C} .msg.a")].pop()`;
+  await until(`${mx}.querySelector(".ghead span")?.textContent === "Thinking" && ${mx}.querySelector(".ghead em")?.textContent === "5 steps"`, "the mixed turn thinking", 20000);
+  await shot("grouping-live");
+  await until(`${lastAnswer(C)}.includes("nothing else in the folder needs it")`, "the mixed turn's answer", 20000);
+  await idle(C, "the mixed turn to end");
+  await shot("grouping-collapsed");
+  await js(`${mx}.querySelector(".ghead").click()`);
+  for (let n = 0; n < 2; n++) await js(`${mx}.querySelector("[data-run][aria-expanded=false]")?.click()`);
+  await js(`${mx}.querySelector(".grun [data-thought]").click()`);
+  await until(`${mx}.querySelector(".grun .tthink")`, "a thought opened");
+  await shot("grouping-opened");
   // the edit opened greet.txt in Files by itself; put it away and go back to the tree
   await until(`document.querySelector("#p-files.on .code")`, "the edited file open in Files");
   await click("#p-files [data-fback]");
@@ -158,8 +172,10 @@ module.exports = async (h) => {
   await ask(C, "[img] draw a logo");
   await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the SVG write waiting", 20000);
   await click(`${C} .dock [data-allow=once]`);
-  await until(`document.querySelector('${C} [data-img="logo.svg"]')`, "the image step", 20000);
   await idle(C, "the image turn to end");
+  // the step is in the finished turn's fold
+  await js(`(() => { const m = [...document.querySelectorAll("${C} .msg.a")].pop(); if (!m.querySelector(".steps.open")) m.querySelector(".ghead").click(); })()`);
+  await until(`document.querySelector('${C} [data-img="logo.svg"]')`, "the image step", 20000);
   await click(`${C} [data-img="logo.svg"]`);
   await until(`document.querySelector("#p-files.on .imgv img")?.naturalWidth > 0`, "the SVG as a picture", 10000);
   if (await js(`document.title === "ran"`)) throw new Error("the SVG's script ran");
@@ -174,8 +190,10 @@ module.exports = async (h) => {
   await ask(C, "[html] make a page");
   await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the page write waiting", 20000);
   await click(`${C} .dock [data-allow=once]`);
-  await until(`document.querySelector('${C} [data-img="page.html"]')`, "the page step", 20000);
   await idle(C, "the page turn to end");
+  // the step is in the finished turn's fold
+  await js(`(() => { const m = [...document.querySelectorAll("${C} .msg.a")].pop(); if (!m.querySelector(".steps.open")) m.querySelector(".ghead").click(); })()`);
+  await until(`document.querySelector('${C} [data-img="page.html"]')`, "the page step", 20000);
   await click(`${C} [data-img="page.html"]`);
   await until(`document.querySelector("#p-files.on iframe.htmlv")`, "the preview", 10000);
   for (let i = 0; i < 50 && (await h.frameJs("document.title")) !== "blocked"; i++) await wait(100);

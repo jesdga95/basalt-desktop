@@ -1,5 +1,5 @@
 // A fast engine's reply (hundreds of tokens a second, a long thought first) streams without layout shift: once the
-// answer's block exists its top never moves, the thinking row stays one folded line, and the view follows the bottom
+// answer's block exists its top never moves, the fold's line (Thinking, then Thought for N s) stays one line, and the view follows the bottom
 // only while the reader is there. Needs the same variables as plan-agent.cjs.
 module.exports = async (h) => {
   const { js, click, until, wait, shot } = h;
@@ -16,7 +16,7 @@ module.exports = async (h) => {
   // every frame: where the answer's block sits in the thread, and how tall the thinking row is
   await js(`(() => { window.__lay = []; const t0 = performance.now(); const tick = () => {
     const thread = document.querySelector("${C} .thread"), msg = [...document.querySelectorAll("${C} .msg.a")].pop();
-    const body = msg?.querySelector(".ai.body"), think = msg?.querySelector(".think > button");
+    const body = msg?.querySelector(".ai.body"), think = msg?.querySelector(".steps .ghead");
     if (thread && msg) window.__lay.push({ t: Math.round(performance.now() - t0), body: body ? Math.round(body.getBoundingClientRect().top - thread.getBoundingClientRect().top) : null, think: think ? Math.round(think.getBoundingClientRect().height) : null, text: body?.textContent.length ?? 0 });
     if (!window.__layStop) requestAnimationFrame(tick); }; requestAnimationFrame(tick); })()`);
   await ask(C, "[fast] go");

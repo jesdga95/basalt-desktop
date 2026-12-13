@@ -54,6 +54,8 @@ module.exports = async (h) => {
   await until(`document.querySelector("${card} [data-allow=once]")`, "the edit waiting in the docked card", 20000);
   await until(`[...document.querySelectorAll("${C} .srow em.wait")].some((e) => e.textContent === "Waiting for you")`, "Waiting for you on the step");
   if (!(await js(`[...document.querySelectorAll("${C} .srow")].some((r) => r.textContent.startsWith("Edit greet.txt"))`))) throw new Error("the waiting step is not in the pending form");
+  // the step waiting on the person stays out of the fold, under it
+  if (!(await js(`(() => { const m = [...document.querySelectorAll("${C} .msg.a")].pop(); const row = [...m.querySelectorAll(".srow")].find((r) => r.textContent.startsWith("Edit greet.txt")); return !row.closest(".steps") && m.querySelectorAll(".steps").length === 1 && !!row.closest(".msg.a > .st"); })()`))) throw new Error("the waiting step is not under the fold");
   if (await js(`!!document.querySelector(".dlg")`)) throw new Error("an approval opened the dialog");
   if (!(await js(`document.querySelector("${card} .phead").textContent.includes("Wants to change a file") && !!document.querySelector("${card} .diff .a")`))) throw new Error("the card has no title or diff");
   if (!(await js(`document.querySelector("${C} textarea").disabled && document.querySelector("${C} textarea").placeholder === "Answer the request above first"`))) throw new Error("the field takes questions while a card waits");
@@ -71,7 +73,7 @@ module.exports = async (h) => {
   if (!(await js(`document.querySelector("${C} .dock").hidden && !document.querySelector("${C} textarea").disabled`))) throw new Error("the card stayed after its answer");
   // the finished turn folds its steps into one line above the answer
   const lastMsg = `[...document.querySelectorAll("${C} .msg.a")].pop()`;
-  if (!(await js(`${lastMsg}.firstElementChild.classList.contains("steps") && !${lastMsg}.querySelector(".steps.open") && ${lastMsg}.querySelector(".ghead").textContent.includes("1 step")`))) throw new Error("the finished steps are not one folded line on top");
+  if (!(await js(`${lastMsg}.firstElementChild.classList.contains("steps") && !${lastMsg}.querySelector(".steps.open") && /^Worked for \\d+ s · 3 steps$/.test(${lastMsg}.querySelector(".ghead").textContent)`))) throw new Error("the finished steps are not one folded line on top");
   await shot("coding-02a-folded");
   await js(`${lastMsg}.querySelector(".ghead").click()`);
   await until(`${lastMsg}.querySelector(".steps.open .srow")`, "the steps opened");
@@ -123,6 +125,7 @@ module.exports = async (h) => {
   await idle(C, "the creation turn to end");
   if (await js(`!!document.querySelector(".dlg") || !document.querySelector("${C} .dock").hidden`)) throw new Error("Auto asked first");
   if (!exists("fresh.txt")) throw new Error("Auto did not create the file");
+  await js(`(() => { const m = ${lastMsg}; if (!m.querySelector(".steps.open")) m.querySelector(".ghead").click(); })()`);
   if (!(await js(`[...document.querySelectorAll("${C} .srow")].some((r) => r.textContent.startsWith("Wrote fresh.txt"))`))) throw new Error("the new file's step does not read Wrote");
   if (await js(`!document.querySelector("#drawer.on") || !!document.querySelector("#p-files.on")`)) throw new Error("a write took the panel from Salty");
   await shot("autoopen-salty-kept");
@@ -157,7 +160,7 @@ module.exports = async (h) => {
   await until(`[...${lastMsg}.querySelectorAll(".srow")].some((e) => e.textContent.startsWith("Viewed logo.svg"))`, "Viewed logo.svg on the step");
   await js(`[...${lastMsg}.querySelectorAll(".srow")].find((e) => e.textContent.startsWith("Viewed logo.svg")).click()`);
   await until(`${lastMsg}.querySelector(".thumb img")?.naturalWidth > 0`, "the thumbnail of the image");
-  const note = await js(`${lastMsg}.querySelector(".srow em").textContent`);
+  const note = await js(`[...${lastMsg}.querySelectorAll(".srow")].find((e) => e.textContent.startsWith("Viewed logo.svg")).querySelector("em").textContent`);
   if (note !== "256\u00d7256") throw new Error(`the step does not note the size: ${note}`);
   await shot("viewimage-01-step");
   await shot("viewimage-02-thumb", `${C} .thumb`, 140);

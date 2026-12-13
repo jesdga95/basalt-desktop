@@ -14,19 +14,19 @@ describe("steps and the chat list", async () => {
   const { diffRows, diffCounts, hs } = await import("../src/renderer/dom");
 
   it("shows each tool call as an icon, a verb and its target", () => {
-    expect(rowFor("work", call("search", { query: "legend", path: "src" }))).toEqual({ verb: "Searched for", arg: "legend in src", icon: "search" });
+    expect(rowFor("work", call("search", { query: "legend", path: "src" }))).toEqual({ verb: "Searched for", doing: "Searching for", arg: "legend in src", icon: "search" });
     expect(rowFor("work", call("edit", { path: "a.ts", old: "x", new: "y" })).verb).toBe("Edited");
-    expect(rowFor("work", call("view_image", { path: "pelican.svg" }))).toEqual({ verb: "Viewed", doing: "View", arg: "pelican.svg", icon: "image" });
-    expect(rowFor("work", call("write", { path: "a.ts", content: "y" }))).toEqual({ verb: "Wrote", ask: "Write", arg: "a.ts", icon: "edit" });
+    expect(rowFor("work", call("view_image", { path: "pelican.svg" }))).toEqual({ verb: "Viewed", doing: "Viewing", arg: "pelican.svg", icon: "image" });
+    expect(rowFor("work", call("write", { path: "a.ts", content: "y" }))).toEqual({ verb: "Wrote", doing: "Writing", ask: "Write", arg: "a.ts", icon: "edit" });
     // chats saved before write was a tool hold whole-file writes as an edit with no old text
     expect(rowFor("work", call("edit", { path: "a.ts", new: "y" })).verb).toBe("Wrote");
     expect(rowFor("work", call("edit", { path: "a.ts", old: "", new: "y" })).ask).toBe("Write");
-    expect(rowFor("work", call("run", { command: "cargo test" }))).toEqual({ verb: "Ran", ask: "Run", arg: "cargo test", icon: "run" });
+    expect(rowFor("work", call("run", { command: "cargo test" }))).toEqual({ verb: "Ran", doing: "Running", ask: "Run", arg: "cargo test", icon: "run" });
     expect(rowFor("work", call("edit", { path: "a.ts", old: "x", new: "y" })).ask).toBe("Edit");
     expect(rowFor("work", call("list", {}), "pelican-test").arg).toBe("pelican-test");
     expect(rowFor("work", call("list", { path: "." }), "pelican-test").arg).toBe("pelican-test");
     expect(rowFor("work", call("list", { path: "./src/views/" }), "pelican-test").arg).toBe("src/views");
-    expect(rowFor("salty", call("read_doc", { path: "a.md", section: "KV" }))).toEqual({ verb: "Read", arg: "a.md · KV", icon: "file" });
+    expect(rowFor("salty", call("read_doc", { path: "a.md", section: "KV" }))).toEqual({ verb: "Read", doing: "Reading", arg: "a.md · KV", icon: "file" });
   });
 
   it("groups chats by the day they last changed", () => {

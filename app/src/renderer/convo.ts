@@ -12,6 +12,7 @@ import { HTML, IMAGE } from "./views/project";
 const PROSE = new Set(["read_doc", "search_docs", "task"]);
 import { agentCompactAt, ring } from "./ctxring";
 import { usedTokens, type Attachment, type Turn } from "./turns";
+import { foldLabel, groupItems, grouped, itemsOf, nowItem, runLabel, runOpen, stepCount, thoughtLabel, type Grouped, type Item } from "./grouping";
 import { api, loadedModel, modelComing, S } from "./store";
 import { pickMany } from "./picker";
 import { modelEntry } from "./entry";
@@ -64,16 +65,18 @@ export class Convo {
   private opened = new Set<string>();
   /** The conversation in the agent that this pane shows. */
   chatId: string | null = null;
-  /** Finished turns whose steps the reader opened, by turn index. */
+  /** Answers whose fold the reader opened, by the index of their first turn. */
   private foldWork = new Set<number>();
-  /** When each answer's thought started and ended on screen, for "Thought for N s". */
+  /** Runs of steps in an opened fold that the reader opened or closed, by the run's first item. */
+  private openRuns = new Map<string, boolean>();
+  /** When each thought started and ended on screen, for "Thought for N s", by the index of its turn. */
   private thinkClock = new Map<number, { from: number; to?: number }>();
   /** The streaming answer: what is on screen of it, so each frame only appends (see fillLive). */
   private live: { el: Element | null; settled: string; tail: string; think: string } = { el: null, settled: "", tail: "", think: "" };
   private liveText = { body: "", think: "" };
   // steps opened to show their diff or output, by call id
   private openRows = new Set<string>();
-  // thinking sections the user opened, by turn index
+  // thoughts the user opened, by the index of their turn
   private thinkOpen = new Set<number>();
   private readonly scroller: HTMLElement;
   private readonly thread: HTMLElement;
@@ -209,6 +212,8 @@ export class Convo {
     if (shot) { lightbox((shot.querySelector("img") as HTMLImageElement).src); return; }
     const g = t.closest<HTMLElement>("[data-fold]");
     if (g) { const i = Number(g.dataset.fold); if (this.foldWork.has(i)) this.foldWork.delete(i); else this.foldWork.add(i); this.draw(); return; }
+    const run = t.closest<HTMLElement>("[data-run]");
+    if (run) { const id = run.dataset.run as string; this.openRuns.set(id, run.getAttribute("aria-expanded") !== "true"); this.draw(); return; }
     const th = t.closest<HTMLElement>("[data-thought]");
     if (t.closest("[data-anow]")) {
       const b = t.closest<HTMLButtonElement>("[data-anow]") as HTMLButtonElement;
@@ -282,7 +287,7 @@ export class Convo {
   /** Show a conversation of the agent: its turns, with this pane's per-conversation state reset. */
   load(id: string | null, turns: Turn[], streaming = false): void {
     this.chatId = id; this.level = chatLevel(id);
-    this.turns = turns; this.streaming = streaming; this.editing = null; this.opened.clear(); this.foldWork.clear(); this.denying.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear();
+    this.turns = turns; this.streaming = streaming; this.editing = null; this.opened.clear(); this.foldWork.clear(); this.denying.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear(); this.openRuns.clear();
     this.draw(); this.chrome();
   }
 
@@ -581,7 +586,7 @@ export class Convo {
     const failed = !!res?.content.startsWith("Error");
     const denied = res?.decided === "denied";
     // a held or failed step reads as what it would do (it did not happen), a running one as what it does, and a denied one says so
-    const verb = waits || failed ? r.ask ?? r.verb : running && r.doing ? r.doing : denied ? `Denied: ${(r.ask ?? r.verb).toLowerCase()}` : r.verb;
+    const verb = waits || failed ? r.ask ?? r.verb : running ? r.doing : denied ? `Denied: ${(r.ask ?? r.verb).toLowerCase()}` : r.verb;
     const meta = waits ? "Waiting for you" : running || denied ? "" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
       : esc([res?.note, res?.compacted ? "shortened" : ""].filter(Boolean).join(" · "));
     const detail = res?.image && !failed ? `<div class="thumb"><img src="${esc(res.image)}" alt="${esc(r.arg)}"></div>` : res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
@@ -646,7 +651,7 @@ export class Convo {
   private fillLive(): void {
     const msg = this.streaming ? this.thread.lastElementChild : null;
     const el = msg?.querySelector(".ai.body[data-live]") ?? null;
-    const tb = msg?.querySelector(".think.open [data-tbody]");
+    const tb = msg?.querySelector("[data-tlive]");
     if (tb && tb.textContent !== this.liveText.think) tb.textContent = this.liveText.think;
     if (!el) { this.live.el = null; return; }
     if (this.live.el !== el) {
@@ -682,56 +687,29 @@ export class Convo {
       + (`<div class="acts"><button type="button" data-act="edit" data-i="${i}" aria-label="Edit" title="Edit">${ic("edit")}</button><button type="button" data-act="copy" data-i="${i}" aria-label="Copy" title="Copy">${ic("copy")}</button></div>`) + `</div>`;
   }
 
-  /** An answer: its steps on top (one line each while it works, folded into "Worked for" once it ends), then the
-   * answer itself with its meta line. Held actions are cards docked above the composer. */
+  /** An answer: one fold on top holding everything the model did before it, in order (see grouping.ts), then the steps
+   * waiting on the person and the answer itself with its meta line. Held actions are cards docked above the composer. */
   private answer(i: number, j: number): string {
     const group = this.turns.slice(i, j);
     const answer = group.filter((x) => x.role === "assistant").pop() as Turn;
     const live = this.streaming && j === this.turns.length;
-    const result = (c: ToolCall) => group.find((y) => y.role === "tool" && y.tool_call_id === c.id);
-    let steps = 0;
-    const rows: string[] = [];
-    for (const x of group) {
-      if (x.role !== "assistant" || !x.tool_calls?.length) continue;
-      // what the model says before or between its steps sits among them, in order
-      const said = split(x.reasoning || "", x.content || "").body;
-      if (said) rows.push(`<div class="ai gsay">${render(said)}</div>`);
-      for (const c of x.tool_calls) {
-        steps++;
-        rows.push(this.stepRow(c, result(c)));
-      }
+    const items = itemsOf(group, i, live);
+    const g = groupItems(items, live);
+    this.clock(items, live);
+    const waiting = items.some((x) => x.kind === "step" && x.pending);
+    const steps = items.filter((x) => x.kind === "step").length;
+    let h = g.fold.length ? this.fold(i, g, group.find((x) => num(x.took))?.took, live && !waiting) : "";
+    let body = "";
+    for (const x of g.rest) {
+      if (x.kind === "step") h += this.stepRow(x.call, x.res);
+      else if (x.kind === "text" && x.answer) body = x.text;
+      else if (x.kind === "text") h += `<div class="ai body">${render(x.text)}</div>`;
     }
-    const waiting = group.some((x) => x.pending && !x.decided);
-    const last = answer.tool_calls?.length ? null : answer;
-    const sp = last ? split(last.reasoning || "", last.content || "") : { think: "", body: "" };
-    let h = "";
-    if (rows.length && (live || waiting)) {
-      // a turn at work shows its steps as they come, one line each, above the answer
-      h += `<div class="steps open flat"><div class="glist">${rows.join("")}</div></div>`;
-    } else if (rows.length) {
-      // a finished turn folds them into one line that opens
-      const took = group.find((x) => num(x.took))?.took;
-      const head = `Worked${took ? ` for ${Math.max(1, Math.round(took))} s` : ""} · ${steps} step${steps === 1 ? "" : "s"}`;
-      const open = this.foldWork.has(i);
-      h += `<div class="steps${open ? " open" : ""}"><button type="button" class="ghead" data-fold="${i}" aria-expanded="${open}">${ic("chev")}<span>${esc(head)}</span></button><div class="glist">${rows.join("")}</div></div>`;
-    }
-    const thinking = live && !sp.body;
-    const thinkOpen = this.thinkClock && this.thinkOpen.has(i);
-    let clock = this.thinkClock.get(i);
-    if (sp.think && live && !clock) this.thinkClock.set(i, (clock = { from: performance.now() }));
-    if (clock && !clock.to && (sp.body || !live)) clock.to = performance.now();
-    const secs = clock?.to ? Math.max(1, Math.round((clock.to - clock.from) / 1000)) : 0;
-    // one folded line from the first token: "Thinking" with a spinner, then "Thought for N s"; its text only when opened
-    const now = thinking && this.opts.tools ? `<button type="button" class="anow" data-anow>Answer now</button>` : "";
-    const think = sp.think ? `<div class="think${thinkOpen ? " open" : ""}"><button type="button" data-thought="${i}">${thinking ? '<i class="spin"></i>' : ic("chev")}<span>${thinking ? "Thinking" : secs ? `Thought for ${secs} s` : "Thought"}</span></button>${now}`
-      + `<div data-tbody>${live || !thinkOpen ? "" : esc(sp.think)}</div></div>` : "";
-    if (live) this.liveText = { body: sp.body, think: sp.think };
-    h += think;
-    const writing = live && !waiting && !!last;
-    if (live && writing) {
+    if (live) this.liveText = { body, think: items.reduce((t, x) => (x.kind === "thought" && x.thinking ? x.text : t), "") };
+    if (live && !waiting) {
       // the answer's block exists from its first character; fillLive puts the text in
-      if (sp.body) h += `<div class="ai body" data-live></div>`;
-    } else if (sp.body || answer.error || answer.stopped || answer.stats) {
+      if (body) h += `<div class="ai body" data-live></div>`;
+    } else if (body || answer.error || answer.stopped || answer.stats) {
       const q = this.turns.slice(0, i).reverse().find((x) => x.role === "user");
       const images = q?.files?.filter((f) => f.image).length ?? 0, files = (q?.files?.length ?? 0) - images;
       const extra = [steps ? `${steps} tool call${steps === 1 ? "" : "s"}` : "", images ? `${images} image${images === 1 ? "" : "s"}` : "", files ? `${files} file${files === 1 ? "" : "s"}` : "", answer.stopped ? "stopped" : ""];
@@ -742,10 +720,77 @@ export class Convo {
           + `<button type="button" data-act="regen" data-i="${i}" aria-label="${retry}" title="${retry}">${ic("redo")}</button>`
           + `${this.opts.branch ? `<button type="button" data-act="branch" data-i="${i}" aria-label="Branch from here" title="Branch from here">${ic("fork")}</button>` : ""}</div>`
         : "";
-      h += `<div class="ai body">${sp.body ? render(sp.body) : ""}`
+      h += `<div class="ai body">${body ? render(body) : ""}`
         + `${answer.error ? `<div class="err">${esc(answer.error)}</div>` : ""}${meta ? `<div class="meta">${meta}</div>` : ""}${acts}</div>`;
     }
     return `<div class="msg a">${h}</div>`;
+  }
+
+  /** Start and stop the on-screen clock of each thought: it runs while the thought is being written. */
+  private clock(items: Item[], live: boolean): void {
+    for (const x of items) {
+      if (x.kind !== "thought") continue;
+      const c = this.thinkClock.get(x.at);
+      if (x.thinking && !c) this.thinkClock.set(x.at, { from: performance.now() });
+      else if (c && !c.to && (!x.thinking || !live)) c.to = performance.now();
+    }
+  }
+
+  /** A thought's seconds on screen once it ended, 0 when it was not watched (a chat loaded from the list). */
+  private secs(at: number): number {
+    const c = this.thinkClock.get(at);
+    return c?.to ? (c.to - c.from) / 1000 : 0;
+  }
+
+  /** The fold: one line, collapsed by default. While the turn works the line says what it does now (the newest running
+   * step, or "Thinking" with Answer now); once it rests, "Worked for N s · K steps", or "Thought for N s" for a turn that
+   * only thought, whose line opens straight to the thought. Opened, it reads in order: notes as text, and runs of steps
+   * and thoughts as rows that open in place (a fold of nothing but steps lists them). */
+  private fold(i: number, g: Grouped, took: number | undefined, active: boolean): string {
+    const only = g.fold.length === 1 && g.fold[0].kind === "thought" ? g.fold[0] : null;
+    const now = active ? nowItem(g.fold) : undefined;
+    const count = only ? "" : `<em>${stepCount(g.fold)} step${stepCount(g.fold) === 1 ? "" : "s"}</em>`;
+    let line: string;
+    if (now?.kind === "step") {
+      const r = rowFor(this.opts.kind(), now.call, this.opts.folder?.() ?? "");
+      line = `<i class="spin"></i><span>${esc(r.doing)}${r.arg ? ` <code>${esc(r.arg)}</code>` : ""}</span>${count}`;
+    } else if (now) line = `<i class="spin"></i><span>Thinking</span>${count}`;
+    else if (active && !g.rest.some((x) => x.kind === "text")) line = `<i class="spin"></i><span>Working</span>${count}`;
+    else line = `${ic("chev")}<span>${esc(foldLabel(g.fold, took, (at) => this.secs(at)))}</span>`;
+    const anow = now?.kind === "thought" && this.opts.tools ? `<button type="button" class="anow" data-anow>Answer now</button>` : "";
+    const open = only ? this.thinkOpen.has(only.at) : this.foldWork.has(i);
+    const head = `<div class="fhead"><button type="button" class="ghead" ${only ? `data-thought="${only.at}"` : `data-fold="${i}"`} aria-expanded="${open}">${line}</button>${anow}</div>`;
+    let list = "";
+    if (open && only) list = this.thoughtText(only);
+    else if (open && !grouped(g.entries)) list = g.fold.map((x) => this.itemRow(x)).join("");
+    else if (open) {
+      list = g.entries.map((e) => {
+        if (e.kind === "note") return `<div class="ai gsay">${render(e.item.kind === "text" ? e.item.text : "")}</div>`;
+        if (e.items.length === 1) return this.itemRow(e.items[0]);
+        const o = runOpen(g, e.id, this.openRuns);
+        const names = [...new Set(e.items.flatMap((x) => (x.kind === "step" ? [rowFor(this.opts.kind(), x.call, this.opts.folder?.() ?? "").verb] : [])))].join(", ");
+        return `<div class="st"><button type="button" class="srow${o ? " open" : ""}" data-run="${esc(e.id)}" aria-expanded="${o}">${ic("stack")}`
+          + `<span>${esc(runLabel(e.items))}</span><em>${esc(names)}</em>${ic("chev", "chev")}</button>`
+          + (o ? `<div class="grun">${e.items.map((x) => this.itemRow(x)).join("")}</div>` : "") + `</div>`;
+      }).join("");
+    }
+    return `<div class="steps${open ? " open" : ""}">${head}${open ? `<div class="glist">${list}</div>` : ""}</div>`;
+  }
+
+  /** A thought's text; while it is written fillLive puts it in, so the box keeps its scroll. */
+  private thoughtText(x: Item): string {
+    if (x.kind !== "thought") return "";
+    return x.thinking ? `<div class="tthink" data-tlive></div>` : `<div class="tthink">${esc(x.text)}</div>`;
+  }
+
+  /** A step or a thought inside the fold. A thought opens to its text ("Thinking" with a spinner while it runs). */
+  private itemRow(x: Item): string {
+    if (x.kind === "step") return this.stepRow(x.call, x.res);
+    if (x.kind !== "thought") return "";
+    const open = this.thinkOpen.has(x.at);
+    return `<div class="st"><button type="button" class="srow${open ? " open" : ""}" data-thought="${x.at}" aria-expanded="${open}">${x.thinking ? '<i class="spin"></i>' : ic("bulb")}`
+      + `<span>${esc(thoughtLabel(x.thinking, this.secs(x.at)))}</span><em></em>${ic("chev", "chev")}</button>`
+      + (open ? `<div class="sdet">${this.thoughtText(x)}</div>` : "") + `</div>`;
   }
 }
 
@@ -775,7 +820,7 @@ export function settledEnd(text: string): number {
 /** Where the caret goes in the streamed text: the last block's deepest last inline element. */
 function deepestLast(el: Element): Element {
   let e = el;
-  while (e.lastElementChild && !["PRE", "TABLE", "DIV", "BUTTON"].includes(e.lastElementChild.tagName) && !e.lastElementChild.classList.contains("think")) e = e.lastElementChild;
+  while (e.lastElementChild && !["PRE", "TABLE", "DIV", "BUTTON"].includes(e.lastElementChild.tagName)) e = e.lastElementChild;
   return e.tagName === "DIV" && e !== el ? (e.querySelector("code") || e) : e;
 }
 

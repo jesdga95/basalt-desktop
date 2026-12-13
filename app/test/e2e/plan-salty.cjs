@@ -50,7 +50,7 @@ module.exports = async (h) => {
   await js(`(() => { const t = document.querySelector("#drawer textarea"); t.value = "[docs] How do I write a qwen4 model entry in basalt_config.json, and which settings can it take?"; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
   await until(`document.querySelectorAll("#drawer .msg.a .meta").length >= 2 || document.querySelectorAll("#drawer .msg.a .err").length`, "Salty's second answer", 120000);
   const last = `[...document.querySelectorAll("#drawer .msg.a")].pop()`;
-  if (!(await js(`!!${last}.querySelector(".steps")`))) throw new Error("Salty did not use a tool for a docs question; no steps to check");
+  if (!(await js(`!!${last}.querySelector(".steps [data-fold]")`))) throw new Error("Salty did not use a tool for a docs question; no steps to check");
   if (await js(`!!${last}.querySelector(".steps.open")`)) throw new Error("Salty's steps are not folded by default");
   await js(`${last}.querySelector(".ghead").click()`);
   await until(`${last}.querySelector(".steps.open")`, "the steps opened");

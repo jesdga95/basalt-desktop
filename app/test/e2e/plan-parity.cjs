@@ -29,7 +29,7 @@ module.exports = async (h) => {
   await ask(C, "[diff] show me");
   await until(`document.querySelector("${C} .msg.a pre[data-raw] .a") && document.querySelector("${C} .msg.a pre[data-raw] .d")`, "the coloured diff");
   await idle(C, "the diff reply to end");
-  if (await js(`!!document.querySelector("${C} details.think[open]")`)) throw new Error("a thought opened by itself");
+  if (await js(`!!document.querySelector("${C} .msg.a .steps.open, ${C} .msg.a .tthink")`)) throw new Error("a thought opened by itself");
   await shot("parity-02-diff");
 
   // 5: a dropped file goes with the question as a chip, and stays on the question as a file card

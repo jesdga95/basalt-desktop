@@ -153,24 +153,10 @@ body.wc-on .top { padding-right: 137px; }
 .err { color: var(--del); font-size: 14px; margin-top: 8px; white-space: pre-wrap; }
 .caret { display: inline-block; width: 7px; height: 15px; margin-left: 2px; vertical-align: -2px; background: var(--fg3); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
-.think { margin: 0; display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; }
-.think > div { flex-basis: 100%; }
-.think > .anow { color: var(--fg3); font-size: 14px; padding: 2px 0; line-height: inherit; }
-.think > .anow:hover { color: var(--fg); }
-.think > .anow:disabled { opacity: .5; }
-.think .spin { width: 14px; height: 14px; border-width: 1.5px; }
-/* a thought reads like the steps' header: the same quiet row, folded */
-.think > button { display: flex; align-items: center; gap: 8px; color: var(--fg2); font-size: 14px; padding: 2px 0; max-width: 100%; }
-.think > button:hover { color: var(--fg); }
-.think > button .ic { width: 14px; height: 14px; transition: transform .15s; }
-.think.open > button .ic { transform: rotate(90deg); }
-.think > button i { font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--icon); }
-.think > div { display: none; margin: 6px 0 0 22px; color: var(--fg3); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; }
 /* while a reply streams: the finished and unfinished parts of the answer lay out as one; questions keep their (hidden) actions */
 .ai.body > .settled, .ai.body > .tail { display: contents; }
 .ai .settled > :last-child { margin-bottom: 12px; }
 .thread.streaming .acts { visibility: hidden; }
-.think.open > div { display: block; }
 .acts { display: flex; width: fit-content; gap: 2px; margin-top: 4px; opacity: 0; transition: opacity .12s; }
 .msg:hover .acts, .acts:focus-within, .acts.show { opacity: 1; }
 .acts button { height: 28px; min-width: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--icon); padding: 0 6px; }
@@ -192,17 +178,28 @@ body.wc-on .top { padding-right: 137px; }
 .cfg .btn { min-height: 32px; padding: 0 12px; font-size: 13px; }
 
 /* tool calls */
+/* one fold per answer: a quiet line (what it does now while it works), opened to its notes, steps and thoughts in order */
 .steps { display: flex; flex-direction: column; }
-.ghead { display: flex; align-items: center; gap: 8px; color: var(--fg2); font-size: 14px; padding: 2px 0; align-self: flex-start; }
+.fhead { display: flex; align-items: center; column-gap: 16px; min-width: 0; }
+.ghead { display: flex; align-items: center; gap: 8px; color: var(--fg2); font-size: 14px; padding: 2px 0; min-width: 0; }
 .ghead:hover { color: var(--fg); }
-.ghead .ic { width: 14px; height: 14px; transition: transform .15s; }
+.ghead .ic { width: 14px; height: 14px; color: var(--icon); transition: transform .15s; flex: none; }
+.ghead .spin { width: 14px; height: 14px; border-width: 1.5px; }
+.ghead span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ghead code { color: var(--fg); }
+.ghead em { font-style: normal; color: var(--fg3); white-space: nowrap; }
+.ghead em::before { content: "\00b7"; margin-right: 8px; }
 .steps.open .ghead .ic { transform: rotate(90deg); }
-.glist { display: none; flex-direction: column; gap: 1px; padding: 6px 0 0 22px; }
-.steps.flat .glist { padding: 0; }
-.steps.open .glist { display: flex; }
+.fhead .anow { color: var(--fg3); font-size: 14px; padding: 2px 0; line-height: inherit; flex: none; }
+.fhead .anow:hover { color: var(--fg); }
+.fhead .anow:disabled { opacity: .5; }
+.glist { display: flex; flex-direction: column; gap: 1px; padding: 6px 0 0 22px; }
+.grun { display: flex; flex-direction: column; gap: 1px; padding: 1px 0 4px 26px; }
+.tthink { color: var(--fg3); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; }
+.sdet > .tthink { padding: 2px 0 0 26px; }
 .srow { display: flex; align-items: center; gap: 10px; width: calc(100% + 10px); border-radius: 8px; padding: 6px 10px; margin-left: -10px; color: var(--fg2); font-size: 14px; text-align: left; }
 .srow:not(:disabled):hover { background: var(--card); color: var(--fg); }
-.srow .ic { width: 16px; height: 16px; color: var(--fg3); }
+.srow .ic { width: 16px; height: 16px; color: var(--icon); }
 .srow .chev { width: 14px; height: 14px; transition: transform .15s; }
 .srow .ghost { visibility: hidden; }
 .srow.open .chev { transform: rotate(90deg); }

@@ -23,7 +23,9 @@ module.exports = async (h) => {
   await ask(C, "hello there");
   await until(`${lastAnswer(C)}.includes("Hello from the fake engine.")`, "the reply");
   await idle(C, "the reply to end");
-  await until(`document.querySelector("${C} .msg.a .think")`, "the folded thought");
+  // a turn that only thought folds the thought into one line above the answer
+  await until(`document.querySelector("${C} .msg.a .steps .ghead[data-thought]")?.textContent.startsWith("Thought")`, "the folded thought");
+  if (await js(`document.querySelectorAll("${C} .msg.a .steps").length !== 1 || !document.querySelector("${C} .msg.a").firstElementChild.classList.contains("steps")`)) throw new Error("the thought is not one fold on top of the answer");
   await until(`document.querySelector("${C} .msg.a .meta")?.textContent.includes("tok/s")`, "the meta line");
   await until(`document.querySelector("#chats [data-chat]")?.textContent === "Fake engine greeting"`, "the title", 15000);
   if (await js(`document.querySelector("#ttl .tt")?.textContent !== "Fake engine greeting"`)) throw new Error("the title bar does not show the chat's title");
@@ -96,9 +98,10 @@ module.exports = async (h) => {
   await click(`${C} [data-lv="high"]`);
   if (!(await js(`document.querySelector("${C} [data-think]").textContent.includes("High")`))) throw new Error("the picker does not show High");
   await ask(C, "[think] a while");
-  await until(`document.querySelector("${C} .think [data-anow]")`, "Answer now while it thinks", 20000);
+  await until(`document.querySelector("${C} .fhead [data-anow]")`, "Answer now while it thinks", 20000);
+  if (await js(`!document.querySelector("${C} .fhead .ghead .spin") || [...document.querySelectorAll("${C} .msg.a")].pop().querySelector(".ghead").textContent !== "Thinking"`)) throw new Error("the fold's line does not say Thinking with the spinner");
   await shot("agent-thinking-answer-now");
-  await click(`${C} .think [data-anow]`);
+  await click(`${C} .fhead [data-anow]`);
   await until(`${lastAnswer(C)}.includes("The answer, straight away.")`, "the answer after Answer now", 15000);
   await idle(C, "the answered reply");
 
@@ -144,6 +147,26 @@ module.exports = async (h) => {
   if (await js(`!${last}.querySelector(".steps.open")`)) await js(`${last}.querySelector(".ghead").click()`);
   await until(`[...${last}.querySelectorAll(".srow")].some((r) => r.textContent.includes("Asked a helper"))`, "the helper's row");
   await shot("agent-03-helper");
+
+  // one fold per turn: a thought, a read, a note with a listing, a thought and the answer; while it works the fold's
+  // line says what it does now, and once it ends everything before the answer is in it, in order
+  await ask(C, "[mix] look around");
+  await until(`${last}.querySelector(".ghead .spin") && ${last}.querySelector(".ghead span")?.textContent === "Thinking" && ${last}.querySelector(".ghead em")?.textContent === "5 steps"`, "the live line thinking after 2 tools", 20000);
+  if (await js(`${last}.querySelectorAll(".steps").length !== 1 || !${last}.querySelector(".fhead [data-anow]") || !!${last}.querySelector(".steps.open")`)) throw new Error("the live turn is not one folded line with Answer now");
+  await until(`${lastAnswer(C)}.includes("nothing else in the folder needs it")`, "the mixed turn's answer", 20000);
+  await idle(C, "the mixed turn to end");
+  const folded = await js(`(() => { const m = ${last}; return { n: m.querySelectorAll(".steps").length, first: m.firstElementChild.classList.contains("steps"), line: m.querySelector(".ghead").textContent, open: !!m.querySelector(".steps.open"), out: m.querySelectorAll(":scope > .st, :scope > .ai.body").length }; })()`);
+  if (folded.n !== 1 || !folded.first || folded.open || !/^Worked for \d+ s · 5 steps$/.test(folded.line) || folded.out !== 1) throw new Error(`the finished turn is not one fold above its answer: ${JSON.stringify(folded)}`);
+  await js(`${last}.querySelector(".ghead").click()`);
+  await until(`${last}.querySelector(".steps.open .glist")`, "the fold opened");
+  const top = await js(`[...${last}.querySelector(".glist").children].map((e) => e.classList.contains("gsay") ? "note: " + e.textContent.trim() : e.textContent.trim())`);
+  if (JSON.stringify(top) !== JSON.stringify(["1 tool, 2 thoughtsRead", "note: greet.txt says Hello. Now the rest of the folder.", "1 tool, 1 thoughtListed"])) throw new Error(`the opened fold does not read in order: ${JSON.stringify(top)}`);
+  for (let n = 0; n < 2; n++) await js(`${last}.querySelector("[data-run][aria-expanded=false]")?.click()`);
+  await until(`${last}.querySelectorAll(".grun").length === 2`, "both runs open");
+  const order = await js(`[...${last}.querySelectorAll(".glist .grun .srow, .glist > .gsay")].map((e) => e.classList.contains("gsay") ? "note" : e.dataset.thought ? "thought" : e.textContent.split(" ")[0])`);
+  if (order.join(",") !== "thought,Read,thought,note,Listed,thought") throw new Error(`the steps are not in the order they happened: ${order}`);
+  await js(`${last}.querySelector(".grun [data-thought]").click()`);
+  await until(`${last}.querySelector(".grun .tthink")?.textContent === "Let me think. "`, "a thought opened to its text");
 
   // after a reload the chat is there with its turns
   await js("location.reload()");

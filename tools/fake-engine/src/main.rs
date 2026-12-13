@@ -1,6 +1,6 @@
 //! A stand-in for the Basalt engine, for the end-to-end tests that run without a GPU: `basalt serve --config C
 //! --api-key-file K --host H --port P`. It reports one loaded model and answers chat completions by the markers in the
-//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [code], [fast], [think], [docs]; anything else gets a
+//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [code], [mix], [fast], [think], [docs]; anything else gets a
 //! short greeting. `GET /v1/fake/log` lists every chat request as `{id, started_ms, ended_ms, end}` where `end` is "done" or
 //! "cancelled" (its client went away before the reply was whole), null while it runs. `POST /v1/answer_now` ends a running reply's thinking, by its `x-client-request-id`. A request without streaming that asks for a commit message gets one.
 use std::convert::Infallible;
@@ -155,6 +155,38 @@ async fn state() -> Response {
     ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(s)).into_response()
 }
 
+/// One streamed frame with this delta.
+fn chunk(d: Value) -> String {
+    format!("data: {}\n\n", json!({"choices": [{"delta": d}]}))
+}
+
+/// The frames of a round that calls tools: its note first (when it has one), then each call with its arguments in two
+/// halves, then the end of the round.
+fn call_frames(items: &mut Vec<(u64, Option<String>, bool)>, prompt: usize, note: &str, calls: &[(&str, String)]) {
+    for w in note.split_inclusive(' ') {
+        items.push((20, Some(chunk(json!({"content": w}))), false));
+    }
+    // ids differ from round to round, as a real engine's do
+    let round = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    for (i, (name, args)) in calls.iter().enumerate() {
+        let id = format!("call_{round}_{i}");
+        items.push((10, Some(chunk(json!({"tool_calls": [{"index": i, "id": id, "type": "function", "function": {"name": name, "arguments": ""}}]}))), false));
+        let mid = args.len() / 2;
+        items.push((
+            10,
+            Some(chunk(json!({"tool_calls": [{"index": i, "function": {"arguments": &args[..mid]}}]}))),
+            false,
+        ));
+        items.push((
+            10,
+            Some(chunk(json!({"tool_calls": [{"index": i, "function": {"arguments": &args[mid..]}}]}))),
+            false,
+        ));
+    }
+    items.push((0, Some(format!("data: {}\n\n", json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": prompt, "completion_tokens": 5}}))), false));
+    items.push((0, Some("data: [DONE]\n\n".into()), false));
+}
+
 fn text_of(m: &Value) -> String {
     match &m["content"] {
         Value::String(s) => s.clone(),
@@ -163,10 +195,11 @@ fn text_of(m: &Value) -> String {
     }
 }
 
-/// What the model does this round: words to say, or calls to make.
+/// What the model does this round: words to say, or calls to make (after a short note, when it has one).
 enum Step {
     Say { words: Vec<String>, delay: u64, cut: bool, think: Vec<String> },
     Call(Vec<(&'static str, String)>),
+    Note(&'static str, Vec<(&'static str, String)>),
 }
 
 fn decide(b: &Value) -> Step {
@@ -231,6 +264,24 @@ fn decide(b: &Value) -> Step {
             2 => Step::Call(vec![("edit", json!({"path": "greet.txt", "old": "Hello", "new": "Hi"}).to_string())]),
             3 => Step::Call(vec![("run", json!({"command": test}).to_string())]),
             _ => say("Done. greet.txt now says Hi, and the 3 tests pass."),
+        };
+    }
+    if tools > 0 && q.contains("[mix]") {
+        // a turn that mixes a thought, a tool, a note with another tool and an answer; its last thought (about 3 s) is
+        // slow enough to watch
+        let done = msgs.iter().rev().take_while(|m| m["role"] != "user").filter(|m| m["role"] == "tool").count();
+        return match done {
+            0 => Step::Call(vec![("read", json!({"path": "greet.txt"}).to_string())]),
+            1 => Step::Note("greet.txt says Hello. Now the rest of the folder.", vec![("list", "{}".into())]),
+            _ => Step::Say {
+                words: "greet.txt says Hello world, and nothing else in the folder needs it."
+                    .split_inclusive(' ')
+                    .map(String::from)
+                    .collect(),
+                delay: 100,
+                cut: false,
+                think: (0..30).map(|i| format!("weighing{i} ")).collect(),
+            },
         };
     }
     if tools > 0 && q.contains("[view]") {
@@ -340,7 +391,6 @@ async fn chat(headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Response 
         .into_response();
     }
     let prompt: usize = b["messages"].as_array().map_or(0, |m| m.iter().map(|x| text_of(x).len()).sum()) / 4;
-    let chunk = |d: Value| format!("data: {}\n\n", json!({"choices": [{"delta": d}]}));
     // (delay, frame, a thinking frame Answer now skips)
     record(prompt, 120);
     let mut items: Vec<(u64, Option<String>, bool)> =
@@ -361,27 +411,8 @@ async fn chat(headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Response 
                 items.push((0, Some("data: [DONE]\n\n".into()), false));
             }
         }
-        Step::Call(calls) => {
-            // ids differ from round to round, as a real engine's do
-            let round = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-            for (i, (name, args)) in calls.iter().enumerate() {
-                let id = format!("call_{round}_{i}");
-                items.push((10, Some(chunk(json!({"tool_calls": [{"index": i, "id": id, "type": "function", "function": {"name": name, "arguments": ""}}]}))), false));
-                let mid = args.len() / 2;
-                items.push((
-                    10,
-                    Some(chunk(json!({"tool_calls": [{"index": i, "function": {"arguments": &args[..mid]}}]}))),
-                    false,
-                ));
-                items.push((
-                    10,
-                    Some(chunk(json!({"tool_calls": [{"index": i, "function": {"arguments": &args[mid..]}}]}))),
-                    false,
-                ));
-            }
-            items.push((0, Some(format!("data: {}\n\n", json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": prompt, "completion_tokens": 5}}))), false));
-            items.push((0, Some("data: [DONE]\n\n".into()), false));
-        }
+        Step::Call(calls) => call_frames(&mut items, prompt, "", &calls),
+        Step::Note(note, calls) => call_frames(&mut items, prompt, note, &calls),
     }
     let s = stream::unfold((items.into_iter(), tracked), move |(mut it, tracked)| {
         let rid = rid.clone();
