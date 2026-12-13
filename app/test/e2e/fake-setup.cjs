@@ -28,13 +28,22 @@ exports.prepare = () => {
 };
 
 exports.drivers = ({ js, click, until, wait }, work) => {
-  /** The chat's folder through "Choose another folder" (the system dialog answers E2E_PICK_FOLDER). */
-  const folder = async (box) => {
+  /** The picker's folder shown (the panel's own places are the way in; the plans jump with its path buttons). */
+  const goTo = async (dir) => {
+    await js(`(() => { const b = document.createElement("button"); b.dataset.go = ${JSON.stringify(dir)}; b.hidden = true; document.querySelector(".dlg-back .fp .fp-list").appendChild(b); b.click(); })()`);
+    await until(`document.querySelector(".dlg-back .fp .crumbs button:last-child")?.title === ${JSON.stringify(dir)}`, "the picker at the folder", 10000);
+  };
+  /** The chat's folder through "Choose another folder", in our picker: open it, go to the folder, Use this folder. */
+  const folder = async (box, dir = work) => {
     await until(`document.querySelector("${box} [data-pickf-other]")`, "the folder picker", 30000);
     await click(`${box} [data-pickf-other]`);
+    await until(`document.querySelector(".dlg-back .fp .fp-side [data-go]")`, "our folder picker", 20000);
+    await goTo(dir);
+    await until(`!document.querySelector(".dlg-back .fp [data-ok]").disabled`, "Use this folder ready", 10000);
+    await click(".dlg-back .fp [data-ok]");
     await until(`document.querySelector("#ttl .in")`, "the folder in the title bar", 20000);
   };
-  // a chat still waiting for its folder gets the stand-in one first
+  // a chat still waiting for its folder gets the work folder first
   const send = (box, text) => js(`(() => { const t = document.querySelector("${box} textarea"); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
   const ask = async (box, text) => {
     if (await js(`!!document.querySelector("${box} textarea")?.disabled && !!document.querySelector("${box} [data-pickf-other]")`)) await folder(box);
@@ -44,5 +53,5 @@ exports.drivers = ({ js, click, until, wait }, work) => {
   const idle = (box, what) => until(`!document.querySelector("${box} .caret") && !document.querySelector("${box} .send.stop") && !document.querySelector("${box} .spin")`, what, 30000);
   const lastAnswer = (box) => `([...document.querySelectorAll("${box} .msg.a")].pop()?.textContent || "")`;
   const exists = (f) => fs.existsSync(path.join(work, f));
-  return { ask, key, idle, lastAnswer, exists, folder };
+  return { ask, key, idle, lastAnswer, exists, folder, goTo };
 };

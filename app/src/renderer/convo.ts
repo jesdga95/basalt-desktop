@@ -4,7 +4,7 @@
 import type { AgentEvent, ToolCall } from "../shared/api";
 import { formDialog } from "./dialog";
 import { chatLevel, fit, levels, rememberLevel, takesImages, think } from "./thinking";
-import { counts, diffRows, esc, ic, lightbox, num } from "./dom";
+import { counts, diffRows, errText, esc, ic, lightbox, num } from "./dom";
 import { render, split } from "./markdown";
 import { rowFor, type AgentKind, type Mode } from "./rows";
 import { HTML, IMAGE } from "./views/project";
@@ -14,6 +14,7 @@ const PROSE = new Set(["read_doc", "search_docs", "task"]);
 import { agentCompactAt, ring } from "./ctxring";
 import { usedTokens, type Attachment, type Turn } from "./turns";
 import { api, loadedModel, modelComing, S } from "./store";
+import { pickMany } from "./picker";
 import { modelEntry } from "./entry";
 import { shell } from "./views/view";
 import { appliedFiles, mayOpenFiles } from "./autoopen";
@@ -89,7 +90,6 @@ export class Convo {
   /** Cards whose Deny asks for a reason, and cards answered but not yet withdrawn by the agent. */
   private denying = new Set<string>();
   private sentIds = new Set<string>();
-  private readonly picker: HTMLInputElement;
   // files pasted, dropped or picked, sent with the next question
   private attached: Attachment[] = [];
   private frame = 0;
@@ -106,7 +106,7 @@ export class Convo {
     root.innerHTML = `<div class="${opts.tools ? "scroll" : "pbody"}"><div class="thread"></div></div>`
       + `<div class="comp"><div class="gate" hidden></div><div class="dock" hidden></div><div class="box"><div class="queued" hidden></div><div class="atts"></div><textarea rows="1" aria-label="Message"></textarea>`
       + `<div class="row"><div class="left"></div><span class="cnote"></span><button type="button" class="send" aria-label="Send"></button></div></div>`
-      + `<input type="file" multiple hidden></div>`;
+      + `</div>`;
     this.scroller = root.firstElementChild as HTMLElement;
     this.thread = root.querySelector(".thread") as HTMLElement;
     this.ta = root.querySelector("textarea") as HTMLTextAreaElement;
@@ -134,7 +134,6 @@ export class Convo {
       e.preventDefault();
       this.answer1(e.key === "Enter" ? "once" : "send");
     });
-    this.picker = root.querySelector("input[type=file]") as HTMLInputElement;
     this.ta.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
@@ -153,7 +152,6 @@ export class Convo {
       const files = [...(e.dataTransfer?.files || [])];
       if (files.length) { e.preventDefault(); void this.attach(files); }
     });
-    this.picker.addEventListener("change", () => { const files = [...(this.picker.files || [])]; this.picker.value = ""; if (files.length) void this.attach(files); });
     this.att.addEventListener("click", (e) => {
       const x = (e.target as HTMLElement).closest<HTMLElement>("[data-unattach]");
       if (x) { this.attached.splice(Number(x.dataset.unattach), 1); this.drawAttached(); }
@@ -161,7 +159,7 @@ export class Convo {
     this.sendBtn.addEventListener("click", () => (this.streaming ? this.stop() : void this.send()));
     this.left.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
-      if (t.closest("[data-clip]")) { this.picker.click(); return; }
+      if (t.closest("[data-clip]")) { void this.pickFiles(); return; }
       if (t.closest("[data-think]")) { this.thinkOpenMenu = !this.thinkOpenMenu; this.modeOpen = false; this.chrome(); return; }
       const lv = t.closest<HTMLElement>("[data-lv]");
       if (lv) { this.thinkOpenMenu = false; this.level = lv.dataset.lv as string; rememberLevel(this.chatId, this.level); this.chrome(); return; }
@@ -457,6 +455,22 @@ export class Convo {
   stop(): void {
     if (!this.streaming || !this.chatId) return;
     void api.agent.request("POST", `/a/v1/chats/${this.chatId}/stop`).catch((e) => shell.toast((e as Error).message));
+  }
+
+  /** The attach button: our picker on this computer, then each file read through the agent. */
+  private async pickFiles(): Promise<void> {
+    const picks = await pickMany({ mode: "file", side: "local", multi: true, title: "Pick files to attach", yes: "Attach" });
+    if (!picks) return;
+    const files: File[] = [];
+    for (const p of picks) {
+      try {
+        const r = (await api.agent.request("GET", `/a/v1/fs/read?path=${encodeURIComponent(p.path)}`)) as { name: string; mime: string; base64: string };
+        files.push(new File([Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0))], r.name, { type: r.mime }));
+      } catch (e) {
+        shell.toast(errText(e));
+      }
+    }
+    if (files.length) await this.attach(files);
   }
 
   /** Read pasted, dropped or picked files: text files by content, images as data URLs when the model reads images. */

@@ -5,6 +5,7 @@
 import type { ChatFolder, ChatSummary } from "../../shared/api";
 import { Convo } from "../convo";
 import { errText, esc, ic } from "../dom";
+import { pick } from "../picker";
 import type { Mode } from "../rows";
 import { api, loadedModel, modelComing, req, S } from "../store";
 import type { Turn } from "../turns";
@@ -125,7 +126,7 @@ function makeChat(): Chat {
   /** A folder for the chat, from a recent row or the system dialog: fixed once the first message is sent. */
   async function pickFolder(path: string | null): Promise<void> {
     if (cur.turns.length && cur.folder) return;
-    const p = path ?? (await api.pickFolder());
+    const p = path ?? (await pick({ mode: "folder", side: "local", title: "Pick a folder to work in", yes: "Use this folder" }))?.path;
     if (p) await self.setFolder(p).catch((x) => shell.toast(errText(x)));
   }
 

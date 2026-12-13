@@ -8,7 +8,7 @@ const path = require("node:path");
 module.exports = async (h) => {
   const { js, click, until, wait, shot } = h;
   const { work } = require("./fake-setup.cjs").prepare();
-  const { ask, idle, lastAnswer, exists } = require("./fake-setup.cjs").drivers({ js, click, until, wait }, work);
+  const { ask, idle, lastAnswer, exists, goTo } = require("./fake-setup.cjs").drivers({ js, click, until, wait }, work);
   const C = "#view .chatv";
 
   await require("./onb.cjs").pairBox(h);
@@ -38,6 +38,23 @@ module.exports = async (h) => {
   await ask(C, "what is in it");
   await until(`[...document.querySelectorAll("${C} .msg.u")].pop()?.querySelector(".fcard")?.textContent.includes("notes.txt")`, "the file on the question");
   await idle(C, "the file reply to end");
+
+  // the attach button opens our picker on this computer: two files picked with Ctrl-click go as two chips
+  fs.writeFileSync(path.join(work, "attach-a.txt"), "first file\n"); fs.writeFileSync(path.join(work, "attach-b.txt"), "second file\n");
+  await click(`${C} [data-clip]`);
+  await until(`document.querySelector(".dlg-back .fp .fp-side [data-go]")`, "the attach picker", 20000);
+  if ((await js(`document.querySelector(".dlg-back .fp [data-ok]").textContent`)) !== "Attach") throw new Error("the attach button is not Attach");
+  await goTo(work);
+  await until(`[...document.querySelectorAll(".dlg-back .fp .fr")].some((r) => r.textContent.includes("attach-b.txt"))`, "the files in the picker");
+  const row = (n) => `[...document.querySelectorAll(".dlg-back .fp .fr")].find((r) => r.textContent.includes("${n}"))`;
+  await js(`${row("attach-a.txt")}.click()`);
+  await js(`${row("attach-b.txt")}.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }))`);
+  await until(`document.querySelector(".dlg-back .fp [data-ok]").textContent === "Attach 2 files"`, "Attach 2 files");
+  await wait(300);
+  await h.shot("attach-picker");
+  await click(".dlg-back .fp [data-ok]");
+  await until(`document.querySelectorAll("${C} .atts .att").length === 2`, "two attachment chips");
+  await js(`document.querySelectorAll("${C} .atts [data-unattach]").forEach((b) => b.click())`);
 
   // 10: opening another chat while a reply streams stops it and keeps what it wrote
   await ask(C, "[slow] count");

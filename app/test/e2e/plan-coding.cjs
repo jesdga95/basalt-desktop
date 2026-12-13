@@ -9,7 +9,7 @@ const path = require("node:path");
 module.exports = async (h) => {
   const { js, click, until, wait, shot } = h;
   const { work } = require("./fake-setup.cjs").prepare();
-  const { ask, idle, lastAnswer, exists } = require("./fake-setup.cjs").drivers({ js, click, until, wait }, work);
+  const { ask, idle, lastAnswer, exists, goTo } = require("./fake-setup.cjs").drivers({ js, click, until, wait }, work);
   const git = (...a) => execFileSync("git", a, { cwd: work, encoding: "utf8" });
   git("init", "-q", "-b", "main"); git("config", "user.name", "E2E"); git("config", "user.email", "e2e@example.com");
   git("add", "-A"); git("commit", "-qm", "greet");
@@ -30,6 +30,15 @@ module.exports = async (h) => {
   if (await js(`!!document.querySelector("${C} .msg")`)) throw new Error("a message went out before a folder was picked");
   await shot("folder-01-picker");
   await click(`${C} [data-pickf-other]`);
+  await until(`document.querySelector(".dlg-back .fp .fp-side [data-go]")`, "our folder picker", 20000);
+  if ((await js(`document.querySelector(".dlg-back .fp h3").textContent`)) !== "Pick a folder to work in") throw new Error("not the chat's folder picker");
+  if ((await js(`document.querySelector(".dlg-back .fp [data-ok]").textContent`)) !== "Use this folder") throw new Error("the picker's button is not Use this folder");
+  await wait(600);
+  await shot("folderpick-01-open");
+  await goTo(work);
+  await until(`!document.querySelector(".dlg-back .fp [data-ok]").disabled`, "Use this folder ready", 10000);
+  await shot("folderpick-02-folder");
+  await click(".dlg-back .fp [data-ok]");
   await until(`document.querySelector("${C} .fold[aria-current=true]") && !document.querySelector("${C} textarea").disabled`, "the folder picked", 20000);
   if (await js(`document.querySelector("#ttl .in")?.textContent !== ${JSON.stringify(require("node:path").basename(work))}`)) throw new Error("the title bar does not name the folder");
   await shot("folder-02-picked");

@@ -15,7 +15,10 @@ use serde_json::{json, Value};
 use crate::app::App;
 
 pub fn routes() -> Router<Arc<App>> {
-    Router::new().route("/a/v1/fs/list", get(list)).route("/a/v1/fs/places", get(places))
+    Router::new()
+        .route("/a/v1/fs/list", get(list))
+        .route("/a/v1/fs/places", get(places))
+        .route("/a/v1/fs/read", get(read))
 }
 
 #[derive(Deserialize)]
@@ -39,4 +42,29 @@ async fn places(State(app): State<Arc<App>>) -> Json<Value> {
     Json(
         json!({"home": browse::home(), "downloads": browse::downloads(), "models": null, "disks": disks, "name": app.name}),
     )
+}
+
+/// The most one file read for a question may be: the app's own limit on an image.
+const READ_MAX: u64 = 10 * 1024 * 1024;
+
+/// A file the person picked to go with a question, whole, as base64 with its image type (empty for any other file).
+async fn read(Query(q): Query<ListQ>) -> Response {
+    let path = q.path;
+    let got = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        use base64::Engine;
+        let size = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+        if size > READ_MAX {
+            return Err(format!("{} is {} MB: files up to 10 MB go with a question", path.display(), size / 1_000_000));
+        }
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mime = crate::work::fs::image_type(&name).unwrap_or("");
+        Ok(json!({"name": name, "size": size, "mime": mime, "base64": base64::engine::general_purpose::STANDARD.encode(bytes)}))
+    })
+    .await;
+    match got {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(m)) => (StatusCode::BAD_REQUEST, Json(json!({"error": m}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
 }

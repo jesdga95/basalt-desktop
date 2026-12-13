@@ -24,8 +24,13 @@ describe("file picker", () => {
     expect(visible(entries, "NOTES").map((e) => e.name)).toEqual(["notes.txt"]);
     expect(visible(entries, "  ")).toHaveLength(3);
   });
+  it("takes any file when no extensions are named", () => {
+    expect(accepts({ name: "notes.txt", kind: "file" }, { mode: "file" })).toBe(true);
+    expect(accepts({ name: "notes.txt", kind: "file" }, { mode: "file", accept: [".basalt"] })).toBe(false);
+  });
   it("says why a list is empty", () => {
-    expect(emptyLine({ mode: "file" }, "")).toBe("No model files in this folder.");
+    expect(emptyLine({ mode: "file", accept: [".basalt"] }, "")).toBe("No model files in this folder.");
+    expect(emptyLine({ mode: "file" }, "")).toBe("This folder is empty.");
     expect(emptyLine({ mode: "folder" }, "")).toBe("This folder is empty.");
     expect(emptyLine({ mode: "file" }, "zzz")).toBe("Nothing here matches.");
     expect(refusedLine("/root: permission denied")).toBe("You don't have permission to open this folder.");

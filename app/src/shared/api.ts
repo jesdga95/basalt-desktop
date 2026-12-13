@@ -88,7 +88,6 @@ export interface BasaltApi {
     discover(): Promise<FoundManager[]>;
   };
   /** A folder picked in the system dialog, or null when cancelled. */
-  pickFolder(): Promise<string | null>;
   /** A PNG data URL to the clipboard, or saved where the person picks (its path, null when cancelled). */
   /** Serve an HTML page for the Files panel's preview; the URL it is served at. */
   preview: { put(html: string): Promise<string> };

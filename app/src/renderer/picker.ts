@@ -16,8 +16,10 @@ export interface PickOptions {
   yes: string;
   /** The folder it opens at; else the models folder, else home. */
   start?: string;
-  /** File mode: the extensions that may be picked, such as ".basalt". */
+  /** File mode: the extensions that may be picked, such as ".basalt"; without it any file may be. */
   accept?: string[];
+  /** File mode: more than one file may be picked (Cmd/Ctrl-click toggles, Shift-click takes a range). */
+  multi?: boolean;
 }
 
 export interface Picked { path: string; name: string; model?: string; size?: number; free?: number | null }
@@ -61,7 +63,7 @@ export const visible = (entries: FsEntry[], q: string): FsEntry[] => {
 };
 
 export const accepts = (e: FsEntry, o: Pick<PickOptions, "mode" | "accept">): boolean =>
-  e.kind === "dir" || (o.mode === "file" && (o.accept ?? []).some((x) => e.name.toLowerCase().endsWith(x.toLowerCase())));
+  e.kind === "dir" || (o.mode === "file" && (!o.accept || o.accept.some((x) => e.name.toLowerCase().endsWith(x.toLowerCase()))));
 
 /** One row: a folder opens, an accepted file can be picked, anything else is shown dimmed. */
 export function rowHtml(e: FsEntry, i: number, o: Pick<PickOptions, "mode" | "accept">, selected: boolean): string {
@@ -72,8 +74,8 @@ export function rowHtml(e: FsEntry, i: number, o: Pick<PickOptions, "mode" | "ac
 }
 
 /** What the list says when it has no rows. */
-export function emptyLine(o: Pick<PickOptions, "mode">, q: string): string {
-  return q.trim() ? "Nothing here matches." : o.mode === "file" ? "No model files in this folder." : "This folder is empty.";
+export function emptyLine(o: Pick<PickOptions, "mode" | "accept">, q: string): string {
+  return q.trim() ? "Nothing here matches." : o.mode === "file" && o.accept ? "No model files in this folder." : "This folder is empty.";
 }
 
 /** A refused folder in a plain sentence. */
@@ -92,10 +94,15 @@ export function crumbsHtml(crumbs: { name: string; path: string }[], root: strin
 }
 
 /** Open the picker; the pick, or null when it is closed. */
-export function pick(o: PickOptions): Promise<Picked | null> {
+export async function pick(o: PickOptions): Promise<Picked | null> {
+  return (await pickMany({ ...o, multi: false }))?.[0] ?? null;
+}
+
+/** Open the picker for one or more files; the picks, or null when it is closed. */
+export function pickMany(o: PickOptions): Promise<Picked[] | null> {
   const local = o.side === "local";
   const mac = api.window.platform === "darwin";
-  return panelDialog<Picked>({
+  return panelDialog<Picked[]>({
     label: o.title,
     cls: "fp",
     key: "picker",
@@ -106,8 +113,10 @@ export function pick(o: PickOptions): Promise<Picked | null> {
         + `<div class="fp-f"><div class="sel"></div><button type="button" class="btn" data-cancel>Cancel</button><button type="button" class="btn primary" data-ok disabled>${esc(o.yes)}</button></div>`;
       const $ = <T extends HTMLElement = HTMLElement>(s: string) => card.querySelector(s) as T;
       const input = $<HTMLInputElement>(".fp-find input");
-      let places: Places | null = null, listing: Listing | null = null, dir = "", error = "", loading = false, q = "", sel = -1, seq = 0, closed = false;
+      let places: Places | null = null, listing: Listing | null = null, dir = "", error = "", loading = false, q = "", chosen = new Set<string>(), anchor = -1, seq = 0, closed = false;
       const shown = () => visible(listing?.entries ?? [], q);
+      /** The files chosen in this folder, in the folder's order. */
+      const picked = () => (listing?.entries ?? []).filter((e) => e.kind === "file" && chosen.has(e.name) && accepts(e, o));
       const root = () => (local ? places?.name || "this computer" : "server");
 
       function drawSide(): void {
@@ -129,7 +138,7 @@ export function pick(o: PickOptions): Promise<Picked | null> {
         if (error) list.innerHTML = `<p class="fp-note">${esc(refusedLine(error))}</p>`;
         else if (!listing) list.innerHTML = loading ? `<p class="fp-note">Opening this folder</p>` : "";
         else {
-          const rows = shown().map((e, i) => rowHtml(e, i, o, i === sel)).join("");
+          const rows = shown().map((e, i) => rowHtml(e, i, o, chosen.has(e.name))).join("");
           list.innerHTML = rows || `<div class="fp-empty">${emptyLine(o, q)}</div>`;
         }
         drawFoot();
@@ -143,15 +152,19 @@ export function pick(o: PickOptions): Promise<Picked | null> {
           s.innerHTML = listing && !error ? `<span class="p" title="${esc(listing.path)}">${esc(midCut(listing.path, 64))}</span><span>${listing.writable ? (listing.free_bytes != null ? `${size(listing.free_bytes)} free` : "") : "Read only"}</span>` : `<span class="hint">Pick a folder</span>`;
           yes.disabled = !ok;
         } else {
-          const e = shown()[sel];
-          s.innerHTML = e && listing ? `<span class="p" title="${esc(join(listing.path, e.name))}">${esc(midCut(join(listing.path, e.name), 72))}</span>` : `<span class="hint">Pick a ${esc((o.accept ?? []).join(" or ") || "file")} file</span>`;
-          yes.disabled = !e;
+          const es = picked();
+          const one = es.length === 1 && listing ? join(listing.path, es[0].name) : "";
+          s.innerHTML = one ? `<span class="p" title="${esc(one)}">${esc(midCut(one, 72))}</span>`
+            : es.length ? `<span class="p">${es.length} files</span><span>${size(es.reduce((n, e) => n + (e.size ?? 0), 0))}</span>`
+            : `<span class="hint">${o.accept ? `Pick a ${esc(o.accept.join(" or "))} file` : o.multi ? "Pick files" : "Pick a file"}</span>`;
+          yes.disabled = !es.length;
+          if (o.multi) yes.textContent = es.length ? `${o.yes} ${es.length} ${es.length === 1 ? "file" : "files"}` : o.yes;
         }
       }
 
       async function go(path: string): Promise<void> {
         const mine = ++seq;
-        dir = path; sel = -1; error = ""; loading = false;
+        dir = path; chosen.clear(); anchor = -1; error = ""; loading = false;
         // the old folder stays on screen for a quick answer; a slow one says it is opening
         const slow = window.setTimeout(() => { if (mine === seq) { loading = true; listing = null; draw(); } }, 200);
         try {
@@ -168,8 +181,8 @@ export function pick(o: PickOptions): Promise<Picked | null> {
 
       async function submit(): Promise<void> {
         if (o.mode === "file") {
-          const e = shown()[sel];
-          if (e && listing && accepts(e, o) && e.kind === "file") finish({ path: join(listing.path, e.name), name: e.name, model: e.model, size: e.size });
+          const es = picked();
+          if (listing && es.length) finish(es.map((e) => ({ path: join(listing!.path, e.name), name: e.name, model: e.model, size: e.size })));
           return;
         }
         if (!listing) return;
@@ -178,10 +191,10 @@ export function pick(o: PickOptions): Promise<Picked | null> {
         try {
           const l = await fsGet<Listing>(o.side, `list?path=${encodeURIComponent(path)}`);
           if (!l.writable) { listing = l; draw(); return; }
-          finish({ path: l.path, name: l.crumbs[l.crumbs.length - 1]?.name ?? l.path, free: l.free_bytes });
+          finish([{ path: l.path, name: l.crumbs[l.crumbs.length - 1]?.name ?? l.path, free: l.free_bytes }]);
         } catch (e) { listing = null; error = errText(e); draw(); }
       }
-      function finish(v: Picked | null): void { closed = true; seq++; done(v); }
+      function finish(v: Picked[] | null): void { closed = true; seq++; done(v); }
 
       card.addEventListener("click", (ev) => {
         const t = ev.target as HTMLElement;
@@ -197,17 +210,23 @@ export function pick(o: PickOptions): Promise<Picked | null> {
           if (e.kind === "dir") void go(join(listing.path, e.name));
           else {
             // the rows stay as they are, so a double click lands on the same one
-            sel = Number(r.dataset.i);
-            card.querySelectorAll(".fr").forEach((x) => x.setAttribute("aria-selected", String(x === r)));
+            const i = Number(r.dataset.i), rows = shown(), m = ev as MouseEvent;
+            if (o.multi && m.shiftKey && anchor >= 0) {
+              chosen = new Set(rows.slice(Math.min(anchor, i), Math.max(anchor, i) + 1).filter((x) => x.kind === "file" && accepts(x, o)).map((x) => x.name));
+            } else if (o.multi && (m.metaKey || m.ctrlKey)) {
+              if (!chosen.delete(e.name)) chosen.add(e.name);
+              anchor = i;
+            } else { chosen = new Set([e.name]); anchor = i; }
+            card.querySelectorAll(".fr").forEach((x) => x.setAttribute("aria-selected", String(chosen.has(rows[Number((x as HTMLElement).dataset.i)]?.name))));
             drawFoot();
           }
         }
       });
       card.addEventListener("dblclick", (ev) => {
         const r = (ev.target as HTMLElement).closest<HTMLButtonElement>(".fr");
-        if (r && !r.disabled && !r.hasAttribute("data-dir") && o.mode === "file") { sel = Number(r.dataset.i); void submit(); }
+        if (r && !r.disabled && !r.hasAttribute("data-dir") && o.mode === "file") { const e = shown()[Number(r.dataset.i)]; if (e) { chosen = new Set([e.name]); void submit(); } }
       });
-      input.addEventListener("input", () => { q = input.value; sel = -1; draw(); });
+      input.addEventListener("input", () => { q = input.value; anchor = -1; draw(); });
 
       draw();
       input.focus();

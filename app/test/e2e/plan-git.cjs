@@ -3,7 +3,7 @@
 // what it takes ("Commit 2 staged" or "Commit all") and committing only what is staged, the branch menu (switch with
 // changes, a new branch through the dialog), the "…" menu's fetch, the history a page at a time, a commit's files and
 // diff, and undoing the last commit. Needs the same variables as plan-agent.cjs; E2E_WORK_DIR becomes a fresh repository
-// with a bare remote beside it, and E2E_PICK_FOLDER names the same folder.
+// with a bare remote beside it.
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -47,8 +47,7 @@ module.exports = async (h) => {
   await until(`document.querySelector("${C} .pick [data-start]")`, "Start in the chat", 30000);
   await click(`${C} .pick [data-start]`);
   await until(`document.querySelector("#machine .hs.ready")`, "the engine ready", 90000);
-  await until(`document.querySelector("${C} .pick [data-pickf-other]")`, "the folder picker", 20000);
-  await click(`${C} [data-pickf-other]`);
+  await require("./fake-setup.cjs").drivers({ js, click, until, wait }, work).folder(C);
   await until(`document.querySelector("${C} .fold[aria-current=true]")`, "the folder picked", 20000);
 
   // Staged and Changes, with counts and letters; the commit box takes what is staged

@@ -31,11 +31,6 @@ export function registerIpc(service: Service, agent: AgentProcess): void {
   handle("machines:peek", (_e, id) => service.peek(id));
   handle("machines:current", () => service.currentMachine());
   handle("machines:discover", () => discover());
-  handle("dialog:folder", async (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender);
-    const r = await (win ? dialog.showOpenDialog(win, { properties: ["openDirectory"] }) : dialog.showOpenDialog({ properties: ["openDirectory"] }));
-    return r.canceled ? null : (r.filePaths[0] ?? null);
-  });
   // a PNG made in the page (the benchmark card), as a data URL: to the clipboard, or to a file the person names
   handle("preview:put", (_e, html) => putPreview(String(html)));
   handle("image:copy", async (_e, url) => {
