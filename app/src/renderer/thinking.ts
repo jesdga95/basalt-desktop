@@ -1,8 +1,8 @@
 // How long a model thinks before it answers. The levels are the engine's: the loaded model's row in the state frame
 // carries `reasoning.supported_efforts` (OpenRouter's shape: highest first, `none` last), and the picker offers Off
 // first, then those tiers from the lowest to the highest. A tier goes as `reasoning_effort` by its name, Off as
-// `enable_thinking: false`. A model that reports no tiers gets Off and On. A chat sends nothing (the template's
-// default) until the user picks a level in it.
+// `enable_thinking: false`. A model that reports no tiers gets Off and On. A chat starts on the last level picked; before
+// any pick it sends nothing (the template's default).
 import type { StateFrame } from "./store";
 
 export interface Level { id: string; name: string; says: string }
@@ -50,10 +50,11 @@ export function think(model: string, frame: StateFrame | null, id: string): Thin
   return { effort: l };
 }
 
-/** The level a chat picked, or "" before it picks one. */
+/** The level a chat picked; before it picks one, the last level picked in any chat, so a new chat keeps it. */
 export function chatLevel(chat: string | null): string {
-  return (chat && localStorage.getItem(`think:${chat}`)) || "";
+  return (chat && localStorage.getItem(`think:${chat}`)) || localStorage.getItem("think:last") || "";
 }
 export function rememberLevel(chat: string | null, id: string): void {
+  localStorage.setItem("think:last", id);
   if (chat) localStorage.setItem(`think:${chat}`, id);
 }

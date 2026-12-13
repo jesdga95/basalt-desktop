@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fit, levels, think } from "../src/renderer/thinking";
+import { chatLevel, fit, levels, rememberLevel, think } from "../src/renderer/thinking";
 
 // the levels come from the engine: the loaded model's row's reasoning.supported_efforts, highest first, none last
 const frame = (efforts?: string[]) => ({ models: [{ id: "qwen4", status: { value: "loaded" }, ...(efforts ? { reasoning: { supported_efforts: efforts } } : {}) }] });
@@ -25,4 +25,18 @@ describe("thinking levels", () => {
     expect(think("qwen4", frame(), "on")).toBe("on");
   });
   it("offer no picker without a model", () => { expect(levels("", frame())).toBeNull(); });
+});
+
+describe("the picked level", () => {
+  it("carries over to a new chat, and each chat keeps its own", () => {
+    const m = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+    expect(chatLevel(null)).toBe("");
+    rememberLevel("a", "high");
+    expect(chatLevel(null)).toBe("high");
+    expect(chatLevel("b")).toBe("high");
+    rememberLevel("b", "off");
+    expect(chatLevel("a")).toBe("high");
+    expect(chatLevel(null)).toBe("off");
+  });
 });
