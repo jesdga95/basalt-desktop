@@ -63,7 +63,10 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// The data folder, made absolute once here: every path derived from it (the models folder, the config, a model's
+    /// path written into the config) is then absolute, and nothing joins the folder to a relative path a second time.
     pub fn new(root: PathBuf) -> Self {
+        let root = std::path::absolute(&root).unwrap_or(root);
         Paths { root }
     }
     pub fn settings(&self) -> PathBuf {
@@ -171,6 +174,21 @@ mod tests {
         assert!(!s.lan);
         assert_eq!(s.model_dirs, vec![ModelDir { path: paths.default_models(), writable: true }]);
         assert!(paths.settings().exists());
+    }
+
+    #[test]
+    fn a_relative_data_dir_is_made_absolute_once() {
+        let paths = Paths::new(PathBuf::from("./data"));
+        assert!(paths.root.is_absolute());
+        assert!(!paths.root.components().any(|c| c == std::path::Component::CurDir));
+        // the model path written into the config, and the way the config check resolves it, name the same file
+        let model = paths.default_models().join("Qwen4-35B-A3B-NVFP4.basalt");
+        assert!(model.is_absolute());
+        assert_eq!(paths.root.join(&model), model);
+        let text = format!(r#"{{"models": [{{"alias": "qwen4", "model": {:?}}}]}}"#, model.display().to_string());
+        let problems = crate::config::check(&text, None, &paths.root);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].message, format!("{} does not exist", model.display()));
     }
 
     #[test]

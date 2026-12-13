@@ -268,6 +268,8 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
     }
     snap["step"] = json!("config");
     publish(app, snap.clone());
+    // one absolute path, written once: the config resolves a relative one against its own folder
+    let model_path = std::path::absolute(&model_path).unwrap_or(model_path);
     let st = api::store(app);
     let current = st.read()?;
     let value: Value = serde_json::from_str(&crate::config::strip_comments(&current)).unwrap_or(json!({}));
@@ -280,10 +282,13 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
     .map_err(|e| e.to_string())?
         + "\n";
     st.write(&text, api::schema(app).as_ref()).map_err(|problems| {
-        format!(
-            "the config has problems: {}",
-            problems.iter().map(|x| x.message.clone()).collect::<Vec<_>>().join("; ")
-        )
+        let details = problems.iter().map(|x| x.message.clone()).collect::<Vec<_>>().join("; ");
+        app.hub.log("manager", &format!("setup: the config has problems: {details}"));
+        if problems.iter().any(|x| x.message.ends_with("does not exist")) {
+            "Basalt couldn't find the model file. Try again.".to_string()
+        } else {
+            "Basalt couldn't save the engine's settings. Try again.".to_string()
+        }
     })?;
     app.hub.send(json!({"type": "config"}));
     snap["step"] = json!("start");
