@@ -234,6 +234,8 @@ function accepts(port: number): Promise<boolean> {
 
 export interface Tunnel {
   port: number;
+  /** False once the ssh process has ended. */
+  isOpen(): boolean;
   close(): void;
 }
 
@@ -252,7 +254,7 @@ export async function openTunnel(t: SshTarget, remotePort: number, timeoutMs = 2
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (exited) throw new Error(`The SSH tunnel to ${t.target} closed: ${stderr.trim() || "no message"}. Check that the machine is reachable and your key is loaded.`);
-    if (await accepts(port)) return { port, close: () => { child.kill(); } };
+    if (await accepts(port)) return { port, isOpen: () => !exited, close: () => { child.kill(); } };
     await new Promise((r) => setTimeout(r, 100));
   }
   child.kill();

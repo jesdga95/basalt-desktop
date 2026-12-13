@@ -21,7 +21,7 @@ export interface PairResult {
 }
 
 export interface LocalOptions {
-  /** The app's data folder: the downloaded Manager lives in `manager/` below it. */
+  /** The app's data folder: downloaded Managers live in `manager/<os>-<arch>/` below it. */
   userData: string;
   env?: NodeJS.ProcessEnv;
   onProgress?: (text: string) => void;
@@ -34,6 +34,18 @@ export function platformName(): { os: string; arch: string } {
   const osName = { win32: "windows", darwin: "macos", linux: "linux" }[process.platform as string];
   if (!osName) throw new Error(`Local mode does not support ${process.platform}.`);
   return { os: osName, arch: process.arch };
+}
+
+/** The Manager binary for a platform from the signed release, downloaded once into the data folder. */
+export async function downloadedManager(userData: string, osName: string, arch: string, onProgress?: (text: string) => void): Promise<string> {
+  const file = path.join(userData, "manager", `${osName}-${arch}`, osName === "windows" ? "basalt-manager.exe" : "basalt-manager");
+  if (existsSync(file)) return file;
+  onProgress?.("Fetching the signed release list");
+  const artifact = pickArtifact(await fetchManifest(RELEASE_URL, releasePub), "manager", osName, arch);
+  mkdirSync(path.dirname(file), { recursive: true });
+  onProgress?.(`Downloading ${artifact.name}`);
+  await download(artifact.url, file, artifact.sha256);
+  return file;
 }
 
 export class LocalManager {
@@ -56,14 +68,7 @@ export class LocalManager {
   async binary(): Promise<string> {
     if (this.env.BASALT_MANAGER_BIN) return this.env.BASALT_MANAGER_BIN;
     const { os: osName, arch } = platformName();
-    const file = path.join(this.opts.userData, "manager", osName === "windows" ? "basalt-manager.exe" : "basalt-manager");
-    if (existsSync(file)) return file;
-    this.opts.onProgress?.("Fetching the signed release list");
-    const artifact = pickArtifact(await fetchManifest(RELEASE_URL, releasePub), "manager", osName, arch);
-    mkdirSync(path.dirname(file), { recursive: true });
-    this.opts.onProgress?.(`Downloading ${artifact.name}`);
-    await download(artifact.url, file, artifact.sha256);
-    return file;
+    return downloadedManager(this.opts.userData, osName, arch, this.opts.onProgress);
   }
 
   /** True when something answers hello on the local port. */
