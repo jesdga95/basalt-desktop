@@ -8,7 +8,7 @@ use candle_core::quantized::{
     GgmlDType, QMatMul, QTensor,
 };
 use candle_core::{DType, Device, Module, Tensor, D};
-use candle_nn::ops::{rms_norm, softmax_last_dim};
+use candle_nn::ops::rms_norm;
 use candle_nn::rotary_emb::rope_thd;
 use std::io::{Read, Seek};
 use std::sync::Arc;
@@ -94,7 +94,7 @@ impl Config {
 
 thread_local! {
     /// Wall time (seconds) spent in quantized matmuls and in the attention core on this thread; read by `bench`.
-    pub static PROF: std::cell::Cell<[f64; 3]> = const { std::cell::Cell::new([0.0; 3]) };
+    pub static PROF: std::cell::Cell<[f64; 8]> = const { std::cell::Cell::new([0.0; 8]) };
 }
 
 /// Quantized linear layer. On CPU every row count goes through the tiled int8 kernels in `qgemm`;
@@ -115,8 +115,7 @@ impl Lin {
             return Ok(self.q.forward(x)?);
         }
         let m = x.dim(0)?;
-        let x = x.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
-        let out = self.qw.matmul(&self.w.data()?, &x, m)?;
+        let out = ops::with_f32(&x.contiguous()?, |x| self.qw.matmul(&self.w.data()?, x, m))??;
         Ok(Tensor::from_vec(out, (m, self.qw.n), &Device::Cpu)?)
     }
 }
@@ -132,10 +131,22 @@ fn qm(m: &Lin, x: &Tensor) -> Result<Tensor> {
     Ok(y)
 }
 
+/// Time `f` into profile slot `i` (0 qmatmul, 1 attention, 2 rms norms, 3 rope + kv write, 4 conv mix, 5 residual, 6 silu*mul, 7 embed).
+fn timed<R>(i: usize, f: impl FnOnce() -> R) -> R {
+    let t = std::time::Instant::now();
+    let r = f();
+    PROF.with(|p| {
+        let mut v = p.get();
+        v[i] += t.elapsed().as_secs_f64();
+        p.set(v);
+    });
+    r
+}
+
 struct Norm(Tensor, f32, Vec<f32>);
 impl Norm {
     fn fwd(&self, x: &Tensor) -> Result<Tensor> {
-        Ok(rms_norm(&x.contiguous()?, &self.0, self.1)?)
+        timed(2, || Ok(rms_norm(&x.contiguous()?, &self.0, self.1)?))
     }
 }
 
@@ -148,7 +159,7 @@ impl Ffn {
     fn fwd(&self, x: &Tensor) -> Result<Tensor> {
         let g = qm(&self.gate, x)?;
         let u = qm(&self.up, x)?;
-        qm(&self.down, &ops::silu_mul(&g, &u)?)
+        qm(&self.down, &timed(6, || ops::silu_mul(&g, &u))?)
     }
 }
 
@@ -374,7 +385,7 @@ impl Model {
         if pos + t > st.max_ctx {
             bail!("context overflow: {} > {}", pos + t, st.max_ctx);
         }
-        let mut x = self.embed(toks)?;
+        let mut x = timed(7, || self.embed(toks))?;
         let rf = self.rope_tables(&self.inv_freq_full, pos, t)?;
         let rs = self.rope_tables(&self.inv_freq_swa, pos, t)?;
         let (g, hd) = (c.n_head, c.head_dim);
@@ -383,7 +394,7 @@ impl Model {
             let y = match (&layer.mixer, ls) {
                 (Mixer::Conv(cv), LayerState::Conv(tail)) => {
                     let bcx = qm(&cv.in_proj, &h)?;
-                    let (y, new_tail) = ops::conv_mix(&bcx, tail, &cv.w, c.n_embd, c.conv_l)?;
+                    let (y, new_tail) = timed(4, || ops::conv_mix(&bcx, tail, &cv.w, c.n_embd, c.conv_l))?;
                     *tail = new_tail;
                     qm(&cv.out_proj, &y)?
                 }
@@ -392,55 +403,40 @@ impl Model {
                     let q = a.q_norm.fwd(&qm(&a.q, &h)?.reshape((t, g, hd))?)?;
                     let k = a.k_norm.fwd(&qm(&a.k, &h)?.reshape((t, kvh, hd))?)?;
                     let v = qm(&a.v, &h)?.reshape((t, kvh, hd))?;
+                    let t_rope = std::time::Instant::now();
                     let (cos, sin) = if a.swa { &rs } else { &rf };
                     let q = rope_thd(&q.unsqueeze(0)?.contiguous()?, cos, sin)?.squeeze(0)?;
                     let k = rope_thd(&k.unsqueeze(0)?.contiguous()?, cos, sin)?.squeeze(0)?;
                     kc.slice_set(&k.transpose(0, 1)?.contiguous()?, 1, pos)?;
                     vc.slice_set(&v.transpose(0, 1)?.contiguous()?, 1, pos)?;
+                    PROF.with(|p| {
+                        let mut v = p.get();
+                        v[3] += t_rope.elapsed().as_secs_f64();
+                        p.set(v);
+                    });
                     let ta = std::time::Instant::now();
-                    // visible key range
-                    let start = if a.swa { (pos + 1).saturating_sub(c.window) } else { 0 };
-                    let s = pos + t - start;
-                    let ks = kc.narrow(1, start, s)?.contiguous()?;
-                    let vs = vc.narrow(1, start, s)?.contiguous()?;
-                    let grp = g / kvh;
-                    // [T, kvh*grp, hd] -> [kvh, grp*T, hd]
-                    let qq = q
-                        .reshape((t, kvh, grp, hd))?
-                        .permute((1, 2, 0, 3))?
-                        .reshape((kvh, grp * t, hd))?
-                        .contiguous()?;
-                    let mut sc = (qq.matmul(&ks.transpose(1, 2)?)? * (1.0 / (hd as f64).sqrt()))?;
-                    if t > 1 || a.swa {
-                        let mut m = vec![0f32; t * s];
-                        for i in 0..t {
-                            let qp = pos + i;
-                            for j in 0..s {
-                                let kp = start + j;
-                                if kp > qp || (a.swa && qp - kp >= c.window) {
-                                    m[i * s + j] = f32::NEG_INFINITY;
-                                }
-                            }
-                        }
-                        let m = Tensor::from_vec(m, (t, s), &self.device)?;
-                        sc = sc.reshape((kvh, grp, t, s))?.broadcast_add(&m)?.reshape((kvh, grp * t, s))?;
-                    }
-                    let p = softmax_last_dim(&sc)?;
-                    let o = p.matmul(&vs)?; // [kvh, grp*T, hd]
-                    let o = o.reshape((kvh, grp, t, hd))?.permute((2, 0, 1, 3))?.reshape((t, g, hd))?;
+                    let window = a.swa.then_some(c.window);
+                    let o = ops::attention(
+                        &q.reshape((t, g * hd))?.contiguous()?,
+                        &qm(&a.gate, &h)?,
+                        kc,
+                        vc,
+                        pos,
+                        window,
+                        (g, kvh, hd),
+                    )?;
                     PROF.with(|p| {
                         let mut v = p.get();
                         v[1] += ta.elapsed().as_secs_f64();
                         p.set(v);
                     });
-                    let o = ops::gate_mul(&o.reshape((t, g * hd))?.contiguous()?, &qm(&a.gate, &h)?, hd)?;
                     qm(&a.o, &o)?
                 }
                 _ => unreachable!(),
             };
-            x = ops::add_norm(&x, &y, layer.post_op.as_ref().map(|n| (&n.2[..], n.1)))?;
+            x = timed(5, || ops::add_norm(&x, &y, layer.post_op.as_ref().map(|n| (&n.2[..], n.1))))?;
             let f = layer.ffn.fwd(&layer.ffn_norm.fwd(&x)?)?;
-            x = ops::add_norm(&x, &f, layer.post_ffn.as_ref().map(|n| (&n.2[..], n.1)))?;
+            x = timed(5, || ops::add_norm(&x, &f, layer.post_ffn.as_ref().map(|n| (&n.2[..], n.1))))?;
         }
         st.tokens.extend_from_slice(toks);
         let last = x.narrow(0, t - 1, 1)?;

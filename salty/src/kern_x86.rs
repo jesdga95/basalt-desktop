@@ -187,7 +187,7 @@ pub unsafe fn q4k_512<const MR: usize>(w: &[Q4K], a: &[&[Q8K]; MR]) -> [f32; MR]
         let (d, dmin) = (h2f(wb.d), h2f(wb.dmin));
         let (sc, mn) = q4k_scales(&wb.scales);
         let mins = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(mn as i64));
-        let sc16 = _mm512_castsi128_si512(_mm_cvtepu8_epi16(_mm_cvtsi64_si128(sc as i64)));
+        let sc32 = _mm512_castsi256_si512(_mm256_cvtepu8_epi32(_mm_cvtsi64_si128(sc as i64)));
         let mut acc = [_mm512_setzero_si512(); MR];
         for h in 0..2 {
             let q = ld512(wb.qs.as_ptr().add(64 * h));
@@ -195,13 +195,14 @@ pub unsafe fn q4k_512<const MR: usize>(w: &[Q4K], a: &[&[Q8K]; MR]) -> [f32; MR]
             let hi = _mm512_and_si512(_mm512_srli_epi16(q, 4), m4);
             let w_a = _mm512_shuffle_i64x2(lo, hi, 0x44); // [lo0, hi0]
             let w_b = _mm512_shuffle_i64x2(lo, hi, 0xEE); // [lo1, hi1]
-            let s_a = _mm512_permutexvar_epi16(idx[2 * h], sc16);
-            let s_b = _mm512_permutexvar_epi16(idx[2 * h + 1], sc16);
+            let s_a = _mm512_permutexvar_epi32(idx[2 * h], sc32);
+            let s_b = _mm512_permutexvar_epi32(idx[2 * h + 1], sc32);
             for r in 0..MR {
                 let p = a[r].get_unchecked(bi).qs.as_ptr() as *const u8;
-                let t_a = _mm512_madd_epi16(_mm512_maddubs_epi16(w_a, ld512(p.add(128 * h))), s_a);
-                let t_b = _mm512_madd_epi16(_mm512_maddubs_epi16(w_b, ld512(p.add(128 * h + 64))), s_b);
-                acc[r] = _mm512_add_epi32(acc[r], _mm512_add_epi32(t_a, t_b));
+                // t = per-lane sums of 4 products (fits i16); dpwssd then adds t * scale (scale lanes have a zero high half)
+                let t_a = _mm512_dpbusd_epi32(_mm512_setzero_si512(), w_a, ld512(p.add(128 * h)));
+                let t_b = _mm512_dpbusd_epi32(_mm512_setzero_si512(), w_b, ld512(p.add(128 * h + 64)));
+                acc[r] = _mm512_dpwssd_epi32(_mm512_dpwssd_epi32(acc[r], t_a, s_a), t_b, s_b);
             }
         }
         for r in 0..MR {
@@ -224,16 +225,15 @@ pub unsafe fn q6k_512<const MR: usize>(w: &[Q6K], a: &[&[Q8K]; MR]) -> [f32; MR]
     let m3 = _mm256_set1_epi8(0x03);
     let m3_512 = _mm512_set1_epi8(0x03);
     let mut fs = [_mm256_setzero_ps(); MR];
-    let idx16 = _mm512_set_epi16(
-        3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-    );
+    let idx16 = _mm512_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
+    let lo16 = _mm512_set1_epi32(0xFFFF);
     let idx_c = [
-        (idx16, _mm512_add_epi16(idx16, _mm512_set1_epi16(4))),
-        (_mm512_add_epi16(idx16, _mm512_set1_epi16(8)), _mm512_add_epi16(idx16, _mm512_set1_epi16(12))),
+        (idx16, _mm512_add_epi32(idx16, _mm512_set1_epi32(4))),
+        (_mm512_add_epi32(idx16, _mm512_set1_epi32(8)), _mm512_add_epi32(idx16, _mm512_set1_epi32(12))),
     ];
     for (bi, wb) in w.iter().enumerate() {
         let d = h2f(wb.d);
-        let sc16w = _mm512_castsi256_si512(_mm256_cvtepi8_epi16(_mm_loadu_si128(wb.scales.as_ptr() as *const __m128i)));
+        let sc32 = _mm512_and_si512(_mm512_cvtepi8_epi32(_mm_loadu_si128(wb.scales.as_ptr() as *const __m128i)), lo16);
         let mut acc = [_mm512_setzero_si512(); MR];
         for c in 0..2 {
             let l = ld512(wb.ql.as_ptr().add(64 * c));
@@ -244,13 +244,13 @@ pub unsafe fn q6k_512<const MR: usize>(w: &[Q6K], a: &[&[Q8K]; MR]) -> [f32; MR]
             let hi23 = _mm512_slli_epi16(_mm512_and_si512(qh23, m3_512), 4);
             let v01 = _mm512_or_si512(_mm512_and_si512(l, m4), hi01);
             let v23 = _mm512_or_si512(_mm512_and_si512(_mm512_srli_epi16(l, 4), m4), hi23);
-            let s01 = _mm512_permutexvar_epi16(idx_c[c].0, sc16w);
-            let s23 = _mm512_permutexvar_epi16(idx_c[c].1, sc16w);
+            let s01 = _mm512_permutexvar_epi32(idx_c[c].0, sc32);
+            let s23 = _mm512_permutexvar_epi32(idx_c[c].1, sc32);
             for r in 0..MR {
                 let p = a[r].get_unchecked(bi).qs.as_ptr() as *const u8;
-                let t01 = _mm512_madd_epi16(_mm512_maddubs_epi16(v01, ld512(p.add(128 * c))), s01);
-                let t23 = _mm512_madd_epi16(_mm512_maddubs_epi16(v23, ld512(p.add(128 * c + 64))), s23);
-                acc[r] = _mm512_add_epi32(acc[r], _mm512_add_epi32(t01, t23));
+                let t01 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), v01, ld512(p.add(128 * c)));
+                let t23 = _mm512_dpbusd_epi32(_mm512_setzero_si512(), v23, ld512(p.add(128 * c + 64)));
+                acc[r] = _mm512_dpwssd_epi32(_mm512_dpwssd_epi32(acc[r], t01, s01), t23, s23);
             }
         }
         let sc16 = _mm256_cvtepi8_epi16(_mm_loadu_si128(wb.scales.as_ptr() as *const __m128i));

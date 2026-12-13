@@ -6,13 +6,13 @@
 //! call: columns are split across threads, and inside a column tile every activation row chunk reuses the
 //! weight rows while they sit in cache. ISA is picked at runtime (AVX-VNNI / AVX2 on x86_64, dotprod on aarch64).
 #![allow(clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks)]
+use crate::pool::par_rows;
 use anyhow::{bail, Result};
 use candle_core::quantized::{
     k_quants::{BlockQ8_0, GgmlType},
     GgmlDType,
 };
 use half::f16;
-use rayon::prelude::*;
 use std::sync::OnceLock;
 
 pub const QK_K: usize = 256;
@@ -150,7 +150,9 @@ pub fn q6k_dot_ref(w: &[Q6K], a: &[Q8K]) -> f32 {
     sum
 }
 
-pub type Dot4<W> = unsafe fn(&[W], &[&[Q8K]; 4]) -> [f32; 4];
+pub type Dot4<W> = unsafe fn(&[W], &[&[Q8K]; MR_MAIN]) -> [f32; MR_MAIN];
+/// Activation rows per weight row in the main kernels.
+pub const MR_MAIN: usize = 8;
 pub type Dot1<W> = unsafe fn(&[W], &[&[Q8K]; 1]) -> [f32; 1];
 
 pub struct Kernels {
@@ -174,9 +176,9 @@ pub fn kernels() -> Result<&'static Kernels> {
         {
             Some(Kernels {
                 name: "avx512-vnni",
-                q4k4: q4k_512::<4>,
+                q4k4: q4k_512::<MR_MAIN>,
                 q4k1: q4k_512::<1>,
-                q6k4: q6k_512::<4>,
+                q6k4: q6k_512::<MR_MAIN>,
                 q6k1: q6k_512::<1>,
             })
         } else if is_x86_feature_detected!("avxvnni")
@@ -186,9 +188,9 @@ pub fn kernels() -> Result<&'static Kernels> {
         {
             Some(Kernels {
                 name: "avx-vnni",
-                q4k4: q4k_vnni::<4>,
+                q4k4: q4k_vnni::<MR_MAIN>,
                 q4k1: q4k_vnni::<1>,
-                q6k4: q6k_vnni::<4>,
+                q6k4: q6k_vnni::<MR_MAIN>,
                 q6k1: q6k_vnni::<1>,
             })
         } else if is_x86_feature_detected!("avx2")
@@ -197,9 +199,9 @@ pub fn kernels() -> Result<&'static Kernels> {
         {
             Some(Kernels {
                 name: "avx2",
-                q4k4: q4k_avx2::<4>,
+                q4k4: q4k_avx2::<MR_MAIN>,
                 q4k1: q4k_avx2::<1>,
-                q6k4: q6k_avx2::<4>,
+                q6k4: q6k_avx2::<MR_MAIN>,
                 q6k1: q6k_avx2::<1>,
             })
         } else {
@@ -218,9 +220,9 @@ pub fn kernels() -> Result<&'static Kernels> {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
             Some(Kernels {
                 name: "neon-dotprod",
-                q4k4: q4k_neon::<4>,
+                q4k4: q4k_neon::<MR_MAIN>,
                 q4k1: q4k_neon::<1>,
-                q6k4: q6k_neon::<4>,
+                q6k4: q6k_neon::<MR_MAIN>,
                 q6k1: q6k_neon::<1>,
             })
         } else {
@@ -242,6 +244,9 @@ pub struct QWeight {
     pub n: usize,
     pub k: usize,
 }
+
+struct QRows(*mut Q8K);
+unsafe impl Sync for QRows {}
 
 struct SyncPtr(*mut f32);
 unsafe impl Send for SyncPtr {}
@@ -266,8 +271,8 @@ fn run_tile<W>(
     optr: &SyncPtr,
 ) {
     let mut r = r0;
-    while r + 4 <= r1 {
-        let a = [0, 1, 2, 3].map(|i| &acts[(r + i) * nb..(r + i + 1) * nb]);
+    while r + MR_MAIN <= r1 {
+        let a = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| &acts[(r + i) * nb..(r + i + 1) * nb]);
         for col in c0..c1 {
             // SAFETY: kernels were selected by runtime feature detection; output cells are disjoint per tile.
             let d = unsafe { d4(&w[col * nb..(col + 1) * nb], &a) };
@@ -275,7 +280,7 @@ fn run_tile<W>(
                 unsafe { *optr.0.add((r + i) * n + col) = *v };
             }
         }
-        r += 4;
+        r += MR_MAIN;
     }
     while r < r1 {
         let a = [&acts[r * nb..(r + 1) * nb]];
@@ -297,7 +302,7 @@ impl QWeight {
         let mut out = vec![0f32; m * n];
         let optr = SyncPtr(out.as_mut_ptr());
         let optr = &optr;
-        let threads = rayon::current_num_threads();
+        let threads = crate::pool::threads();
         let nt = (n / (threads * 12)).clamp(2, 32);
         match self.dtype {
             GgmlDType::Q4K | GgmlDType::Q6K => {
@@ -308,7 +313,13 @@ impl QWeight {
                 if m < 16 {
                     acts.chunks_mut(nb).zip(x.chunks(k)).for_each(|(a, xs)| quantize_q8k(xs, a));
                 } else {
-                    acts.par_chunks_mut(nb).zip(x.par_chunks(k)).for_each(|(a, xs)| quantize_q8k(xs, a));
+                    let ar = QRows(acts.as_mut_ptr());
+                    let ar = &ar;
+                    par_rows(m, 4, &|r| {
+                        quantize_q8k(&x[r * k..(r + 1) * k], unsafe {
+                            std::slice::from_raw_parts_mut(ar.0.add(r * nb), nb)
+                        })
+                    });
                 }
                 add_ns(0, t_q);
                 let t_d = std::time::Instant::now();
@@ -328,9 +339,9 @@ impl QWeight {
                 } else {
                     32
                 };
-                let mc = ((256 * 1024 / (nb * 292)) / 4 * 4).clamp(4, m.max(4));
+                let mc = ((256 * 1024 / (nb * 292)) / MR_MAIN * MR_MAIN).clamp(MR_MAIN, m.max(MR_MAIN));
                 let (ct, rt) = (n.div_ceil(nt), m.div_ceil(mc));
-                (0..ct * rt).into_par_iter().for_each(|t| {
+                crate::pool::global().run(ct * rt, &|t| {
                     let (c, r) = (t % ct, t / ct);
                     tile(((c * nt), ((c + 1) * nt).min(n)), (r * mc, ((r + 1) * mc).min(m)));
                 });
@@ -340,9 +351,11 @@ impl QWeight {
                 let nb = k / 32;
                 let w: &[BlockQ8_0] = cast(wbytes);
                 let mut acts = vec![BlockQ8_0::zeros(); m * nb];
-                acts.par_chunks_mut(nb).zip(x.par_chunks(k)).for_each(|(a, xs)| BlockQ8_0::from_float(xs, a));
+                for (a, xs) in acts.chunks_mut(nb).zip(x.chunks(k)) {
+                    BlockQ8_0::from_float(xs, a);
+                }
                 let acts = &acts;
-                (0..n.div_ceil(nt)).into_par_iter().for_each(|t| {
+                crate::pool::global().run(n.div_ceil(nt), &|t| {
                     for col in t * nt..((t + 1) * nt).min(n) {
                         let wr = &w[col * nb..(col + 1) * nb];
                         for r in 0..m {
@@ -397,7 +410,7 @@ mod tests {
             })
             .collect();
         let mut out = vec![Q8K::ZERO; nb * rows];
-        out.par_chunks_mut(nb).zip(x.par_chunks(nb * QK_K)).for_each(|(o, xs)| quantize_q8k(xs, o));
+        out.chunks_mut(nb).zip(x.chunks(nb * QK_K)).for_each(|(o, xs)| quantize_q8k(xs, o));
         out
     }
 
@@ -411,7 +424,7 @@ mod tests {
     #[test]
     fn kernels_match_reference() {
         let nb = 9;
-        let a = acts(nb, 4);
+        let a = acts(nb, MR_MAIN);
         let rows: Vec<&[Q8K]> = a.chunks(nb).collect();
         let mut w4 = rand_bytes::<Q4K>(nb, 7);
         fix_f16_q4(&mut w4);
@@ -420,9 +433,9 @@ mod tests {
             b.d = f16::from_f32(0.003);
         }
         let k = kernels().unwrap();
-        let r4 = unsafe { (k.q4k4)(&w4, &[rows[0], rows[1], rows[2], rows[3]]) };
-        let r6 = unsafe { (k.q6k4)(&w6, &[rows[0], rows[1], rows[2], rows[3]]) };
-        for i in 0..4 {
+        let r4 = unsafe { (k.q4k4)(&w4, &[rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7]]) };
+        let r6 = unsafe { (k.q6k4)(&w6, &[rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7]]) };
+        for i in 0..MR_MAIN {
             let e4 = q4k_dot_ref(&w4, rows[i]);
             let e6 = q6k_dot_ref(&w6, rows[i]);
             assert!((r4[i] - e4).abs() <= 1e-4 * e4.abs().max(1.0), "q4k {} {} vs {}", k.name, r4[i], e4);
@@ -466,7 +479,7 @@ mod tests {
     #[ignore]
     fn kernel_speed() {
         let nb = 8; // k = 2048
-        let a = acts(nb, 4);
+        let a = acts(nb, MR_MAIN);
         let rows: Vec<&[Q8K]> = a.chunks(nb).collect();
         let mut w4 = rand_bytes::<Q4K>(nb * 64, 7);
         fix_f16_q4(&mut w4);
@@ -475,8 +488,8 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         {
             use crate::kern_x86::*;
-            variants.push(("avx2", q4k_avx2::<4>));
-            variants.push(("avx-vnni", q4k_vnni::<4>));
+            variants.push(("avx2", q4k_avx2::<MR_MAIN>));
+            variants.push(("avx-vnni", q4k_vnni::<MR_MAIN>));
         }
         for (name, f) in variants {
             let cols = 64usize;
@@ -486,11 +499,16 @@ mod tests {
                 let t = std::time::Instant::now();
                 for _ in 0..3000 {
                     for c in 0..cols {
-                        let r = unsafe { f(&w4[c * nb..(c + 1) * nb], &[rows[0], rows[1], rows[2], rows[3]]) };
+                        let r = unsafe {
+                            f(
+                                &w4[c * nb..(c + 1) * nb],
+                                &[rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], rows[6], rows[7]],
+                            )
+                        };
                         sink += r[0];
                     }
                 }
-                let ops = 2.0 * 3000.0 * cols as f64 * nb as f64 * 256.0 * 4.0;
+                let ops = 2.0 * 3000.0 * cols as f64 * nb as f64 * 256.0 * MR_MAIN as f64;
                 best = best.max(ops / t.elapsed().as_secs_f64() / 1e9);
             }
             println!("{name}: {best:.1} GOPS (sink {sink})");

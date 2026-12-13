@@ -6,6 +6,7 @@ mod kern_arm;
 mod kern_x86;
 mod model;
 mod ops;
+mod pool;
 mod qgemm;
 mod sampler;
 mod server;
@@ -97,6 +98,7 @@ fn main() -> Result<()> {
     if threads > 0 {
         // candle sizes its GEMM parallelism from this variable (set while still single-threaded)
         std::env::set_var("RAYON_NUM_THREADS", threads.to_string());
+        pool::init(threads);
         rayon::ThreadPoolBuilder::new().num_threads(threads).build_global()?;
     }
     match cli.cmd {
@@ -106,7 +108,7 @@ fn main() -> Result<()> {
             let tok = tokenizers::Tokenizer::from_file(&tok_path)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", tok_path.display()))?;
             let m = model::Model::load(&model, &device(metal)?)?;
-            eprintln!("basalt-salty: {} kernels, {} threads", qgemm::kernels()?.name, rayon::current_num_threads());
+            eprintln!("basalt-salty: {} kernels, {} threads", qgemm::kernels()?.name, pool::threads());
             let engine = engine::Engine::spawn(m, tok, ctx)?;
             let app = Arc::new(server::App { engine, token, model_name, ctx, counter: Default::default() });
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?.block_on(
@@ -147,7 +149,7 @@ fn main() -> Result<()> {
             let t0 = std::time::Instant::now();
             let mut logits = m.forward(&mut st, &ids)?;
             let pp_s = t0.elapsed().as_secs_f64();
-            let pp_prof = model::PROF.with(|p| p.replace([0.0; 3]));
+            let pp_prof = model::PROF.with(|p| p.replace([0.0; 8]));
             let t1 = std::time::Instant::now();
             for _ in 0..tg {
                 let t = sampler::argmax(&logits.to_vec1::<f32>()?);
@@ -160,7 +162,8 @@ fn main() -> Result<()> {
                 qgemm::PROF_NS[1].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9
             );
             let tg_prof = model::PROF.with(|p| p.get());
-            eprintln!("profile pp: qmatmul {:.2}s (dequant {:.2}s) attn-core {:.2}s of {pp_s:.2}s | tg: qmatmul {:.2}s attn-core {:.2}s of {tg_s:.2}s", pp_prof[0], pp_prof[2], pp_prof[1], tg_prof[0], tg_prof[1]);
+            eprintln!("prefill per-op seconds: qmatmul {:.2} attention {:.2} rms-norms {:.2} rope+kv {:.2} conv {:.2} residual {:.2} silu*mul {:.2} embed {:.2}", pp_prof[0], pp_prof[1], pp_prof[2], pp_prof[3], pp_prof[4], pp_prof[5], pp_prof[6], pp_prof[7]);
+            eprintln!("decode per-op seconds: qmatmul {:.2} attention {:.2} rms-norms {:.2} rope+kv {:.2} conv {:.2} residual {:.2} silu*mul {:.2} embed {:.2}", tg_prof[0], tg_prof[1], tg_prof[2], tg_prof[3], tg_prof[4], tg_prof[5], tg_prof[6], tg_prof[7]);
             println!(
                 "{{\"pp\":{pp},\"pp_tps\":{:.2},\"tg\":{tg},\"tg_tps\":{:.2}}}",
                 pp as f64 / pp_s,
