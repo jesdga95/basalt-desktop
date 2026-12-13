@@ -214,8 +214,8 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .conv .ch > b { flex: 0 1 auto; max-width: 50%; } .conv .ch > span.dim { flex: 1 1 0; }
 .conv .ch .r { margin-left: auto; font: 400 12px/1 var(--mono); color: var(--fg-3); }
 .conv .ch .btn { height: 26px; padding: 0 10px; font-size: 12px; flex: none; }
-.msgs { flex: 1; overflow: auto; padding: 22px 22px 10px; display: flex; flex-direction: column; gap: 14px; }
-.cm { display: flex; flex-direction: column; max-width: 88%; }
+.msgs { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 22px 22px 10px; display: flex; flex-direction: column; gap: 14px; }
+.cm { display: flex; flex-direction: column; max-width: 88%; min-width: 0; }
 .cm.u { align-self: flex-end; align-items: flex-end; }
 .bb { padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; background: var(--surface); font: 400 14px/1.6 var(--sans); color: var(--fg); user-select: text; overflow-wrap: anywhere; }
 .cm.u .bb { background: var(--b800); border-radius: 14px 14px 4px 14px; white-space: pre-wrap; }
@@ -242,7 +242,7 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .tgl { display: flex; gap: 16px; padding: 0 16px 12px; font: 400 12px/1 var(--sans); color: var(--fg-3); align-items: center; flex: none; }
 .tgl button.on { color: var(--accent); }
 .tgl .r { margin-left: auto; font-family: var(--mono); }
-.tth { display: grid; gap: 2px; margin: 2px 0 8px; }
+.tth { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 2px 0 8px; }
 .tch { display: flex; align-items: center; gap: 8px; min-height: 26px; font: 500 12.5px/1.2 var(--sans); color: var(--fg-2); }
 .tch .ti { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 5px; color: var(--fg-3); background: #090B0D; flex: none; }
 .tch .ti svg { width: 12px; height: 12px; }
