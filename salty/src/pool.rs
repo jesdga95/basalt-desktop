@@ -29,13 +29,15 @@ pub struct Pool {
 const SPIN: Duration = Duration::from_millis(2);
 
 fn work(job: &Job) {
-    // SAFETY: `f` outlives every call: `run` returns only after `done == total`, and no call is made for i >= total.
-    let f: &(dyn Fn(usize) + Sync) = unsafe { *(job.f as *const &(dyn Fn(usize) + Sync)) };
     loop {
         let i = job.next.fetch_add(1, Ordering::Relaxed);
         if i >= job.total {
             break;
         }
+        // SAFETY: only a claimed index (i < total) may touch `f`: `run` does not return before every claimed index has
+        // finished, so the pointer is valid here. A worker holding a finished job must never read `f` (the thread that
+        // owned it may be gone), which is why this is not hoisted above the claim.
+        let f: &(dyn Fn(usize) + Sync) = unsafe { *(job.f as *const &(dyn Fn(usize) + Sync)) };
         f(i);
         job.done.fetch_add(1, Ordering::Release);
     }
@@ -154,4 +156,33 @@ pub fn par_rows(n: usize, block: usize, f: &(dyn Fn(usize) + Sync)) {
             f(i);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Many short-lived caller threads, each running a few jobs and exiting while the workers are still spinning on
+    /// their last job: workers must never touch a finished job's closure (its thread's stack may already be gone).
+    #[test]
+    fn workers_survive_exited_callers() {
+        init(4);
+        let hs: Vec<_> = (0..16)
+            .map(|k| {
+                std::thread::spawn(move || {
+                    for r in 0..20 {
+                        let sum = AtomicUsize::new(0);
+                        global().run(32, &|i| {
+                            sum.fetch_add(i + k + r, Ordering::Relaxed);
+                        });
+                        assert_eq!(sum.load(Ordering::Relaxed), (0..32).map(|i| i + k + r).sum::<usize>());
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
