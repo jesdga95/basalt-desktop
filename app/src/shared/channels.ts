@@ -10,6 +10,11 @@ export interface Invocations {
   "machines:select": [[id: string], void];
   "machines:current": [[], unknown];
   "machines:discover": [[], unknown];
+  "chats:list": [[], unknown];
+  "chats:get": [[id: string], unknown];
+  "chats:put": [[chat: unknown], unknown];
+  "chats:remove": [[id: string], void];
+  "dialog:folder": [[], unknown];
   "pair:local": [[], unknown];
   "pair:lan": [[host: string, port: number, code: string], unknown];
   "pair:ssh": [[target: string, sshArgs: string[], progressId: number], unknown];

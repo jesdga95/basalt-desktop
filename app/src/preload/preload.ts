@@ -32,6 +32,13 @@ const api: BasaltApi = {
     current: () => call("machines:current") as ReturnType<BasaltApi["machines"]["current"]>,
     discover: () => call("machines:discover") as ReturnType<BasaltApi["machines"]["discover"]>,
   },
+  chats: {
+    list: () => call("chats:list") as ReturnType<BasaltApi["chats"]["list"]>,
+    get: (id) => call("chats:get", id) as ReturnType<BasaltApi["chats"]["get"]>,
+    put: (c) => call("chats:put", c) as ReturnType<BasaltApi["chats"]["put"]>,
+    remove: (id) => call("chats:remove", id),
+  },
+  pickFolder: () => call("dialog:folder") as ReturnType<BasaltApi["pickFolder"]>,
   pair: {
     local: () => call("pair:local") as ReturnType<BasaltApi["pair"]["local"]>,
     lan: (host, port, code) => call("pair:lan", host, port, code) as ReturnType<BasaltApi["pair"]["lan"]>,

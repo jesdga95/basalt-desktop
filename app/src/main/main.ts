@@ -1,6 +1,7 @@
 // The Electron main process: one window, the IPC surface the renderer uses, and the connections to Managers.
 import { app, BrowserWindow, safeStorage } from "electron";
 import path from "node:path";
+import { ChatStore } from "./chats";
 import { registerIpc } from "./ipc";
 import type { TokenCodec } from "./machines";
 import { Service } from "./service";
@@ -37,7 +38,7 @@ void app.whenReady().then(() => {
     userData: app.getPath("userData"),
     codec: keychainCodec,
   });
-  registerIpc(service);
+  registerIpc(service, new ChatStore(app.getPath("userData")));
   app.on("will-quit", () => service.shutdown());
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

@@ -58,6 +58,14 @@ export interface InstallProgress {
   output: string;
 }
 
+/** A workspace folder on a machine: tools for a chat in it run there. */
+export interface ChatFolder { machine: string; id: string; name: string; path: string }
+
+export interface ChatSummary { id: string; title: string; folder: ChatFolder | null; updated: number }
+
+/** A saved conversation: the turns as the renderer keeps them (OpenAI messages plus display fields). */
+export interface ChatRecord extends ChatSummary { turns: unknown[] }
+
 /** A Manager found on the local network: where to pair, and the certificate it announced. */
 export interface FoundManager { name: string; host: string; port: number; fingerprint: string; version: string }
 
@@ -70,6 +78,14 @@ export interface BasaltApi {
     /** Managers announcing themselves on the local network (mDNS), found in a short browse. */
     discover(): Promise<FoundManager[]>;
   };
+  chats: {
+    list(): Promise<ChatSummary[]>;
+    get(id: string): Promise<ChatRecord>;
+    put(c: Omit<ChatRecord, "id" | "updated"> & { id?: string }): Promise<ChatRecord>;
+    remove(id: string): Promise<void>;
+  };
+  /** A folder picked in the system dialog, or null when cancelled. */
+  pickFolder(): Promise<string | null>;
   pair: {
     local(): Promise<MachineInfo>;
     lan(host: string, port: number, code: string): Promise<MachineInfo>;

@@ -1,7 +1,8 @@
 // Wires the Service to the renderer: every call answers with a Reply, pushes go to the window that asked.
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { InstallProgress } from "../shared/api";
 import { PUSH, type Invocations, type Reply } from "../shared/channels";
+import type { ChatStore } from "./chats";
 import { discover } from "./discover";
 import type { Service } from "./service";
 
@@ -15,7 +16,7 @@ function handle<C extends keyof Invocations>(channel: C, fn: (e: IpcMainInvokeEv
   });
 }
 
-export function registerIpc(service: Service): void {
+export function registerIpc(service: Service, chats: ChatStore): void {
   const subscribed = new Set<number>();
   const push = (wc: WebContents, channel: string, payload: unknown): void => {
     if (!wc.isDestroyed()) wc.send(channel, payload);
@@ -26,6 +27,15 @@ export function registerIpc(service: Service): void {
   handle("machines:select", (_e, id) => service.selectMachine(id));
   handle("machines:current", () => service.currentMachine());
   handle("machines:discover", () => discover());
+  handle("chats:list", () => chats.list());
+  handle("chats:get", (_e, id) => chats.get(id));
+  handle("chats:put", (_e, c) => chats.put(c as Parameters<ChatStore["put"]>[0]));
+  handle("chats:remove", (_e, id) => chats.remove(id));
+  handle("dialog:folder", async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const r = await (win ? dialog.showOpenDialog(win, { properties: ["openDirectory"] }) : dialog.showOpenDialog({ properties: ["openDirectory"] }));
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
   handle("pair:local", () => service.pairLocal());
   handle("pair:lan", (_e, host, port, code) => service.pairLan(host, port, code));
   handle("pair:ssh", (e, target, sshArgs, progressId) =>
