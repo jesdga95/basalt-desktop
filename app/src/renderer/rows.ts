@@ -40,6 +40,8 @@ export function rowFor(kind: AgentKind, c: ToolCall, folder = ""): Row {
       return { verb: "Listed", arg: rel && rel !== "." ? rel : folder || "the folder", icon: "folder" };
     }
     case "view_image": return { verb: "Viewed", doing: "View", arg: s("path"), icon: "image" };
+    case "write": return { verb: "Wrote", ask: "Write", arg: s("path"), icon: "edit" };
+    // an edit with no old text is a whole-file write from before write was its own tool
     case "edit": return a.old ? { verb: "Edited", ask: "Edit", arg: s("path"), icon: "edit" } : { verb: "Wrote", ask: "Write", arg: s("path"), icon: "edit" };
     case "run": return { verb: "Ran", ask: "Run", arg: s("command"), icon: "run" };
     case "task": return { verb: "Asked a helper", arg: s("task"), icon: "search" };

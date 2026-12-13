@@ -123,6 +123,7 @@ module.exports = async (h) => {
   await idle(C, "the creation turn to end");
   if (await js(`!!document.querySelector(".dlg") || !document.querySelector("${C} .dock").hidden`)) throw new Error("Auto asked first");
   if (!exists("fresh.txt")) throw new Error("Auto did not create the file");
+  if (!(await js(`[...document.querySelectorAll("${C} .srow")].some((r) => r.textContent.startsWith("Wrote fresh.txt"))`))) throw new Error("the new file's step does not read Wrote");
   if (await js(`!document.querySelector("#drawer.on") || !!document.querySelector("#p-files.on")`)) throw new Error("a write took the panel from Salty");
   await shot("autoopen-salty-kept");
   await shot("coding-03-auto");

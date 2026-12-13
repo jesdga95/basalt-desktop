@@ -207,8 +207,6 @@ pub struct Edit {
     pub removed: usize,
 }
 
-/// Replace `old` (which must occur exactly once) with `new`; with `old` empty, write the whole file: a new one, or all
-/// of an existing one (the diff shows every line that changes).
 /// Why an edit found no file: it says so, names the files of the same kind beside it (the model often half-remembers a
 /// name), and says how to create one.
 fn missing(path: &Path, rel: &str) -> String {
@@ -225,23 +223,47 @@ fn missing(path: &Path, rel: &str) -> String {
     near.sort();
     near.truncate(5);
     let beside = if near.is_empty() { String::new() } else { format!(" Files like it there: {}.", near.join(", ")) };
-    format!("{rel} does not exist.{beside} To create a file, send its whole text with old left empty.")
+    format!("{rel} does not exist.{beside} To create a file, use write.")
 }
 
-pub fn plan_edit(root: &Path, rel_path: &str, old: &str, new: &str) -> Result<Edit, String> {
+/// The 1-based line each match of `old` starts on, at most ten.
+fn lines_of(text: &str, old: &str) -> Vec<usize> {
+    text.match_indices(old).take(10).map(|(i, _)| text[..i].matches('\n').count() + 1).collect()
+}
+
+/// Plan a change to `rel_path`. With `old` (which must occur exactly once), replace it by `new`; with none, write
+/// `new` as the whole file: a new one, or all of an existing one (the diff shows every line that changes).
+pub fn plan_edit(root: &Path, rel_path: &str, old: Option<&str>, new: &str) -> Result<Edit, String> {
     let path = resolve(root, rel_path)?;
-    let (before, after) = if old.is_empty() {
-        let before = if path.exists() { Some(text_of(&path, rel_path)?) } else { None };
-        (before, new.to_string())
-    } else {
-        if !path.exists() {
-            return Err(missing(&path, rel_path));
-        }
-        let text = text_of(&path, rel_path)?;
-        match text.matches(old).count() {
-            1 => (Some(text.clone()), text.replacen(old, new, 1)),
-            0 => return Err(format!("{rel_path}: the text to replace is not in the file")),
-            n => return Err(format!("{rel_path}: the text to replace occurs {n} times; include more around it")),
+    let (before, after) = match old {
+        None => (if path.exists() { Some(text_of(&path, rel_path)?) } else { None }, new.to_string()),
+        Some(old) => {
+            if !path.exists() {
+                return Err(missing(&path, rel_path));
+            }
+            if old == new {
+                return Err(format!("{rel_path} already says that: old and new are the same"));
+            }
+            if old.is_empty() {
+                return Err(format!(
+                    "old is empty: give the text to replace in {rel_path}. To write the whole file, use write."
+                ));
+            }
+            let text = text_of(&path, rel_path)?;
+            match text.matches(old).count() {
+                1 => (Some(text.clone()), text.replacen(old, new, 1)),
+                0 => {
+                    return Err(format!(
+                        "old is not in {rel_path}: read the file and copy the text exactly, whitespace included"
+                    ))
+                }
+                n => {
+                    let at = lines_of(&text, old).iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+                    return Err(format!(
+                        "old appears {n} times in {rel_path}, at lines {at}: include more of the surrounding lines so it matches once"
+                    ));
+                }
+            }
         }
     };
     let d = similar::TextDiff::from_lines(before.as_deref().unwrap_or(""), &after);
@@ -323,24 +345,37 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("pelican-on-a-bicycle.svg"), "<svg/>").unwrap();
         std::fs::write(d.path().join("notes.md"), "x").unwrap();
-        let e = plan_edit(d.path(), "pelican-bicycle.svg", "<svg", "<svg ").unwrap_err();
-        assert_eq!(e, "pelican-bicycle.svg does not exist. Files like it there: pelican-on-a-bicycle.svg. To create a file, send its whole text with old left empty.");
+        let e = plan_edit(d.path(), "pelican-bicycle.svg", Some("<svg"), "<svg ").unwrap_err();
+        assert_eq!(e, "pelican-bicycle.svg does not exist. Files like it there: pelican-on-a-bicycle.svg. To create a file, use write.");
     }
 
     #[test]
-    fn edits_replace_once_write_whole_files_and_apply_only_unchanged_files() {
+    fn edits_replace_once_and_say_what_to_do_when_they_cannot() {
         let d = folder();
-        let e = plan_edit(d.path(), "src/charts/bench.ts", "legend: top", "legend: bottom").unwrap();
+        let f = "src/charts/bench.ts";
+        let e = plan_edit(d.path(), f, Some("legend: top"), "legend: bottom").unwrap();
         assert_eq!((e.added, e.removed), (1, 1));
         assert!(e.diff.contains("-legend: top\n+legend: bottom"));
-        assert!(plan_edit(d.path(), "src/charts/bench.ts", "const", "let").unwrap_err().contains("2 times"));
-        assert!(plan_edit(d.path(), "src/charts/bench.ts", "nope", "x").unwrap_err().contains("not in the file"));
+        let many = plan_edit(d.path(), f, Some("const"), "let").unwrap_err();
+        assert!(
+            many.contains("2 times") && many.contains("lines 1, 3") && many.contains("more of the surrounding lines")
+        );
+        let none = plan_edit(d.path(), f, Some("nope"), "x").unwrap_err();
+        assert!(none.contains("copy the text exactly, whitespace included"));
+        assert!(plan_edit(d.path(), f, Some("const"), "const").unwrap_err().contains("already says that"));
+        assert!(plan_edit(d.path(), f, Some(""), "x").unwrap_err().contains("use write"));
         apply_edit(&e).unwrap();
-        assert!(std::fs::read_to_string(d.path().join("src/charts/bench.ts")).unwrap().contains("legend: bottom"));
+        assert!(std::fs::read_to_string(d.path().join(f)).unwrap().contains("legend: bottom"));
         assert!(apply_edit(&e).unwrap_err().contains("changed since"));
-        let n = plan_edit(d.path(), "src/new.ts", "", "x\n").unwrap();
+    }
+
+    #[test]
+    fn a_write_creates_or_replaces_a_whole_file() {
+        let d = folder();
+        let n = plan_edit(d.path(), "src/new.ts", None, "x\n").unwrap();
+        assert!(n.before.is_none());
         apply_edit(&n).unwrap();
-        let whole = plan_edit(d.path(), "src/new.ts", "", "y\n").unwrap();
+        let whole = plan_edit(d.path(), "src/new.ts", None, "y\n").unwrap();
         assert!(whole.diff.contains("-x\n+y"));
         apply_edit(&whole).unwrap();
         assert_eq!(std::fs::read_to_string(d.path().join("src/new.ts")).unwrap(), "y\n");

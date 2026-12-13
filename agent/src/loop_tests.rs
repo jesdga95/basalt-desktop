@@ -154,7 +154,7 @@ async fn a_tool_round_then_an_answer() {
     let sent = r.script.lock().unwrap().1.clone();
     assert_eq!(sent[0]["stream_options"]["include_usage"], true);
     assert!(sent[0].get("chat_template_kwargs").is_none(), "no level picked: the template's default");
-    assert_eq!(sent[0]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(sent[0]["tools"].as_array().unwrap().len(), 7);
     // the second request carries the calls and both results, in order
     let m = sent[1]["messages"].as_array().unwrap();
     assert_eq!(
@@ -223,6 +223,29 @@ async fn an_edit_waits_for_the_user_and_is_decided_once() {
     assert_eq!(t[2]["content"], "Edited a.txt (+1 -1).");
     assert_eq!((t[2]["note"].as_str(), t[2]["edit"]["added"].as_u64()), (Some("+1 \u{2212}1"), Some(1)));
     assert!(t[2]["edit"]["diff"].as_str().unwrap().contains("+new"));
+}
+
+#[tokio::test]
+async fn a_write_is_planned_like_an_edit_and_reads_as_wrote() {
+    let write = call_reply(&[("w1", "write", r#"{"path":"b.txt","content":"fresh\n"}"#)]);
+    let r = rig(vec![&write, &text_reply("ok")]).await;
+    let agent = work_agent(&r);
+    let (ctx, turns) = (r.ctx.clone(), r.turns.clone());
+    let a2 = agent.clone();
+    let task = tokio::spawn(async move { run(&ctx, &turns, Some(&a2), true).await });
+    let id = loop {
+        if let Some(id) = r.turns.snapshot().iter().find_map(|t| t["pending"]["id"].as_str().map(String::from)) {
+            break id;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(!r.dir.path().join("b.txt").exists());
+    assert!(r.ctx.decide(&id, Decision { yes: true, prefix: None, reason: String::new() }));
+    assert_eq!(task.await.unwrap(), Outcome::Done);
+    assert_eq!(std::fs::read_to_string(r.dir.path().join("b.txt")).unwrap(), "fresh\n");
+    let t = r.turns.snapshot();
+    assert_eq!(t[2]["content"], "Wrote b.txt (+1 -0).");
+    assert_eq!(t[2]["edit"]["path"], "b.txt");
 }
 
 #[tokio::test]
@@ -586,6 +609,21 @@ async fn view_image_is_offered_only_to_a_model_that_takes_images() {
 }
 
 #[tokio::test]
+async fn the_coding_agent_has_write_and_edit_as_two_tools() {
+    let r = rig(vec![]).await;
+    let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
+    let a = agents::work(&f, "box", false, false);
+    let names = tool_names(&a);
+    assert!(names.contains(&"write".to_string()) && names.contains(&"edit".to_string()));
+    let req = |n: &str| {
+        a.tools.iter().find(|t| t["function"]["name"] == n).unwrap()["function"]["parameters"]["required"].clone()
+    };
+    assert_eq!(req("write"), json!(["path", "content"]));
+    assert_eq!(req("edit"), json!(["path", "old", "new"]));
+    assert!(!tool_names(&agents::helper(&f)).contains(&"write".to_string()));
+}
+
+#[tokio::test]
 async fn a_call_to_view_image_without_the_tool_is_refused() {
     let call = call_reply(&[("c1", "view_image", r#"{"path":"p.png"}"#)]);
     let r = rig(vec![&call, &text_reply("ok")]).await;
@@ -610,7 +648,7 @@ async fn a_viewed_image_goes_to_the_model_as_a_user_part_after_the_tool_results(
     assert_eq!(t[2]["note"], "1568\u{d7}523");
     assert!(t[2]["image"].as_str().unwrap().starts_with("data:image/png;base64,"));
     let sent = r.script.lock().unwrap().1.clone();
-    assert_eq!(sent[0]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(sent[0]["tools"].as_array().unwrap().len(), 8);
     let m = sent[1]["messages"].as_array().unwrap();
     assert_eq!(
         m.iter().map(|x| x["role"].as_str().unwrap()).collect::<Vec<_>>(),

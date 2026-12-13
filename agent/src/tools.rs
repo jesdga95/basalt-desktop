@@ -68,8 +68,14 @@ pub fn describe(name: &str, r: &Value) -> (String, String) {
             };
             (format!("Image attached below: {} ({w}\u{d7}{h}{from})", text("path")), format!("{w}\u{d7}{h}"))
         }
-        "edit" => (
-            format!("Edited {} (+{} -{}).", text("path"), n(r, "added"), n(r, "removed")),
+        "write" | "edit" => (
+            format!(
+                "{} {} (+{} -{}).",
+                if name == "write" { "Wrote" } else { "Edited" },
+                text("path"),
+                n(r, "added"),
+                n(r, "removed")
+            ),
             format!("+{} \u{2212}{}", n(r, "added"), n(r, "removed")),
         ),
         "run" => {
@@ -174,7 +180,7 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             turns.flush();
             let r = ctx.app.work.decide(&folder.id, &id, d.yes, &out).await?;
             if !d.yes {
-                let what = if name == "edit" { "edit" } else { "command" };
+                let what = if name == "run" { "command" } else { "edit" };
                 let why = d.reason.trim();
                 return Ok(if why.is_empty() {
                     format!("The user denied this {what}.")
@@ -188,7 +194,7 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             r
         }
     };
-    if name == "edit" {
+    if name == "write" || name == "edit" {
         let e = json!({"path": result["path"], "diff": result["diff"], "added": result["added"], "removed": result["removed"]});
         turns.edit(t, |x| x["edit"] = e);
     }

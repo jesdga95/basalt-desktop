@@ -127,7 +127,7 @@ impl Work {
         self.folders.lock().unwrap().iter().find(|f| f.id == id).cloned().ok_or_else(|| format!("no folder {id}"))
     }
 
-    /// One tool call in a folder. read, search and list answer now. edit and run wait for approval, unless `auto`
+    /// One tool call in a folder. read, search and list answer now. write, edit and run wait for approval, unless `auto`
     /// (the chat's Auto mode) lets them through. A command's output goes to `out` while it runs.
     pub async fn tool(
         &self,
@@ -149,8 +149,12 @@ impl Work {
                 done(fs::tree(&f.path, s("path").unwrap_or(""), n("depth").unwrap_or(2)).map(|t| json!({"entries": t})))
             }
             "view_image" => done(image::view(&f.path, need("path")?).map(|v| json!(v))),
-            "edit" => {
-                let e = fs::plan_edit(&f.path, need("path")?, s("old").unwrap_or(""), need("new")?)?;
+            "write" | "edit" => {
+                let e = if name == "write" {
+                    fs::plan_edit(&f.path, need("path")?, None, need("content")?)?
+                } else {
+                    fs::plan_edit(&f.path, need("path")?, Some(need("old")?), need("new")?)?
+                };
                 if auto {
                     fs::apply_edit(&e)?;
                     return Ok(Answer::Done(edited(&e)));
@@ -164,7 +168,7 @@ impl Work {
                 }
                 Ok(Answer::Pending(self.hold(folder, Action::Run(command))))
             }
-            _ => Err(format!("no tool {name}: the tools are read, search, list, view_image, edit and run")),
+            _ => Err(format!("no tool {name}: the tools are read, search, list, view_image, write, edit and run")),
         }
     }
 
@@ -317,6 +321,32 @@ mod tests {
         assert_eq!(v["text"], "1\tnew");
         assert!(w.tool(&f.id, "delete", &json!({}), false, &|_| {}).await.is_err());
         assert_eq!(Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap().folders(), vec![f]);
+    }
+
+    #[tokio::test]
+    async fn a_write_waits_like_an_edit_and_auto_applies_it() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let w = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
+        let f = w.add(dir.path().to_str().unwrap()).unwrap();
+        let args = json!({"path": "sub/new.txt", "content": "hi\n"});
+        let Answer::Pending(p) = w.tool(&f.id, "write", &args, false, &|_| {}).await.unwrap() else {
+            panic!("a write must wait")
+        };
+        assert_eq!(p["create"], true);
+        assert!(!dir.path().join("sub/new.txt").exists());
+        w.decide(&f.id, p["id"].as_str().unwrap(), true, &|_| {}).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("sub/new.txt")).unwrap(), "hi\n");
+        let again = json!({"path": "sub/new.txt", "content": "yo\n"});
+        let Answer::Done(v) = w.tool(&f.id, "write", &again, true, &|_| {}).await.unwrap() else {
+            panic!("Auto applies writes without asking")
+        };
+        assert_eq!((v["added"].as_u64(), v["removed"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(std::fs::read_to_string(dir.path().join("sub/new.txt")).unwrap(), "yo\n");
+        // edit needs old, and never creates
+        assert!(w.tool(&f.id, "edit", &json!({"path": "sub/new.txt", "new": "x"}), true, &|_| {}).await.is_err());
+        let gone = json!({"path": "nope.txt", "old": "a", "new": "b"});
+        assert!(w.tool(&f.id, "edit", &gone, true, &|_| {}).await.err().unwrap().contains("use write"));
     }
 
     #[tokio::test]

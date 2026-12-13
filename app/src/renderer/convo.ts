@@ -553,7 +553,7 @@ export class Convo {
         : res?.content && PROSE.has(c.function.name) && !failed ? `<div class="tdoc">${render(clip(res.content))}</div>`
           : res?.content ? `<div class="term">${esc(clip(res.content))}</div>` : "";
     // a written or edited image or page opens in the Files panel's viewer
-    const image = c.function.name === "edit" && !running && !failed && !denied && !waits && !!this.opts.openFile && (IMAGE.test(r.arg) || HTML.test(r.arg)) ? r.arg : "";
+    const image = (c.function.name === "edit" || c.function.name === "write") && !running && !failed && !denied && !waits && !!this.opts.openFile && (IMAGE.test(r.arg) || HTML.test(r.arg)) ? r.arg : "";
     if (image) {
       return `<div class="st"><button type="button" class="srow" data-img="${esc(image)}" title="Open in Files">${ic(r.icon)}`
         + `<span>${esc(verb)} <code>${esc(r.arg)}</code></span><em>${meta}</em>${ic(HTML.test(image) ? "eye" : "image", "chev")}</button></div>`;

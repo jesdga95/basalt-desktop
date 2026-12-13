@@ -58,8 +58,10 @@ fn work_tools() -> Vec<Value> {
             json!({"path": {"type": "string", "description": "A subfolder; the folder itself when left out"}, "depth": {"type": "integer", "description": "Levels to go down, default 2"}}), &[]),
         tool("view_image", "Look at an image file in the folder (png, jpg, gif, webp or svg): it is shown to you. Large images are scaled down.",
             json!({"path": {"type": "string", "description": "Path of the image, relative to the folder"}}), &["path"]),
-        tool("edit", "Change a file: replace one exact piece of text (it must occur once) with new text. With old left empty, write the whole file (a new one, or all of an existing one). The user sees the diff and approves it first.",
-            json!({"path": {"type": "string"}, "old": {"type": "string", "description": "The exact text to replace, with enough around it to be unique"}, "new": {"type": "string"}}), &["path", "new"]),
+        tool("write", "Write the whole text of a file, creating it or replacing it; parent folders are created. The user sees the diff and approves it first. For a partial change, use edit.",
+            json!({"path": {"type": "string", "description": "Path relative to the folder"}, "content": {"type": "string", "description": "The full file contents"}}), &["path", "content"]),
+        tool("edit", "Replace one exact piece of text in an existing file. old must match byte for byte, whitespace included, and occur exactly once. The user sees the diff and approves it first. Prefer over write for a partial change.",
+            json!({"path": {"type": "string", "description": "Path relative to the folder"}, "old": {"type": "string", "description": "The exact text to replace, with enough lines around it to occur once"}, "new": {"type": "string", "description": "What to put in its place. Empty deletes the text."}}), &["path", "old", "new"]),
         tool("task", "Hand a self-contained question to a helper that can list, search and read the folder (not change it) and get its findings back. Use it for wide searches, so your own context stays small.",
             json!({"task": {"type": "string", "description": "What to find out, with everything the helper needs to know"}}), &["task"]),
         tool("run", "Run a shell command in the folder, such as a build or the tests. The user approves it first. Output is cut to the start and the end when long.",
@@ -73,7 +75,7 @@ pub fn work(f: &Folder, machine: &str, auto: bool, vision: bool) -> Agent {
     let prompt = [
         "You are a coding assistant working in a folder on the user's computer, inside Basalt Desktop.".to_string(),
         format!("The folder is {} on {machine}. Every path you give is relative to it.", f.path.display()),
-        "Look before you change: list, search and read the files you need. Make small, exact edits. Run the build or tests when they exist to check your change.".into(),
+        "Look before you change: list, search and read the files you need. Make small, exact changes: edit for a change to a file, write for a new file or a whole new text. Run the build or tests when they exist to check your change.".into(),
         "Reads, searches and helper tasks you call together run at the same time. For a wide question, hand separate parts to several helpers with task in one turn.".into(),
         if auto {
             "Edits and commands run as you make them, and git keeps every change for the user to review.".into()
