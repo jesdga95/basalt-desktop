@@ -351,9 +351,14 @@ body.wc-on .win:not(.panel-on) .top, body.wc-on .win.panel-on .ptop { padding-ri
 .sq { display: block; width: 100%; text-align: left; background: var(--card); border-radius: 8px; padding: 10px 14px; font-size: 14px; margin-bottom: 8px; }
 .sq:hover { background: var(--card2); }
 .spanel .comp { padding: 0; max-width: none; }
-.spanel .box { margin: 0 12px 12px; border-radius: 12px; padding: 10px 12px; }
-.spanel .box textarea { height: 40px; }
-.spanel .box .row { display: none; }
+.spanel .box { margin: 0 12px 12px; border-radius: 12px; padding: 8px 8px 8px 14px; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 8px; min-height: 44px; box-sizing: border-box; }
+/* Salty's input: one row, the send button inside at the right; it grows to four lines as text wraps, then scrolls */
+.spanel .box .queued, .spanel .box .atts { flex-basis: 100%; }
+.spanel .box textarea { flex: 1; min-width: 0; width: auto; height: 28px; max-height: 88px; padding: 4px 0; font: 14px/20px var(--sans); box-sizing: border-box; overflow-y: auto; }
+.spanel .box .row { margin: 0; flex: none; }
+.spanel .box .row .left, .spanel .box .row .cnote { display: none; }
+.spanel .send { width: 28px; height: 28px; border-radius: 50%; }
+.spanel .send .ic { width: 15px; height: 15px; }
 .spanel .thread { padding: 0; max-width: none; gap: 16px; flex: 1; }
 .sconv { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .spanel .hi .sq { margin-bottom: 8px; }

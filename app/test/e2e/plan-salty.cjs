@@ -22,6 +22,20 @@ module.exports = async (h) => {
   // a pack sits in the models folder that the config does not name
   await until(`[...document.querySelectorAll("#drawer .sq")].map((b) => b.textContent).join("|") === "Why is Basalt doctor failing?|Set up Qwen4-35B-A3B-NVFP4"`, "suggestions from the live state", 20000);
   await shot("salty-02-greeting");
+  // the input: one 44 px row with the round send inside, dim until there is text; it grows to four lines, then scrolls
+  const box = "#drawer .box";
+  const inputOf = () => js(`(() => { const b = document.querySelector("${box}"), t = b.querySelector("textarea"), s = b.querySelector(".send"); return { h: Math.round(b.getBoundingClientRect().height), ta: Math.round(t.getBoundingClientRect().height), send: Math.round(s.getBoundingClientRect().width), off: s.disabled }; })()`);
+  const empty = await inputOf();
+  if (empty.h !== 44 || empty.send !== 28 || !empty.off) throw new Error(`Salty's empty input: ${JSON.stringify(empty)}`);
+  await shot("salty-input-empty", box, 12);
+  const type = (v) => js(`(() => { const t = document.querySelector("${box} textarea"); t.value = ${JSON.stringify(v)}; t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await type("How do I give qwen4 a longer context?");
+  if ((await inputOf()).off) throw new Error("Salty's send stays dim with text in the field");
+  await shot("salty-input-typing", box, 12);
+  await type("one\ntwo\nthree\nfour\nfive\nsix");
+  const tall = await inputOf();
+  if (tall.ta !== 88) throw new Error(`six lines should stop at four and scroll: ${JSON.stringify(tall)}`);
+  await type("");
   await js(`(() => { const t = document.querySelector("#drawer textarea"); t.value = "What is Basalt?"; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
   await until(`document.querySelector("#drawer .msg.u")`, "the question in Salty's panel", 10000);
   await until(`document.querySelector("#drawer .msg.a .meta") || document.querySelector("#drawer .msg.a .err")`, "Salty's answer", 60000);
@@ -55,6 +69,12 @@ module.exports = async (h) => {
 
   // + starts over: his greeting and suggestions are back, with no dialog
   await h.resize(1440, 900);
+  // while he answers, the send is a stop square
+  await js(`(() => { const t = document.querySelector("${box} textarea"); t.value = "[slow] tell me"; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
+  await until(`document.querySelector("${box} .send.stop")`, "the stop square while Salty answers", 10000);
+  await shot("salty-input-answering", box, 12);
+  await click(`${box} .send.stop`);
+  await until(`!document.querySelector("${box} .send.stop")`, "Salty stopped", 10000);
   if (await js(`document.querySelector("#drawer [data-snew]").hidden`)) throw new Error("Salty's + is hidden with a conversation");
   await shot("salty-05-new-button");
   await js(`document.querySelector("#drawer [data-snew]").click()`);
