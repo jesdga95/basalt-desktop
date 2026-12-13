@@ -1,13 +1,14 @@
 //! LFM3 (hybrid short-conv + GQA attention) on candle, loading GGUF (Q4_K_M, Q8_0, ...).
 //! Architecture follows llama.cpp src/models/lfm3.cpp and the HF modeling_lfm3.py.
+use crate::{ops, qgemm};
 use anyhow::{anyhow, bail, Result};
 use candle_core::quantized::{
     gguf_file,
-    k_quants::{BlockQ4K, BlockQ6K, BlockQ8_0, GgmlType},
+    k_quants::{BlockQ6K, BlockQ8_0, GgmlType},
     GgmlDType, QMatMul, QTensor,
 };
-use candle_core::{DType, Device, IndexOp, Module, Tensor, D};
-use candle_nn::ops::{rms_norm, sigmoid, softmax_last_dim};
+use candle_core::{DType, Device, Module, Tensor, D};
+use candle_nn::ops::{rms_norm, softmax_last_dim};
 use candle_nn::rotary_emb::rope_thd;
 use std::io::{Read, Seek};
 use std::sync::Arc;
@@ -96,52 +97,27 @@ thread_local! {
     pub static PROF: std::cell::Cell<[f64; 3]> = const { std::cell::Cell::new([0.0; 3]) };
 }
 
-/// Quantized weight. Decode (few rows) uses candle's quantized vec-dot matmul; prefill (many rows) dequantizes
-/// the weight in parallel and runs a blocked f32 GEMM, because candle's quantized matmul re-streams the whole
-/// weight for every input row.
+/// Quantized linear layer. On CPU every row count goes through the tiled int8 kernels in `qgemm`;
+/// other devices use candle's quantized matmul.
 struct Lin {
     q: QMatMul,
     w: Arc<QTensor>,
-}
-
-/// Rows at which the dequantize + GEMM path beats the quantized vec-dot path.
-const GEMM_MIN_ROWS: usize = 24;
-
-fn dequant_par<B: GgmlType + Sync>(bytes: &[u8], out: &mut [f32]) {
-    use rayon::prelude::*;
-    // SAFETY: candle stores quantized tensors as properly aligned `Vec<B>`; `bytes` is a view of it.
-    let blocks =
-        unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const B, bytes.len() / std::mem::size_of::<B>()) };
-    let per = (blocks.len() / (rayon::current_num_threads() * 4)).max(1);
-    blocks.par_chunks(per).zip(out.par_chunks_mut(per * B::BLCK_SIZE)).for_each(|(b, o)| B::to_float(b, o));
+    qw: qgemm::QWeight,
 }
 
 impl Lin {
-    fn dequantize(&self) -> Result<Tensor> {
-        let (n, k) = self.w.shape().dims2()?;
-        let data = self.w.data()?;
-        let mut out = vec![0f32; n * k];
-        match self.w.dtype() {
-            GgmlDType::Q4K => dequant_par::<BlockQ4K>(&data, &mut out),
-            GgmlDType::Q6K => dequant_par::<BlockQ6K>(&data, &mut out),
-            GgmlDType::Q8_0 => dequant_par::<BlockQ8_0>(&data, &mut out),
-            d => bail!("unsupported weight type {d:?}"),
-        }
-        Ok(Tensor::from_vec(out, (n, k), &Device::Cpu)?)
+    fn new(w: Arc<QTensor>) -> Result<Self> {
+        let (n, k) = w.shape().dims2()?;
+        Ok(Lin { q: QMatMul::from_arc(w.clone())?, qw: qgemm::QWeight { dtype: w.dtype(), n, k }, w })
     }
     fn forward(&self, x: &Tensor) -> Result<Tensor> {
-        let (rows, n) = (x.dim(0)?, self.w.shape().dims()[0]);
-        if rows >= GEMM_MIN_ROWS && n >= 256 && x.device().is_cpu() {
-            let t = std::time::Instant::now();
-            let w = self.dequantize()?;
-            PROF.with(|p| {
-                let mut v = p.get();
-                v[2] += t.elapsed().as_secs_f64();
-                p.set(v);
-            });
-            return Ok(x.matmul(&w.t()?)?);
+        if !x.device().is_cpu() {
+            return Ok(self.q.forward(x)?);
         }
-        Ok(self.q.forward(x)?)
+        let m = x.dim(0)?;
+        let x = x.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
+        let out = self.qw.matmul(&self.w.data()?, &x, m)?;
+        Ok(Tensor::from_vec(out, (m, self.qw.n), &Device::Cpu)?)
     }
 }
 
@@ -156,7 +132,7 @@ fn qm(m: &Lin, x: &Tensor) -> Result<Tensor> {
     Ok(y)
 }
 
-struct Norm(Tensor, f32);
+struct Norm(Tensor, f32, Vec<f32>);
 impl Norm {
     fn fwd(&self, x: &Tensor) -> Result<Tensor> {
         Ok(rms_norm(&x.contiguous()?, &self.0, self.1)?)
@@ -172,14 +148,14 @@ impl Ffn {
     fn fwd(&self, x: &Tensor) -> Result<Tensor> {
         let g = qm(&self.gate, x)?;
         let u = qm(&self.up, x)?;
-        qm(&self.down, &(g.silu()? * u)?)
+        qm(&self.down, &ops::silu_mul(&g, &u)?)
     }
 }
 
 struct Conv {
     in_proj: Lin,
     out_proj: Lin,
-    w: Vec<Tensor>, /* per tap [1, n_embd] */
+    w: Vec<f32>, /* tap-major [l][n_embd] */
 }
 struct Attn {
     q: Lin,
@@ -192,6 +168,7 @@ struct Attn {
     swa: bool,
     kv_heads: usize,
 }
+#[allow(clippy::large_enum_variant)]
 enum Mixer {
     Conv(Conv),
     Attn(Attn),
@@ -227,6 +204,9 @@ pub struct State {
     layers: Vec<LayerState>,
     pub tokens: Vec<u32>,
     max_ctx: usize,
+    /// Conv tails at `ckpt_pos` (the end of the last prompt). KV rows below the position never change, and the
+    /// conv tails are replaced rather than mutated, so a handle clone is a snapshot.
+    ckpt: Option<(usize, Vec<Option<Tensor>>)>,
 }
 
 fn load_q<R: Read + Seek>(c: &gguf_file::Content, r: &mut R, name: &str, dev: &Device) -> Result<Arc<QTensor>> {
@@ -242,17 +222,21 @@ impl Model {
         let ld = |r: &mut std::fs::File, n: &str| load_q(&content, r, n, device);
         let mm = |r: &mut std::fs::File, n: &str| -> Result<Lin> {
             let w = ld(r, n)?;
-            Ok(Lin { q: QMatMul::from_arc(w.clone())?, w })
+            Lin::new(w)
         };
         let norm = |r: &mut std::fs::File, n: &str| -> Result<Norm> {
-            Ok(Norm(ld(r, n)?.dequantize(device)?, cfg.eps as f32))
+            {
+                let w = ld(r, n)?.dequantize(device)?;
+                let v = w.to_vec1::<f32>()?;
+                Ok(Norm(w, cfg.eps as f32, v))
+            }
         };
         let embd = ld(r, "token_embd.weight")?;
         cfg.vocab = embd.shape().dims()[0];
         let embd_row_bytes = embd.dtype().type_size() * cfg.n_embd / embd.dtype().block_size();
         let out = match content.tensor_infos.get("output.weight") {
             Some(_) => mm(r, "output.weight")?,
-            None => Lin { q: QMatMul::from_arc(embd.clone())?, w: embd.clone() },
+            None => Lin::new(embd.clone())?,
         };
         let out_norm = norm(r, "output_norm.weight")?;
         // rope_freqs: count of unmasked pairs on full-attention layers.
@@ -271,9 +255,7 @@ impl Model {
             let p = |s: &str| format!("blk.{i}.{s}");
             let mixer = if cfg.kv_heads[i] == 0 {
                 let w = ld(r, &p("shortconv.conv.weight"))?.dequantize(device)?; // [n_embd, L]
-                let w = (0..cfg.conv_l)
-                    .map(|k| Ok(w.i((.., k))?.reshape((1, cfg.n_embd))?.contiguous()?))
-                    .collect::<Result<Vec<_>>>()?;
+                let w = w.t()?.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
                 Mixer::Conv(Conv {
                     in_proj: mm(r, &p("shortconv.in_proj.weight"))?,
                     out_proj: mm(r, &p("shortconv.out_proj.weight"))?,
@@ -333,7 +315,7 @@ impl Model {
                 }
             });
         }
-        Ok(State { layers, tokens: vec![], max_ctx })
+        Ok(State { layers, tokens: vec![], max_ctx, ckpt: None })
     }
 
     /// Token embedding rows, dequantized on the host (the table is far too large to dequantize whole).
@@ -398,19 +380,12 @@ impl Model {
         let (g, hd) = (c.n_head, c.head_dim);
         for (layer, ls) in self.layers.iter().zip(st.layers.iter_mut()) {
             let h = layer.op_norm.fwd(&x)?;
-            let mut y = match (&layer.mixer, ls) {
+            let y = match (&layer.mixer, ls) {
                 (Mixer::Conv(cv), LayerState::Conv(tail)) => {
                     let bcx = qm(&cv.in_proj, &h)?;
-                    let n = c.n_embd;
-                    let (b, cc, xx) = (bcx.narrow(1, 0, n)?, bcx.narrow(1, n, n)?, bcx.narrow(1, 2 * n, n)?);
-                    let bx = (b * xx)?;
-                    let ext = Tensor::cat(&[&*tail, &bx], 0)?;
-                    let mut acc = ext.narrow(0, 0, t)?.broadcast_mul(&cv.w[0])?;
-                    for (k, w) in cv.w.iter().enumerate().skip(1) {
-                        acc = (acc + ext.narrow(0, k, t)?.broadcast_mul(w)?)?;
-                    }
-                    *tail = ext.narrow(0, t, c.conv_l - 1)?.contiguous()?;
-                    qm(&cv.out_proj, &(cc * acc)?)?
+                    let (y, new_tail) = ops::conv_mix(&bcx, tail, &cv.w, c.n_embd, c.conv_l)?;
+                    *tail = new_tail;
+                    qm(&cv.out_proj, &y)?
                 }
                 (Mixer::Attn(a), LayerState::Kv { k: kc, v: vc }) => {
                     let kvh = a.kv_heads;
@@ -458,21 +433,14 @@ impl Model {
                         v[1] += ta.elapsed().as_secs_f64();
                         p.set(v);
                     });
-                    let gate = sigmoid(&qm(&a.gate, &h)?)?.unsqueeze(2)?; // [T, g, 1]
-                    let o = o.broadcast_mul(&gate)?.reshape((t, g * hd))?;
+                    let o = ops::gate_mul(&o.reshape((t, g * hd))?.contiguous()?, &qm(&a.gate, &h)?, hd)?;
                     qm(&a.o, &o)?
                 }
                 _ => unreachable!(),
             };
-            if let Some(n) = &layer.post_op {
-                y = n.fwd(&y)?;
-            }
-            x = (x + y)?;
-            let mut f = layer.ffn.fwd(&layer.ffn_norm.fwd(&x)?)?;
-            if let Some(n) = &layer.post_ffn {
-                f = n.fwd(&f)?;
-            }
-            x = (x + f)?;
+            x = ops::add_norm(&x, &y, layer.post_op.as_ref().map(|n| (&n.2[..], n.1)))?;
+            let f = layer.ffn.fwd(&layer.ffn_norm.fwd(&x)?)?;
+            x = ops::add_norm(&x, &f, layer.post_ffn.as_ref().map(|n| (&n.2[..], n.1)))?;
         }
         st.tokens.extend_from_slice(toks);
         let last = x.narrow(0, t - 1, 1)?;
@@ -482,6 +450,29 @@ impl Model {
 }
 
 impl State {
+    /// Remember the current position so a later request that diverges after it can resume from here.
+    pub fn checkpoint(&mut self) {
+        let tails =
+            self.layers.iter().map(|l| if let LayerState::Conv(t) = l { Some(t.clone()) } else { None }).collect();
+        self.ckpt = Some((self.tokens.len(), tails));
+    }
+
+    pub fn checkpoint_pos(&self) -> Option<usize> {
+        self.ckpt.as_ref().map(|c| c.0)
+    }
+
+    /// Roll back to the checkpoint; the caller guarantees the first `checkpoint_pos` tokens are unchanged.
+    pub fn rewind(&mut self) {
+        if let Some((pos, tails)) = &self.ckpt {
+            self.tokens.truncate(*pos);
+            for (l, t) in self.layers.iter_mut().zip(tails) {
+                if let (LayerState::Conv(cur), Some(t)) = (l, t) {
+                    *cur = t.clone();
+                }
+            }
+        }
+    }
+
     /// Drop everything and start over (conv state and KV are not rewindable in general).
     pub fn reset(&mut self, m: &Model) -> Result<()> {
         *self = m.new_state(self.max_ctx)?;

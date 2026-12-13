@@ -1,6 +1,12 @@
 mod chat;
 mod engine;
+#[cfg(target_arch = "aarch64")]
+mod kern_arm;
+#[cfg(target_arch = "x86_64")]
+mod kern_x86;
 mod model;
+mod ops;
+mod qgemm;
 mod sampler;
 mod server;
 use anyhow::{bail, Context, Result};
@@ -12,7 +18,7 @@ use std::sync::Arc;
 #[derive(Parser)]
 #[command(about = "Tiny local inference server for the Salty assistant model (LFM3 GGUF on candle)")]
 struct Cli {
-    /// CPU threads (0 = all cores)
+    /// CPU threads (0 = all cores, at most 16)
     #[arg(long, global = true, default_value_t = 0)]
     threads: usize,
     #[command(subcommand)]
@@ -86,10 +92,12 @@ fn device(metal: bool) -> Result<Device> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    if cli.threads > 0 {
+    let threads =
+        if cli.threads > 0 { cli.threads } else { std::thread::available_parallelism().map_or(8, |n| n.get()).min(16) };
+    if threads > 0 {
         // candle sizes its GEMM parallelism from this variable (set while still single-threaded)
-        std::env::set_var("RAYON_NUM_THREADS", cli.threads.to_string());
-        rayon::ThreadPoolBuilder::new().num_threads(cli.threads).build_global()?;
+        std::env::set_var("RAYON_NUM_THREADS", threads.to_string());
+        rayon::ThreadPoolBuilder::new().num_threads(threads).build_global()?;
     }
     match cli.cmd {
         Cmd::Serve { model, token_file, tokenizer, ctx, model_name, metal } => {
@@ -98,6 +106,7 @@ fn main() -> Result<()> {
             let tok = tokenizers::Tokenizer::from_file(&tok_path)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", tok_path.display()))?;
             let m = model::Model::load(&model, &device(metal)?)?;
+            eprintln!("basalt-salty: {} kernels, {} threads", qgemm::kernels()?.name, rayon::current_num_threads());
             let engine = engine::Engine::spawn(m, tok, ctx)?;
             let app = Arc::new(server::App { engine, token, model_name, ctx, counter: Default::default() });
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?.block_on(
@@ -145,6 +154,11 @@ fn main() -> Result<()> {
                 logits = m.forward(&mut st, &[t])?;
             }
             let tg_s = t1.elapsed().as_secs_f64();
+            eprintln!(
+                "qgemm: quantize {:.2}s, dots {:.2}s (whole run)",
+                qgemm::PROF_NS[0].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9,
+                qgemm::PROF_NS[1].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9
+            );
             let tg_prof = model::PROF.with(|p| p.get());
             eprintln!("profile pp: qmatmul {:.2}s (dequant {:.2}s) attn-core {:.2}s of {pp_s:.2}s | tg: qmatmul {:.2}s attn-core {:.2}s of {tg_s:.2}s", pp_prof[0], pp_prof[2], pp_prof[1], tg_prof[0], tg_prof[1]);
             println!(

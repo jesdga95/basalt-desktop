@@ -56,15 +56,21 @@ pub fn encode(tok: &Tokenizer, text: &str) -> Result<Vec<u32>> {
 
 fn run(model: &Model, tok: &Tokenizer, st: &mut State, job: &Job) -> Result<()> {
     let ids = encode(tok, &job.prompt)?;
-    // reuse the cached sequence only when it is a strict prefix of this prompt
-    let keep = st.tokens.len();
-    let reuse = keep > 0 && keep < ids.len() && ids[..keep] == st.tokens[..];
-    if !reuse {
+    // Reuse the cached sequence: whole (the prompt extends it), or up to the checkpoint taken at the end of the
+    // previous prompt (the prompt diverges inside the previous answer, e.g. its reasoning was dropped).
+    let common = ids.iter().zip(&st.tokens).take_while(|(a, b)| a == b).count();
+    let cached = if common == st.tokens.len() && common > 0 && common < ids.len() {
+        common
+    } else if let Some(cp) = st.checkpoint_pos().filter(|&cp| cp > 0 && cp <= common && cp < ids.len()) {
+        st.rewind();
+        cp
+    } else {
         st.reset(model)?;
-    }
-    let cached = if reuse { keep } else { 0 };
+        0
+    };
     let t0 = std::time::Instant::now();
     let mut logits = model.forward(st, &ids[cached..])?;
+    st.checkpoint();
     let prompt_ms = t0.elapsed().as_secs_f64() * 1e3;
     let t1 = std::time::Instant::now();
     let mut sampler = Sampler::new(job.sampling.clone());

@@ -340,6 +340,7 @@ dependencies = [
  "candle-nn",
  "clap",
  "futures-util",
+ "half",
  "rayon",
  "serde",
  "serde_json",
