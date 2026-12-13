@@ -33,6 +33,8 @@ Basalt Desktop is the app (Electron, TypeScript) and Basalt Manager (Rust) that 
 
 - Tests for the logic it adds or changes: `cargo test` for the Manager, `npm test` for the app.
 - `cargo fmt`, `cargo clippy -- -D warnings` and `npm run lint` clean.
+- `scripts/check.sh` runs all of these, as CI does. Install it as a pre-commit hook so a red commit never lands:
+  `ln -s ../../scripts/check.sh .git/hooks/pre-commit`.
 
 ## Commits and pull requests
 
