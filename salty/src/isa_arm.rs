@@ -21,6 +21,10 @@ impl Isa for Neon {
         vandq_u8(a, vdupq_n_u8(mask))
     }
     #[inline(always)]
+    unsafe fn stb(p: *mut u8, a: uint8x16_t) {
+        vst1q_u8(p, a)
+    }
+    #[inline(always)]
     unsafe fn or_b(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
         vorrq_u8(a, b)
     }

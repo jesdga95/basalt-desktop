@@ -186,11 +186,8 @@ impl QWeight {
     fn matmul_panels(&self, p: &[u8], acts: &[Q8K], m: usize, optr: &SyncPtr) -> Result<()> {
         let (n, nb) = (self.n, self.k / QK_K);
         let kern = kernels()?;
-        let (main, one, blk) = if self.dtype == GgmlDType::Q4K {
-            (kern.q4_main, kern.q4_one, Q4_BLK)
-        } else {
-            (kern.q6_main, kern.q6_one, Q6_BLK)
-        };
+        let q6 = self.dtype == GgmlDType::Q6K;
+        let blk = if q6 { Q6_BLK } else { Q4_BLK };
         let mr = kern.mr;
         let threads = crate::pool::threads();
         let ng = n / 16;
@@ -204,33 +201,65 @@ impl QWeight {
         let mc = ((256 * 1024 / (nb * 292)) / mr * mr).clamp(mr, m.max(mr));
         let (ct, rt) = (ng.div_ceil(gt), m.div_ceil(mc));
         let stride = nb * blk;
+        thread_local!(static UNPACKED: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) });
         crate::pool::global().run(ct * rt, &|t| {
             let (c, rc) = (t % ct, t / ct);
             let (r0, r1) = (rc * mc, ((rc + 1) * mc).min(m));
+            let (g0, g1) = (c * gt, ((c + 1) * gt).min(ng));
+            let panel = |gi: usize| &p[gi * stride..(gi + 1) * stride];
+            let wide_rows = r1 - r0 >= mr;
             let mut out = [[0f32; 16]; 8];
-            let mut r = r0;
-            while r + mr <= r1 {
-                let mut a: [&[Q8K]; 8] = [&[]; 8];
-                for (i, x) in a.iter_mut().enumerate().take(mr) {
-                    *x = &acts[(r + i) * nb..(r + i + 1) * nb];
-                }
-                for gi in c * gt..((c + 1) * gt).min(ng) {
-                    // SAFETY: kernels were selected by runtime feature detection; output cells are disjoint per tile.
-                    unsafe { main(&p[gi * stride..(gi + 1) * stride], &a[..mr], &mut out[..mr]) };
-                    for (i, row) in out.iter().enumerate().take(mr) {
-                        unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), optr.0.add((r + i) * n + gi * 16), 16) };
+            UNPACKED.with(|u| {
+                let mut u = u.borrow_mut();
+                let ub = nb * 4096;
+                if q6 && wide_rows {
+                    if u.len() < ub * gt {
+                        u.resize(ub * gt, 0);
+                    }
+                    for gi in g0..g1 {
+                        // SAFETY: kernels were selected by runtime feature detection.
+                        unsafe { (kern.q6_unpack)(panel(gi), &mut u[(gi - g0) * ub..(gi - g0 + 1) * ub]) };
                     }
                 }
-                r += mr;
-            }
-            while r < r1 {
-                let a = [&acts[r * nb..(r + 1) * nb]];
-                for gi in c * gt..((c + 1) * gt).min(ng) {
-                    unsafe { one(&p[gi * stride..(gi + 1) * stride], &a, &mut out[..1]) };
-                    unsafe { std::ptr::copy_nonoverlapping(out[0].as_ptr(), optr.0.add(r * n + gi * 16), 16) };
+                // row chunk outer, panels inner: a row's outputs for the whole tile are written back to back
+                let mut r = r0;
+                while r + mr <= r1 {
+                    let mut a: [&[Q8K]; 8] = [&[]; 8];
+                    for (i, x) in a.iter_mut().enumerate().take(mr) {
+                        *x = &acts[(r + i) * nb..(r + i + 1) * nb];
+                    }
+                    for gi in g0..g1 {
+                        unsafe {
+                            if q6 {
+                                (kern.q6_main)(
+                                    panel(gi),
+                                    &u[(gi - g0) * ub..(gi - g0 + 1) * ub],
+                                    &a[..mr],
+                                    &mut out[..mr],
+                                )
+                            } else {
+                                (kern.q4_main)(panel(gi), &a[..mr], &mut out[..mr])
+                            }
+                        };
+                        for (i, row) in out.iter().enumerate().take(mr) {
+                            // SAFETY: output cells are disjoint per (row, group) task
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(row.as_ptr(), optr.0.add((r + i) * n + gi * 16), 16)
+                            };
+                        }
+                    }
+                    r += mr;
                 }
-                r += 1;
-            }
+                let one = if q6 { kern.q6_one } else { kern.q4_one };
+                while r < r1 {
+                    let a = [&acts[r * nb..(r + 1) * nb]];
+                    for gi in g0..g1 {
+                        unsafe { one(panel(gi), &a, &mut out[..1]) };
+                        unsafe { std::ptr::copy_nonoverlapping(out[0].as_ptr(), optr.0.add(r * n + gi * 16), 16) };
+                    }
+                    r += 1;
+                }
+            });
         });
         Ok(())
     }
@@ -353,6 +382,9 @@ mod tests {
         unsafe fn and_b(a: [u8; 16], m: u8) -> [u8; 16] {
             a.map(|x| x & m)
         }
+        unsafe fn stb(p: *mut u8, a: [u8; 16]) {
+            std::ptr::copy_nonoverlapping(a.as_ptr(), p, 16)
+        }
         unsafe fn or_b(a: [u8; 16], b: [u8; 16]) -> [u8; 16] {
             std::array::from_fn(|i| a[i] | b[i])
         }
@@ -440,12 +472,13 @@ mod tests {
         usize,
         crate::panel::PanelFn,
         crate::panel::PanelFn,
-        crate::panel::PanelFn,
+        crate::panel::Q6MainFn,
+        crate::panel::Q6UnpackFn,
         crate::panel::PanelFn,
     );
 
     fn check_all(f: &Fns) {
-        let (name, mr, q4m, q4o, q6m, q6o) = *f;
+        let (name, mr, q4m, q4o, q6m, q6u, q6o) = *f;
         let (nb, n) = (3, 32);
         let a = acts(nb, mr);
         let rows: Vec<&[Q8K]> = a.chunks(nb).collect();
@@ -462,7 +495,9 @@ mod tests {
             let (mut o4, mut o6) = (vec![[0f32; 16]; mr], vec![[0f32; 16]; mr]);
             unsafe {
                 q4m(s4, &rows[..mr], &mut o4);
-                q6m(s6, &rows[..mr], &mut o6);
+                let mut un = vec![0u8; nb * 4096];
+                q6u(s6, &mut un);
+                q6m(s6, &un, &rows[..mr], &mut o6);
             }
             for i in 0..mr {
                 let (mut one4, mut one6) = ([[0f32; 16]; 1], [[0f32; 16]; 1]);
@@ -502,7 +537,6 @@ mod tests {
         for (label, f, mr, p, blk, bpv) in [
             ("q4 main", k.q4_main, k.mr, &p4, Q4_BLK, 0.5625),
             ("q4 one", k.q4_one, 1, &p4, Q4_BLK, 0.5625),
-            ("q6 main", k.q6_main, k.mr, &p6, Q6_BLK, 0.8203),
             ("q6 one", k.q6_one, 1, &p6, Q6_BLK, 0.8203),
         ] {
             let mut out = vec![[0f32; 16]; mr];
@@ -522,6 +556,28 @@ mod tests {
                 best = best.max(gops);
             }
             println!("{} {label}: {best:.0} GOPS, {:.1} GB/s of weights", k.name, best / (2.0 * mr as f64) * bpv);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn matmul_prefill_speed() {
+        let threads: usize = std::env::var("THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+        crate::pool::init(threads);
+        for (n, k, m) in [(2048usize, 2048usize, 256usize), (8192, 2048, 2048), (2048, 8192, 2048), (2048, 2048, 2048)]
+        {
+            let mut w4 = rand_bytes::<Q4K>(n * k / QK_K, 7);
+            fix_f16_q4(&mut w4);
+            let bytes: &[u8] = unsafe { std::slice::from_raw_parts(w4.as_ptr() as *const u8, w4.len() * 144) };
+            let (qw, _) = QWeight::new(GgmlDType::Q4K, n, k, bytes).unwrap();
+            let x: Vec<f32> = (0..m * k).map(|i| (i as f32 * 0.37).sin()).collect();
+            let mut best = 0f64;
+            for _ in 0..4 {
+                let t = std::time::Instant::now();
+                std::hint::black_box(qw.matmul(&[], &x, m).unwrap());
+                best = best.max(2.0 * (n * k * m) as f64 / t.elapsed().as_secs_f64() / 1e9);
+            }
+            println!("matmul {n}x{k} m={m}: {best:.0} GOPS ({threads} threads)");
         }
     }
 
@@ -550,7 +606,7 @@ mod tests {
         let all = crate::panel::available();
         assert!(!all.is_empty());
         for k in &all {
-            check_all(&(k.name, k.mr, k.q4_main, k.q4_one, k.q6_main, k.q6_one));
+            check_all(&(k.name, k.mr, k.q4_main, k.q4_one, k.q6_main, k.q6_unpack, k.q6_one));
         }
     }
 
@@ -558,20 +614,35 @@ mod tests {
     fn scalar_isa_with_neon_shape_matches_reference() {
         use crate::panel::{q4k_panel, q6k_panel};
         macro_rules! scalar {
-            ($name:ident, $kern:ident, $mr:literal, $acc:literal) => {
+            ($name:ident, $mr:literal, $acc:literal) => {
                 unsafe fn $name(w: &[u8], a: &[&[Q8K]], out: &mut [[f32; 16]]) {
                     let a: &[&[Q8K]; $mr] = a.try_into().unwrap();
                     let out: &mut [[f32; 16]; $mr] = out.try_into().unwrap();
                     for v0 in (0..4).step_by(2) {
-                        $kern::<Scalar, $mr, $acc, 2>(w, a, out, v0);
+                        q4k_panel::<Scalar, $mr, $acc, 2>(w, a, out, v0);
                     }
                 }
             };
         }
-        scalar!(q4m, q4k_panel, 4, 1);
-        scalar!(q4o, q4k_panel, 1, 4);
-        scalar!(q6m, q6k_panel, 4, 1);
-        scalar!(q6o, q6k_panel, 1, 4);
-        check_all(&("scalar", 4, q4m, q4o, q6m, q6o));
+        scalar!(q4m, 4, 1);
+        scalar!(q4o, 1, 4);
+        unsafe fn q6m(w: &[u8], u: &[u8], a: &[&[Q8K]], out: &mut [[f32; 16]]) {
+            let a: &[&[Q8K]; 4] = a.try_into().unwrap();
+            let out: &mut [[f32; 16]; 4] = out.try_into().unwrap();
+            for v0 in (0..4).step_by(2) {
+                q6k_panel::<Scalar, 4, 1, 2, true>(w, u, a, out, v0);
+            }
+        }
+        unsafe fn q6o(w: &[u8], a: &[&[Q8K]], out: &mut [[f32; 16]]) {
+            let a: &[&[Q8K]; 1] = a.try_into().unwrap();
+            let out: &mut [[f32; 16]; 1] = out.try_into().unwrap();
+            for v0 in (0..4).step_by(2) {
+                q6k_panel::<Scalar, 1, 4, 2, false>(w, &[], a, out, v0);
+            }
+        }
+        unsafe fn q6u(w: &[u8], dst: &mut [u8]) {
+            crate::panel::q6_unpack::<Scalar>(w, dst)
+        }
+        check_all(&("scalar", 4, q4m, q4o, q6m, q6u, q6o));
     }
 }

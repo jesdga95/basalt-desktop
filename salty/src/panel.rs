@@ -35,6 +35,7 @@ pub trait Isa {
     unsafe fn ldb(p: *const u8) -> Self::B;
     unsafe fn and_b(a: Self::B, mask: u8) -> Self::B;
     unsafe fn or_b(a: Self::B, b: Self::B) -> Self::B;
+    unsafe fn stb(p: *mut u8, a: Self::B);
     /// per-byte shifts; the caller masks afterwards, so bits crossing byte boundaries do not matter
     unsafe fn shl4(a: Self::B) -> Self::B;
     unsafe fn shl2(a: Self::B) -> Self::B;
@@ -171,10 +172,66 @@ pub unsafe fn q4k_panel<I: Isa, const MR: usize, const A: usize, const NV: usize
     }
 }
 
+/// The 4-byte-per-column 6-bit weight values of vector group (KK, ql vector `l`, qh vector `hq`).
+#[inline(always)]
+unsafe fn q6_w<I: Isa, const KK: usize>(l: I::B, hq: I::B) -> I::B {
+    let lo = if KK >= 2 { I::and_b(I::shr4(l), 0x0F) } else { I::and_b(l, 0x0F) };
+    let hb = match KK {
+        0 => I::and_b(I::shl4(hq), 0x30),
+        1 => I::and_b(I::shl2(hq), 0x30),
+        2 => I::and_b(hq, 0x30),
+        _ => I::and_b(I::shr2(hq), 0x30),
+    };
+    I::or_b(lo, hb)
+}
+
+/// Expand one Q6_K panel (ql/qh packed) to one byte per 6-bit value, in the order `q6_step` consumes them:
+/// 4096 bytes per block, vector group ((p * 2 + h) * 4 + g) at offset 64 * index.
+#[inline(always)]
+pub unsafe fn q6_unpack<I: Isa>(w: &[u8], dst: &mut [u8]) {
+    let nb = w.len() / Q6_BLK;
+    assert!(dst.len() >= nb * 4096);
+    macro_rules! one {
+        ($bi:ident, $c:literal $kk:literal) => {
+            for h in 0..2 {
+                for g in 0..4 {
+                    let gg = 4 * h + g;
+                    for v in 0..16 / I::W {
+                        let off = v * I::W * 4;
+                        let l = I::ldb(w.as_ptr().add($bi * Q6_BLK + (16 * $c + 8 * ($kk & 1) + gg) * 64 + off));
+                        let hq = I::ldb(w.as_ptr().add($bi * Q6_BLK + P6_QH + (8 * $c + gg) * 64 + off));
+                        let idx = ((4 * $c + $kk) * 2 + h) * 4 + g;
+                        I::stb(dst.as_mut_ptr().add($bi * 4096 + idx * 64 + off), q6_w::<I, $kk>(l, hq));
+                    }
+                }
+            }
+        };
+    }
+    for bi in 0..nb {
+        one!(bi, 0 0);
+        one!(bi, 0 1);
+        one!(bi, 0 2);
+        one!(bi, 0 3);
+        one!(bi, 1 0);
+        one!(bi, 1 1);
+        one!(bi, 1 2);
+        one!(bi, 1 3);
+    }
+}
+
 /// Sub-blocks 2p and 2p+1 (p = 4C + KK) of the Q6_K dot: values 128C + 32KK + [0, 32).
 #[inline(always)]
-unsafe fn q6_step<I: Isa, const MR: usize, const A: usize, const NV: usize, const C: usize, const KK: usize>(
+unsafe fn q6_step<
+    I: Isa,
+    const MR: usize,
+    const A: usize,
+    const NV: usize,
+    const C: usize,
+    const KK: usize,
+    const U: bool,
+>(
     base: *const u8,
+    uw: *const u8,
     a: &[&[Q8K]; MR],
     bi: usize,
     v0: usize,
@@ -193,16 +250,13 @@ unsafe fn q6_step<I: Isa, const MR: usize, const A: usize, const NV: usize, cons
             for g in 0..4 {
                 let gg = 4 * h + g;
                 let off = (v0 + v) * I::W * 4;
-                let l = I::ldb(base.add((16 * C + 8 * (KK & 1) + gg) * 64 + off));
-                let hq = I::ldb(base.add(P6_QH + (8 * C + gg) * 64 + off));
-                let lo = if KK >= 2 { I::and_b(I::shr4(l), 0x0F) } else { I::and_b(l, 0x0F) };
-                let hb = match KK {
-                    0 => I::and_b(I::shl4(hq), 0x30),
-                    1 => I::and_b(I::shl2(hq), 0x30),
-                    2 => I::and_b(hq, 0x30),
-                    _ => I::and_b(I::shr2(hq), 0x30),
+                let wv = if U {
+                    I::ldb(uw.add((((4 * C + KK) * 2 + h) * 4 + g) * 64 + off))
+                } else {
+                    let l = I::ldb(base.add((16 * C + 8 * (KK & 1) + gg) * 64 + off));
+                    let hq = I::ldb(base.add(P6_QH + (8 * C + gg) * 64 + off));
+                    q6_w::<I, KK>(l, hq)
                 };
-                let wv = I::or_b(lo, hb);
                 for r in 0..MR {
                     let pa = a[r].get_unchecked(bi).qs.as_ptr().add(128 * C + 32 * KK + 16 * h + 4 * g) as *const u8;
                     acc[r][g % A] = I::dot(acc[r][g % A], wv, pa);
@@ -222,8 +276,9 @@ unsafe fn q6_step<I: Isa, const MR: usize, const A: usize, const NV: usize, cons
 /// Q6_K panel dot, same shape as `q4k_panel`. ql/qh stay packed and are expanded per use; the -32 offset of the
 /// 6-bit values is folded in as -32 * sum(scale * bsum).
 #[inline(always)]
-pub unsafe fn q6k_panel<I: Isa, const MR: usize, const A: usize, const NV: usize>(
+pub unsafe fn q6k_panel<I: Isa, const MR: usize, const A: usize, const NV: usize, const U: bool>(
     w: &[u8],
+    u: &[u8],
     a: &[&[Q8K]; MR],
     out: &mut [[f32; 16]; MR],
     v0: usize,
@@ -232,6 +287,7 @@ pub unsafe fn q6k_panel<I: Isa, const MR: usize, const A: usize, const NV: usize
     let mut fa = [[I::zf(); NV]; MR];
     for bi in 0..nb {
         let base = w.as_ptr().add(bi * Q6_BLK);
+        let uwb = if U { u.as_ptr().add(bi * 4096) } else { std::ptr::null() };
         for off in (0..Q6_BLK).step_by(64) {
             I::prefetch(base.wrapping_add(PF_BLOCKS * Q6_BLK + off));
         }
@@ -242,7 +298,7 @@ pub unsafe fn q6k_panel<I: Isa, const MR: usize, const A: usize, const NV: usize
         let mut isum = [[I::zi(); NV]; MR];
         let mut ms = [[I::zi(); NV]; MR];
         macro_rules! step {
-            ($($c:literal $kk:literal)*) => { $( q6_step::<I, MR, A, NV, $c, $kk>(base, a, bi, v0, &mut isum, &mut ms); )* };
+            ($($c:literal $kk:literal)*) => { $( q6_step::<I, MR, A, NV, $c, $kk, U>(base, uwb, a, bi, v0, &mut isum, &mut ms); )* };
         }
         step!(0 0 0 1 0 2 0 3 1 0 1 1 1 2 1 3);
         for r in 0..MR {
@@ -263,6 +319,9 @@ pub unsafe fn q6k_panel<I: Isa, const MR: usize, const A: usize, const NV: usize
 /// Entry point of a panel kernel: `w` is the `nb` blocks of one 16-column panel, `a` the activation rows (their
 /// count is the kernel's `mr`), `out[r]` receives the 16 dot products of row r.
 pub type PanelFn = unsafe fn(&[u8], &[&[Q8K]], &mut [[f32; 16]]);
+/// Q6_K multi-row kernel over a panel already expanded by `Kernels::q6_unpack`: (panel, unpacked, rows, out).
+pub type Q6MainFn = unsafe fn(&[u8], &[u8], &[&[Q8K]], &mut [[f32; 16]]);
+pub type Q6UnpackFn = unsafe fn(&[u8], &mut [u8]);
 
 pub struct Kernels {
     pub name: &'static str,
@@ -270,12 +329,41 @@ pub struct Kernels {
     pub mr: usize,
     pub q4_main: PanelFn,
     pub q4_one: PanelFn,
-    pub q6_main: PanelFn,
+    pub q6_main: Q6MainFn,
+    pub q6_unpack: Q6UnpackFn,
     pub q6_one: PanelFn,
 }
 
 /// Define a kernel entry point with the ISA's target features enabled. The entry takes `$mr` rows and runs the
 /// kernel `$mr / $km` times with `$km` rows each (smaller register footprint, weights unpacked once per call).
+macro_rules! entry_q6 {
+    ($main:ident, $one:ident, $unpack:ident, $feat:literal, $isa:ty, $mr:literal, $km:literal) => {
+        #[target_feature(enable = $feat)]
+        unsafe fn $main(w: &[u8], u: &[u8], a: &[&[Q8K]], out: &mut [[f32; 16]]) {
+            assert!(a.len() == $mr && out.len() == $mr);
+            for (a, out) in a.chunks_exact($km).zip(out.chunks_exact_mut($km)) {
+                let a: &[&[Q8K]; $km] = a.try_into().unwrap();
+                let out: &mut [[f32; 16]; $km] = out.try_into().unwrap();
+                for v0 in 0..16 / <$isa as Isa>::W {
+                    q6k_panel::<$isa, $km, 1, 1, true>(w, u, a, out, v0);
+                }
+            }
+        }
+        #[target_feature(enable = $feat)]
+        unsafe fn $one(w: &[u8], a: &[&[Q8K]], out: &mut [[f32; 16]]) {
+            let a: &[&[Q8K]; 1] = a.try_into().unwrap();
+            let out: &mut [[f32; 16]; 1] = out.try_into().unwrap();
+            for v0 in 0..16 / <$isa as Isa>::W {
+                q6k_panel::<$isa, 1, 4, 1, false>(w, &[], a, out, v0);
+            }
+        }
+        #[target_feature(enable = $feat)]
+        unsafe fn $unpack(w: &[u8], dst: &mut [u8]) {
+            q6_unpack::<$isa>(w, dst)
+        }
+    };
+}
+
 macro_rules! entry {
     ($name:ident, $feat:literal, $kern:ident, $isa:ty, $mr:literal, $acc:literal, $nv:literal) => {
         entry!($name, $feat, $kern, $isa, $mr, $mr, $acc, $nv);
@@ -302,16 +390,13 @@ mod x86_entries {
     const F512: &str = "avx2,fma,f16c,avx512f,avx512bw,avx512vnni";
     entry!(q4_512_8, "avx2,fma,f16c,avx512f,avx512bw,avx512vnni", q4k_panel, Avx512, 8, 1, 1);
     entry!(q4_512_1, "avx2,fma,f16c,avx512f,avx512bw,avx512vnni", q4k_panel, Avx512, 1, 4, 1);
-    entry!(q6_512_8, "avx2,fma,f16c,avx512f,avx512bw,avx512vnni", q6k_panel, Avx512, 8, 1, 1);
-    entry!(q6_512_1, "avx2,fma,f16c,avx512f,avx512bw,avx512vnni", q6k_panel, Avx512, 1, 4, 1);
+    entry_q6!(q6_512_8, q6_512_1, q6_512_u, "avx2,fma,f16c,avx512f,avx512bw,avx512vnni", Avx512, 8, 4);
     entry!(q4_vnni_4, "avx2,fma,f16c,avxvnni", q4k_panel, X256<true>, 4, 1, 1);
     entry!(q4_vnni_1, "avx2,fma,f16c,avxvnni", q4k_panel, X256<true>, 1, 4, 1);
-    entry!(q6_vnni_4, "avx2,fma,f16c,avxvnni", q6k_panel, X256<true>, 4, 1, 1);
-    entry!(q6_vnni_1, "avx2,fma,f16c,avxvnni", q6k_panel, X256<true>, 1, 4, 1);
+    entry_q6!(q6_vnni_4, q6_vnni_1, q6_vnni_u, "avx2,fma,f16c,avxvnni", X256<true>, 4, 4);
     entry!(q4_avx2_4, "avx2,fma,f16c", q4k_panel, X256<false>, 4, 1, 1);
     entry!(q4_avx2_1, "avx2,fma,f16c", q4k_panel, X256<false>, 1, 4, 1);
-    entry!(q6_avx2_4, "avx2,fma,f16c", q6k_panel, X256<false>, 4, 1, 1);
-    entry!(q6_avx2_1, "avx2,fma,f16c", q6k_panel, X256<false>, 1, 4, 1);
+    entry_q6!(q6_avx2_4, q6_avx2_1, q6_avx2_u, "avx2,fma,f16c", X256<false>, 4, 4);
 
     pub fn all() -> Vec<Kernels> {
         let _ = F512;
@@ -328,6 +413,7 @@ mod x86_entries {
                 q4_main: q4_512_8,
                 q4_one: q4_512_1,
                 q6_main: q6_512_8,
+                q6_unpack: q6_512_u,
                 q6_one: q6_512_1,
             });
         }
@@ -342,6 +428,7 @@ mod x86_entries {
                 q4_main: q4_vnni_4,
                 q4_one: q4_vnni_1,
                 q6_main: q6_vnni_4,
+                q6_unpack: q6_vnni_u,
                 q6_one: q6_vnni_1,
             });
         }
@@ -352,6 +439,7 @@ mod x86_entries {
                 q4_main: q4_avx2_4,
                 q4_one: q4_avx2_1,
                 q6_main: q6_avx2_4,
+                q6_unpack: q6_avx2_u,
                 q6_one: q6_avx2_1,
             });
         }
@@ -365,8 +453,7 @@ mod arm_entries {
     use crate::isa_arm::Neon;
     entry!(q4_neon_4, "dotprod", q4k_panel, Neon, 4, 1, 2);
     entry!(q4_neon_1, "dotprod", q4k_panel, Neon, 1, 4, 2);
-    entry!(q6_neon_4, "dotprod", q6k_panel, Neon, 4, 1, 2);
-    entry!(q6_neon_1, "dotprod", q6k_panel, Neon, 1, 4, 2);
+    entry_q6!(q6_neon_4, q6_neon_1, q6_neon_u, "dotprod", Neon, 4, 4);
 
     pub fn all() -> Vec<Kernels> {
         if std::arch::is_aarch64_feature_detected!("dotprod") {
@@ -376,6 +463,7 @@ mod arm_entries {
                 q4_main: q4_neon_4,
                 q4_one: q4_neon_1,
                 q6_main: q6_neon_4,
+                q6_unpack: q6_neon_u,
                 q6_one: q6_neon_1,
             }]
         } else {

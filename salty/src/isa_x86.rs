@@ -20,6 +20,10 @@ impl Isa for Avx512 {
         _mm512_and_si512(a, _mm512_set1_epi8(mask as i8))
     }
     #[inline(always)]
+    unsafe fn stb(p: *mut u8, a: __m512i) {
+        _mm512_storeu_si512(p as *mut _, a)
+    }
+    #[inline(always)]
     unsafe fn or_b(a: __m512i, b: __m512i) -> __m512i {
         _mm512_or_si512(a, b)
     }
@@ -136,6 +140,10 @@ impl<const VNNI: bool> Isa for X256<VNNI> {
     #[inline(always)]
     unsafe fn and_b(a: __m256i, mask: u8) -> __m256i {
         _mm256_and_si256(a, _mm256_set1_epi8(mask as i8))
+    }
+    #[inline(always)]
+    unsafe fn stb(p: *mut u8, a: __m256i) {
+        _mm256_storeu_si256(p as *mut __m256i, a)
     }
     #[inline(always)]
     unsafe fn or_b(a: __m256i, b: __m256i) -> __m256i {
