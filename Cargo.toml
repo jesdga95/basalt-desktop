@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["common", "manager", "agent", "tools/sign", "tools/fake-engine"]
+members = ["salty", "common", "manager", "agent", "tools/sign", "tools/fake-engine"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,3 +13,37 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# basalt-salty: the runtime and the crates under it run at opt-level 3 (the workspace default "z" is for size)
+[profile.release.package.basalt-salty]
+opt-level = 3
+[profile.release.package.candle-core]
+opt-level = 3
+[profile.release.package.candle-nn]
+opt-level = 3
+[profile.release.package.gemm-f32]
+opt-level = 3
+[profile.release.package.gemm-common]
+opt-level = 3
+[profile.release.package.rayon]
+opt-level = 3
+[profile.release.package.rayon-core]
+opt-level = 3
+[profile.release.package.half]
+opt-level = 3
+
+# basalt-salty runs a 1.7B model inside `cargo test`; unoptimized candle is unusably slow
+[profile.dev.package.basalt-salty]
+opt-level = 3
+[profile.dev.package.candle-core]
+opt-level = 3
+[profile.dev.package.candle-nn]
+opt-level = 3
+[profile.dev.package.gemm-f32]
+opt-level = 3
+[profile.dev.package.gemm-common]
+opt-level = 3
+[profile.dev.package.rayon-core]
+opt-level = 3
+[profile.dev.package.rayon]
+opt-level = 3

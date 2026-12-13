@@ -10,6 +10,7 @@ import { firstView } from "./views/first";
 import { machinesView } from "./views/machines";
 import { modelsView } from "./views/models";
 import { project } from "./views/project";
+import { readyView } from "./views/ready";
 import { settingsView } from "./views/settings";
 import { bindShell, type Page, type Panel, type View } from "./views/view";
 import { openSwitcher } from "./views/switcher";
@@ -299,7 +300,8 @@ onChange((why) => {
   if (why === "state" || why === "server" || why === "stream") drawMachine();
 });
 
-void (async () => {
+/** Show the app: the current server's page, or the welcome when there is none. */
+async function begin(): Promise<void> {
   try {
     gpuHere = await api.pair.gpu().catch(() => false);
     await loadMachines();
@@ -308,4 +310,20 @@ void (async () => {
     go("machines");
     toast(errText(e));
   }
-})();
+}
+
+/** The first launch fetches Salty's model before anything else; later launches find it checked and go straight on. */
+function getReady(): void {
+  const fetched = api.salty.fetch();
+  void Promise.race([fetched.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 400))]).then(async () => {
+    if ((await api.salty.status()).state === "ready") { void begin(); return; }
+    view?.unmount?.();
+    const el = $("#view");
+    el.innerHTML = "";
+    view = readyView(() => { view?.unmount?.(); view = null; void begin(); });
+    el.appendChild(view.el);
+    view.mount?.();
+  });
+}
+
+getReady();

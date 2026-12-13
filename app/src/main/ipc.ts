@@ -5,6 +5,7 @@ import { PUSH, type Invocations, type Reply } from "../shared/channels";
 import type { AgentProcess } from "./agent";
 import { discover } from "./discover";
 import { localGpu } from "./local";
+import type { SaltyModel } from "./salty";
 import type { Service } from "./service";
 
 function handle<C extends keyof Invocations>(channel: C, fn: (e: IpcMainInvokeEvent, ...args: Invocations[C][0]) => unknown): void {
@@ -17,7 +18,7 @@ function handle<C extends keyof Invocations>(channel: C, fn: (e: IpcMainInvokeEv
   });
 }
 
-export function registerIpc(service: Service, agent: AgentProcess): void {
+export function registerIpc(service: Service, agent: AgentProcess, salty: SaltyModel): void {
   const subscribed = new Set<number>();
   const push = (wc: WebContents, channel: string, payload: unknown): void => {
     if (!wc.isDestroyed()) wc.send(channel, payload);
@@ -34,6 +35,8 @@ export function registerIpc(service: Service, agent: AgentProcess): void {
     const r = await (win ? dialog.showOpenDialog(win, { properties: ["openDirectory"] }) : dialog.showOpenDialog({ properties: ["openDirectory"] }));
     return r.canceled ? null : (r.filePaths[0] ?? null);
   });
+  handle("salty:status", () => salty.current());
+  handle("salty:fetch", () => salty.fetch());
   handle("pair:local", () => service.pairLocal());
   handle("pair:gpu", () => localGpu());
   handle("pair:lan", (_e, host, port, code) => service.pairLan(host, port, code));

@@ -12,6 +12,8 @@ export interface Invocations {
   "machines:current": [[], unknown];
   "machines:discover": [[], unknown];
   "dialog:folder": [[], unknown];
+  "salty:status": [[], unknown];
+  "salty:fetch": [[], void];
   "pair:local": [[], unknown];
   "pair:gpu": [[], unknown];
   "pair:lan": [[host: string, port: number, code: string], unknown];
