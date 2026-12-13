@@ -343,8 +343,15 @@ async fn the_api_runs_a_chat_end_to_end() {
     }
     assert!(ended);
     assert_eq!(titled.unwrap(), "Greeting test");
-    let got: Value =
-        call(reqwest::Method::GET, &format!("/a/v1/chats/{id}")).send().await.unwrap().json().await.unwrap();
+    // a quick machine may have finished the first reply before the second question came, which then ran as well
+    let mut got: Value = Value::Null;
+    for _ in 0..100 {
+        got = call(reqwest::Method::GET, &format!("/a/v1/chats/{id}")).send().await.unwrap().json().await.unwrap();
+        if got["streaming"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(
         (got["named"].as_bool(), got["title"].as_str(), got["streaming"].as_bool()),
         (Some(true), Some("Greeting test"), Some(false))
