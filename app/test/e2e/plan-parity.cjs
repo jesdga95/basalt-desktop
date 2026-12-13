@@ -27,6 +27,7 @@ module.exports = async ({ js, click, until, wait, shot }) => {
   await shot("parity-01-book-mode");
   await click("[data-sclose]");
   // 32: a question typed before the model is loaded goes by itself once it is
+  await until(`document.querySelector(".chat .empty [data-start]")`, "Start in the chat again, after the drawer closed");
   await click(".chat .empty [data-start]");
   await until(`document.querySelector(".mdl.busy, .mdl.ready")`, "the engine starting", 60000);
   await ask(C, "hello there");
