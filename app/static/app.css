@@ -366,3 +366,4 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .files > div > span { white-space: nowrap; }
 .files > div > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .files > div > .dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.empty .act { display: flex; gap: 10px; }
