@@ -44,7 +44,7 @@ export function machinesView(): View {
   function network(paired: MachineInfo[]): string {
     const fresh = found.filter((f) => !paired.some((m) => m.fingerprint === f.fingerprint));
     const rows = fresh.map((f) => `<div class="mrow${pairing && lan.host === f.host ? " on" : ""}" data-found="${esc(f.fingerprint)}"><span class="ico">${ICON.server}</span><div><div class="nm">${esc(f.name)}</div><div class="fx">${esc(`${f.host}:${f.port} · key ${keyGroups(f.fingerprint).slice(0, 9)}`)}</div></div><span class="r"><button type="button" class="btn">Pair</button></span></div>`).join("");
-    const status = searching ? "Looking for Managers with LAN on..." : searchErr ? `Could not look: ${searchErr}` : fresh.length ? "" : "No Manager announced itself.";
+    const status = searching ? "Looking for Managers with LAN on..." : searchErr ? `Could not look: ${searchErr}` : fresh.length ? "" : "None found. A box shows here once its manager.json has \"lan\": true; or pair by address below.";
     return rows + (status ? `<div class="note">${esc(status)} <a data-search>${searching ? "" : "Look again"}</a></div>` : "")
       + `<div class="mrow${pairing && !fresh.some((f) => f.host === lan.host) ? " on" : ""}" data-pairlan><span class="ico">${ICON.server}</span><div><div class="nm">Another address</div><div class="fx">its address and the code it shows</div></div><span class="r"><button type="button" class="btn">Pair</button></span></div>`;
   }
