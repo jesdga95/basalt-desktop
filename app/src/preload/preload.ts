@@ -30,6 +30,7 @@ const api: BasaltApi = {
     remove: (id) => call("machines:remove", id),
     select: (id) => call("machines:select", id),
     current: () => call("machines:current") as ReturnType<BasaltApi["machines"]["current"]>,
+    discover: () => call("machines:discover") as ReturnType<BasaltApi["machines"]["discover"]>,
   },
   pair: {
     local: () => call("pair:local") as ReturnType<BasaltApi["pair"]["local"]>,

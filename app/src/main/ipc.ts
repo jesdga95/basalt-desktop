@@ -2,6 +2,7 @@
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { InstallProgress } from "../shared/api";
 import { PUSH, type Invocations, type Reply } from "../shared/channels";
+import { discover } from "./discover";
 import type { Service } from "./service";
 
 function handle<C extends keyof Invocations>(channel: C, fn: (e: IpcMainInvokeEvent, ...args: Invocations[C][0]) => unknown): void {
@@ -24,6 +25,7 @@ export function registerIpc(service: Service): void {
   handle("machines:remove", (_e, id) => service.removeMachine(id));
   handle("machines:select", (_e, id) => service.selectMachine(id));
   handle("machines:current", () => service.currentMachine());
+  handle("machines:discover", () => discover());
   handle("pair:local", () => service.pairLocal());
   handle("pair:lan", (_e, host, port, code) => service.pairLan(host, port, code));
   handle("pair:ssh", (e, target, sshArgs, progressId) =>

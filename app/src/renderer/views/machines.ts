@@ -1,6 +1,6 @@
 // Machines: this PC, the paired machines, pairing a Manager on the network with its code, and installing a Manager
 // over SSH, which pairs inside the session.
-import type { InstallProgress, MachineInfo } from "../../shared/api";
+import type { FoundManager, InstallProgress, MachineInfo } from "../../shared/api";
 import { errText, esc, html, ICON } from "../dom";
 import { api, req, S } from "../store";
 import { machineHeroes, type Machine } from "./first";
@@ -16,6 +16,7 @@ export function machinesView(): View {
   const ssh = { target: "", args: "", busy: false, error: "", steps: [] as InstallProgress[] };
   let localBusy = false, localErr = "";
   let pairing = false;
+  let found: FoundManager[] = [], searching = false, searchErr = "";
 
   const local = (): MachineInfo | undefined => S.machines.find((m) => m.kind === "local");
 
@@ -30,13 +31,28 @@ export function machinesView(): View {
       + `<div class="lbl">Paired</div>`
       + (paired.length ? paired.map((m) => row(m, m.kind === "ssh" ? `over ssh ${m.sshTarget}${m.lan ? " · direct" : " · tunnel"}` : `${m.host}:${m.port} · key ${keyGroups(m.fingerprint).slice(0, 9)}`)).join("") : `<div class="note">No other machine yet.</div>`)
       + `<div class="lbl">On the network</div>`
-      + `<div class="mrow${pairing ? " on" : ""}" data-pairlan><span class="ico">${ICON.server}</span><div><div class="nm">A Manager on this network</div><div class="fx">its address and the code it shows</div></div><span class="r"><button type="button" class="btn">Pair</button></span></div>`
+      + network(paired)
       + `<div class="lbl">Over SSH</div>`
       + `<div style="display:flex;gap:8px"><div class="fld" style="flex:1"><input data-ssh placeholder="you@gpu-box" value="${esc(ssh.target)}" spellcheck="false"></div><button type="button" class="btn" data-install ${ssh.busy ? "disabled" : ""}>${ssh.busy ? "Installing..." : "Install Manager"}</button></div>`
       + `<div class="fld"><input data-sshargs placeholder="ssh options, e.g. -p 2222 -i ~/.ssh/box" value="${esc(ssh.args)}" spellcheck="false"></div>`
       + `<p class="note">Uses your ssh and keys; nothing is stored. Installs into your home on the box and starts a user service.</p>`
       + (ssh.steps.length ? `<div class="steps">${ssh.steps.slice(-8).map((s) => `<div>${esc(s.step)}</div>${s.output ? `<div class="o">${esc(s.output.trim().split("\n").slice(-3).join("\n"))}</div>` : ""}`).join("")}</div>` : "")
       + (ssh.error ? `<div class="err-line">${esc(ssh.error)}</div>` : ""));
+  }
+
+  /** Managers announcing themselves (not yet paired), then any address by hand. */
+  function network(paired: MachineInfo[]): string {
+    const fresh = found.filter((f) => !paired.some((m) => m.fingerprint === f.fingerprint));
+    const rows = fresh.map((f) => `<div class="mrow${pairing && lan.host === f.host ? " on" : ""}" data-found="${esc(f.fingerprint)}"><span class="ico">${ICON.server}</span><div><div class="nm">${esc(f.name)}</div><div class="fx">${esc(`${f.host}:${f.port} · key ${keyGroups(f.fingerprint).slice(0, 9)}`)}</div></div><span class="r"><button type="button" class="btn">Pair</button></span></div>`).join("");
+    const status = searching ? "Looking for Managers with LAN on..." : searchErr ? `Could not look: ${searchErr}` : fresh.length ? "" : "No Manager announced itself.";
+    return rows + (status ? `<div class="note">${esc(status)} <a data-search>${searching ? "" : "Look again"}</a></div>` : "")
+      + `<div class="mrow${pairing && !fresh.some((f) => f.host === lan.host) ? " on" : ""}" data-pairlan><span class="ico">${ICON.server}</span><div><div class="nm">Another address</div><div class="fx">its address and the code it shows</div></div><span class="r"><button type="button" class="btn">Pair</button></span></div>`;
+  }
+
+  async function search(): Promise<void> {
+    searching = true; drawLeft();
+    try { found = await api.machines.discover(); searchErr = ""; } catch (e) { searchErr = errText(e); }
+    searching = false; drawLeft();
   }
 
   function drawRight(): void {
@@ -88,7 +104,10 @@ export function machinesView(): View {
       void api.pair.local().then(paired, (x) => { localErr = errText(x); }).finally(() => { localBusy = false; draw(); });
       return;
     }
-    if (t.closest("[data-pairlan]")) { pairing = true; sel = null; draw(); return; }
+    if (t.closest("[data-search]")) { void search(); return; }
+    const fd = found.find((f) => f.fingerprint === t.closest<HTMLElement>("[data-found]")?.dataset.found);
+    if (fd) { pairing = true; sel = null; lan.host = fd.host; lan.port = String(fd.port); draw(); return; }
+    if (t.closest("[data-pairlan]")) { pairing = true; sel = null; lan.host = ""; lan.port = "7443"; draw(); return; }
     const s = t.closest<HTMLElement>("[data-sel]");
     if (s) { sel = s.dataset.sel as string; pairing = false; draw(); if (sel === S.machine?.id) void loadDetail(); return; }
     const use = t.closest<HTMLElement>("[data-use]");
@@ -126,5 +145,6 @@ export function machinesView(): View {
   });
   if (sel === S.machine?.id) void loadDetail();
   draw();
+  void search();
   return { el, update: (why) => { if (why === "server") drawRight(); } };
 }

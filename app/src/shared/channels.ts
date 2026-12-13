@@ -9,6 +9,7 @@ export interface Invocations {
   "machines:remove": [[id: string], void];
   "machines:select": [[id: string], void];
   "machines:current": [[], unknown];
+  "machines:discover": [[], unknown];
   "pair:local": [[], unknown];
   "pair:lan": [[host: string, port: number, code: string], unknown];
   "pair:ssh": [[target: string, sshArgs: string[], progressId: number], unknown];

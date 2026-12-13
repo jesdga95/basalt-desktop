@@ -58,12 +58,17 @@ export interface InstallProgress {
   output: string;
 }
 
+/** A Manager found on the local network: where to pair, and the certificate it announced. */
+export interface FoundManager { name: string; host: string; port: number; fingerprint: string; version: string }
+
 export interface BasaltApi {
   machines: {
     list(): Promise<MachineInfo[]>;
     remove(id: string): Promise<void>;
     select(id: string): Promise<void>;
     current(): Promise<MachineInfo | null>;
+    /** Managers announcing themselves on the local network (mDNS), found in a short browse. */
+    discover(): Promise<FoundManager[]>;
   };
   pair: {
     local(): Promise<MachineInfo>;
