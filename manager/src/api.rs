@@ -39,6 +39,8 @@ pub struct App {
     pub work: crate::work::Work,
     /// Set while an engine switch runs; a second one is refused.
     pub switching: std::sync::atomic::AtomicBool,
+    /// The last answer about engine releases, and when it came.
+    pub releases: std::sync::Mutex<Option<(std::time::Instant, Vec<source::Release>)>>,
 }
 
 type S = State<Arc<App>>;
@@ -270,10 +272,23 @@ async fn engine(State(app): S) -> R {
                    "uv": install::find_uv(&app.paths), "repo": s.engine_repo})))
 }
 
-async fn releases(State(app): S) -> R {
+const RELEASES_FRESH: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The engine's releases for this machine, asked of GitHub at most every ten minutes (its anonymous limit is 60 an hour).
+async fn release_list(app: &App) -> Result<Vec<source::Release>, ApiError> {
+    if let Some((at, list)) = &*app.releases.lock().unwrap() {
+        if at.elapsed() < RELEASES_FRESH {
+            return Ok(list.clone());
+        }
+    }
     let repo = app.settings.read().unwrap().engine_repo.clone();
-    let m = probe().await;
-    Ok(Json(json!(source::releases(&app.http, &repo, &m).await.map_err(fail)?)))
+    let list = source::releases(&app.http, &repo, &probe().await).await.map_err(fail)?;
+    *app.releases.lock().unwrap() = Some((std::time::Instant::now(), list.clone()));
+    Ok(list)
+}
+
+async fn releases(State(app): S) -> R {
+    Ok(Json(json!(release_list(&app).await?)))
 }
 
 #[derive(Deserialize)]
@@ -282,9 +297,7 @@ struct Tag {
 }
 
 async fn engine_install(State(app): S, Json(b): Json<Tag>) -> R {
-    let repo = app.settings.read().unwrap().engine_repo.clone();
-    let m = probe().await;
-    let rels = source::releases(&app.http, &repo, &m).await.map_err(fail)?;
+    let rels = release_list(&app).await?;
     let rel = rels.into_iter().find(|r| r.tag == b.tag).ok_or(bad(format!("no release {}", b.tag)))?;
     let asset = rel.pick.ok_or(bad(format!("{} does not fit this machine: {}", b.tag, rel.problems.join("; "))))?;
     let (paths, http, hub, tag) = (app.paths.clone(), app.http.clone(), app.hub.clone(), b.tag.clone());
@@ -356,8 +369,7 @@ async fn start_switch(app: Arc<App>, tag: String, choice: ConfigChoice) -> Resul
     let asset = if installed {
         None
     } else {
-        let repo = app.settings.read().unwrap().engine_repo.clone();
-        let rels = source::releases(&app.http, &repo, &probe().await).await.map_err(fail)?;
+        let rels = release_list(&app).await?;
         let rel = rels.into_iter().find(|r| r.tag == tag).ok_or(bad(format!("no release {tag}")))?;
         Some(rel.pick.ok_or(bad(format!("{tag} does not fit this machine: {}", rel.problems.join("; "))))?)
     };

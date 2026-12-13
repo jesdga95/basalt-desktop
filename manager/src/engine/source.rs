@@ -28,6 +28,46 @@ pub struct Release {
     pub pick: Option<Asset>,
     /// Why this machine cannot run this release, each with its fix.
     pub problems: Vec<String>,
+    /// What the release is about, in one line from its notes.
+    pub notes: String,
+}
+
+/// One line from release notes: the first sentence of the opening paragraph that is not the date or build boilerplate,
+/// with Markdown links reduced to their text.
+pub fn note_line(body: &str) -> String {
+    let para = body.split("\n\n").map(str::trim).find(|p| !p.is_empty() && !p.starts_with('#')).unwrap_or("");
+    let mut text = String::new();
+    let mut rest = para;
+    while let Some(i) = rest.find('[') {
+        text.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match (after.find("]("), after.find(')')) {
+            (Some(j), Some(k)) if j < k => {
+                text.push_str(&after[..j]);
+                rest = &after[k + 1..];
+            }
+            _ => {
+                text.push('[');
+                rest = after;
+            }
+        }
+    }
+    text.push_str(rest);
+    let boiler = |s: &str| {
+        s.is_empty()
+            || s.chars().next().is_some_and(|c| c.is_ascii_digit())
+            || s.starts_with("Taken from")
+            || s.starts_with("Build from source")
+    };
+    let line = text.split(". ").map(str::trim).find(|s| !boiler(s)).unwrap_or("").replace('`', "");
+    let line = line.trim_end_matches('.');
+    if line.chars().count() > 180 {
+        format!("{}...", line.chars().take(177).collect::<String>().trim_end())
+    } else if line.is_empty() {
+        String::new()
+    } else {
+        format!("{line}.")
+    }
 }
 
 /// An engine archive name, `basalt-v0.7.3-linux-x64.tar.gz`, as (os, arch).
@@ -125,22 +165,41 @@ pub fn choose(m: &Machine, tag: String, date: String, assets: Vec<Asset>) -> Rel
     if pick.is_none() && m.os != "macos" {
         problems.push(format!("{tag} has no archive for {}-{}", m.os, m.arch));
     }
-    Release { tag, date, assets, pick: if problems.is_empty() { pick } else { None }, problems }
+    Release { tag, date, assets, pick: if problems.is_empty() { pick } else { None }, problems, notes: String::new() }
 }
 
 pub async fn releases(http: &reqwest::Client, repo: &str, m: &Machine) -> Result<Vec<Release>, String> {
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=8");
-    let resp = http
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("{url}: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("{url}: HTTP {}", resp.status()));
+    // every published release, newest first: GitHub pages them a hundred at a time
+    let mut out = Vec::new();
+    for page in 1..=5 {
+        let url = format!("https://api.github.com/repos/{repo}/releases?per_page=100&page={page}");
+        let resp = http
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| format!("{url}: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("{url}: HTTP {}", resp.status()));
+        }
+        let api: Value = resp.json().await.map_err(|e| format!("{url}: {e}"))?;
+        let n = api.as_array().map_or(0, Vec::len);
+        let notes: std::collections::HashMap<&str, String> = api
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| Some((r["tag_name"].as_str()?, note_line(r["body"].as_str().unwrap_or("")))))
+            .collect();
+        out.extend(parse_releases(&api).into_iter().map(|(t, d, a)| {
+            let note = notes.get(t.as_str()).cloned().unwrap_or_default();
+            Release { notes: note, ..choose(m, t, d, a) }
+        }));
+        if n < 100 {
+            break;
+        }
     }
-    let api: Value = resp.json().await.map_err(|e| format!("{url}: {e}"))?;
-    Ok(parse_releases(&api).into_iter().map(|(t, d, a)| choose(m, t, d, a)).collect())
+    out.sort_by(|a, b| b.date.cmp(&a.date));
+    Ok(out)
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -385,5 +444,13 @@ mod tests {
         assert_eq!(l[0].level, "ok");
         assert_eq!(l[1].what, "cuBLAS 13 is not on the loader path");
         assert_eq!(l[1].fix, "install the CUDA 13 toolkit");
+    }
+
+    #[test]
+    fn release_notes_in_one_line() {
+        let body = "# 0.7.3\n\n2026-12-10. Taken from `main`. Build from source: [building](https://x/b.md), or take a release archive ([platforms](https://x/p.md)). A patch release for Qwen4: a peer card holds copies. More text.\n\n## Highlights\n";
+        assert_eq!(note_line(body), "A patch release for Qwen4: a peer card holds copies.");
+        assert_eq!(note_line(""), "");
+        assert!(note_line(&format!("{}. x", "word ".repeat(80))).ends_with("..."));
     }
 }
