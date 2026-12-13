@@ -51,9 +51,11 @@ module.exports = async ({ js, click, until, wait, shot }) => {
   await shot("agent-01-reply");
 
   // regenerate asks again; edit and resend replaces the question and its answer
+  await until(`document.querySelector('.chat [data-act="regen"]')`, "the Regenerate button");
   await click('.chat [data-act="regen"]');
   await until(`document.querySelectorAll(".chat .cm.a").length === 1 && ${lastAnswer(C)}.includes("Hello from the fake engine.")`, "the regenerated reply");
   await idle(C, "regenerate to end");
+  await until(`document.querySelector('.chat [data-act="edit"]')`, "the Edit button after the reply");
   await click('.chat [data-act="edit"]');
   await js(`document.querySelector(".chat .cm.u.ed textarea").value = "hello again"`);
   await click('.chat [data-act="resend"]');

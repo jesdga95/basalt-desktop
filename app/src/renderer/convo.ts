@@ -235,7 +235,7 @@ export class Convo {
     }
     if (what === "regen") {
       // the question this answer replied to is asked again; the answer and everything after it go
-      let u = i;
+      let u = Math.min(i, this.turns.length - 1);
       while (u >= 0 && this.turns[u].role !== "user") u--;
       if (u < 0) return;
       const q = this.turns[u];
