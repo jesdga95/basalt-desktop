@@ -1,0 +1,22 @@
+{
+  "name": "basalt-desktop",
+  "productName": "Basalt",
+  "version": "0.1.0",
+  "description": "Basalt Desktop: install, configure and run the Basalt engine, here or on a GPU box",
+  "license": "MIT",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "test": "vitest run",
+    "lint": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "electron": "^45.7.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
