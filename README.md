@@ -22,12 +22,16 @@ computer or on a GPU box elsewhere. It has two parts:
 
 Ways to reach a machine:
 
-- **This PC:** the app starts a Manager here and pairs with it.
+- **This PC:** on a PC with an NVIDIA GPU the app starts a Manager here and pairs with it. A Mac, or a PC without a GPU,
+  opens on "Connect to the PC with your NVIDIA GPU." and never runs Basalt itself.
 - **LAN:** set `"lan": true` in the box's `manager.json` (in the Manager's data folder) and restart it. It then also
-  listens on its private addresses and announces itself over mDNS, so the Machines page lists it. Run
-  `basalt-manager pair` on the box and type its one-time code. The code goes through SPAKE2, and the certificate is
+  listens on its private addresses and announces itself over mDNS with its name, address and cards, so the connect screen lists it. Run
+  `basalt-manager code` on the box (it prints the code that is open, or a new one) and type it; `basalt-manager pair`
+  always makes a new one. The code goes through SPAKE2, and the certificate is
   pinned.
-- **SSH:** the app installs the Manager with your own ssh, pairs inside the session, and tunnels the connection.
+- **SSH:** the app installs the Manager with your own ssh, pairs inside the session, and tunnels the connection. The
+  app carries every Manager build in its own resources (`tools/bundle-managers.mjs` puts them there when it is packaged)
+  and copies the box's build over ssh after checking its SHA-256; it downloads nothing.
 
 ## Try it
 
@@ -90,8 +94,13 @@ cd app && BASALT_E2E_USER_DATA=<dir> BASALT_MANAGER_BIN=<manager> BASALT_MANAGER
 
 Other plans:
 
-- `plan-nogpu.cjs`: what CI runs on Linux and Windows runners.
-- `plan-ssh.cjs`: installs over SSH. `test/e2e/ssh-testbox.sh <dir>` starts a throwaway sshd as the current user, with
+- `plan-nogpu.cjs`: what CI runs on Linux and Windows runners. It pairs by address with a GPU-less Manager that
+  `test/e2e/box.sh <dir> <port> bare` starts on 127.0.0.1.
+- `plan-remote.cjs`: the whole onboarding against `test/e2e/box.sh <dir> <port>` (a stand-in RTX 5090 and engine): the
+  connect list, a code pasted through the real clipboard in four forms, the welcome, setup, Ready with the speed measured
+  from the stream, and the chat. `BASALT_E2E_FOUND` stands in for what mDNS would list.
+- `plan-onboard16.cjs`: a 16 GB card, and a pack already in the Downloads folder.
+- `plan-ssh.cjs`: installs over SSH. `test/e2e/ssh-testbox.sh <dir>` (with `MANAGER_PORT` if 7443 is taken) starts a throwaway sshd as the current user, with
   its own HOME and stand-ins for systemctl and loginctl. It prints the env the plan reads.
 - `plan-live.cjs` needs a GPU. It installs and starts the recommended setup, then chats, asks Salty and stops the engine.
 - `plan-salty-entry.cjs` needs a GPU and a configured model. It asks Salty for a config change and opens it as a diff.

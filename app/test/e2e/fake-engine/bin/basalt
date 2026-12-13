@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+# A stand-in engine for the smoke, no GPU: /health, an empty state stream and a streamed chat answer.
+import json, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+port = int(sys.argv[sys.argv.index("--port") + 1])
+ANSWER = "When thick lava cools it shrinks and cracks. The cracks meet at about 120 degrees, which carves the rock into six-sided columns, like those at the Giant's Causeway."
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _json(self, code, d):
+        b = json.dumps(d).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        if self.path.startswith("/health"): return self._json(200, {"status": "ok"})
+        if self.path.startswith("/api/state/stream"):
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(b"event: state\ndata: " + json.dumps({"engine": {"model": "qwen4", "version": "v0.0.0-fake"}, "live": {"state": "idle", "slots": {"total": 4, "active": 0}}, "models": [{"id": "qwen4", "status": {"value": "loaded"}}]}).encode() + b"\n\n"); self.wfile.flush(); time.sleep(0.5)
+            except OSError: return
+        return self._json(404, {"error": "no"})
+    def do_POST(self):
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            while True:
+                n = int(self.rfile.readline().strip(), 16)
+                if not n: self.rfile.readline(); break
+                self.rfile.read(n); self.rfile.readline()
+        else:
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if not self.path.startswith("/v1/chat/completions"): return self._json(404, {"error": "no"})
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        send = lambda d: (self.wfile.write(f"data: {json.dumps(d)}\n\n".encode()), self.wfile.flush())
+        time.sleep(0.4)  # the prompt, before the first token
+        words = ANSWER.split(" ")
+        for i, w in enumerate(words):
+            send({"choices": [{"index": 0, "delta": {"content": w + (" " if i < len(words) - 1 else "")}}]}); time.sleep(0.02)
+        send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"completion_tokens": len(words)}})
+        self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
+ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
