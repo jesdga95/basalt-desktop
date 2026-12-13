@@ -14,6 +14,7 @@ export interface Invocations {
   "chats:get": [[id: string], unknown];
   "chats:put": [[chat: unknown], unknown];
   "chats:remove": [[id: string], void];
+  "chats:search": [[q: string], unknown];
   "dialog:folder": [[], unknown];
   "pair:local": [[], unknown];
   "pair:lan": [[host: string, port: number, code: string], unknown];

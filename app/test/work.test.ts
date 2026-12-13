@@ -152,3 +152,22 @@ describe("engine versions", async () => {
     expect(old).toEqual({ ask: "v0.6.0 cannot read models.0.kv in your config. Keep a copy without them for v0.6.0? Your config stays as it is.", copy: true });
   });
 });
+
+describe("attachments", async () => {
+  const { userContent, messages } = await import("../src/renderer/agent");
+  const { readAttachment } = await import("../src/renderer/convo");
+  it("sends text files in fenced blocks and images as parts", () => {
+    const t: Turn = { role: "user", content: "look", files: [{ name: "a.py", size: 4, text: "x=1" }] };
+    expect(userContent(t)).toBe("look\n\na.py:\n```\nx=1\n```");
+    t.files!.push({ name: "s.png", size: 3, image: "data:image/png;base64,AAA" });
+    expect(userContent(t)).toEqual([{ type: "text", text: "look\n\na.py:\n```\nx=1\n```" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAA" } }]);
+    expect(messages([t], null)[0]!.content).toEqual(userContent(t));
+  });
+  it("reads text and images, and refuses what cannot go", async () => {
+    expect(await readAttachment(new File(["hello"], "n.txt", { type: "text/plain" }), true)).toEqual({ name: "n.txt", size: 5, text: "hello" });
+    const img = await readAttachment(new File([new Uint8Array([1, 2, 3])], "s.png", { type: "image/png" }), true);
+    expect(img.image).toBe("data:image/png;base64,AQID");
+    await expect(readAttachment(new File([new Uint8Array([1])], "s.png", { type: "image/png" }), false)).rejects.toThrow(/does not read images/);
+    await expect(readAttachment(new File([new Uint8Array([0, 1, 2])], "b.bin"), true)).rejects.toThrow(/not a text file/);
+  });
+});

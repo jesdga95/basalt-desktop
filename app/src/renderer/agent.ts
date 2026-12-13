@@ -1,6 +1,6 @@
 // The tool loop both agents share: the conversation as the model gets it, streamed tool-call deltas, and rounds of
 // calls and results until the model answers. Salty (salty.ts) and the folder workspace (work.ts) are its agents.
-import type { ChatMessage, ToolCall } from "../shared/api";
+import type { ChatMessage, ContentPart, SentMessage, ToolCall } from "../shared/api";
 import type { DocHit } from "./salty";
 
 /** What a running call can ask of the conversation it runs in. */
@@ -50,14 +50,27 @@ export interface Turn extends ChatMessage {
   usage?: { prompt: number; completion: number };
   /** A tool result shortened by compaction. */
   compacted?: boolean;
+  /** Files the user attached to a question: a text file's contents, or an image as a data URL. */
+  files?: Attachment[];
+}
+
+export interface Attachment { name: string; size: number; text?: string; image?: string }
+
+/** A question as sent: its text files follow it in fenced blocks, and its images go as image parts. */
+export function userContent(t: Turn): string | ContentPart[] {
+  const texts = (t.files || []).filter((f) => f.text != null).map((f) => `\n\n${f.name}:\n\`\`\`\n${f.text}\n\`\`\``).join("");
+  const text = t.content + texts;
+  const images = (t.files || []).filter((f) => f.image);
+  if (!images.length) return text;
+  return [{ type: "text", text }, ...images.map((f): ContentPart => ({ type: "image_url", image_url: { url: f.image as string } }))];
 }
 
 /** The conversation as sent: the system prompt, then every turn; a call without all its results goes as plain text. */
-export function messages(turns: Turn[], agent: Agent | null): ChatMessage[] {
-  const out: ChatMessage[] = agent ? [{ role: "system", content: agent.prompt }] : [];
+export function messages(turns: Turn[], agent: Agent | null): SentMessage[] {
+  const out: SentMessage[] = agent ? [{ role: "system", content: agent.prompt }] : [];
   let allowed: Set<string> | null = null;
   turns.forEach((m, i) => {
-    if (m.role === "user") { allowed = null; out.push({ role: "user", content: m.content }); return; }
+    if (m.role === "user") { allowed = null; out.push({ role: "user", content: userContent(m) }); return; }
     if (m.role === "assistant") {
       const calls = m.tool_calls || [];
       const got = new Set<string>();
@@ -111,7 +124,7 @@ export interface Round { finish: string; calls: ToolCall[] }
 export async function run(opts: {
   turns: Turn[];
   agent: Agent | null;
-  stream: (m: Turn, sent: ChatMessage[], last: boolean) => Promise<Round>;
+  stream: (m: Turn, sent: SentMessage[], last: boolean) => Promise<Round>;
   /** Runs one call; `t` is its tool turn, already shown, for the agent to annotate. */
   exec: (c: ToolCall, t: Turn) => Promise<string>;
   /** Called before every round, so the owner can compact the turns when the context fills. */
@@ -123,6 +136,8 @@ export async function run(opts: {
     opts.prepare?.();
     const m: Turn = { role: "assistant", content: "", reasoning: "" };
     turns.push(m);
+    // the reply's place shows at once, before its first token
+    opts.changed();
     const last = !!agent && round >= agent.maxRounds;
     const sent = messages(turns.slice(0, -1), agent);
     if (agent && last) sent.push({ role: "system", content: agent.lastRound });

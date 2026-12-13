@@ -41,10 +41,16 @@ export interface ChatMessage {
   tool_call_id?: string;
 }
 
+/** A part of a message as sent: text, or an image as a data URL. */
+export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+
+/** A message as sent to the engine: like ChatMessage, with a user message's images as content parts. */
+export type SentMessage = Omit<ChatMessage, "content"> & { content: string | ContentPart[] };
+
 /** The body of the proxied POST /v1/chat/completions; the main process always streams. */
 export interface ChatBody {
   model?: string;
-  messages: ChatMessage[];
+  messages: SentMessage[];
   [key: string]: unknown;
 }
 
@@ -62,6 +68,9 @@ export interface InstallProgress {
 export interface ChatFolder { machine: string; id: string; name: string; path: string }
 
 export interface ChatSummary { id: string; title: string; folder: ChatFolder | null; updated: number }
+
+/** A chat that matched a search, with the text around the first match ("" when only the title matched). */
+export interface ChatHit extends ChatSummary { snippet: string }
 
 /** A saved conversation: the turns as the renderer keeps them (OpenAI messages plus display fields). */
 export interface ChatRecord extends ChatSummary { turns: unknown[] }
@@ -83,6 +92,8 @@ export interface BasaltApi {
     get(id: string): Promise<ChatRecord>;
     put(c: Omit<ChatRecord, "id" | "updated"> & { id?: string }): Promise<ChatRecord>;
     remove(id: string): Promise<void>;
+    /** Chats whose title or messages hold every word of the query. */
+    search(q: string): Promise<ChatHit[]>;
   };
   /** A folder picked in the system dialog, or null when cancelled. */
   pickFolder(): Promise<string | null>;

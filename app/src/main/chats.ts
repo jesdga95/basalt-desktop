@@ -1,13 +1,17 @@
 // Conversations kept on this computer: one JSON file per chat under the data folder, listed newest first.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { ChatRecord, ChatSummary } from "../shared/api";
+import type { ChatHit, ChatRecord, ChatSummary } from "../shared/api";
 
 const ID = /^c_[0-9a-f-]{36}$/;
 
+/** What a chat file holds for listing and searching, read again only when the file changes. */
+interface Cached { mtime: number; summary: ChatSummary; text: string }
+
 export class ChatStore {
   private readonly dir: string;
+  private readonly cache = new Map<string, Cached>();
 
   constructor(userData: string) {
     this.dir = path.join(userData, "chats");
@@ -19,14 +23,40 @@ export class ChatStore {
     return path.join(this.dir, `${id}.json`);
   }
 
-  list(): ChatSummary[] {
-    const out: ChatSummary[] = [];
+  /** Every chat, read through the cache: a file is parsed again only when its time changed. */
+  private all(): Cached[] {
+    const seen = new Set<string>();
     for (const f of readdirSync(this.dir)) {
       if (!f.endsWith(".json")) continue;
-      const c = JSON.parse(readFileSync(path.join(this.dir, f), "utf8")) as ChatRecord;
-      out.push({ id: c.id, title: c.title, folder: c.folder, updated: c.updated });
+      const p = path.join(this.dir, f), mtime = statSync(p).mtimeMs;
+      seen.add(f);
+      if (this.cache.get(f)?.mtime === mtime) continue;
+      const c = JSON.parse(readFileSync(p, "utf8")) as ChatRecord;
+      const text = [c.title, ...(c.turns as { role?: string; content?: string }[]).filter((t) => t.role === "user" || t.role === "assistant").map((t) => t.content || "")].join("\n");
+      this.cache.set(f, { mtime, summary: { id: c.id, title: c.title, folder: c.folder, updated: c.updated }, text });
     }
-    return out.sort((a, b) => b.updated - a.updated);
+    for (const k of [...this.cache.keys()]) if (!seen.has(k)) this.cache.delete(k);
+    return [...this.cache.values()].sort((a, b) => b.summary.updated - a.summary.updated);
+  }
+
+  list(): ChatSummary[] {
+    return this.all().map((c) => c.summary);
+  }
+
+  /** Chats whose title or messages hold every word of `q` (case ignored), newest first, with the text around the
+   * first match. An empty query lists the newest chats. */
+  search(q: string, limit = 30): ChatHit[] {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const out: ChatHit[] = [];
+    for (const c of this.all()) {
+      const low = c.text.toLowerCase();
+      if (!words.every((w) => low.includes(w))) continue;
+      const at = words.length ? low.indexOf(words[0]) : -1;
+      const snippet = at < 0 || at < c.summary.title.length ? "" : c.text.slice(Math.max(0, at - 40), at + 80).replace(/\s+/g, " ").trim();
+      out.push({ ...c.summary, snippet });
+      if (out.length >= limit) break;
+    }
+    return out;
   }
 
   get(id: string): ChatRecord {

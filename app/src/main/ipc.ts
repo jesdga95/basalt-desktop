@@ -31,6 +31,7 @@ export function registerIpc(service: Service, chats: ChatStore): void {
   handle("chats:get", (_e, id) => chats.get(id));
   handle("chats:put", (_e, c) => chats.put(c as Parameters<ChatStore["put"]>[0]));
   handle("chats:remove", (_e, id) => chats.remove(id));
+  handle("chats:search", (_e, q) => chats.search(q));
   handle("dialog:folder", async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     const r = await (win ? dialog.showOpenDialog(win, { properties: ["openDirectory"] }) : dialog.showOpenDialog({ properties: ["openDirectory"] }));

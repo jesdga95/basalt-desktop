@@ -25,4 +25,16 @@ describe("chat store", () => {
     expect(again.list()).toHaveLength(1);
     expect(() => again.get("../machines")).toThrow(/not a chat id/);
   });
+
+  it("finds chats by every word of a query, in titles and messages", () => {
+    dir = mkdtempSync(path.join(tmpdir(), "basalt-chats-"));
+    const s = new ChatStore(dir);
+    s.put({ title: "bench chart", folder: null, turns: [{ role: "user", content: "the legend overlaps on phones" }] });
+    s.put({ title: "release notes", folder: null, turns: [{ role: "assistant", content: "Qwen4 decodes with 16-bit activations" }] });
+    expect(s.search("legend PHONES").map((h) => h.title)).toEqual(["bench chart"]);
+    expect(s.search("activations")[0]!.snippet).toContain("16-bit activations");
+    expect(s.search("bench")[0]!.snippet).toBe("");
+    expect(s.search("")).toHaveLength(2);
+    expect(s.search("nothing like this")).toEqual([]);
+  });
 });

@@ -45,6 +45,7 @@ export function chatView(): View {
       return `<div class="empty"><h2>No model is loaded</h2>${S.server.state === "running" ? "The engine runs without a model. Load one from the model menu at the top." : "The engine is not running. Start it from the model menu at the top or the Engine page."}<button type="button" class="btn" data-engine>Open the Engine page</button></div>`;
     },
     changed: () => { drawHead(); if (!convo.streaming) void save(); void panel.refresh(); },
+    branch: (turns) => { show({ title: "", folder: cur.folder, turns }); void save(); shell.toast("Branched into a new chat."); },
   });
   convo.turns = cur.turns;
 
@@ -97,7 +98,7 @@ export function chatView(): View {
 
   function show(o: Open): void {
     cur = o;
-    convo.turns = cur.turns; convo.draw(); convo.chrome(); drawHead(); drawList();
+    convo.load(cur.turns); drawHead(); drawList();
     void panel.show(cur.folder);
   }
 
@@ -135,10 +136,13 @@ export function chatView(): View {
     const of = t.closest<HTMLElement>("[data-openf]");
     if (of) { void openFolder(of.dataset.openf); return; }
     const c = t.closest<HTMLElement>("[data-chat]");
-    if (c?.dataset.chat && c.dataset.chat !== cur.id) {
-      void api.chats.get(c.dataset.chat).then((r) => show({ id: r.id, title: r.title, folder: r.folder, turns: r.turns as Turn[] }), (x) => shell.toast(errText(x)));
-    }
+    if (c?.dataset.chat) openChat(c.dataset.chat);
   });
+
+  function openChat(id: string): void {
+    if (id === cur.id || convo.streaming) return;
+    void api.chats.get(id).then((r) => show({ id: r.id, title: r.title, folder: r.folder, turns: r.turns as Turn[] }), (x) => shell.toast(errText(x)));
+  }
   el.addEventListener("input", (e) => { const t = e.target as HTMLInputElement; if (t.dataset.path !== undefined) picking.path = t.value; });
   el.addEventListener("keydown", (e) => { if ((e.target as HTMLElement).dataset.path !== undefined && e.key === "Enter") void openFolder(); });
 
@@ -146,7 +150,12 @@ export function chatView(): View {
   void loadList();
   return {
     el,
-    mount: () => convo.focus(),
+    mount: (arg) => {
+      const a = arg as { open?: string; fresh?: boolean } | undefined;
+      if (a?.open) openChat(a.open);
+      else if (a?.fresh && !convo.streaming) show({ title: "", folder: null, turns: [] });
+      convo.focus();
+    },
     update(why) {
       if (why === "state" || why === "server") { convo.chrome(); drawHead(); if (!convo.turns.length) convo.draw(); }
     },

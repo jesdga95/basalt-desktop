@@ -10,6 +10,7 @@ import { machinesView } from "./views/machines";
 import { modelsView } from "./views/models";
 import { settingsView } from "./views/settings";
 import { bindShell, type Page, type View } from "./views/view";
+import { openSwitcher } from "./views/switcher";
 
 const PAGES: Record<Page, () => View> = { first: firstView, chat: chatView, models: modelsView, engine: engineView, machines: machinesView, settings: settingsView };
 const NAV: [Page, string][] = [["chat", "Chat"], ["models", "Models"], ["engine", "Engine"], ["machines", "Machines"]];
@@ -157,7 +158,10 @@ document.addEventListener("click", (e) => {
   if (mc && t.closest("#pop")) { closePop(); void selectMachine(mc.dataset.machine as string).catch((x) => toast(errText(x))); return; }
   if (popover && !t.closest(".pp")) { closePop(); drawTop(); }
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && popover) { closePop(); drawTop(); } });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && popover) { closePop(); drawTop(); }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); openSwitcher(); }
+});
 
 /* ---- the Salty drawer ---- */
 let salty: Convo | null = null;

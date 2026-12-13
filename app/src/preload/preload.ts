@@ -37,6 +37,7 @@ const api: BasaltApi = {
     get: (id) => call("chats:get", id) as ReturnType<BasaltApi["chats"]["get"]>,
     put: (c) => call("chats:put", c) as ReturnType<BasaltApi["chats"]["put"]>,
     remove: (id) => call("chats:remove", id),
+    search: (q) => call("chats:search", q) as ReturnType<BasaltApi["chats"]["search"]>,
   },
   pickFolder: () => call("dialog:folder") as ReturnType<BasaltApi["pickFolder"]>,
   pair: {

@@ -10,6 +10,8 @@ export interface ServerStatus {
   port?: number;
   pid?: number | null;
   error?: string | null;
+  /** The engine's /health answer while it runs; `images` says whether the model reads images. */
+  health?: { images?: boolean } | null;
 }
 
 export interface LogLine {
