@@ -63,12 +63,12 @@ pub fn setups(m: &Machine) -> Vec<Setup> {
             title: "One 16 GB card, experts that do not fit in RAM".into(),
             model: QWEN4.into(),
             measured: true,
-            source: "models/qwen4-35b-a3b.md".into(),
-            entry: json!({"gpu": main.index.to_string(), "kv": "int8", "max-context": 131072}),
+            source: "models/qwen4-35b-a3b.md#memory-and-cards".into(),
+            entry: json!({"gpu": main.index.to_string(), "kv": "int8", "max-context": 262144}),
             reasons: json!({
-                "gpu": format!("the {}", main.name),
+                "gpu": format!("the {}; the experts that do not fit stay in RAM", main.name),
                 "kv": KV_INT8,
-                "max-context": "a shorter context leaves the card room for experts; the rest are read from RAM",
+                "max-context": "the context of the guide's command; the shipped profile was learned on a 16 GB card",
             }),
         });
     } else {
@@ -77,10 +77,10 @@ pub fn setups(m: &Machine) -> Vec<Setup> {
             model: QWEN4.into(),
             measured: true,
             source: "configuration/examples.md#a-low-vram-card".into(),
-            entry: json!({"gpu": main.index.to_string(), "kv": "q4_0", "max-context": 65536, "vram-reserve-mib": 1024}),
+            entry: json!({"gpu": main.index.to_string(), "kv": "nvfp4", "max-context": 65536, "vram-reserve-mib": 1024}),
             reasons: json!({
                 "gpu": format!("the {}", main.name),
-                "kv": "4-bit KV after rotation: the smallest cache",
+                "kv": "4-bit KV after rotation, about half of int8's memory",
                 "max-context": "a short context keeps the KV cache small",
                 "vram-reserve-mib": "1 GiB kept free on the card for graphs and scratch",
             }),
@@ -147,13 +147,34 @@ mod tests {
         assert!(s[0].measured && s[0].entry["max-context"] == 262144);
         assert!(!s[1].measured, "the peer pair is offered, not preselected");
         assert_eq!(s[1].entry["gpu"], "0,1");
-        assert_eq!(setups(&machine(&[(16311, "12.0")]))[0].entry["max-context"], 131072);
-        assert_eq!(setups(&machine(&[(12000, "12.0")]))[0].entry["kv"], "q4_0");
+        assert_eq!(setups(&machine(&[(16311, "12.0")]))[0].entry["max-context"], 262144);
+        assert_eq!(setups(&machine(&[(12000, "12.0")]))[0].entry["kv"], "nvfp4");
         for setup in &s {
             let keys: Vec<_> = setup.entry.as_object().unwrap().keys().collect();
             assert_eq!(keys, setup.reasons.as_object().unwrap().keys().collect::<Vec<_>>(), "a reason for every key");
         }
         assert!(setups(&machine(&[(24000, "8.9")])).is_empty());
+    }
+
+    /// Every key a setup writes is a flag Basalt declares, and every kv value is one Qwen4-35B-A3B accepts, as
+    /// Basalt's data/flags.toml on main says (testdata/flags.toml holds its rows).
+    #[test]
+    fn setups_use_keys_and_kv_values_basalt_accepts() {
+        let flags = include_str!("testdata/flags.toml");
+        let kv_doc = flags.lines().find(|l| l.starts_with("kv.doc")).unwrap();
+        let qwen4 = kv_doc.split("Qwen4-35B-A3B: ").nth(1).unwrap().split(';').next().unwrap();
+        let accepted: Vec<&str> = qwen4.split('`').skip(1).step_by(2).collect();
+        assert!(accepted.contains(&"int8") && !accepted.contains(&"q4_0"), "{accepted:?}");
+        for gpus in [&[(32607, "12.0"), (16311, "12.0")][..], &[(16311, "12.0")], &[(12000, "12.0")]] {
+            for setup in setups(&machine(gpus)) {
+                for (key, value) in setup.entry.as_object().unwrap() {
+                    assert!(flags.lines().any(|l| l.starts_with(&format!("{key}.flag "))), "{key} is not a Basalt flag");
+                    if key == "kv" {
+                        assert!(accepted.contains(&value.as_str().unwrap()), "kv {value} in {}", setup.title);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
