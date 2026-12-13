@@ -71,6 +71,20 @@ describe("Salty", () => {
     expect(execs).toBe(SALTY_MAX_ROUNDS);
     expect(lasts.filter(Boolean).length).toBe(1);
   });
+  it("runs neighbouring parallel calls together and the rest in order", async () => {
+    const turns: Turn[] = [{ role: "user", content: "q" }];
+    const call = (id: string, name: string) => ({ id, type: "function" as const, function: { name, arguments: "{}" } });
+    const log: string[] = [];
+    let rounds = 0;
+    await run({
+      turns, changed: () => {},
+      agent: { ...SALTY, parallel: (c) => c.function.name === "read" },
+      exec: async (c) => { log.push(`start ${c.id}`); await new Promise((r) => setTimeout(r, c.id === "a" ? 20 : 1)); log.push(`end ${c.id}`); return c.id; },
+      stream: async () => (rounds++ ? { finish: "stop", calls: [] } : { finish: "tool_calls", calls: [call("a", "read"), call("b", "read"), call("c", "edit"), call("d", "read")] }),
+    });
+    expect(log).toEqual(["start a", "start b", "end b", "end a", "start c", "end c", "start d", "end d"]);
+    expect(turns.filter((t) => t.role === "tool").map((t) => t.content)).toEqual(["a", "b", "c", "d"]);
+  });
   it("describes the state frame like the console", () => {
     const frame = {
       engine: { model: "qwen4", max_context: 262144, expert_slots: 10, expert_total: 10 },

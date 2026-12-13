@@ -26,7 +26,8 @@ export class Convo {
   turns: Turn[] = [];
   streaming = false;
   think = true;
-  private chatId = 0;
+  // the streams in flight: the chat's own round and any helpers running beside it
+  private chatIds = new Set<number>();
   private stopping = false;
   private openWork = new Set<number>();
   private readonly msgs: HTMLElement;
@@ -93,7 +94,7 @@ export class Convo {
     if (!this.streaming) return;
     this.stopping = true;
     denyAll();
-    if (this.chatId) void api.chat.abort(this.chatId);
+    this.chatIds.forEach((id) => void api.chat.abort(id));
   }
 
   async send(text = this.ta.value.trim()): Promise<void> {
@@ -116,7 +117,7 @@ export class Convo {
       prepare: () => { if (compact(this.turns, num(S.frame?.engine?.max_context) ? (S.frame?.engine?.max_context as number) : 0)) this.chrome(); },
       changed: () => this.draw(),
     });
-    this.streaming = false; this.chatId = 0;
+    this.streaming = false; this.chatIds.clear();
     this.chrome(); this.draw(); this.opts.changed?.();
   }
 
@@ -181,7 +182,8 @@ export class Convo {
         else if (ev.type === "done") resolve({ finish, calls: calls(acc) });
         else reject(new Error(ev.error));
       };
-      api.chat.start({ ...body, messages: sent }, onEvent).then((id) => { this.chatId = id; if (this.stopping) void api.chat.abort(id); }, reject);
+      api.chat.start({ ...body, messages: sent }, (ev) => { if (ev.type !== "chunk") this.chatIds.delete(ev.id); onEvent(ev); })
+        .then((id) => { this.chatIds.add(id); if (this.stopping) void api.chat.abort(id); }, reject);
     });
   }
 

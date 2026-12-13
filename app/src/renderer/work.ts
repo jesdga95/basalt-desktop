@@ -23,6 +23,7 @@ export function workPrompt(f: ChatFolder, machine: string): string {
     "You are a coding assistant working in a folder on the user's computer, inside Basalt Desktop.",
     `The folder is ${f.path} on ${machine}. Every path you give is relative to it.`,
     "Look before you change: list, search and read the files you need. Make small, exact edits. Run the build or tests when they exist to check your change.",
+    "Reads, searches and helper tasks you call together run at the same time. For a wide question, hand separate parts to several helpers with task in one turn.",
     "Edits and commands wait for the user's approval. If the user denies one, do not retry it the same way; ask what they want instead.",
     "When you are done, say briefly what you changed and why.",
   ].join("\n\n");
@@ -98,6 +99,7 @@ export function workAgent(f: ChatFolder): Agent {
     tools: TOOLS,
     maxRounds: WORK_MAX_ROUNDS,
     lastRound: LAST_ROUND,
+    parallel: (c) => READ_TOOLS.has(c.function.name) || c.function.name === "task",
     mode: rules.get(f.id)?.auto_edit ? "Edits apply without asking · commands ask" : "Edits and commands ask first",
     async exec(c: ToolCall, t: Turn, ctx: ExecContext): Promise<string> {
       const a = toolArgs(c);

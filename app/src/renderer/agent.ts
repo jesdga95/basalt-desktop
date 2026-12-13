@@ -23,6 +23,8 @@ export interface Agent {
   exec(c: ToolCall, t: Turn, ctx: ExecContext): Promise<string>;
   /** A word on how it asks, shown under the composer, such as "Edits ask first". */
   mode?: string;
+  /** Whether a call may run at the same time as its neighbours (reads and helpers; never edits or commands). */
+  parallel?: (c: ToolCall) => boolean;
   /** The call's row: a verb and its argument, such as "Read" and "src/app.ts". */
   row(c: ToolCall): { verb: string; arg: string; icon: string };
 }
@@ -136,12 +138,18 @@ export async function run(opts: {
     if (!cs.length) return "done";
     if (last) { m.error = `${agent?.name} kept calling tools after the budget ran out.`; return "capped"; }
     m.tool_calls = cs;
-    for (const c of cs) {
-      const t: Turn = { role: "tool", tool_call_id: c.id, content: "" };
-      turns.push(t);
+    // neighbouring calls the agent marks parallel run together; the rest one at a time, in order
+    for (let i = 0; i < cs.length;) {
+      let j = i + 1;
+      if (agent?.parallel?.(cs[i])) while (j < cs.length && agent.parallel(cs[j])) j++;
+      const batch = cs.slice(i, j).map((c) => ({ c, t: { role: "tool", tool_call_id: c.id, content: "" } as Turn }));
+      turns.push(...batch.map((b) => b.t));
       opts.changed();
-      try { t.content = await opts.exec(c, t); } catch (e) { t.content = `Error: ${(e as Error).message || e}`; }
-      opts.changed();
+      await Promise.all(batch.map(async ({ c, t }) => {
+        try { t.content = await opts.exec(c, t); } catch (e) { t.content = `Error: ${(e as Error).message || e}`; }
+        opts.changed();
+      }));
+      i = j;
     }
   }
 }
