@@ -1,0 +1,342 @@
+//! The supervisor of `basalt serve`: starts it on 127.0.0.1 with a key only the Manager holds, follows its output and
+//! health, rebroadcasts its live state stream, stops it, and forwards requests to it.
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+use crate::events::Hub;
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Failed,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Status {
+    pub state: State,
+    pub port: u16,
+    pub pid: Option<u32>,
+    pub engine: Option<String>,
+    pub error: Option<String>,
+    pub health: Option<Value>,
+}
+
+pub struct Supervisor {
+    pub port: u16,
+    key: String,
+    status: Mutex<Status>,
+    hub: Arc<Hub>,
+    http: reqwest::Client,
+}
+
+pub struct Launch {
+    pub engine_dir: PathBuf,
+    pub engine_tag: String,
+    pub config: PathBuf,
+    pub key_file: PathBuf,
+    pub wrapper: Vec<String>,
+}
+
+/// The engine's command line: the wrapper, then `bin/basalt serve` bound to loopback on `port`.
+pub fn command_line(l: &Launch, port: u16) -> Vec<String> {
+    let mut v = l.wrapper.clone();
+    v.push(crate::engine::source::engine_binary(&l.engine_dir).display().to_string());
+    v.extend(["serve", "--config"].map(String::from));
+    v.push(l.config.display().to_string());
+    v.push("--api-key-file".into());
+    v.push(l.key_file.display().to_string());
+    v.extend(["--host".to_string(), "127.0.0.1".to_string(), "--port".to_string(), port.to_string()]);
+    v
+}
+
+impl Supervisor {
+    pub fn new(port: u16, key: String, hub: Arc<Hub>) -> Arc<Self> {
+        let http = reqwest::Client::builder().no_proxy().build().expect("http client");
+        Arc::new(Supervisor {
+            port,
+            key,
+            status: Mutex::new(Status {
+                state: State::Stopped,
+                port,
+                pid: None,
+                engine: None,
+                error: None,
+                health: None,
+            }),
+            hub,
+            http,
+        })
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock().unwrap().clone()
+    }
+
+    fn set(&self, state: State, error: Option<String>) {
+        let s = {
+            let mut st = self.status.lock().unwrap();
+            st.state = state;
+            st.error = error;
+            if matches!(st.state, State::Stopped | State::Failed) {
+                st.pid = None;
+                st.health = None;
+            }
+            st.clone()
+        };
+        if matches!(s.state, State::Stopped | State::Failed) {
+            self.hub.clear_state();
+        }
+        self.hub.send(json!({"type": "server", "state": s.state, "error": s.error}));
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    pub fn start(self: &Arc<Self>, launch: Launch) -> Result<(), String> {
+        {
+            let st = self.status.lock().unwrap();
+            if matches!(st.state, State::Starting | State::Running | State::Stopping) {
+                return Err(format!(
+                    "the engine is {}",
+                    serde_json::to_value(&st.state).unwrap().as_str().unwrap_or("")
+                ));
+            }
+        }
+        if std::net::TcpListener::bind(("127.0.0.1", self.port)).is_err() {
+            return Err(format!(
+                "port {} is taken on 127.0.0.1: stop what uses it or set engine_port in manager.json",
+                self.port
+            ));
+        }
+        crate::settings::write_private(&launch.key_file, self.key.as_bytes())?;
+        let argv = command_line(&launch, self.port);
+        self.hub.log("manager", &format!("starting: {}", argv.join(" ")));
+        let mut cmd = tokio::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..])
+            .current_dir(&launch.engine_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(false);
+        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", argv[0]))?;
+        {
+            let mut st = self.status.lock().unwrap();
+            st.pid = child.id();
+            st.engine = Some(launch.engine_tag.clone());
+            st.health = None;
+        }
+        self.set(State::Starting, None);
+        for pipe in [
+            child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            child.stderr.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let hub = self.hub.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(pipe).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    hub.log("engine", &l);
+                }
+            });
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let status = child.wait().await;
+            let stopping = me.status().state == State::Stopping;
+            match status {
+                Ok(s) if s.success() || stopping => me.set(State::Stopped, None),
+                Ok(s) => me.set(State::Failed, Some(format!("the engine exited ({s}): see the log"))),
+                Err(e) => me.set(State::Failed, Some(e.to_string())),
+            }
+        });
+        let me = self.clone();
+        tokio::spawn(async move { me.follow().await });
+        Ok(())
+    }
+
+    /// Poll /health until the server answers, then relay its state stream while it runs.
+    async fn follow(self: Arc<Self>) {
+        loop {
+            let state = self.status().state;
+            if !matches!(state, State::Starting | State::Running) {
+                return;
+            }
+            if let Ok(r) =
+                self.http.get(self.url("/health")).bearer_auth(&self.key).timeout(Duration::from_secs(5)).send().await
+            {
+                if let Ok(h) = r.json::<Value>().await {
+                    self.status.lock().unwrap().health = Some(h);
+                    if state == State::Starting {
+                        self.set(State::Running, None);
+                    }
+                    self.relay_state().await;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    async fn relay_state(&self) {
+        let Ok(resp) = self.http.get(self.url("/api/state/stream")).bearer_auth(&self.key).send().await else { return };
+        if !resp.status().is_success() {
+            return;
+        }
+        let mut body = resp.bytes_stream();
+        let mut buf = String::new();
+        while let Some(Ok(chunk)) = body.next().await {
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(i) = buf.find("\n\n") {
+                let frame: String = buf.drain(..i + 2).collect();
+                let data: String = frame
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("data:"))
+                    .map(|l| l.trim_start())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                    self.hub.send(json!({"type": "state", "data": v}));
+                }
+            }
+            if !matches!(self.status().state, State::Running) {
+                return;
+            }
+        }
+    }
+
+    pub async fn stop(&self) -> Result<(), String> {
+        let pid = {
+            let st = self.status.lock().unwrap();
+            match (&st.state, st.pid) {
+                (State::Starting | State::Running, Some(pid)) => pid,
+                _ => return Err("the engine is not running".into()),
+            }
+        };
+        self.set(State::Stopping, None);
+        terminate(pid, false);
+        for _ in 0..60 {
+            if self.status().state != State::Stopping {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        self.hub.log("manager", "the engine did not stop in 30 s: killing it");
+        terminate(pid, true);
+        Ok(())
+    }
+
+    /// POST a control route of the engine (`/load`, `/unload`, `/sleep`, `/wake`) and return its answer.
+    pub async fn control(&self, path: &str, body: Value) -> Result<(u16, Value), String> {
+        if self.status().state != State::Running {
+            return Err("the engine is not running: start it first".into());
+        }
+        let r = self
+            .http
+            .post(self.url(path))
+            .bearer_auth(&self.key)
+            .json(&body)
+            .timeout(Duration::from_secs(600))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let code = r.status().as_u16();
+        Ok((code, r.json().await.unwrap_or(Value::Null)))
+    }
+
+    /// Forward one request to the engine with its key, streaming the answer back.
+    pub async fn forward(
+        &self,
+        method: axum::http::Method,
+        path_query: &str,
+        headers: &axum::http::HeaderMap,
+        body: axum::body::Body,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        if self.status().state != State::Running {
+            return (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(json!({"error": "the engine is not running: start it from the Engine page"})),
+            )
+                .into_response();
+        }
+        let mut req = self.http.request(method, self.url(path_query)).bearer_auth(&self.key);
+        for (k, v) in headers {
+            let n = k.as_str();
+            if !matches!(
+                n,
+                "host" | "authorization" | "x-api-key" | "origin" | "content-length" | "connection" | "upgrade"
+            ) {
+                req = req.header(k, v);
+            }
+        }
+        let stream = body.into_data_stream();
+        let req = req.body(reqwest::Body::wrap_stream(stream));
+        match req.send().await {
+            Ok(r) => {
+                let mut b = axum::response::Response::builder().status(r.status().as_u16());
+                for (k, v) in r.headers() {
+                    if !matches!(k.as_str(), "content-length" | "transfer-encoding" | "connection") {
+                        b = b.header(k, v);
+                    }
+                }
+                b.body(axum::body::Body::from_stream(r.bytes_stream()))
+                    .unwrap_or_else(|e| e.to_string().into_response())
+            }
+            Err(e) => {
+                (axum::http::StatusCode::BAD_GATEWAY, axum::Json(json!({"error": e.to_string()}))).into_response()
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn terminate(pid: u32, force: bool) {
+    unsafe {
+        libc::kill(pid as i32, if force { libc::SIGKILL } else { libc::SIGTERM });
+    }
+}
+
+#[cfg(windows)]
+fn terminate(pid: u32, force: bool) {
+    let mut c = std::process::Command::new("taskkill");
+    c.args(["/PID", &pid.to_string(), "/T"]);
+    if force {
+        c.arg("/F");
+    }
+    let _ = c.status();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_engine_listens_on_loopback_only() {
+        let l = Launch {
+            engine_dir: "/e".into(),
+            engine_tag: "v0.7.3".into(),
+            config: "/d/basalt_config.json".into(),
+            key_file: "/d/engine.key".into(),
+            wrapper: vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--".into()],
+        };
+        let argv = command_line(&l, 18080);
+        assert_eq!(argv[0], "systemd-run");
+        assert_eq!(argv[4], format!("/e/bin/{}", if cfg!(windows) { "basalt.exe" } else { "basalt" }));
+        let tail = &argv[argv.len() - 4..];
+        assert_eq!(tail, ["--host", "127.0.0.1", "--port", "18080"]);
+        assert!(argv.windows(2).any(|w| w[0] == "--api-key-file" && w[1] == "/d/engine.key"));
+    }
+}

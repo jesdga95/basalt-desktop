@@ -1,0 +1,593 @@
+//! The Manager's HTTPS API (docs/protocol.md): routes, device-token auth, the source-address rule and the stream.
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path as UrlPath, Query, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, delete, get, post};
+use axum::{Json, Router};
+use base64::Engine as _;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::auth::Devices;
+use crate::config;
+use crate::engine::{install, source};
+use crate::events::Hub;
+use crate::models::{self, Downloads};
+use crate::pair::Pairing;
+use crate::server::{Launch, Supervisor};
+use crate::settings::{Paths, Settings};
+
+pub const PROTOCOL: u32 = 1;
+
+pub struct App {
+    pub paths: Paths,
+    pub settings: RwLock<Settings>,
+    pub fingerprint: String,
+    pub devices: Devices,
+    pub pairing: Pairing,
+    pub hub: Arc<Hub>,
+    pub sup: Arc<Supervisor>,
+    pub downloads: Arc<Downloads>,
+    pub http: reqwest::Client,
+}
+
+type S = State<Arc<App>>;
+
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+fn bad(m: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, m.into())
+}
+
+fn fail(m: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::INTERNAL_SERVER_ERROR, m.into())
+}
+
+type R = Result<Json<Value>, ApiError>;
+
+/// Loopback always; private ranges (RFC 1918, link-local, ULA, CGNAT) when LAN is on.
+pub fn source_allowed(ip: IpAddr, lan: bool) -> bool {
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    };
+    if ip.is_loopback() {
+        return true;
+    }
+    lan && match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_private() || v4.is_link_local() || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments()[0];
+            (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn bearer(h: &HeaderMap) -> Option<&str> {
+    h.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ")
+}
+
+async fn guard(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+    let lan = app.settings.read().unwrap().lan;
+    if !source_allowed(peer.ip(), lan) {
+        return ApiError(StatusCode::FORBIDDEN, "this address may not use the Manager".into()).into_response();
+    }
+    let path = req.uri().path();
+    let open = matches!(path, "/m/v1/hello" | "/m/v1/pair/start" | "/m/v1/pair/finish");
+    let token = bearer(req.headers()).unwrap_or("");
+    let owner_only = path == "/m/v1/pair/direct";
+    let ok = open || app.devices.is_owner(token) || (!owner_only && app.devices.check(token));
+    if !ok {
+        return ApiError(StatusCode::UNAUTHORIZED, "missing or unknown device token: pair this device first".into())
+            .into_response();
+    }
+    next.run(req).await
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/m/v1/hello", get(hello))
+        .route("/m/v1/pair/start", post(pair_start))
+        .route("/m/v1/pair/finish", post(pair_finish))
+        .route("/m/v1/pair/code", post(pair_code))
+        .route("/m/v1/pair/direct", post(pair_direct))
+        .route("/m/v1/devices", get(devices))
+        .route("/m/v1/devices/{id}", delete(device_remove))
+        .route("/m/v1/machine", get(machine))
+        .route("/m/v1/settings", get(settings_get))
+        .route("/m/v1/engine", get(engine))
+        .route("/m/v1/engine/releases", get(releases))
+        .route("/m/v1/engine/install", post(engine_install))
+        .route("/m/v1/engine/activate", post(engine_activate))
+        .route("/m/v1/engine/doctor", get(doctor))
+        .route("/m/v1/models", get(models_list))
+        .route("/m/v1/models/files", get(model_files))
+        .route("/m/v1/models/download", post(download_start))
+        .route("/m/v1/models/download/{id}", delete(download_pause))
+        .route("/m/v1/models/file", delete(model_delete))
+        .route("/m/v1/config", get(config_get).put(config_put))
+        .route("/m/v1/config/check", post(config_check))
+        .route("/m/v1/config/history", get(config_history))
+        .route("/m/v1/config/history/{id}", get(config_version))
+        .route("/m/v1/config/rollback", post(config_rollback))
+        .route("/m/v1/config/propose", post(config_propose))
+        .route("/m/v1/recommend", get(recommend))
+        .route("/m/v1/server", get(server_status))
+        .route("/m/v1/server/start", post(server_start))
+        .route("/m/v1/server/stop", post(server_stop))
+        .route("/m/v1/server/{op}", post(server_control))
+        .route("/m/v1/docs/search", get(docs_search))
+        .route("/m/v1/docs/read", get(docs_read))
+        .route("/m/v1/logs", get(logs))
+        .route("/m/v1/stream", get(stream))
+        .route("/v1/{*rest}", any(proxy))
+        .route("/api/salty/config", get(proxy))
+        .route("/health", get(proxy))
+        .route("/status", get(proxy))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+async fn hello(State(app): S) -> Json<Value> {
+    Json(json!({
+        "product": "basalt-manager", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL,
+        "name": app.settings.read().unwrap().name, "fingerprint": app.fingerprint,
+        "os": crate::hw::os(), "arch": crate::hw::arch(),
+    }))
+}
+
+fn b64(s: &str) -> Result<Vec<u8>, ApiError> {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s.trim_end_matches('=')).map_err(|_| bad("not base64url"))
+}
+
+fn enc(b: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+}
+
+fn fp_bytes(app: &App) -> [u8; 32] {
+    hex::decode(&app.fingerprint).ok().and_then(|v| v.try_into().ok()).unwrap_or([0; 32])
+}
+
+#[derive(Deserialize)]
+struct PairStart {
+    #[serde(rename = "X")]
+    x: String,
+    name: String,
+}
+
+async fn pair_start(State(app): S, Json(b): Json<PairStart>) -> R {
+    let started = app.pairing.start(&b64(&b.x)?, &b.name, &fp_bytes(&app)).map_err(bad)?;
+    Ok(Json(json!({"session": started.session, "Y": enc(&started.y_msg), "confirm": enc(&started.confirm)})))
+}
+
+#[derive(Deserialize)]
+struct PairFinish {
+    session: String,
+    confirm: String,
+}
+
+async fn pair_finish(State(app): S, Json(b): Json<PairFinish>) -> R {
+    let name = app
+        .pairing
+        .finish(&b.session, &b64(&b.confirm)?, &fp_bytes(&app))
+        .map_err(|e| ApiError(StatusCode::FORBIDDEN, e))?;
+    let (token, device) = app.devices.add(&name).map_err(fail)?;
+    app.hub.log("manager", &format!("paired {name} ({device}) with a code"));
+    Ok(Json(json!({"token": token, "device": device})))
+}
+
+async fn pair_code(State(app): S) -> R {
+    let (code, expires) = app.pairing.new_code();
+    Ok(Json(json!({"code": code, "display": crate::pair::spake::display(&code), "expires": expires,
+                   "fingerprint": app.fingerprint})))
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+async fn pair_direct(State(app): S, Json(b): Json<Named>) -> R {
+    let (token, device) = app.devices.add(&b.name).map_err(fail)?;
+    app.hub.log("manager", &format!("paired {} ({device}) from this machine", b.name));
+    let s = app.settings.read().unwrap();
+    Ok(Json(json!({"token": token, "device": device, "fingerprint": app.fingerprint, "port": s.port, "name": s.name})))
+}
+
+async fn devices(State(app): S) -> R {
+    Ok(Json(json!(app.devices.views())))
+}
+
+async fn device_remove(State(app): S, UrlPath(id): UrlPath<String>) -> R {
+    match app.devices.remove(&id).map_err(fail)? {
+        true => Ok(Json(json!({"removed": id}))),
+        false => Err(ApiError(StatusCode::NOT_FOUND, format!("no device {id}"))),
+    }
+}
+
+async fn probe() -> crate::hw::Machine {
+    tokio::task::spawn_blocking(crate::hw::probe).await.expect("probe")
+}
+
+async fn machine() -> R {
+    Ok(Json(json!(probe().await)))
+}
+
+async fn settings_get(State(app): S) -> R {
+    Ok(Json(json!(*app.settings.read().unwrap())))
+}
+
+fn active_dir(app: &App) -> Option<PathBuf> {
+    install::active(&app.paths).map(|(_, d)| d)
+}
+
+async fn engine(State(app): S) -> R {
+    let active = install::active(&app.paths).map(|(t, _)| t);
+    Ok(Json(json!({"installed": install::installed(&app.paths), "active": active,
+                   "uv": install::find_uv(&app.paths), "repo": app.settings.read().unwrap().engine_repo})))
+}
+
+async fn releases(State(app): S) -> R {
+    let repo = app.settings.read().unwrap().engine_repo.clone();
+    let m = probe().await;
+    Ok(Json(json!(source::releases(&app.http, &repo, &m).await.map_err(fail)?)))
+}
+
+#[derive(Deserialize)]
+struct Tag {
+    tag: String,
+}
+
+async fn engine_install(State(app): S, Json(b): Json<Tag>) -> R {
+    let repo = app.settings.read().unwrap().engine_repo.clone();
+    let m = probe().await;
+    let rels = source::releases(&app.http, &repo, &m).await.map_err(fail)?;
+    let rel = rels.into_iter().find(|r| r.tag == b.tag).ok_or(bad(format!("no release {}", b.tag)))?;
+    let asset = rel.pick.ok_or(bad(format!("{} does not fit this machine: {}", b.tag, rel.problems.join("; "))))?;
+    let (paths, http, hub, tag) = (app.paths.clone(), app.http.clone(), app.hub.clone(), b.tag.clone());
+    tokio::spawn(async move {
+        if let Err(e) = install::install(paths, http, hub.clone(), tag.clone(), asset).await {
+            hub.log("manager", &format!("engine {tag}: {e}"));
+            hub.send(json!({"type": "job", "id": format!("engine-{tag}"), "kind": "engine", "tag": tag,
+                            "state": "failed", "error": e}));
+        }
+    });
+    Ok(Json(json!({"job": format!("engine-{}", b.tag)})))
+}
+
+async fn engine_activate(State(app): S, Json(b): Json<Tag>) -> R {
+    install::activate(&app.paths, &b.tag).map_err(bad)?;
+    Ok(Json(json!({"active": b.tag})))
+}
+
+async fn doctor(State(app): S) -> R {
+    let dir = active_dir(&app).ok_or(bad("no engine installed yet"))?;
+    let cfg = app.paths.config();
+    if !cfg.exists() {
+        crate::settings::write_atomic(&cfg, config::EMPTY.as_bytes()).map_err(fail)?;
+    }
+    let (ok, lines, raw) = source::doctor(&dir, &cfg).await.map_err(fail)?;
+    Ok(Json(json!({"ok": ok, "lines": lines, "raw": raw})))
+}
+
+async fn catalog(app: &App) -> Value {
+    let repo = app.settings.read().unwrap().engine_repo.clone();
+    source::catalog(&app.http, &repo, active_dir(app).as_deref())
+        .await
+        .unwrap_or_else(|e| json!({"models": [], "error": e}))
+}
+
+async fn models_list(State(app): S) -> R {
+    let mut cat = catalog(&app).await;
+    for m in cat["models"].as_array_mut().into_iter().flatten() {
+        if let Some(repo) = m["pack"].as_str().and_then(models::repo_of) {
+            m["repo"] = json!(repo);
+        }
+    }
+    let dirs = app.settings.read().unwrap().model_dirs.clone();
+    let partials = models::writable_dir(&dirs).map(|d| models::partials(&d.path)).unwrap_or_default();
+    Ok(Json(json!({
+        "dirs": dirs, "local": models::local(&dirs, &cat), "catalog": cat,
+        "downloading": app.downloads.running(),
+        "paused": partials.into_iter().map(|(f, n)| json!({"file": f, "done": n})).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct RepoQ {
+    repo: String,
+}
+
+async fn model_files(State(app): S, Query(q): Query<RepoQ>) -> R {
+    Ok(Json(json!(models::remote_files(&app.http, &q.repo).await.map_err(fail)?)))
+}
+
+#[derive(Deserialize)]
+struct DownloadReq {
+    repo: String,
+    file: String,
+}
+
+async fn download_start(State(app): S, Json(b): Json<DownloadReq>) -> R {
+    let files = models::remote_files(&app.http, &b.repo).await.map_err(fail)?;
+    let remote = files.into_iter().find(|f| f.file == b.file).ok_or(bad(format!("{} has no {}", b.repo, b.file)))?;
+    let dirs = app.settings.read().unwrap().model_dirs.clone();
+    let into = models::writable_dir(&dirs).ok_or(bad("no writable models folder in manager.json"))?.path.clone();
+    std::fs::create_dir_all(&into).map_err(|e| fail(e.to_string()))?;
+    let free = crate::hw::free_mib_at(&probe().await, &into);
+    let id = app.downloads.start(app.http.clone(), app.hub.clone(), b.repo, remote, into, free).map_err(bad)?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn download_pause(State(app): S, UrlPath(id): UrlPath<String>) -> R {
+    match app.downloads.pause(&id) {
+        true => Ok(Json(json!({"paused": id}))),
+        false => Err(ApiError(StatusCode::NOT_FOUND, format!("{id} is not downloading"))),
+    }
+}
+
+#[derive(Deserialize)]
+struct FileReq {
+    file: String,
+}
+
+async fn model_delete(State(app): S, Json(b): Json<FileReq>) -> R {
+    let dirs = app.settings.read().unwrap().model_dirs.clone();
+    models::delete(&dirs, &b.file).map_err(bad)?;
+    Ok(Json(json!({"deleted": b.file})))
+}
+
+fn store(app: &App) -> config::Store {
+    config::Store::new(app.paths.config(), app.paths.config_history())
+}
+
+fn schema(app: &App) -> Option<Value> {
+    active_dir(app).and_then(|d| source::config_schema(&d))
+}
+
+async fn config_get(State(app): S) -> R {
+    let st = store(&app);
+    let text = st.read().map_err(fail)?;
+    let problems = config::check(&text, schema(&app).as_ref(), &st.dir());
+    Ok(Json(json!({"path": st.path, "text": text, "valid": problems.is_empty(), "problems": problems,
+                   "schema": schema(&app).is_some()})))
+}
+
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
+async fn config_check(State(app): S, Json(b): Json<Text>) -> R {
+    let st = store(&app);
+    let problems = config::check(&b.text, schema(&app).as_ref(), &st.dir());
+    let diff = config::diff(&st.read().map_err(fail)?, &b.text);
+    Ok(Json(json!({"valid": problems.is_empty(), "problems": problems, "diff": diff})))
+}
+
+async fn config_put(State(app): S, Json(b): Json<Text>) -> Result<Json<Value>, Response> {
+    match store(&app).write(&b.text, schema(&app).as_ref()) {
+        Ok(kept) => {
+            app.hub.send(json!({"type": "config", "kept": kept}));
+            Ok(Json(json!({"kept": kept})))
+        }
+        Err(problems) => Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": "the config has problems", "problems": problems})),
+        )
+            .into_response()),
+    }
+}
+
+async fn config_history(State(app): S) -> R {
+    Ok(Json(json!(store(&app).history())))
+}
+
+async fn config_version(State(app): S, UrlPath(id): UrlPath<String>) -> R {
+    let st = store(&app);
+    let text = st.version(&id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e))?;
+    let diff = config::diff(&st.read().map_err(fail)?, &text);
+    Ok(Json(json!({"id": id, "text": text, "diff": diff})))
+}
+
+#[derive(Deserialize)]
+struct Id {
+    id: String,
+}
+
+async fn config_rollback(State(app): S, Json(b): Json<Id>) -> Result<Json<Value>, Response> {
+    match store(&app).rollback(&b.id, schema(&app).as_ref()) {
+        Ok(kept) => {
+            app.hub.send(json!({"type": "config", "kept": kept}));
+            Ok(Json(json!({"restored": b.id, "kept": kept})))
+        }
+        Err(problems) => Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": "that version has problems now", "problems": problems})),
+        )
+            .into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+struct Propose {
+    /// The pack's full path on this machine.
+    path: String,
+    setup: usize,
+    alias: String,
+}
+
+async fn config_propose(State(app): S, Json(b): Json<Propose>) -> R {
+    let setups = crate::recommend::setups(&probe().await);
+    let setup = setups.get(b.setup).ok_or(bad(format!("no setup {}", b.setup)))?;
+    let st = store(&app);
+    let current = st.read().map_err(fail)?;
+    let value: Value = serde_json::from_str(&config::strip_comments(&current)).unwrap_or(json!({}));
+    let text = serde_json::to_string_pretty(&crate::recommend::apply(&value, setup, &b.path, &b.alias))
+        .map_err(|e| fail(e.to_string()))?
+        + "\n";
+    let problems = config::check(&text, schema(&app).as_ref(), &st.dir());
+    Ok(Json(
+        json!({"text": text, "diff": config::diff(&current, &text), "valid": problems.is_empty(), "problems": problems}),
+    ))
+}
+
+async fn recommend() -> R {
+    Ok(Json(json!({"setups": crate::recommend::setups(&probe().await)})))
+}
+
+async fn server_status(State(app): S) -> R {
+    Ok(Json(json!(app.sup.status())))
+}
+
+async fn server_start(State(app): S) -> R {
+    let (tag, dir) =
+        install::active(&app.paths).ok_or(bad("no engine installed yet: install one from the Engine page"))?;
+    let st = store(&app);
+    let text = st.read().map_err(fail)?;
+    let problems = config::check(&text, schema(&app).as_ref(), &st.dir());
+    if !problems.is_empty() {
+        return Err(bad(format!(
+            "the config has problems: {}",
+            problems.iter().map(|p| format!("{} {}", p.at, p.message)).collect::<Vec<_>>().join("; ")
+        )));
+    }
+    if !app.paths.config().exists() {
+        return Err(bad("there is no config yet: add a model first"));
+    }
+    let wrapper = app.settings.read().unwrap().engine_wrapper.clone();
+    app.sup
+        .start(Launch {
+            engine_dir: dir,
+            engine_tag: tag,
+            config: app.paths.config(),
+            key_file: app.paths.engine_key(),
+            wrapper,
+        })
+        .map_err(bad)?;
+    Ok(Json(json!(app.sup.status())))
+}
+
+async fn server_stop(State(app): S) -> R {
+    app.sup.stop().await.map_err(bad)?;
+    Ok(Json(json!(app.sup.status())))
+}
+
+async fn server_control(
+    State(app): S,
+    UrlPath(op): UrlPath<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, ApiError> {
+    if !matches!(op.as_str(), "load" | "unload" | "sleep" | "wake") {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("no server operation {op}")));
+    }
+    let body = body.map(|Json(v)| v).unwrap_or(json!({}));
+    let (code, v) = app.sup.control(&format!("/{op}"), body).await.map_err(bad)?;
+    Ok((StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), Json(v)).into_response())
+}
+
+#[derive(Deserialize)]
+struct DocsQ {
+    q: Option<String>,
+    path: Option<String>,
+    section: Option<String>,
+}
+
+async fn docs_search(State(app): S, Query(q): Query<DocsQ>) -> R {
+    let dir = active_dir(&app).ok_or(bad("no engine installed yet: the docs come with it"))?;
+    Ok(Json(crate::docs::run(&dir, "search", q.q.as_deref().unwrap_or(""), "").await.map_err(bad)?))
+}
+
+async fn docs_read(State(app): S, Query(q): Query<DocsQ>) -> R {
+    let dir = active_dir(&app).ok_or(bad("no engine installed yet: the docs come with it"))?;
+    let v = crate::docs::run(&dir, "read", q.path.as_deref().unwrap_or(""), q.section.as_deref().unwrap_or(""))
+        .await
+        .map_err(bad)?;
+    Ok(Json(v))
+}
+
+async fn logs(State(app): S) -> R {
+    Ok(Json(json!({"lines": app.hub.recent_logs(500)})))
+}
+
+async fn stream(State(app): S, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| relay(app, socket))
+}
+
+async fn relay(app: Arc<App>, mut socket: WebSocket) {
+    let mut rx = app.hub.subscribe();
+    let mut first = vec![
+        json!({"type": "server", "state": app.sup.status().state, "error": app.sup.status().error}),
+        json!({"type": "log", "lines": app.hub.recent_logs(300)}),
+    ];
+    first.extend(app.hub.last_state());
+    for ev in first {
+        if socket.send(Message::Text(ev.to_string().into())).await.is_err() {
+            return;
+        }
+    }
+    let mut ping = tokio::time::interval(std::time::Duration::from_secs(20));
+    loop {
+        tokio::select! {
+            ev = rx.recv() => match ev {
+                Ok(ev) => if socket.send(Message::Text(ev.to_string().into())).await.is_err() { return },
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            },
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                _ => {}
+            },
+            _ = ping.tick() => if socket.send(Message::Ping(Vec::new().into())).await.is_err() { return },
+        }
+    }
+}
+
+async fn proxy(State(app): S, method: Method, req: Request) -> Response {
+    let pq = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
+    let headers = req.headers().clone();
+    app.sup.forward(method, &pq, &headers, req.into_body()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_addresses() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(source_allowed(ip("127.0.0.1"), false));
+        assert!(source_allowed(ip("::1"), false));
+        assert!(!source_allowed(ip("192.168.1.5"), false));
+        for a in [
+            "192.168.1.5",
+            "10.0.0.2",
+            "172.16.4.4",
+            "169.254.1.1",
+            "100.100.1.1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.5",
+        ] {
+            assert!(source_allowed(ip(a), true), "{a}");
+        }
+        for a in ["8.8.8.8", "100.200.1.1", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(!source_allowed(ip(a), true), "{a}");
+        }
+    }
+}
