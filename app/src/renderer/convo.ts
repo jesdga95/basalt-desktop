@@ -274,12 +274,14 @@ export class Convo {
   }
 
   /** Redraw what depends on the machine: the placeholder, the composer's controls and the context used. */
-  /** The thinking picker: the level's name, and a menu of the model's levels with a line each. None when it does not think. */
+  /** The thinking picker: the picked level's name ("Thinking" while the template's default holds), and a menu of the
+   * engine's levels for the model with a line each. None without a model. */
   private thinkPicker(): string {
-    const model = loadedModel(), ls = levels(model);
+    const model = loadedModel(), ls = levels(model, S.frame);
     if (!ls) return "";
-    const cur = fit(model, this.level), l = ls.find((x) => x.id === cur) ?? ls[0];
-    return `<div class="modew"><button type="button" class="proj" data-think aria-haspopup="true" aria-expanded="${this.thinkOpenMenu}" title="How long it thinks">${ic("bulb")}${esc(l.id === "off" ? "No thinking" : l.name)}</button>`
+    const cur = fit(model, S.frame, this.level), l = ls.find((x) => x.id === cur);
+    const word = !l ? "Thinking" : l.id === "off" ? "No thinking" : l.id === "on" ? "Thinking on" : l.name;
+    return `<div class="modew"><button type="button" class="proj" data-think aria-haspopup="true" aria-expanded="${this.thinkOpenMenu}" title="How long it thinks">${ic("bulb")}${esc(word)}</button>`
       + `<div class="pop"${this.thinkOpenMenu ? "" : " hidden"}>${ls.map((x) => `<button type="button" data-lv="${x.id}"${x.id === cur ? ' aria-current="true"' : ""}>${ic("bulb")}<span><b>${esc(x.name)}</b>${esc(x.says)}</span></button>`).join("")}</div></div>`;
   }
 
@@ -464,11 +466,11 @@ export class Convo {
     this.chrome(); this.draw(); this.opts.changed?.();
     try {
       const id = await this.opts.ensureChat();
-      if (this.chatId !== id) rememberLevel(id, this.level);
+      if (this.chatId !== id && this.level) rememberLevel(id, this.level);
       this.chatId = id;
       const ctx = S.frame?.engine?.max_context;
       await api.agent.request("POST", `/a/v1/chats/${id}/send`, {
-        text, files, from, agent: this.opts.kind(), model, ...(this.opts.tools && levels(model) ? { think: think(model, this.level) } : {}),
+        text, files, from, agent: this.opts.kind(), model, ...(this.opts.tools && think(model, S.frame, this.level) ? { think: think(model, S.frame, this.level) } : {}),
         mode: this.opts.mode?.() ?? "ask", max_context: num(ctx) ? ctx : 0, tz_min: new Date().getTimezoneOffset(),
       }, true);
     } catch (e) {

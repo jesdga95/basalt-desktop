@@ -1,20 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { BUDGETS, fit, levels, think } from "../src/renderer/thinking";
+import { fit, levels, think } from "../src/renderer/thinking";
+
+// the levels come from the engine: the loaded model's row's reasoning.supported_efforts, highest first, none last
+const frame = (efforts?: string[]) => ({ models: [{ id: "qwen4", status: { value: "loaded" }, ...(efforts ? { reasoning: { supported_efforts: efforts } } : {}) }] });
 
 describe("thinking levels", () => {
-  it("map to budgets on a model without levels of its own", () => {
-    expect(levels("qwen4")?.map((l) => l.name)).toEqual(["Off", "Low", "Medium", "High"]);
-    expect(think("qwen4", "off")).toBe("off");
-    expect(think("qwen4", "low")).toEqual({ budget: BUDGETS.low });
-    expect(think("qwen4", "medium")).toEqual({ budget: BUDGETS.medium });
-    expect(think("qwen4", "high")).toEqual({ budget: BUDGETS.high });
+  it("offer Off, then the engine's tiers from the lowest", () => {
+    const f = frame(["xhigh", "high", "low", "none"]);
+    expect(levels("qwen4", f)?.map((l) => l.name)).toEqual(["Off", "Low", "High", "Extra high"]);
+    expect(levels("qwen4", f)?.map((l) => l.says)).toEqual(["Answers straight away", "Thinks briefly", "Thinks hard", "Thinks longest"]);
+    expect(levels("qwen4", frame(["max", "high", "medium", "low", "minimal", "none"]))?.map((l) => l.id)).toEqual(["off", "minimal", "low", "medium", "high", "max"]);
   });
-  it("use the model's own levels and names where it has them", () => {
-    expect(levels("inkling2")?.map((l) => l.id)).toEqual(["off", "minimal", "low", "medium", "high", "max"]);
-    expect(think("inkling2", "minimal")).toEqual({ effort: "minimal" });
-    expect(think("ernie55", "max")).toEqual({ effort: "max" });
-    expect(think("ernie55", "minimal")).toEqual({ effort: "medium" }); // a level the model lacks falls to its middle
-    expect(fit("qwen4", "max")).toBe("medium");
+  it("send a tier by name, Off as off, and nothing before a pick", () => {
+    const f = frame(["xhigh", "high", "low", "none"]);
+    expect(think("qwen4", f, "xhigh")).toEqual({ effort: "xhigh" });
+    expect(think("qwen4", f, "off")).toBe("off");
+    expect(think("qwen4", f, "")).toBeUndefined();
+    // a level this model lacks (picked on another) falls back to the template's default
+    expect(fit("qwen4", f, "medium")).toBe("");
+    expect(think("qwen4", f, "medium")).toBeUndefined();
   });
-  it("offer no picker without a model", () => { expect(levels("")).toBeNull(); });
+  it("offer Off and On when the engine reports no tiers", () => {
+    expect(levels("qwen4", frame())?.map((l) => l.name)).toEqual(["Off", "On"]);
+    expect(think("qwen4", frame(), "on")).toBe("on");
+  });
+  it("offer no picker without a model", () => { expect(levels("", frame())).toBeNull(); });
 });

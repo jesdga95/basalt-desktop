@@ -153,7 +153,7 @@ async fn a_tool_round_then_an_answer() {
     assert!(t[4]["stats"].as_str().unwrap().ends_with("7 tokens"));
     let sent = r.script.lock().unwrap().1.clone();
     assert_eq!(sent[0]["stream_options"]["include_usage"], true);
-    assert_eq!(sent[0]["chat_template_kwargs"]["enable_thinking"], true);
+    assert!(sent[0].get("chat_template_kwargs").is_none(), "no level picked: the template's default");
     assert_eq!(sent[0]["tools"].as_array().unwrap().len(), 6);
     // the second request carries the calls and both results, in order
     let m = sent[1]["messages"].as_array().unwrap();
@@ -184,7 +184,8 @@ fn each_thinking_level_sends_its_fields() {
     let parse = |v: Value| serde_json::from_value::<Think>(v).unwrap();
     assert_eq!(parse(json!("off")), Think::Off);
     assert_eq!(parse(json!({"effort": "minimal"})), Think::Effort("minimal".into()));
-    assert_eq!(parse(json!({"budget": 4096})), Think::Budget(4096));
+    assert_eq!(parse(json!("on")), Think::On);
+    assert!(serde_json::from_value::<Think>(json!({"budget": 4096})).is_err(), "no budgets: the engine's tiers only");
     assert_eq!(
         body(Some(Think::Off)),
         json!({"enable_thinking": false, "chat_template_kwargs": {"enable_thinking": false}})
@@ -193,11 +194,8 @@ fn each_thinking_level_sends_its_fields() {
         body(Some(Think::Effort("minimal".into()))),
         json!({"reasoning_effort": "minimal", "chat_template_kwargs": {"enable_thinking": true}})
     );
-    assert_eq!(
-        body(Some(Think::Budget(16384))),
-        json!({"reasoning_budget_tokens": 16384, "chat_template_kwargs": {"enable_thinking": true}})
-    );
-    assert_eq!(body(None), json!({"chat_template_kwargs": {"enable_thinking": true}}), "Salty: the template's default");
+    assert_eq!(body(Some(Think::On)), json!({"chat_template_kwargs": {"enable_thinking": true}}));
+    assert_eq!(body(None), json!({}), "before a pick, and Salty: the template's default");
 }
 
 #[tokio::test]
@@ -401,7 +399,7 @@ async fn the_api_runs_a_chat_end_to_end() {
         call(reqwest::Method::POST, "/a/v1/chats").json(&json!({})).send().await.unwrap().json().await.unwrap();
     let id = made["id"].as_str().unwrap().to_string();
     let mut events = app.events.subscribe();
-    let body = json!({"text": "say hello to me", "agent": "none", "think": {"budget": 1024}, "model": "m", "endpoint": {"host": ep.host, "port": ep.port, "token": "t"}});
+    let body = json!({"text": "say hello to me", "agent": "none", "think": {"effort": "high"}, "model": "m", "endpoint": {"host": ep.host, "port": ep.port, "token": "t"}});
     let r = call(reqwest::Method::POST, &format!("/a/v1/chats/{id}/send")).json(&body).send().await.unwrap();
     assert!(r.status().is_success(), "{:?}", r.text().await);
     // a second question while it runs is refused

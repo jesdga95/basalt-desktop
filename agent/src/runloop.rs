@@ -25,7 +25,8 @@ pub struct Model {
     /// The machine whose engine answers, and whose state and docs Salty reads.
     pub ep: Endpoint,
     pub name: String,
-    /// How long the model thinks: off, a level of its own, or a budget; None leaves the template's default (Salty).
+    /// How long the model thinks: off, on, or one of the engine's tiers; None (no pick yet, and Salty) leaves the
+    /// template's default.
     pub think: Option<Think>,
     pub max_context: u64,
     /// Minutes the user's clock is behind UTC, for the time Salty tells.
@@ -34,29 +35,28 @@ pub struct Model {
     pub auto: bool,
 }
 
-/// A thinking setting as the app sends it: `"off"`, `{"effort": "minimal"}` or `{"budget": 4096}`.
+/// A thinking level the user picked, as the app sends it: `"off"`, `"on"` (a model with no tiers) or
+/// `{"effort": "xhigh"}`, one of the tiers the engine reports for the model.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Think {
     Off,
+    On,
     Effort(String),
-    Budget(u32),
 }
 
-/// The request fields of a thinking setting (Basalt's docs/configuration/sampling.md).
+/// The request fields of a thinking level (Basalt's docs/configuration/sampling.md); none before the user picks one,
+/// so the template's default holds.
 pub fn think_fields(body: &mut Value, think: Option<&Think>) {
     match think {
-        None => body["chat_template_kwargs"] = json!({"enable_thinking": true}),
+        None => {}
         Some(Think::Off) => {
             body["enable_thinking"] = json!(false);
             body["chat_template_kwargs"] = json!({"enable_thinking": false});
         }
+        Some(Think::On) => body["chat_template_kwargs"] = json!({"enable_thinking": true}),
         Some(Think::Effort(e)) => {
             body["reasoning_effort"] = json!(e);
-            body["chat_template_kwargs"] = json!({"enable_thinking": true});
-        }
-        Some(Think::Budget(n)) => {
-            body["reasoning_budget_tokens"] = json!(n);
             body["chat_template_kwargs"] = json!({"enable_thinking": true});
         }
     }

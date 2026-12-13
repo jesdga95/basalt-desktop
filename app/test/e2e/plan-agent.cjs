@@ -69,8 +69,11 @@ module.exports = async (h) => {
 
   // thinking levels: a picker after the mode picker; Answer now ends a long thought
   await until(`document.querySelector("${C} [data-think]")`, "the thinking picker");
+  if (!(await js(`document.querySelector("${C} [data-think]").textContent === "Thinking"`))) throw new Error("a chat with no pick does not read Thinking");
   await click(`${C} [data-think]`);
-  await until(`document.querySelectorAll("${C} [data-lv]").length === 4`, "Off, Low, Medium and High");
+  // the engine's tiers for the model (the stand-in reports Qwen4's: xhigh, high, low, none), Off first, lowest up
+  const lv = await js(`[...document.querySelectorAll("${C} [data-lv] b")].map((b) => b.textContent).join(",")`);
+  if (lv !== "Off,Low,High,Extra high") throw new Error(`the levels are ${lv}`);
   await shot("agent-thinking-picker");
   await click(`${C} [data-lv="high"]`);
   if (!(await js(`document.querySelector("${C} [data-think]").textContent.includes("High")`))) throw new Error("the picker does not show High");
