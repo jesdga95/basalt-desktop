@@ -26,7 +26,7 @@ pub struct Pool {
     busy: Mutex<()>,
 }
 
-const SPIN: Duration = Duration::from_millis(2);
+const SPIN: Duration = Duration::from_micros(200);
 
 fn work(job: &Job) {
     loop {
@@ -71,9 +71,12 @@ impl Pool {
                             if spins.is_multiple_of(256) && t0.elapsed() > SPIN {
                                 let guard = sh.park.lock().unwrap();
                                 if sh.gen.load(Ordering::Acquire) == seen {
-                                    let _ = sh.cv.wait_timeout(guard, Duration::from_millis(50)).unwrap();
+                                    let _guard = sh.cv.wait(guard).unwrap();
                                 }
                                 continue;
+                            }
+                            if spins.is_multiple_of(64) {
+                                std::thread::yield_now();
                             }
                             std::hint::spin_loop();
                         }
@@ -107,7 +110,12 @@ impl Pool {
             self.sh.cv.notify_all();
         }
         work(&job);
+        let mut spins = 0u32;
         while job.done.load(Ordering::Acquire) < n {
+            spins += 1;
+            if spins.is_multiple_of(1024) {
+                std::thread::yield_now();
+            }
             std::hint::spin_loop();
         }
     }
