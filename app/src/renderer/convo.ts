@@ -5,7 +5,7 @@ import { diffLines, esc, ICON, num } from "./dom";
 import { render, split } from "./markdown";
 import { calls, compact, run, toolDeltas, usedTokens, type Agent, type Attachment, type ExecContext, type Round, type Turn } from "./agent";
 import { bestHeading, plainLine, type DocHit } from "./salty";
-import { api, loadedModel, req, S } from "./store";
+import { api, loadedModel, modelComing, req, S } from "./store";
 import { decideAction, denyAll } from "./work";
 import { modelEntry } from "./entry";
 import { shell } from "./views/view";
@@ -156,14 +156,22 @@ export class Convo {
     const model = loadedModel();
     this.ta.placeholder = this.opts.placeholder();
     this.sendBtn.textContent = this.streaming ? "Stop" : "Send";
-    this.sendBtn.disabled = !this.streaming && !model && !this.opts.book;
+    // a message typed while the model loads waits for it, like one typed during a reply
+    const coming = !model && !this.opts.book && !!modelComing();
+    this.sendBtn.disabled = !this.streaming && !model && !this.opts.book && !coming;
+    if (model && this.queued && !this.streaming) {
+      const next = this.queued;
+      this.queued = null;
+      void this.send(next.text, next.files);
+      return;
+    }
     const ctx = num(S.frame?.engine?.max_context) ? S.frame?.engine?.max_context : 0;
     const counted = usedTokens(this.turns);
     const used = counted || Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
     // book mode searches the docs; no model thinks, so there is nothing to toggle
     const bookOnly = this.opts.book && !model;
     this.tgl.innerHTML = (bookOnly ? "" : `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`)
-      + (this.queued ? `<span class="acc">Sends when this reply ends: ${esc(this.queued.text.slice(0, 40))}${this.queued.text.length > 40 ? "..." : ""}</span>` : "")
+      + (this.queued ? `<span class="acc">${this.streaming ? "Sends when this reply ends" : "Sends when the model is ready"}: ${esc(this.queued.text.slice(0, 40))}${this.queued.text.length > 40 ? "..." : ""}</span>` : "")
       + (bookOnly ? `<span>Answers come from Basalt's docs</span>` : this.opts.book ? `<span>Reads Basalt's docs and this machine's state</span>` : `${this.opts.agent()?.mode ? `<span>${esc(this.opts.agent()?.mode as string)}</span>` : ""}<span>Sampling: the model's own</span>`)
       + (ctx ? `<span class="r">${counted ? "" : "~"}${used >= 1000 ? `${(used / 1000).toFixed(1)}K` : used} / ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}</span>` : "");
   }
@@ -250,8 +258,8 @@ export class Convo {
 
   async send(text = this.ta.value.trim(), files: Attachment[] = this.attached): Promise<void> {
     if (!text && !files.length) return;
-    if (this.streaming) {
-      // typing never waits on the model: the question goes as soon as this reply ends
+    if (this.streaming || (!loadedModel() && !this.opts.book && modelComing())) {
+      // typing never waits on the model: the question goes as soon as this reply ends, or the model is in
       this.queued = { text, files };
       this.ta.value = ""; this.resize();
       if (files === this.attached) { this.attached = []; this.drawAttached(); }

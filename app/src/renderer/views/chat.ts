@@ -4,7 +4,7 @@ import type { ChatFolder, ChatSummary } from "../../shared/api";
 import type { Turn } from "../agent";
 import { Convo, shortTitle } from "../convo";
 import { errText, esc, html, ICON, num } from "../dom";
-import { api, loadedModel, reqOn, S } from "../store";
+import { api, loadedModel, modelComing, reqOn, S } from "../store";
 import { workAgent } from "../work";
 import { page, shell, type View } from "./view";
 import { WorkPanel } from "./workpanel";
@@ -37,11 +37,13 @@ export function chatView(): View {
 
   const convo = new Convo(el.querySelector(".body") as HTMLElement, {
     agent: () => (cur.folder ? workAgent(cur.folder) : null),
-    placeholder: () => (loadedModel() ? `Message ${loadedModel()}` : "No model is loaded"),
+    placeholder: () => (loadedModel() ? `Message ${loadedModel()}` : modelComing() ? "Type now; it sends when the model is ready" : "No model is loaded"),
     empty: () => {
       const model = loadedModel();
       if (model && cur.folder) return `<div class="empty"><h2>${esc(cur.folder.name)}</h2>${esc(model)} works in ${esc(cur.folder.path)}: it reads and searches freely, and asks before it edits a file or runs a command.</div>`;
       if (model) return `<div class="empty"><h2>${esc(model)}</h2>Running on ${esc(S.machine?.name ?? "")}. Ask anything; replies stream as they are written.</div>`;
+      const coming = modelComing();
+      if (coming) return `<div class="empty"><h2>${esc(coming.name || "The model")} is loading${coming.percent != null ? `, ${Math.round(coming.percent)}%` : ""}</h2>You can type your first message now; it goes as soon as the model is ready.</div>`;
       return `<div class="empty"><h2>No model is loaded</h2>${S.server.state === "running" ? "The engine runs without a model. Load one from the model menu at the top." : "The engine is not running. Start it from the model menu at the top or the Engine page."}<button type="button" class="btn" data-engine>Open the Engine page</button></div>`;
     },
     changed: () => { drawHead(); if (!convo.streaming) void save(); void panel.refresh(); },

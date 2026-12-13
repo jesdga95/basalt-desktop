@@ -212,3 +212,17 @@ describe("storage and caches", async () => {
     expect(JSON.parse(applyEngine(next, { "conversation-cache-mib": null })).engine).toBeUndefined();
   });
 });
+
+describe("a model on its way", async () => {
+  const { modelComing, S } = await import("../src/renderer/store");
+  it("is reported while the engine starts or loads, and not once loaded", () => {
+    S.server = { state: "starting" }; S.frame = null;
+    expect(modelComing()).toEqual({ name: "", percent: null });
+    S.server = { state: "running" }; S.frame = { engine: { model: "qwen4" }, live: { state: "loading", load: { percent: 42 } } };
+    expect(modelComing()).toEqual({ name: "qwen4", percent: 42 });
+    S.frame = { engine: { model: "qwen4" }, live: { state: "idle" }, models: [{ id: "qwen4", status: { value: "loaded" } }] };
+    expect(modelComing()).toBeNull();
+    S.server = { state: "stopped" }; S.frame = null;
+    expect(modelComing()).toBeNull();
+  });
+});

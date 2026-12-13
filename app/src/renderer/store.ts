@@ -106,6 +106,17 @@ export function resetMachine(): void {
   S.server = { state: "stopped" }; S.connected = false; S.streamError = "";
 }
 
+/** While the engine starts or a model loads: what is coming, and how far along it is (null otherwise). */
+export function modelComing(): { name: string; percent: number | null } | null {
+  if (loadedModel()) return null;
+  const f = S.frame;
+  const starting = S.server.state === "starting" || (S.server.state === "running" && !f);
+  const live = f?.live || {};
+  if (!starting && !(S.server.state === "running" && (live.state === "loading" || live.state === "starting" || live.load))) return null;
+  const pct = live.load?.percent;
+  return { name: String(f?.engine?.model || ""), percent: typeof pct === "number" ? pct : null };
+}
+
 /** The loaded model's id from the state frame, or "" while none is loaded. */
 export function loadedModel(): string {
   const f = S.frame;
