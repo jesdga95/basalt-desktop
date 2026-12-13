@@ -12,9 +12,45 @@ computer or on a GPU box elsewhere. It has two parts:
 Ways to reach a machine:
 
 - **This PC:** the app starts a Manager here and pairs with it.
-- **LAN:** run `basalt-manager pair` on the box and type its one-time code. The code goes through SPAKE2, and the
-  certificate is pinned.
+- **LAN:** set `"lan": true` in the box's `manager.json` (in the Manager's data folder) and restart it. It then also
+  listens on its private addresses and announces itself over mDNS, so the Machines page lists it. Run
+  `basalt-manager pair` on the box and type its one-time code. The code goes through SPAKE2, and the certificate is
+  pinned.
 - **SSH:** the app installs the Manager with your own ssh, pairs inside the session, and tunnels the connection.
+
+## Try it
+
+There is no signed release yet, so both ways below use builds from this repo or from CI.
+
+**Linux (from a checkout, no sudo):**
+
+```sh
+cargo build --release -p basalt-manager
+cd app && npm ci && npm run build
+BASALT_MANAGER_BIN=$PWD/../target/release/basalt-manager ./node_modules/electron/dist/electron --no-sandbox .
+```
+
+- `--no-sandbox` is needed until Electron's `chrome-sandbox` helper is owned by root with mode 4755, or an AppArmor
+  profile allows user namespaces. Both steps need sudo. The installed .deb sets up the helper itself.
+- The app keeps device tokens in the desktop keyring (GNOME Keyring or KWallet) and refuses to pair without one, so run
+  it inside a desktop session.
+- Then: Machines, Use this PC, and follow the first run page.
+
+**Windows:**
+
+1. From the latest green CI run, download two artifacts: `app-windows-latest` (the NSIS installer) and
+   `basalt-manager-windows-x64.exe`. For example:
+   `gh run download -R jesdga95/basalt-desktop -n app-windows-latest -n basalt-manager-windows-x64.exe`
+2. Run `Basalt-Desktop-0.1.0-win-x64.exe`. It is unsigned, so SmartScreen asks first: choose More info, then Run anyway.
+   It installs for this user without admin rights.
+3. Start the app with the Manager you downloaded, from PowerShell:
+
+   ```powershell
+   $env:BASALT_MANAGER_BIN = "$HOME\Downloads\basalt-manager-windows-x64.exe"
+   & "$env:LOCALAPPDATA\Programs\Basalt\Basalt.exe"
+   ```
+
+4. Machines, then Use this PC. Without an NVIDIA card the first run page says so. Pair a GPU box by LAN or SSH instead.
 
 ## Build and run
 
@@ -41,7 +77,13 @@ cd app && BASALT_E2E_USER_DATA=<dir> BASALT_MANAGER_BIN=<manager> BASALT_MANAGER
   test/e2e/drive.cjs test/e2e/plan-setup.cjs <shots dir>
 ```
 
-`plan-live.cjs` needs a GPU. It installs and starts the recommended setup, then chats, asks Salty and stops the engine.
+Other plans:
+
+- `plan-nogpu.cjs`: what CI runs on Linux and Windows runners.
+- `plan-ssh.cjs`: installs over SSH. `test/e2e/ssh-testbox.sh <dir>` starts a throwaway sshd as the current user, with
+  its own HOME and stand-ins for systemctl and loginctl. It prints the env the plan reads.
+- `plan-live.cjs` needs a GPU. It installs and starts the recommended setup, then chats, asks Salty and stops the engine.
+- `plan-salty-entry.cjs` needs a GPU and a configured model. It asks Salty for a config change and opens it as a diff.
 
 ## Docs
 
