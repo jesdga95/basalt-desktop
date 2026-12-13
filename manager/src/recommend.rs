@@ -15,9 +15,12 @@ pub struct Setup {
     pub source: String,
     /// The model entry this setup writes, without the pack path.
     pub entry: Value,
+    /// One line per key of `entry`: why it has this value, from the configuration reference and the model guide.
+    pub reasons: Value,
 }
 
 const QWEN4: &str = "Qwen4-35B-A3B";
+const KV_INT8: &str = "half of fp16's KV memory; the reference's recommendation for Qwen4-35B-A3B";
 
 pub fn setups(m: &Machine) -> Vec<Setup> {
     let blackwell: Vec<_> = m.gpus.iter().filter(|g| g.sm == "12.0" || g.sm == "12.1").collect();
@@ -31,6 +34,12 @@ pub fn setups(m: &Machine) -> Vec<Setup> {
             measured: true,
             source: "configuration/examples.md#one-gpu-32-gb-and-ram".into(),
             entry: json!({"gpu": main.index.to_string(), "kv": "int8", "max-context": 262144}),
+            reasons: json!({
+                "gpu": format!("the {}, the main card{}", main.name,
+                               second.map(|p| format!("; GPU {} can join later as a peer", p.index)).unwrap_or_default()),
+                "kv": KV_INT8,
+                "max-context": "the context measured for one 32 GB card with the model and RAM",
+            }),
         });
         if let Some(peer) = second {
             out.push(Setup {
@@ -40,6 +49,13 @@ pub fn setups(m: &Machine) -> Vec<Setup> {
                 source: "configuration/examples.md#a-gpu-and-a-smaller-second-card-peer-expert-tier".into(),
                 entry: json!({"gpu": format!("{},{}", main.index, peer.index), "gpu-mode": "peer", "kv": "int8",
                               "max-context": 262144, "vision": 1}),
+                reasons: json!({
+                    "gpu": format!("the {} as the main card and the {} beside it", main.name, peer.name),
+                    "gpu-mode": "peer: the second card holds experts the first has no room for",
+                    "kv": KV_INT8,
+                    "max-context": "as on one 32 GB card",
+                    "vision": format!("the image encoder runs on GPU {}", peer.index),
+                }),
             });
         }
     } else if main.vram_mib >= 15_000 {
@@ -49,6 +65,11 @@ pub fn setups(m: &Machine) -> Vec<Setup> {
             measured: true,
             source: "models/qwen4-35b-a3b.md".into(),
             entry: json!({"gpu": main.index.to_string(), "kv": "int8", "max-context": 131072}),
+            reasons: json!({
+                "gpu": format!("the {}", main.name),
+                "kv": KV_INT8,
+                "max-context": "a shorter context leaves the card room for experts; the rest are read from RAM",
+            }),
         });
     } else {
         out.push(Setup {
@@ -56,7 +77,13 @@ pub fn setups(m: &Machine) -> Vec<Setup> {
             model: QWEN4.into(),
             measured: true,
             source: "configuration/examples.md#a-low-vram-card".into(),
-            entry: json!({"gpu": main.index.to_string(), "kv": "nvfp4", "max-context": 65536, "vram-reserve-mib": 1024}),
+            entry: json!({"gpu": main.index.to_string(), "kv": "q4_0", "max-context": 65536, "vram-reserve-mib": 1024}),
+            reasons: json!({
+                "gpu": format!("the {}", main.name),
+                "kv": "4-bit KV after rotation: the smallest cache",
+                "max-context": "a short context keeps the KV cache small",
+                "vram-reserve-mib": "1 GiB kept free on the card for graphs and scratch",
+            }),
         });
     }
     out
@@ -121,7 +148,11 @@ mod tests {
         assert!(!s[1].measured, "the peer pair is offered, not preselected");
         assert_eq!(s[1].entry["gpu"], "0,1");
         assert_eq!(setups(&machine(&[(16311, "12.0")]))[0].entry["max-context"], 131072);
-        assert_eq!(setups(&machine(&[(12000, "12.0")]))[0].entry["kv"], "nvfp4");
+        assert_eq!(setups(&machine(&[(12000, "12.0")]))[0].entry["kv"], "q4_0");
+        for setup in &s {
+            let keys: Vec<_> = setup.entry.as_object().unwrap().keys().collect();
+            assert_eq!(keys, setup.reasons.as_object().unwrap().keys().collect::<Vec<_>>(), "a reason for every key");
+        }
         assert!(setups(&machine(&[(24000, "8.9")])).is_empty());
     }
 

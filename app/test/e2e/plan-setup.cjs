@@ -19,6 +19,9 @@ module.exports = async ({ js, click, until, shot }) => {
   await shot("06-settings");
   await click("[data-salty]");
   await js(`(() => { const t = document.querySelector("#drawer textarea"); t.value = "kv cache int8"; t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
-  await until(`document.querySelector("#drawer .cm.a .bb")`, "Salty's book answer", 20000);
+  await until(`document.querySelector("#drawer .book .hit")`, "Salty's book answer", 20000);
   await shot("07-salty-book-mode");
+  await click("#drawer .hit [data-doc]");
+  await until(`document.querySelectorAll("#drawer .cm.a").length > 1`, "the opened docs section", 20000);
+  await shot("08-salty-doc-open");
 };

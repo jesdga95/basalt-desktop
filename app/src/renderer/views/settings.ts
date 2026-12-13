@@ -1,6 +1,6 @@
 // Settings: the engine's basalt_config.json with a diff before every save, the checks, and the earlier saves to roll
 // back to; plus the machine's folders, service and paired devices.
-import { ago, esc, html, size } from "../dom";
+import { ago, esc, html, midCut, size } from "../dom";
 import { req, S } from "../store";
 import { act, page, shell, type View } from "./view";
 
@@ -77,7 +77,7 @@ export function settingsView(): View {
         + `<button type="button" class="btn q" data-discard ${dirty ? "" : "disabled"}>Discard</button>`
         + (dirty ? `<button type="button" class="btn q" data-mode>${mode === "diff" ? "Edit" : "Show the diff"}</button>` : "")
         + `<span class="note">The running file is kept in the history before every save</span></div>`;
-    html(ed, `<div class="eh"><b>basalt_config.json</b><span>${esc(path)}${dirty ? ` · ${changes} change${changes === 1 ? "" : "s"}` : ""}</span></div>${body}`
+    html(ed, `<div class="eh"><b>basalt_config.json</b><span title="${esc(path)}">${esc(midCut(path, 56))}${dirty ? ` · ${changes} change${changes === 1 ? "" : "s"}` : ""}</span></div>${body}`
       + `<div style="margin-top:22px"><div class="lbl" style="margin-bottom:6px">Earlier saves<span>kept in config-history</span></div><div class="hist">`
       + (history.length ? history.slice(0, 12).map((h) => `<div data-ver="${esc(h.id)}" class="${viewing?.id === h.id ? "on" : ""}"><span>save ${esc(h.id)}</span><span class="dim">${esc(size(h.size))}</span><span class="r">${esc(ago(h.time))}</span></div>`).join("") : `<div style="cursor:default" class="dim">No earlier saves yet.</div>`)
       + `</div></div>`);

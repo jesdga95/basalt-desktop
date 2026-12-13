@@ -10,7 +10,7 @@ export interface Machine {
   gpus: { index: number; name: string; sm: string; vram_mib: number; used_mib: number }[];
   driver?: string | null; cuda?: string | null; cublas?: string | null; problems: string[];
 }
-export interface Setup { title: string; measured: boolean; model: string; source: string; entry: Record<string, unknown> }
+export interface Setup { title: string; measured: boolean; model: string; source: string; entry: Record<string, unknown>; reasons: Record<string, string> }
 export interface CatalogModel { id: string; name: string; type: string; input: string[]; maxContext: number; repo?: string; guide?: string; expertsInRam?: boolean; maxGpus?: number }
 export interface LocalPack { file: string; dir: string; path: string; size: number; model?: string; writable: boolean }
 export interface ModelsAnswer { dirs: { path: string; writable: boolean }[]; local: LocalPack[]; catalog: { models: CatalogModel[] }; downloading: string[]; paused: { file: string; done: number }[] }
@@ -82,7 +82,7 @@ export function firstView(): View {
       html(rec, `<div class="lbl">Recommended setup<span>${s.measured ? "measured on this card class" : "not measured on this card class"}</span></div>`
         + `<h2>${esc(c?.name || s.model)}</h2><div class="sub mono" style="font-size:12px">${esc(facts)}</div>`
         + `<div class="cc" style="margin-top:16px"><div class="cch"><span>basalt_config.json</span><span class="r"><button type="button" class="copy" data-copy title="Copy">${ICON.copy}</button></span></div><pre>${text ? esc(text) : '<span class="c1">Finding the pack file...</span>'}</pre></div>`
-        + `<div class="why">${Object.entries(s.entry).map(([k, v]) => `<div><b>${esc(k)} ${esc(String(v))}</b></div>`).join("")}<div>from docs/${esc(s.source)}</div></div>`
+        + `<div class="why">${Object.entries(s.entry).map(([k, v]) => `<div><b>${esc(k)} ${esc(String(v))}</b> · ${esc(s.reasons[k] || "")}</div>`).join("")}<div>from docs/${esc(s.source)}</div></div>`
         + `<div class="act"><button type="button" class="btn q" data-models>Choose another model</button>${setups.length > 1 ? `<a class="note" data-next>${setups.length - 1} more setup${setups.length > 2 ? "s" : ""} fit this machine</a>` : ""}</div>`);
     }
     const rows: string[] = [];

@@ -30,8 +30,16 @@ export function short(n: number): string {
 export const hero = (text: string): string => esc(text).replace(".", '<span class="pt">.</span>');
 
 export const gib = (bytes: number, d = 1): string => (bytes / 1024 ** 3).toFixed(d);
-export const gb = (mib: number): string => (mib >= 1024 * 1024 ? `${(mib / 1024 / 1024).toFixed(2)} TB` : `${(mib / 1024).toFixed(mib < 10240 ? 1 : 0)} GB`);
-export const size = (bytes: number): string => gb(bytes / 1048576);
+/** A file or disk size in decimal units, as Hugging Face and file managers show it: 34.4 GB, 1.21 TB. */
+export const size = (bytes: number): string => (bytes >= 1e12 ? `${(bytes / 1e12).toFixed(2)} TB` : bytes >= 1e9 ? `${(bytes / 1e9).toFixed(bytes < 1e11 ? 1 : 0)} GB` : `${Math.max(0.1, bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`);
+export const gb = (mib: number): string => size(mib * 1048576);
+
+/** A long path cut in the middle so both ends stay readable. */
+export function midCut(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const keep = max - 3, head = Math.ceil(keep * 0.4);
+  return `${s.slice(0, head)}...${s.slice(s.length - (keep - head))}`;
+}
 
 export function clock(t = new Date()): string {
   return t.toTimeString().slice(0, 8);

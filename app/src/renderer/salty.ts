@@ -25,6 +25,11 @@ export interface Turn extends ChatMessage {
   error?: string;
   stopped?: boolean;
   stats?: string;
+  /** Book mode: the docs sections found for the question, shown as a list instead of text. */
+  hits?: DocHit[];
+  query?: string;
+  /** Drawn on its own, not folded into the answer before it: book-mode lists and opened docs sections. */
+  alone?: boolean;
 }
 
 /** The conversation as sent: the system prompt, then every turn; a call without all its results goes as plain text. */
@@ -194,6 +199,24 @@ export function liveState(snap: string, cfg: StateFrame): string {
 }
 
 export interface DocHit { path: string; heading: string; snippet: string }
+/** A docs snippet as one plain line: no table pipes, code ticks or emphasis marks, up to the first sentence end. */
+export function plainLine(snippet: string): string {
+  const t = snippet.replace(/^\.\.\./, "").replace(/\|\s*-{3,}\s*/g, " ").replace(/[|`*_#>]/g, " ").replace(/\s+/g, " ").trim();
+  const end = t.search(/[.!?](\s|$)/);
+  return end >= 12 ? t.slice(0, end + 1) : t;
+}
+
+/** The section whose heading shares the most words with the question, when one shares at least one. */
+export function bestHeading(q: string, hits: DocHit[]): DocHit | null {
+  const words = new Set(q.toLowerCase().split(/\W+/).filter((w) => w.length > 2));
+  let best: DocHit | null = null, score = 0;
+  for (const h of hits) {
+    const n = h.heading.toLowerCase().split(/\W+/).filter((w) => words.has(w)).length;
+    if (n > score) { best = h; score = n; }
+  }
+  return best;
+}
+
 export const searchText = (r: { results?: DocHit[] }): string =>
   r?.results?.length ? r.results.map((x) => `${x.path}#${x.heading}\n${x.snippet}`).join("\n\n") : "No matching documentation sections.";
 

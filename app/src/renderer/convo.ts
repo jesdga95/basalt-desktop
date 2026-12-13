@@ -3,7 +3,7 @@
 import type { ChatEvent, ToolCall } from "../shared/api";
 import { esc, ICON, num } from "./dom";
 import { render, split } from "./markdown";
-import { calls, callLine, liveState, run, SALTY_TOOLS, searchText, snapshot, toolArgs, toolDeltas, type DocHit, type Round, type Turn } from "./salty";
+import { bestHeading, calls, callLine, liveState, plainLine, run, SALTY_TOOLS, searchText, snapshot, toolArgs, toolDeltas, type DocHit, type Round, type Turn } from "./salty";
 import { api, req, S, type StateFrame } from "./store";
 
 export interface ConvoOptions {
@@ -59,6 +59,8 @@ export class Convo {
       if (copy) { void navigator.clipboard.writeText(copy.closest(".cc")?.querySelector("pre")?.textContent || ""); return; }
       const w = t.closest<HTMLElement>("[data-work]");
       if (w) { const i = Number(w.dataset.work); if (this.openWork.has(i)) this.openWork.delete(i); else this.openWork.add(i); this.draw(); }
+      const doc = t.closest<HTMLElement>("[data-doc]");
+      if (doc) { void this.openDoc(doc.dataset.doc as string, doc.dataset.heading as string); return; }
       const ext = t.closest<HTMLAnchorElement>("a[data-ext]");
       if (ext) e.preventDefault();
     });
@@ -115,21 +117,27 @@ export class Convo {
     this.chrome(); this.draw(); this.opts.changed?.();
   }
 
-  /** Book mode: no model is loaded, so Salty answers from the docs alone with the top matching sections. */
+  /** Book mode: no model is loaded, so Salty answers from the docs alone, as a list of the matching sections. */
   private async book(q: string): Promise<void> {
-    const m: Turn = { role: "assistant", content: "" };
+    const m: Turn = { role: "assistant", content: "", query: q, alone: true };
     this.turns.push(m);
     try {
       const r = await req<{ results?: DocHit[] }>("GET", `/m/v1/docs/search?q=${encodeURIComponent(q)}`);
-      const hits = (r.results || []).slice(0, 4);
-      m.content = hits.length
-        ? `No model is loaded, so this comes straight from the docs:\n\n${hits.map((h) => `**${h.path} · ${h.heading}**\n\n${h.snippet.replace(/\s+/g, " ").trim()}`).join("\n\n")}`
-        : "No model is loaded, and the docs have nothing on that. Try other words.";
-      m.stats = "book mode · docs only";
+      m.hits = (r.results || []).slice(0, 6);
     } catch (e) {
       m.error = (e as Error).message;
     }
     this.draw(); this.chrome();
+  }
+
+  /** Open one docs section from a book-mode list: its text arrives as Salty's next turn. */
+  private async openDoc(path: string, heading: string): Promise<void> {
+    const r = await req<{ content?: string; error?: string }>("GET", `/m/v1/docs/read?path=${encodeURIComponent(path)}&section=${encodeURIComponent(heading)}`).catch((e: Error): { content?: string; error?: string } => ({ error: e.message }));
+    this.turns.push({ role: "assistant", alone: true, content: r.content ?? "", error: r.error, stats: `docs/${path} · ${heading}` });
+    this.draw();
+    // a section is read from its top
+    const last = this.msgs.lastElementChild as HTMLElement | null;
+    if (last) this.msgs.scrollTop = last.offsetTop - this.msgs.offsetTop - 12;
   }
 
   private round(model: string, m: Turn, sent: Turn[], last: boolean): Promise<Round> {
@@ -185,8 +193,8 @@ export class Convo {
     }
     if (c.function.name === "read_doc") {
       const q = `path=${encodeURIComponent(String(a.path ?? ""))}${a.section ? `&section=${encodeURIComponent(String(a.section))}` : ""}`;
-      const r = await req<{ text?: string; error?: string }>("GET", `/m/v1/docs/read?${q}`);
-      return r.text ?? r.error ?? JSON.stringify(r);
+      const r = await req<{ content?: string; error?: string }>("GET", `/m/v1/docs/read?${q}`);
+      return r.content ?? r.error ?? JSON.stringify(r);
     }
     return `Error: no tool named ${c.function.name}`;
   }
@@ -212,7 +220,7 @@ export class Convo {
       if (t.role === "user") { out.push(`<div class="cm u"><div class="bb">${esc(t.content)}</div></div>`); i++; continue; }
       let j = i;
       const work: string[] = [];
-      while (j < this.turns.length && this.turns[j].role !== "user") {
+      while (j < this.turns.length && this.turns[j].role !== "user" && !(j > i && this.turns[j].alone)) {
         const x = this.turns[j];
         for (const c of x.tool_calls || []) {
           const res = this.turns.find((y) => y.role === "tool" && y.tool_call_id === c.id);
@@ -221,6 +229,7 @@ export class Convo {
         j++;
       }
       const answer = this.turns.slice(i, j).filter((x) => x.role === "assistant").pop() as Turn;
+      if (answer.hits || (answer.query !== undefined && answer.error)) { out.push(`<div class="cm a" style="max-width:100%;width:100%">${bookList(answer)}</div>`); i = j; continue; }
       const live = this.streaming && j === this.turns.length;
       const sp = split(answer.reasoning || "", answer.content || "");
       let h = "";
@@ -248,6 +257,21 @@ export class Convo {
     }
     if (stick) this.msgs.scrollTop = this.msgs.scrollHeight;
   }
+}
+
+function bookList(t: Turn): string {
+  const hits = t.hits || [];
+  const best = bestHeading(t.query || "", hits);
+  let h = `<div class="book"><div class="lead">No model is loaded, so Salty is reading Basalt's docs instead of answering.`;
+  if (best) h += ` The closest section is <b>${esc(best.heading)}</b> in ${esc(best.path)}.`;
+  else if (hits.length) h += " These sections mention it:";
+  else if (!t.error) h += " The docs have nothing on that; try other words.";
+  h += `</div>`;
+  for (const x of hits) {
+    h += `<div class="hit"><div><b>${esc(x.path)} · ${esc(x.heading)}</b><span>${esc(plainLine(x.snippet))}</span></div><button type="button" class="btn q" data-doc="${esc(x.path)}" data-heading="${esc(x.heading)}">Open</button></div>`;
+  }
+  if (t.error) h += `<div class="err-line">${esc(t.error)}</div>`;
+  return `${h}</div>`;
 }
 
 function deepestLast(el: Element): Element {
