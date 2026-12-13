@@ -59,7 +59,7 @@ export class Convo {
       const doc = t.closest<HTMLElement>("[data-doc]");
       if (doc) { void this.openDoc(doc.dataset.doc as string, doc.dataset.heading as string); return; }
       const dec = t.closest<HTMLElement>("[data-decide]");
-      if (dec) { decideAction(dec.dataset.decide as string, dec.dataset.approve !== undefined); return; }
+      if (dec) { decideAction(dec.dataset.decide as string, dec.dataset.approve !== undefined, dec.dataset.always !== undefined); return; }
       const ext = t.closest<HTMLAnchorElement>("a[data-ext]");
       if (ext) e.preventDefault();
     });
@@ -84,7 +84,7 @@ export class Convo {
     const ctx = num(S.frame?.engine?.max_context) ? S.frame?.engine?.max_context : 0;
     const used = Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
     this.tgl.innerHTML = `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`
-      + (this.opts.book ? `<span class="acc">Salty</span>` : `${this.opts.agent() ? "<span>Tools ask before writing</span>" : ""}<span>Sampling: the model's own</span>`)
+      + (this.opts.book ? `<span class="acc">Salty</span>` : `${this.opts.agent()?.mode ? `<span>${esc(this.opts.agent()?.mode as string)}</span>` : ""}<span>Sampling: the model's own</span>`)
       + (ctx ? `<span class="r">~${used >= 1000 ? `${(used / 1000).toFixed(1)}K` : used} / ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}</span>` : "");
   }
 
@@ -202,7 +202,7 @@ export class Convo {
       const what = p.kind === "edit"
         ? `<div class="cc"><div class="cch"><span>${esc(p.path || "")} · +${p.added ?? 0} −${p.removed ?? 0}</span></div><pre>${diffLines(p.diff || "")}</pre></div>`
         : `<div class="cc"><div class="cch"><span>run in the folder</span></div><pre>$ ${esc(p.command || "")}</pre></div>`;
-      h += `<div class="appr">${what}<div class="act"><button type="button" class="btn" data-decide="${esc(p.id)}" data-approve>${p.kind === "edit" ? "Apply the edit" : "Run it"}</button><button type="button" class="btn q" data-decide="${esc(p.id)}">Deny</button></div></div>`;
+      h += `<div class="appr">${what}<div class="act"><button type="button" class="btn" data-decide="${esc(p.id)}" data-approve>${p.kind === "edit" ? "Apply the edit" : "Run it"}</button>${p.kind === "run" ? `<button type="button" class="btn q" data-decide="${esc(p.id)}" data-approve data-always>Always allow this command</button>` : ""}<button type="button" class="btn q" data-decide="${esc(p.id)}">Deny</button></div></div>`;
     }
     return h;
   }

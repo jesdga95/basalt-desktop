@@ -34,7 +34,7 @@ describe("workspace agent", async () => {
     expect(t.pending).toBeUndefined();
     expect([t.decided, t.note]).toEqual(["approved", "+1 −1 · approved"]);
     expect(calls.map((c) => c.path)).toEqual(["/m/v1/folders/f_1/tools/edit", "/m/v1/folders/f_1/actions/a_1"]);
-    expect(calls[1]!.body).toEqual({ approve: true });
+    expect(calls[1]!.body).toEqual({ approve: true, always: false });
     expect(redraws).toBe(2);
   });
 
@@ -46,6 +46,23 @@ describe("workspace agent", async () => {
     denyAll();
     expect(await done).toBe("The user denied this command.");
     expect(t.decided).toBe("denied");
+  });
+
+  it("allows a command from now on when the user says always", async () => {
+    calls.length = 0;
+    answer = (path) => (path.includes("/tools/") ? { pending: { id: "a_3", kind: "run", command: "npm test" } } : { result: { exit: 0, seconds: 1, output: "ok" } });
+    const { rules } = await import("../src/renderer/work");
+    const t: Turn = { role: "tool", tool_call_id: "c1", content: "" };
+    const done = workAgent(folder).exec(call("run", { command: "npm test" }), t, () => {});
+    await new Promise((r) => setTimeout(r, 0));
+    decideAction("a_3", true, true);
+    expect(await done).toMatch(/^exit 0/);
+    expect(calls[1]!.body).toEqual({ approve: true, always: true });
+    expect(rules.get("f_1")?.allow).toEqual(["npm test"]);
+    expect(workAgent(folder).mode).toBe("Edits and commands ask first");
+    rules.set("f_1", { auto_edit: true, allow: [] });
+    expect(workAgent(folder).mode).toMatch(/^Edits apply without asking/);
+    expect(describeResult("edit", { path: "a", added: 1, removed: 0, auto: true }).note).toBe("+1 −0 · applied");
   });
 
   it("refuses tools while another machine is selected", async () => {

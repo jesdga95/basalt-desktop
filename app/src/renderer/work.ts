@@ -26,17 +26,23 @@ export function workPrompt(f: ChatFolder, machine: string): string {
   ].join("\n\n");
 }
 
-// Held actions waiting for a click, by action id.
-const waiting = new Map<string, (yes: boolean) => void>();
+/** A folder's approval rules as its Manager keeps them. */
+export interface Rules { auto_edit: boolean; allow: string[] }
+/** The rules of the folders shown so far, by folder id (the files panel reads and changes them). */
+export const rules = new Map<string, Rules>();
 
-/** The user's decision on a held action (from its Approve or Deny button). */
-export function decideAction(id: string, yes: boolean): void {
-  waiting.get(id)?.(yes);
+interface Decision { yes: boolean; always: boolean }
+// Held actions waiting for a click, by action id.
+const waiting = new Map<string, (d: Decision) => void>();
+
+/** The user's decision on a held action: approve or deny, and for a command whether to allow it from now on. */
+export function decideAction(id: string, yes: boolean, always = false): void {
+  waiting.get(id)?.({ yes, always });
 }
 
 /** Deny everything still waiting, when the user stops the turn. */
 export function denyAll(): void {
-  [...waiting.values()].forEach((f) => f(false));
+  [...waiting.values()].forEach((f) => f({ yes: false, always: false }));
 }
 
 type Pending = NonNullable<Turn["pending"]>;
@@ -57,10 +63,10 @@ export function describe(name: string, r: Record<string, unknown>): { text: stri
     const e = (r.entries as { path: string; dir: boolean }[]) || [];
     return { text: e.map((x) => (x.dir ? `${x.path}/` : x.path)).join("\n") || "Empty.", note: `${e.length} entries` };
   }
-  if (name === "edit") return { text: `Edited ${r.path} (+${n("added")} -${n("removed")}).`, note: `+${n("added")} −${n("removed")} · approved` };
+  if (name === "edit") return { text: `Edited ${r.path} (+${n("added")} -${n("removed")}).`, note: `+${n("added")} −${n("removed")} · ${r.auto ? "applied" : "approved"}` };
   if (name === "run") {
     const exit = r.exit == null ? (r.timed_out ? "stopped at the time limit" : "ended by a signal") : `exit ${r.exit}`;
-    return { text: `${exit} after ${n("seconds").toFixed(1)} s\n${r.output}`, note: `${exit} · ${n("seconds").toFixed(1)} s` };
+    return { text: `${exit} after ${n("seconds").toFixed(1)} s\n${r.output}`, note: `${exit} · ${n("seconds").toFixed(1)} s${r.auto ? " · allowed" : ""}` };
   }
   return { text: JSON.stringify(r), note: "" };
 }
@@ -73,6 +79,7 @@ export function workAgent(f: ChatFolder): Agent {
     tools: TOOLS,
     maxRounds: WORK_MAX_ROUNDS,
     lastRound: LAST_ROUND,
+    mode: rules.get(f.id)?.auto_edit ? "Edits apply without asking · commands ask" : "Edits and commands ask first",
     async exec(c: ToolCall, t: Turn, changed: () => void): Promise<string> {
       if (S.machine?.id !== f.machine) throw new Error(`this chat's folder is on ${S.machines.find((m) => m.id === f.machine)?.name || "another machine"}: switch to it first`);
       const a = toolArgs(c);
@@ -83,12 +90,13 @@ export function workAgent(f: ChatFolder): Agent {
       if (r.pending) {
         t.pending = r.pending;
         changed();
-        const yes = await new Promise<boolean>((resolve) => waiting.set(r.pending!.id, resolve));
+        const { yes, always } = await new Promise<Decision>((resolve) => waiting.set(r.pending!.id, resolve));
         waiting.delete(r.pending.id);
         t.pending = undefined;
         t.decided = yes ? "approved" : "denied";
         changed();
-        const d = await req<{ result: Record<string, unknown> }>("POST", `${base}/actions/${encodeURIComponent(r.pending.id)}`, { approve: yes });
+        const d = await req<{ result: Record<string, unknown> }>("POST", `${base}/actions/${encodeURIComponent(r.pending.id)}`, { approve: yes, always });
+        if (always) rules.set(f.id, { ...(rules.get(f.id) ?? { auto_edit: false, allow: [] }), allow: [...(rules.get(f.id)?.allow ?? []), r.pending.command ?? ""] });
         if (!yes) return `The user denied this ${name === "edit" ? "edit" : "command"}.`;
         result = d.result;
       }

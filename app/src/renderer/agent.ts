@@ -13,6 +13,8 @@ export interface Agent {
   lastRound: string;
   /** Runs a call. `t` is its tool turn, already shown; `changed` redraws after the agent annotates it. */
   exec(c: ToolCall, t: Turn, changed: () => void): Promise<string>;
+  /** A word on how it asks, shown under the composer, such as "Edits ask first". */
+  mode?: string;
   /** The call's row: a verb and its argument, such as "Read" and "src/app.ts". */
   row(c: ToolCall): { verb: string; arg: string; icon: string };
 }

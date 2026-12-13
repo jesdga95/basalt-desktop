@@ -30,6 +30,7 @@ export function chatView(): View {
     + `<section class="conv"><div class="ch"></div><div class="body conv"></div></section><aside class="wp" hidden></aside>`);
   const list = el.querySelector(".list") as HTMLElement, head = el.querySelector(".ch") as HTMLElement, pick = el.querySelector(".pick") as HTMLElement;
   const panel = new WorkPanel(el.querySelector(".wp") as HTMLElement);
+  panel.onRules = () => convo.chrome();
   let chats: ChatSummary[] = [];
   let cur: Open = { title: "New chat", folder: null, turns: [] };
   let picking = { path: "", error: "", busy: false };

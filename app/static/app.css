@@ -181,7 +181,7 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .chats .fg .fi svg { width: 13px; height: 13px; color: var(--fg-3); }
 .chats .fg .fm { margin-left: auto; font: 400 11px/1 var(--mono); color: var(--fg-3); }
 .chats .fc .it { padding-left: 24px; }
-.wp { width: 300px; border-left: 1px solid var(--line); padding: 20px 18px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.wp { width: 300px; border-left: 1px solid var(--line); padding: 20px 18px 28px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
 .wp .lbl { margin-top: 10px; } .wp .lbl:first-child { margin-top: 0; }
 .wp .lbl .dim { margin-left: 8px; text-transform: none; letter-spacing: 0; font: 400 11.5px/1 var(--sans); }
 .wp .tree { display: grid; gap: 1px; }
