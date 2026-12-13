@@ -57,6 +57,7 @@ export function ago(sec: number): string {
 /** The app's icons: 24-unit strokes, as the design draws them. */
 const P = {
   plus: '<path d="M12 5v14M5 12h14"/>',
+  side: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9.5 5v14"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
   chev: '<path d="M9 6l6 6-6 6"/>',
   back: '<path d="M15 6l-6 6 6 6"/>',

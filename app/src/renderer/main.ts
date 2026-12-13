@@ -23,10 +23,10 @@ const place = (id: Page | Panel): string => PLACES.find((p) => p.id === id)?.nam
 const app = $("#app");
 const mac = api.window.platform === "darwin";
 app.innerHTML = `<div class="win">`
-  + `<aside class="side"><div class="drag"></div><button type="button" class="new" id="new">${ic("plus")}New chat</button><div class="grow" id="chats"></div>`
+  + `<aside class="side"><div class="shead"><img class="logo" src="icon.svg" alt=""><span class="word">Basalt</span><button type="button" class="icon" data-side aria-label="Hide sidebar" title="Hide sidebar (${mac ? "Cmd" : "Ctrl"}+B)">${ic("side")}</button></div><button type="button" class="new" id="new">${ic("plus")}New chat</button><div class="grow" id="chats"></div>`
   + `<div class="mwrap"><div class="mmenu" id="mmenu" hidden></div><button type="button" class="machine" id="machine" aria-haspopup="true" aria-expanded="false"></button>`
   + `<button type="button" class="icon" id="cog" aria-label="${place("settings")}" title="${place("settings")}">${ic("gear")}</button></div></aside>`
-  + `<div class="top"><button type="button" class="btn bare" id="skip">Skip for now</button><div class="title" id="ttl"></div><div class="tools" id="tools">`
+  + `<div class="top"><button type="button" class="icon topside" data-side aria-label="Show sidebar" title="Show sidebar (${mac ? "Cmd" : "Ctrl"}+B)">${ic("side")}</button><button type="button" class="btn bare" id="skip">Skip for now</button><div class="title" id="ttl"></div><div class="tools" id="tools">`
   + `<button type="button" class="icon" data-p="files" aria-label="${place("files")}" title="${place("files")}">${ic("folder")}</button>`
   + `<button type="button" class="icon" data-p="changes" aria-label="${place("changes")}" title="${place("changes")}">${ic("branch")}</button>`
   + `<button type="button" class="icon" data-p="salty" aria-label="Salty" title="Salty">${ic("hex")}</button></div></div>`
@@ -41,6 +41,13 @@ app.innerHTML = `<div class="win">`
 document.body.classList.toggle("wc-on", !mac);
 document.body.classList.toggle("mac", mac);
 trackFullScreen(api.window, document.body);
+const SIDE = "basalt.sidebar-off";
+/** Puts the sidebar away or brings it back, and keeps the choice for the next start. */
+function setSide(off: boolean): void {
+  $(".win").classList.toggle("side-off", off);
+  localStorage.setItem(SIDE, off ? "1" : "0");
+}
+setSide(localStorage.getItem(SIDE) === "1");
 project.bind($("#p-files"), $("#p-changes"));
 
 let page: Page = "machines";
@@ -228,6 +235,7 @@ document.addEventListener("click", (e) => {
   if (!t.closest(".mwrap")) closeMenu();
   const p = t.closest<HTMLElement>("[data-p]");
   if (p) { const want = p.dataset.p as Panel; setPanel(panel === want ? null : want); return; }
+  if (t.closest("[data-side]")) { setSide(!$(".win").classList.contains("side-off")); return; }
   const w = t.closest<HTMLElement>("[data-win]");
   if (w) { void api.window.control(w.dataset.win as "minimize"); return; }
   if (t.closest("#lb")) $("#lb").classList.remove("on");
@@ -240,6 +248,7 @@ document.addEventListener("keydown", (e) => {
     if (!top && !e.defaultPrevented && !document.querySelector(".dlg")) setPanel(null);
   }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); openSwitcher(); }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") { e.preventDefault(); setSide(!$(".win").classList.contains("side-off")); }
 });
 
 /* ---- Salty ---- */
