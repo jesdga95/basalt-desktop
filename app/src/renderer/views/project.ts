@@ -99,6 +99,8 @@ class Project {
     this.fit?.disconnect(); this.fit = null;
     // a picture, a page or a message fills the panel and sits in its middle; code and the tree scroll
     fb.classList.toggle("vfill", !!f && !!this.viewing && (!!this.viewing.error || this.viewing.big != null || !this.viewing.code && !!(this.viewing.image || this.viewing.page)));
+    // a text file's card runs the panel's full height, however short the file; a long one scrolls inside it
+    fb.classList.toggle("codefill", !!f && !!this.viewing && !this.viewing.error && this.viewing.big == null && (!!this.viewing.code || !(this.viewing.image || this.viewing.page)));
     const fadd = this.files.querySelector("[data-fadd]") as HTMLElement;
     fadd.hidden = !this.viewing || !!this.viewing.error || ((!!this.viewing.image || !!this.viewing.page) && !this.viewing.code) || this.viewing.big != null;
     if (!f) { ft.innerHTML = `${ic("folder")}<b>Files</b>`; fb.innerHTML = this.openFolder(); }

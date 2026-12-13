@@ -531,10 +531,19 @@ body.wc-on .top { padding-right: 137px; }
 .logbox { max-height: 300px; margin-top: 6px; border-radius: 8px; }
 .logbox .e { color: var(--del); } .logbox .w { color: var(--warn); } .logbox .m { color: var(--fg3); }
 .pnull { color: var(--fg3); font-size: 14px; padding: 12px 0; }
-/* the support line at the foot of Settings: quiet text, links underlined only on hover */
-.support { color: var(--fg3); font-size: 13px; margin: 40px 0 8px; }
-.support a { color: var(--fg2); text-decoration: none; }
-.support a:hover { color: var(--fg); text-decoration: underline; }
+/* the support section at the foot of Settings: one card, three equal links, a quiet line */
+.supportcard { background: var(--card); border-radius: 10px; padding: 18px; margin: 4px 0 8px; display: flex; flex-direction: column; gap: 16px; }
+.supportcard > p:first-child { color: var(--fg2); font-size: 14px; line-height: 1.5; }
+.support-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.support-link { text-decoration: none; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: var(--card2); border-radius: 8px; padding: 12px 14px; color: var(--fg); min-width: 0; }
+.support-link svg { width: 18px; height: 18px; fill: var(--icon); margin-bottom: 8px; }
+.support-link b { font-weight: 500; font-size: 14px; }
+.support-link span { color: var(--fg3); font-size: 12px; }
+.support-link:hover { background: var(--hover); }
+.support-link:hover svg { fill: var(--accent); }
+.support-alt { color: var(--fg3); font-size: 13px; }
+.support-alt a { color: var(--fg2); }
+.support-alt a:hover { color: var(--fg); text-decoration: underline; }
 .fld { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; background: var(--card2); border-radius: 8px; }
 .fld input { flex: 1; border: 0; background: none; outline: none; font: 14px var(--sans); height: 100%; width: 100%; }
 .fld input.mono { font: 13px var(--mono); }

@@ -105,6 +105,10 @@ module.exports = async (h) => {
   await shot("grouping-opened");
   // the edit opened greet.txt in Files by itself; put it away and go back to the tree
   await until(`document.querySelector("#p-files.on .code")`, "the edited file open in Files");
+  // a one-line file still gets a card from under the panel header to the bottom of the panel
+  const fill = await js(`(() => { const r = (e) => e.getBoundingClientRect(), c = r(document.querySelector("#p-files .code")), p = r(document.querySelector("#p-files")), t = r(document.querySelector("#p-files .t")); return { code: c.height, room: p.bottom - t.bottom, bottom: p.bottom - c.bottom }; })()`);
+  if (fill.code < fill.room - 30 || fill.bottom > 16) throw new Error(`the code card does not fill the panel: ${JSON.stringify(fill)}`);
+  await shot("files-one-line");
   await click("#p-files [data-fback]");
   await click('#tools [data-p="files"]');
   // two more changed files: the button fits the icon and the count, evenly padded
@@ -237,6 +241,19 @@ module.exports = async (h) => {
       await shot("app-v-engine-end");
     }
   }
+  // Settings: the support section at the foot, the config checks with OK and with an error, the sidebar footer
+  await nav("settings");
+  await until(`document.querySelector(".supportcard .support-link")`, "the support section", 20000);
+  const sup = await js(`(() => { const l = [...document.querySelectorAll(".support-link")].map((e) => Math.round(e.getBoundingClientRect().width)); return { n: l.length, w: l, hrefs: [...document.querySelectorAll(".support-link")].map((e) => e.href), alt: document.querySelector(".support-alt a")?.href }; })()`);
+  if (sup.n !== 3 || Math.max(...sup.w) - Math.min(...sup.w) > 1 || !sup.hrefs[0].endsWith("/sponsors/jesdga95") || sup.alt !== "https://github.com/jesdga95/basalt/blob/main/docs/community.md") throw new Error(`the support section: ${JSON.stringify(sup)}`);
+  await shot("settings-support", ".s-support", 40);
+  await until(`document.querySelector(".checks .chk .hs.ready")`, "the config checks", 20000);
+  await shot("settings-checks-ok", ".cfgbar", 40);
+  await js(`(() => { const t = document.querySelector(".code textarea"); window.__cfg = t.value; t.value = t.value.replace(/\}\s*$/, ""); t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await until(`document.querySelector(".checks .chk.bad .hs.offline")`, "the config error", 20000);
+  await shot("settings-checks-error", ".cfgbar", 40);
+  await shot("sidebar-footer", "#machine", 40);
+  await js(`(() => { const t = document.querySelector(".code textarea"); t.value = window.__cfg; t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await nav("models");
   await until(`document.querySelector("[data-msettings]")`, "a model's settings cog", 20000);
   await click("[data-msettings]");
