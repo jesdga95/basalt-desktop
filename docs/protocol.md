@@ -34,6 +34,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | POST /m/v1/models/download | `{repo, file}` | `{id}`; progress on the stream (`download`) |
 | DELETE /m/v1/models/download/{id} | | pauses (the partial file is kept and resumes) |
 | DELETE /m/v1/models/file | `{file}` | deletes a pack, only inside the writable models dir |
+| GET /m/v1/state | | the engine's latest state frame (what the stream carries), or null while it is not running; the agent reads it for Salty |
 | GET /m/v1/storage | | `drives[{mount,total_mib,free_mib,holds}]` for the models folders, the data dir and the conversation folders; `conversations[{path,bytes,files}]` (each model's `~/.cache/basalt/<model>/conversations` and any `conversation-cache-dir` in the config); `hardware{gpus[{index,name,vram_mib,used_mib,util_pct,temp_c}],ram_mib,ram_free_mib,cpu,cores,cpu_pct}` |
 | GET /m/v1/setup | | the one-click setup: `{state: idle\|running\|done\|failed, step: plan\|fetch\|config\|start\|load\|ready, model, alias, error, lanes: [{id, label, detail, done, total, state, step}]}`; each change also comes as a `setup` stream event |
 | POST /m/v1/setup | `{setup}` | runs recommended setup `setup` (an index into `/m/v1/recommend`): engine, cuBLAS and the pack fetched at once, then the config written, the engine started and the model loaded. 400 with the reason when it cannot (no engine for this machine, not enough disk); 409 while one runs |
@@ -48,17 +49,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | GET /m/v1/server | | `{state: stopped|starting|running|failed, port, pid, model, health, error}` |
 | POST /m/v1/server/start, /stop | | |
 | POST /m/v1/server/load, /unload, /sleep, /wake | `{model?}` | the engine's own answer |
-| GET /m/v1/docs/search?q= | | Basalt's docs search (`results[{path,heading,snippet}]`), run in the Manager over the installed engine's `docs/`; before any install, over the newest release's `docs/*.md`, fetched once as data at the tag's commit into `docs/<sha>` |
-| GET /m/v1/docs/read?path=&section= | | one docs page or section |
 | GET /m/v1/stream | | WebSocket, see below |
-| GET /m/v1/folders, POST /m/v1/folders, DELETE /m/v1/folders/{id} | `{path}` (absolute) | the workspace folders on this machine `[{id, path, name}]` |
-| PATCH /m/v1/folders/{id} | `{auto_edit?, allow?}` | the folder's rules: edits that apply without asking, commands (exact lines) that run without asking |
-| GET /m/v1/folders/{id}/tree?path=&depth= | | `{entries[{path, dir}]}`, folders first, without .git, node_modules and build output |
-| POST /m/v1/folders/{id}/tools/{read,search,list,edit,run} | the tool's arguments | `{result}` now, or `{pending: {id, kind, ...}}` for edit (with its diff) and run |
-| POST /m/v1/folders/{id}/actions/{action} | `{approve, always?}` | approves (does it, `{result}`) or denies a pending action, once; `always` adds an approved command to `allow` |
-| GET /m/v1/folders/{id}/git, /git/diff?path= | | `{branch, upstream, ahead, behind, remote, changes[{path, code, added, removed}]}`; `{diff}` |
-| POST /m/v1/folders/{id}/git/commit | `{message, paths?}` | stages (all, or `paths`) and commits as the user's git identity; `{commit}` |
-| POST /m/v1/folders/{id}/git/push | | pushes the branch with the user's own keys (sets `origin` as upstream when there is none); never prompts, gives up after 120 s; `{report}` |
 | any /v1/*, GET /api/salty/config, /health, /status | | proxied to `basalt serve` on 127.0.0.1 with its key |
 
 ## Stream
@@ -71,3 +62,21 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 - `download`: `{type, id, file, done, total, rate, state: running|paused|verifying|done|failed, error}`.
 - `job`: `{type, id, kind, step, done, total, state, error}` for engine installs and `uv sync`.
 - `config`: `{type, version}` after a write or rollback.
+
+## The agent (`basalt-agent`, on the app's computer)
+
+Not a Manager protocol: the app's own process, on 127.0.0.1 at a port the OS picks. It prints one line on stdout,
+`{"agent_port": N, "token_file": "..."}`, and the app reads the bearer token from that owner-only file. Every request
+carries `Authorization: Bearer <token>`.
+
+| Route | Body | Answer |
+|---|---|---|
+| GET /a/v1/events | | server-sent events: `{type:"turns", chat, from, len, turns[]}` (replace the chat's turns from `from`, cut to `len`), `{type:"status", chat, streaming, stopped}`, `{type:"title", chat, title}`, `{type:"folders"}` |
+| GET /a/v1/chats, GET /a/v1/chats?q= | | `{chats[{id, title, folder, updated, named}]}`, newest first; with `q`, the chats holding every word, each with a `snippet` |
+| POST /a/v1/chats | `{title?, folder?, turns?, ephemeral?}` | a new conversation (`ephemeral`: not saved, Salty's); answers it |
+| GET /a/v1/chats/{id}, DELETE | | the conversation: `{id, title, named, folder, turns[], streaming}` |
+| POST /a/v1/chats/{id}/send | `{text, files?, agent: work/salty/none, think, big, from?, model, max_context, tz_min, endpoint}` | starts the reply; `from` drops that turn and all after it first; with no `model`, answers from the docs; `endpoint` is the machine that runs the model `{host, port, fingerprint, token}` |
+| POST /a/v1/chats/{id}/stop | | stops every stream and denies every held action |
+| POST /a/v1/chats/{id}/decide | `{id, approve, always?}` | answers a held edit or command |
+| POST /a/v1/chats/{id}/title, /doc | `{endpoint, model}`; `{path, heading, endpoint}` | names an old chat; opens a docs section as the next turn |
+| /a/v1/folders... | | the workspace folders on this computer, their rules, tree and git, as the Manager's folder routes were |

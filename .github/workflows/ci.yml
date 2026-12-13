@@ -12,27 +12,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  manager:
-    name: manager (${{ matrix.os }})
+  # The Rust side: the agent, the Manager, and what they share, tested on every OS the app runs on and built for every
+  # platform the installers carry.
+  rust:
+    name: rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            built: basalt-manager
-            artifact: basalt-manager-linux-x64
+            targets: x86_64-unknown-linux-musl
+            exe: ""
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            built: basalt-manager.exe
-            artifact: basalt-manager-windows-x64.exe
+            targets: x86_64-pc-windows-msvc
+            exe: .exe
+          - os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+            exe: ""
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
       - name: Install musl tools
         if: runner.os == 'Linux'
@@ -42,23 +45,37 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - name: Release build
-        run: cargo build --release -p basalt-manager --target ${{ matrix.target }}
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-      - name: Name the binary
+      - name: Release builds, one folder per platform as the installers lay them out
         shell: bash
         run: |
-          mkdir out
-          cp "target/${{ matrix.target }}/release/${{ matrix.built }}" "out/${{ matrix.artifact }}"
+          for t in ${{ matrix.targets }}; do
+            case "$t" in
+              x86_64-unknown-linux-musl) p=linux-x64 ;;
+              x86_64-pc-windows-msvc) p=windows-x64 ;;
+              aarch64-apple-darwin) p=macos-arm64 ;;
+              x86_64-apple-darwin) p=macos-x64 ;;
+            esac
+            CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p basalt-agent -p basalt-manager --target "$t"
+            mkdir -p "out/$p"
+            cp "target/$t/release/basalt-agent${{ matrix.exe }}" "target/$t/release/basalt-manager${{ matrix.exe }}" "out/$p/"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: out/${{ matrix.artifact }}
+          name: bin-${{ matrix.os }}
+          path: out
+          if-no-files-found: error
+      # the stand-in engine of the end-to-end tests, for this OS
+      - name: Stand-in engine
+        run: cargo build -p basalt-fake-engine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fake-engine-${{ matrix.os }}
+          path: target/debug/basalt${{ matrix.exe }}
           if-no-files-found: error
 
   app:
     name: app (${{ matrix.os }})
+    needs: rust
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -78,9 +95,6 @@ jobs:
             script: dist:mac
             files: |
               app/release/*.dmg
-    defaults:
-      run:
-        working-directory: app
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -88,11 +102,27 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
+      # every platform's agent and Manager go into every installer: the agent for the installer's own OS, the Managers
+      # for local mode and for the SSH install to copy over
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: bins
+          merge-multiple: true
+      - name: Lay the binaries out for the installer
+        shell: bash
+        run: |
+          mkdir -p app/resources/bin
+          cp -R bins/* app/resources/bin/
+          find app/resources/bin -type f | sort
+      - working-directory: app
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
       - name: Package
+        working-directory: app
         run: npm run ${{ matrix.script }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -102,24 +132,33 @@ jobs:
           path: ${{ matrix.files }}
           if-no-files-found: error
 
+  # The app against the real agent and Manager, no GPU: a stand-in engine answers. Every OS the app runs on.
   smoke:
     name: smoke (${{ matrix.os }}, no GPU)
-    needs: manager
+    needs: rust
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            manager: basalt-manager-linux-x64
+            platform: linux-x64
+            exe: ""
             flags: --no-sandbox --ozone-platform=headless --ozone-override-screen-size=1440,900
           - os: windows-latest
-            manager: basalt-manager-windows-x64.exe
+            platform: windows-x64
+            exe: .exe
+            flags: ""
+          - os: macos-latest
+            platform: macos-arm64
+            exe: ""
             flags: ""
     defaults:
       run:
         working-directory: app
         shell: bash
+    env:
+      EXE: ${{ matrix.exe }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -129,29 +168,46 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.manager }}
-          path: app/manager-bin
+          name: bin-${{ matrix.os }}
+          path: ${{ github.workspace }}/bins
+      - uses: actions/download-artifact@v4
+        with:
+          name: fake-engine-${{ matrix.os }}
+          path: ${{ github.workspace }}/fake
       - run: npm ci
       - run: npm run build
       - name: Pair this PC's Manager and open every page
+        if: runner.os != 'macOS'
         run: |
-          bin="$GITHUB_WORKSPACE/app/manager-bin/${{ matrix.manager }}"
-          chmod +x "$bin"
+          chmod +x "$GITHUB_WORKSPACE"/bins/*/* "$GITHUB_WORKSPACE"/fake/* || true
+          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
+          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
           data="$RUNNER_TEMP/smoke"
-          BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_BIN="$bin" BASALT_MANAGER_ARGS="--data-dir $data/manager" \
+          BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_ARGS="--data-dir $data/manager" \
             timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-nogpu.cjs "$data/shots"
+      - name: The agent end to end (chat, approvals, stop, helpers, Salty) on the stand-in engine
+        run: |
+          chmod +x "$GITHUB_WORKSPACE"/bins/*/* "$GITHUB_WORKSPACE"/fake/* || true
+          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
+          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
+          data="$RUNNER_TEMP/agent"
+          BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_ARGS="--data-dir $data/manager --port 18170" \
+            E2E_MANAGER_DATA="$data/manager" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18172 E2E_WORK_DIR="$data/work" \
+            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-agent.cjs "$data/shots"
       - name: First run with a driver older than Basalt needs, through a stand-in nvidia-smi
         if: runner.os == 'Linux'
         run: |
+          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent"
           data="$RUNNER_TEMP/olddriver"
           PATH="$GITHUB_WORKSPACE/app/test/e2e/fake-gpu:$PATH" BASALT_E2E_USER_DATA="$data/app" \
-            BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/app/manager-bin/${{ matrix.manager }}" BASALT_MANAGER_ARGS="--data-dir $data/manager --port 7493" \
+            BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager" BASALT_MANAGER_ARGS="--data-dir $data/manager --port 7493" \
             timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-olddriver.cjs "$RUNNER_TEMP/smoke/shots"
       - name: Switch engine versions between fake builds, with a broken one that must roll back
         if: runner.os == 'Linux'
         run: |
+          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent"
           data="$RUNNER_TEMP/switch"
-          E2E_MANAGER_DATA="$data/manager" BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/app/manager-bin/${{ matrix.manager }}" \
+          E2E_MANAGER_DATA="$data/manager" BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager" \
             BASALT_MANAGER_ARGS="--data-dir $data/manager --port 7492" \
             timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-switch.cjs "$RUNNER_TEMP/smoke/shots"
       - name: Install over SSH into a throwaway sshd, pair, and open pages through the tunnel
@@ -161,11 +217,14 @@ jobs:
           box="$RUNNER_TEMP/sshbox"
           test/e2e/ssh-testbox.sh "$box" > "$box.env"
           set -a; . "$box.env"; set +a
+          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent"
           data="$RUNNER_TEMP/smoke"
-          BASALT_E2E_USER_DATA="$data/app-ssh" BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/app/manager-bin/${{ matrix.manager }}" \
+          BASALT_E2E_USER_DATA="$data/app-ssh" BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager" \
             timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-ssh.cjs "$data/shots"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-shots-${{ matrix.os }}
-          path: ${{ runner.temp }}/smoke/shots
+          path: |
+            ${{ runner.temp }}/smoke/shots
+            ${{ runner.temp }}/agent/shots
