@@ -115,6 +115,8 @@ export function chatView(): View {
     cur = o;
     convo.load(cur.turns); drawHead(); drawList();
     void panel.show(cur.folder);
+    // a chat saved before titles were written gets one the first time it opens with a model loaded
+    if (o.id && !o.named && loadedModel() && o.turns.some((t) => t.role === "assistant" && t.content)) void name(o);
   }
 
   /** Open the typed folder on `machine` (this PC's Manager by default, else the current machine). */
