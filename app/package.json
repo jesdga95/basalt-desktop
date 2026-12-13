@@ -10,13 +10,22 @@
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron .",
     "test": "vitest run",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "homepage": "https://github.com/jesdga95/basalt-desktop",
+  "author": {
+    "name": "Basalt",
+    "email": "support@basaltllm.com"
   }
 }

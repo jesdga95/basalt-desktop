@@ -1,0 +1,44 @@
+appId: com.basaltllm.desktop
+productName: Basalt
+copyright: Basalt
+artifactName: Basalt-Desktop-${version}-${os}-${arch}.${ext}
+compression: maximum
+asar: true
+electronLanguages: en-US
+directories:
+  output: release
+files:
+  - dist/**/*
+  - "!dist/**/*.map"
+  - package.json
+extraResources:
+  - from: resources/release.pub
+    to: release.pub
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: msi
+      arch: [x64]
+nsis:
+  oneClick: true
+  perMachine: false
+  allowElevation: false
+msi:
+  oneClick: true
+  perMachine: false
+linux:
+  category: Development
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
