@@ -29,12 +29,13 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | POST /m/v1/engine/previous | | the same switch, to the previous version |
 | GET /m/v1/engine/fit?tag= | | `{kind: reads\|migrate\|unreadable\|unknown, keys?, from?, to?}`: what the current config means to an installed version |
 | PATCH /m/v1/settings | `{engine_keep?, model_dir?}` | `engine_keep`: versions kept besides the current one (the previous and the running one are always kept). `model_dir`: a folder on the machine that holds packs, added read-only |
-| GET /m/v1/engine/doctor | | `{ok, lines[{level,what,fix,text}], raw}` |
+| GET /m/v1/engine/doctor | | `{ok, source, lines[{level,what,fix,text,label,value,detail}], raw}`: `label`, `value` and `detail` (a path) lay a check out as a row |
 | GET /m/v1/models | | `{dirs[{path,writable}], local[{file,dir,size,model}], catalog[...]}` |
 | GET /m/v1/models/catalog/{id}/files | | the pack repo's `.basalt` files with size and sha256 |
 | POST /m/v1/models/download | `{repo, file}` | `{id}`; progress on the stream (`download`) |
 | DELETE /m/v1/models/download/{id} | | pauses (the partial file is kept and resumes) |
 | DELETE /m/v1/models/file | `{file}` | deletes a pack, only inside the writable models dir |
+| GET /m/v1/hardware | | the box's hardware now, from the Manager's own sampler (every 2 s, engine running or not): `{gpus[{index, name, vram_mib, used_mib, util, power_w, temp_c, engine_mib}], cpu, cores, cpu_load, ram_total_mib, ram_used_mib, engine_ram_mib, disk{path, total_mib, free_mib}, problems[]}`; `engine_mib` is the VRAM the engine's processes hold on that card (null: not on it) |
 | GET /m/v1/state | | the engine's latest state frame (what the stream carries), or null while it is not running; the agent reads it for Salty |
 | GET /m/v1/storage | | `drives[{mount,total_mib,free_mib,holds}]` for the models folders, the data dir and the conversation folders; `conversations[{path,bytes,files}]` (each model's `~/.cache/basalt/<model>/conversations` and any `conversation-cache-dir` in the config); `hardware{gpus[{index,name,vram_mib,used_mib,util_pct,temp_c}],ram_mib,ram_free_mib,cpu,cores,cpu_pct}` |
 | GET /m/v1/setup | | the one-click setup: `{state: idle\|running\|done\|failed, step: plan\|fetch\|config\|start\|load\|ready, model, alias, error, lanes: [{id, label, detail, done, total, state, step}]}`; each change also comes as a `setup` stream event |
@@ -47,7 +48,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | GET /m/v1/config/history/{id} | | `{id, text, diff}` (diff to the current file) |
 | POST /m/v1/config/rollback | `{id}` | restores that version (itself kept in history) |
 | GET /m/v1/recommend | | `{setups[{title, measured, where, entry}]}` for this machine |
-| GET /m/v1/server | | `{state: stopped|starting|running|failed, port, pid, model, health, error}` |
+| GET /m/v1/server | | `{state: stopped|starting|running|failed, port, pid, engine, health, error, command}`; `command` is the running engine's command line |
 | POST /m/v1/server/start, /stop | | |
 | POST /m/v1/server/load, /unload, /sleep, /wake | `{model?}` | the engine's own answer |
 | GET /m/v1/stream | | WebSocket, see below |
@@ -58,6 +59,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 `GET /m/v1/stream` upgrades to a WebSocket. Each message is a JSON object with a `type`:
 
 - `state`: `{type, data}` where `data` is one frame of the engine's `/api/state/stream` (the console's state object).
+- `hardware`: `{type, data}`, each sample of GET /m/v1/hardware.
 - `log`: `{type, lines[{id, text}]}` from the engine's `/api/logs/stream`, and the Manager's own lines.
 - `server`: `{type, state, error}` when the engine process changes state.
 - `download`: `{type, id, file, done, total, rate, state: running|paused|verifying|done|failed, error}`.

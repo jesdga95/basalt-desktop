@@ -59,6 +59,7 @@ function makeChat(): Chat {
 
   const convo = new Convo(el, {
     kind: () => (cur.folder ? "work" : "none"),
+    folder: () => cur.folder?.name ?? "",
     tools: true,
     mode: () => (localStorage.getItem(MODE) === "auto" ? "auto" : "ask"),
     setMode: (m: Mode) => localStorage.setItem(MODE, m),

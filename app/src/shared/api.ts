@@ -21,7 +21,7 @@ export interface MachinePeek { state: "stopped" | "starting" | "running" | "fail
 
 /** One message of `GET /m/v1/stream`: see docs/protocol.md. */
 export interface StreamMessage {
-  type: "state" | "log" | "server" | "download" | "job" | "config" | "setup";
+  type: "state" | "log" | "server" | "download" | "job" | "config" | "setup" | "hardware";
   [key: string]: unknown;
 }
 

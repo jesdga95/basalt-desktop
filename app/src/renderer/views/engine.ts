@@ -1,15 +1,16 @@
 // Engine: three readouts live from the state stream (writing, reading, and where the experts or weights sit), the
 // recent requests, the slots and cards, the log, the engine's actions, its versions to switch between, and the doctor.
-import { esc, fmt, gib, html, num, pos, short, size } from "../dom";
+import { esc, fmt, gib, hs, html, num, pos, short, size } from "../dom";
+import { chat } from "./chat";
 import { tiers } from "../tiers";
 import { errText } from "../dom";
-import { loadedModel, req, S, type StateFrame } from "../store";
+import { loadedModel, req, S, type Hardware, type StateFrame } from "../store";
 import { confirmDialog } from "../dialog";
 import { act, page, shell, type View } from "./view";
 import { alias } from "./first";
 import { modelName, requestSeries, spark } from "./series";
 
-interface DoctorLine { level: string; what: string; fix: string; text: string }
+interface DoctorLine { level: string; what: string; fix: string; text: string; label?: string; value?: string; detail?: string }
 interface Doctor { ok: boolean; source: string; lines: DoctorLine[] }
 interface Release { tag: string; date?: string; notes?: string; pick?: { name: string; size: number } | null; problems?: string[] }
 interface EngineInfo { active: string | null; previous: string | null; running: string | null; keep: number; switching: boolean; installed: { tag: string; python: boolean }[] }
@@ -77,28 +78,46 @@ export function engineView(): View {
     const live = f.live || {}, eng = f.engine || {}, best = f.best || {};
     const reqs: StateFrame[] = Array.isArray(f.requests) ? f.requests : [], r = reqs[0];
     const dec = pos(live.tok_s) ? live.tok_s : r && pos(r.decode_tok_s) ? r.decode_tok_s : 0;
-    const decSub = [pos(live.tok_s) ? "writing now" : "last reply", best.decode?.tok_s ? `best ${short(best.decode.tok_s)}` : ""].filter(Boolean).join(" · ");
+    const decSub = [pos(live.tok_s) ? "Writing now" : "Last reply", best.decode?.tok_s ? `best ${short(best.decode.tok_s)}` : ""].filter(Boolean).join(" · ");
     const real = reqs.find((x) => x.prompt_ms > 0 && (x.prompt_tokens || 0) - (x.reused || 0) >= 512);
     const pre = pos(live.prefill_tok_s_mean) && live.state === "reading" ? live.prefill_tok_s_mean : real ? ((real.prompt_tokens - (real.reused || 0)) / (real.prompt_ms / 1000)) : 0;
-    const preSub = r && pos(r.prompt_tokens) ? `last prompt, ${fmt(r.prompt_tokens)} tokens` : "no prompt yet";
+    const preSub = real ? `Last long prompt, ${fmt(real.prompt_tokens)} tokens` : r && pos(r.prompt_tokens) ? `Last prompt, ${fmt(r.prompt_tokens)} tokens` : "";
     const series = requestSeries(reqs);
     const t = tiers(f), map = f.experts_map as { kind?: string } | null;
+    // the third card: where the weights or the experts sit, with a bar of the share in VRAM at its foot
     let third: string;
     if (map?.kind === "weights" || !t) {
-      const gpu = pos(eng.gpu_weight_bytes) ? eng.gpu_weight_bytes : 0;
-      third = `<span>Weights in VRAM</span><b>${gpu ? gib(gpu) : "-"}<small>GiB</small></b><em>${pos(eng.host_weight_bytes) ? `${gib(eng.host_weight_bytes)} GiB in RAM` : "none in RAM"}</em>`;
+      const gpu = pos(eng.gpu_weight_bytes) ? eng.gpu_weight_bytes : 0, host = pos(eng.host_weight_bytes) ? eng.host_weight_bytes : 0;
+      third = stat("Weights in VRAM", gpu ? gib(gpu) : "", "GiB", host ? `${gib(host)} GiB in RAM` : gpu ? "None in RAM" : "", gpu ? bar(gpu / (gpu + host)) : "");
     } else {
       const rest = [t.peer ? `${t.peer.toFixed(1)}% on the second card` : "", t.cpu ? `${t.cpu.toFixed(1)}% in RAM` : "", t.ssd ? `${t.ssd.toFixed(1)}% on disk` : ""].filter(Boolean).join(" · ");
-      third = `<span>Experts in VRAM</span><b>${t.vram.toFixed(t.vram >= 99.95 ? 0 : 1)}<small>%</small></b><em>${esc(rest || "none in RAM")}</em>`;
+      third = stat("Experts in VRAM", t.vram.toFixed(t.vram >= 99.95 ? 0 : 1), "%", rest || "None in RAM", bar(t.vram / 100));
     }
-    html(box, `<div class="stats"><div class="stat"><span>Writing</span><b>${dec ? short(dec) : "-"}<small>tok/s</small></b><em>${esc(decSub)}</em><svg class="spark" viewBox="0 0 240 46" preserveAspectRatio="none">${spark(series.dec)}</svg></div>`
-      + `<div class="stat"><span>Reading</span><b>${pre ? short(pre) : "-"}<small>tok/s</small></b><em>${esc(preSub)}</em><svg class="spark" viewBox="0 0 240 46" preserveAspectRatio="none">${spark(series.pre)}</svg></div>`
-      + `<div class="stat">${third}</div></div>`);
+    html(box, `<div class="stats">${stat("Writing", dec ? short(dec) : "", "tok/s", dec ? decSub : "No reply yet", sparkSvg(series.dec))}`
+      + `${stat("Reading", pre ? short(pre) : "", "tok/s", pre ? preSub : "No prompt yet", sparkSvg(series.pre))}${third}</div>`);
   }
 
+  /** A readout card: its label, the value with its unit (left out when there is none), a line under it, and its foot
+   * (a sparkline or a bar) on the card's bottom edge. */
+  function stat(label: string, value: string, unit: string, sub: string, foot: string): string {
+    return `<div class="stat"><span>${esc(label)}</span>${value ? `<b>${esc(value)}<small>${esc(unit)}</small></b>` : ""}${sub ? `<em>${esc(sub)}</em>` : ""}${foot}</div>`;
+  }
+  const sparkSvg = (v: number[]): string => {
+    const line = spark(v);
+    return line ? `<svg class="spark" viewBox="0 0 240 28" preserveAspectRatio="none">${line}</svg>` : "";
+  };
+  const bar = (share: number): string => `<div class="sbar"><i style="width:${Math.max(0, Math.min(1, share)) * 100}%"></i></div>`;
+
+  /** The doctor's checks as settings rows: the hex status, a sentence-case label (a path under it in mono), the
+   * value at the right, and for a problem its fix. */
   function doctorRows(): string {
     if (!doctor?.lines.length) return "";
-    return `<p class="h2 gap">Doctor</p><div class="list">${doctor.lines.map((l) => `<div class="mrow two"><div><b>${esc(l.what)}</b>${l.fix ? `<span>${esc(l.fix)}</span>` : ""}</div><span class="tag${l.level === "ok" ? "" : l.level === "warn" ? " busy" : " bad"}">${esc(l.level === "ok" ? "OK" : l.level === "warn" ? "Warning" : "Problem")}</span></div>`).join("")}</div>`;
+    const st = (l: DoctorLine) => (l.level === "ok" ? "ready" : l.level === "warn" ? "idle" : "offline");
+    const word = (l: DoctorLine) => (l.level === "ok" ? "OK" : l.level === "warn" ? "Warning" : "Problem");
+    return `<p class="h2 gap">Doctor</p><div class="list checks">${doctor.lines.map((l) => {
+      const label = l.label || l.what.charAt(0).toUpperCase() + l.what.slice(1);
+      return `<div class="ckrow">${hs(st(l), word(l))}<div><b>${esc(label)}</b>${l.detail ? `<code>${esc(l.detail)}</code>` : ""}${l.fix ? `<span>${esc(l.fix)}</span>` : ""}</div>${l.value ? `<em>${esc(l.value)}</em>` : ""}</div>`;
+    }).join("")}</div>`;
   }
 
   /** Recent requests, the slots and the cards, then the engine's actions. */
@@ -117,21 +136,55 @@ export function engineView(): View {
     let h = "";
     if (f) {
       const reqs: StateFrame[] = f.requests || [];
+      // each cell names its column, so a narrow page drops the least useful ones first (app.css)
+      const cell = (k: string, v: string) => `<td class="c-${k}">${v}</td>`;
       h += `<p class="h2">Recent requests</p>` + (reqs.length
-        ? `<table class="req"><tbody>${reqs.slice(0, 8).map((r) => `<tr><td>${esc(num(r.time) ? new Date(r.time * 1000).toTimeString().slice(0, 5) : "")}</td><td>${esc(String(r.path || "").replace(/^\/v1\//, "").replace("chat/completions", "Chat").replace("completions", "Completion"))}</td><td>${num(r.prompt_tokens) ? `${fmt(r.prompt_tokens)} in` : "-"}</td><td>${num(r.output_tokens) ? `${fmt(r.output_tokens)} out` : "-"}</td><td>${num(r.decode_tok_s) ? `${Math.round(r.decode_tok_s)} tok/s` : "-"}</td><td>${pos(r.prompt_tokens) && pos(r.reused) ? `${Math.round((r.reused / r.prompt_tokens) * 100)}% cached` : ""}</td><td>${pos(r.drafts_offered) ? `${Math.round((r.drafts_accepted / r.drafts_offered) * 100)}% drafts kept` : ""}</td></tr>`).join("")}</tbody></table>`
+        ? `<table class="req rq"><tbody>${reqs.slice(0, 8).map((r) => `<tr>${cell("time", esc(num(r.time) ? new Date(r.time * 1000).toTimeString().slice(0, 5) : ""))}`
+          + cell("kind", esc(String(r.path || "").replace(/^\/v1\//, "").replace("chat/completions", "Chat").replace("completions", "Completion")))
+          + cell("in", num(r.prompt_tokens) ? `${fmt(r.prompt_tokens)} in` : "") + cell("out", num(r.output_tokens) ? `${fmt(r.output_tokens)} out` : "")
+          + cell("speed", num(r.decode_tok_s) ? `${Math.round(r.decode_tok_s)} tok/s` : "")
+          + cell("cached", pos(r.prompt_tokens) && pos(r.reused) ? `${Math.round((r.reused / r.prompt_tokens) * 100)}% cached` : "")
+          + cell("drafts", pos(r.drafts_offered) ? `${Math.round((r.drafts_accepted / r.drafts_offered) * 100)}% drafts kept` : "") + `</tr>`).join("")}</tbody></table>`
         : `<p class="pnull">No request yet. Send one from a chat.</p>`);
       const slots: StateFrame[] = f.slots || [];
-      if (slots.length) {
-        h += `<p class="h2 gap">Slots</p><table class="req"><tbody>${slots.map((x) => `<tr><td>Slot ${esc(x.id ?? "")}</td><td>${esc(x.state || (x.is_processing ? "Busy" : "Idle"))}</td><td>${num(x.n_past) ? `${fmt(x.n_past)} tokens` : num(x.tokens) ? `${fmt(x.tokens)} tokens` : "-"}</td><td>${num(x.tok_s) ? `${x.tok_s.toFixed(1)} tok/s` : "-"}</td></tr>`).join("")}</tbody></table>`;
-      }
-      const hw = f.hardware || {}, st = f.hardware_static || {};
-      const cards = (hw.gpus || []).map((g: StateFrame, i: number) => `<tr><td>${esc(shortCard(st.gpus?.[i]?.name || g.name || `GPU ${g.index}`))}</td><td>${num(g.util) ? `${Math.round(g.util)}% busy` : "-"}</td><td>${pos(g.mem_total) ? `${gib(g.mem_used)} of ${gib(g.mem_total, 0)} GB` : "-"}</td><td>${num(g.power) ? `${Math.round(g.power)} W` : "-"}${num(g.temp) ? ` · ${Math.round(g.temp)} °C` : ""}</td><td>${num(g.pcie_rx_mb) ? `PCIe ${((g.pcie_rx_mb + (g.pcie_tx_mb || 0)) / 1024).toFixed(1)} GB/s` : ""}</td></tr>`);
-      if (num(hw.cpu)) cards.push(`<tr><td>CPU</td><td>${Math.round(hw.cpu)}% busy</td><td>${pos(hw.ram_total) ? `${gib(hw.ram_used, 0)} of ${gib(hw.ram_total, 0)} GB RAM` : "-"}</td><td>${num(hw.cpu_temp) ? `${Math.round(hw.cpu_temp)} °C` : ""}</td><td></td></tr>`);
-      if (cards.length) h += `<p class="h2 gap">Hardware</p><table class="req"><tbody>${cards.join("")}</tbody></table>`;
+      if (slots.length) h += `<p class="h2 gap">Slots</p><div class="list">${slots.map((x, i) => slotRow(x, i)).join("")}</div>`;
       if (s === "running") h += doctorRows();
     }
+    h += hardwareRows(S.hardware);
     h += `<div class="pact">${acts.join("")}</div>`;
     html(box, h);
+  }
+
+  /** "Slot 1 · idle", or while busy what it does, for which chat, and its tokens and speed. */
+  function slotRow(x: StateFrame, i: number): string {
+    const n = (num(x.id) ? x.id : i) + 1;
+    const busy = x.is_processing === true || (x.state && x.state !== "idle");
+    if (!busy) return `<div class="slot"><b>Slot ${n}</b><span>· Idle</span></div>`;
+    const c = chat();
+    const who = c.convo.streaming ? c.title() || "New chat" : "";
+    const tokens = pos(x.ctx_used) ? `${fmt(x.ctx_used)} tokens` : "";
+    const speed = pos(x.tok_s) ? `${x.tok_s.toFixed(0)} tok/s` : "";
+    const doing = x.state === "prefill" ? "Reading" : "Writing";
+    return `<div class="slot busy"><b>Slot ${n}</b><span>${esc(["", doing, who].filter((x, j) => !j || x).join(" · ").trim())}</span><em>${esc([tokens, speed].filter(Boolean).join(" · "))}</em></div>`;
+  }
+
+  /** The box's hardware from the Manager's sampler, engine running or not: every card (marked with the model that
+   * uses it), RAM, the CPU and the models folder's disk. */
+  function hardwareRows(hw: Hardware | null): string {
+    if (!hw) return "";
+    const model = loadedModel();
+    const g = (mib: number) => (mib / 1024).toFixed(1);
+    const row = (name: string, cells: [string, string][]) => `<div class="hrow"><b>${esc(name)}</b>${cells.filter(([, v]) => v).map(([k, v]) => `<span class="c-${k}">${esc(v)}</span>`).join("")}</div>`;
+    const rows = hw.gpus.map((x) => row(shortCard(x.name), [
+      ["vram", x.vram_mib ? `${g(x.used_mib)} of ${g(x.vram_mib)} GB` : ""],
+      ["busy", num(x.util) ? `${x.util}% busy` : ""],
+      ["power", [num(x.power_w) ? `${Math.round(x.power_w)} W` : "", num(x.temp_c) ? `${x.temp_c} °C` : ""].filter(Boolean).join(" · ")],
+      ["use", x.engine_mib != null ? `Used by ${model || "the engine"}` : "Not used"],
+    ]));
+    rows.push(row("RAM", [["vram", `${g(hw.ram_used_mib)} of ${g(hw.ram_total_mib)} GB`], ["use", hw.engine_ram_mib != null ? `${g(hw.engine_ram_mib)} GB held by the engine` : ""]]));
+    rows.push(row(hw.cpu || "CPU", [["busy", `${Math.round(hw.cpu_load)}% busy`], ["power", hw.cores ? `${hw.cores} cores` : ""]]));
+    if (hw.disk) rows.push(row("Models folder", [["vram", `${size(hw.disk.free_mib * 1048576)} free of ${size(hw.disk.total_mib * 1048576)}`]]));
+    return `<p class="h2 gap">Hardware</p><div class="list hw">${rows.join("")}</div>`;
   }
 
   function drawVersions(): void {
@@ -244,6 +297,7 @@ export function engineView(): View {
   });
 
   void act(loadVersions);
+  if (!S.hardware) void req<Hardware>("GET", "/m/v1/hardware").then((h) => { S.hardware ??= h; drawMid(); }, () => undefined);
   let midAt = 0;
   const seen = new Set<string>();
   return {
@@ -256,6 +310,7 @@ export function engineView(): View {
         if (now - midAt > 1000 || why === "server") { midAt = now; drawSub(); drawMid(); }
       }
       if (why === "log") drawLog();
+      if (why === "hardware" && Date.now() - midAt > 1000) { midAt = Date.now(); drawMid(); }
       if (why === "job") {
         // each finished job once: a failed switch or install says why above the list
         const ended = [...S.jobs.values()].filter((x) => (x.state === "done" || x.state === "failed") && !seen.has(`${x.id}:${x.state}:${x.error ?? ""}`));

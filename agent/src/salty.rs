@@ -99,11 +99,11 @@ pub fn tiers(m: &Value) -> Option<(f64, Option<f64>, f64, Option<f64>)> {
 }
 
 /// What the live state is read from, all through the machine's Manager: the engine's state frame (Null while it is
-/// stopped), the machine with every card it sees, the config file, the packs in the models folder, and the engine's
+/// stopped), the box's hardware from its sampler, the config file, the packs in the models folder, and the engine's
 /// status with its command line. Each is its answer or the error it gave, so a failure shows in the text.
 pub struct Sources {
     pub frame: Value,
-    pub machine: Result<Value, String>,
+    pub hardware: Result<Value, String>,
     pub config: Result<Value, String>,
     pub models: Result<Value, String>,
     pub server: Result<Value, String>,
@@ -112,14 +112,14 @@ pub struct Sources {
 /// Read the sources from the Manager, all at once.
 pub async fn gather(app: &App, ep: &Endpoint) -> Sources {
     let get = |path: &'static str| request(&app.clients, ep, reqwest::Method::GET, path, None);
-    let (frame, machine, config, models, server) = tokio::join!(
+    let (frame, hardware, config, models, server) = tokio::join!(
         get("/m/v1/state"),
-        get("/m/v1/machine"),
+        get("/m/v1/hardware"),
         get("/m/v1/config"),
         get("/m/v1/models"),
         get("/m/v1/server")
     );
-    Sources { frame: frame.unwrap_or(Value::Null), machine, config, models, server }
+    Sources { frame: frame.unwrap_or(Value::Null), hardware, config, models, server }
 }
 
 /// The card name without "NVIDIA" and "GeForce".
@@ -137,96 +137,85 @@ fn card_name(s: &str) -> String {
     }
 }
 
-/// Every card the Manager sees, with its VRAM, and whether the loaded model uses it (the engine's own cards are the
-/// ones its state frame reports). Without the machine, the engine's cards alone.
-fn gpu_line(src: &Sources) -> Option<String> {
-    let (hw, st, eng) = (&src.frame["hardware"], &src.frame["hardware_static"], &src.frame["engine"]);
-    // the loaded model by its alias when the engine lists it, else as the engine names it
-    let model = src.frame["models"]
+/// The loaded model by its alias when the engine lists it, else as the engine names it; empty while none is.
+fn loaded_name(frame: &Value) -> String {
+    frame["models"]
         .as_array()
         .and_then(|a| a.iter().find(|m| m["status"]["value"] == "loaded"))
         .map(|m| txt(&m["id"]))
         .filter(|x| !x.is_empty())
-        .unwrap_or_else(|| txt(&eng["model"]));
-    let engine: Vec<&Value> = hw["gpus"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
-    let names: Vec<String> =
-        st["gpus"].as_array().map(|a| a.iter().map(|g| card_name(&txt(&g["name"]))).collect()).unwrap_or_default();
-    let parts = |g: &Value| {
-        let vp = &g["vram_parts"];
-        if !vp.is_object() {
-            return String::new();
+        .unwrap_or_else(|| txt(&frame["engine"]["model"]))
+}
+
+/// The box's hardware from the Manager's sampler, whether the engine runs or not: every card with its VRAM, load,
+/// power and temperature and whether the loaded model is on it, then RAM (and the engine's share), the CPU and the
+/// models folder's disk.
+fn hardware_lines(src: &Sources, l: &mut Vec<String>) {
+    let h = match &src.hardware {
+        Ok(h) => h,
+        Err(e) => {
+            l.push(format!("Hardware: could not be read ({e})"));
+            return;
         }
-        let p = [
-            ok(&vp["experts"]).map(|x| format!("experts {}", gib(x))),
-            ok(&vp["kv"]).map(|x| format!("KV cache {}", gib(x))),
-        ]
+    };
+    let model = loaded_name(&src.frame);
+    let mib = |v: &Value| ok(v).map(|x| x * 1048576.0);
+    let cards: Vec<String> = h["gpus"]
+        .as_array()
         .into_iter()
         .flatten()
-        .collect::<Vec<_>>()
-        .join(", ");
-        if p.is_empty() {
-            p
-        } else {
-            format!(", of which {p} GiB")
-        }
-    };
-    let cards: Vec<String> = match &src.machine {
-        Ok(m) if m["gpus"].as_array().is_some_and(|a| !a.is_empty()) => m["gpus"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|g| {
-                let i = ok(&g["index"]).unwrap_or(0.0);
-                let mine = engine.iter().find(|e| ok(&e["index"]) == Some(i));
-                let mib = |k: &str| ok(&g[k]).map(|x| x * 1048576.0);
-                let (used, total) = match mine.map(|e| (ok(&e["mem_used"]), okp(&e["mem_total"]))) {
-                    Some((Some(u), Some(t))) => (Some(u), Some(t)),
-                    _ => (mib("used_mib"), mib("vram_mib").filter(|x| *x > 0.0)),
-                };
-                let vram = match (used, total) {
-                    (Some(u), Some(t)) => format!("{} of {} GiB used", gib(u), gib(t)),
-                    _ => String::new(),
-                };
-                // which cards the model is on is known only from the engine's own list
-                let by = match (model.is_empty() || engine.is_empty(), mine) {
-                    (true, _) => String::new(),
-                    (false, Some(e)) => format!("used by {model}{}", parts(e)),
-                    (false, None) => format!("not used by {model}"),
-                };
-                let detail = [vram, by].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
-                let name = card_name(&txt(&g["name"]));
-                format!(
-                    "GPU {} {}{}",
-                    n(i),
-                    if name.is_empty() { "GPU" } else { &name },
-                    if detail.is_empty() { String::new() } else { format!(" ({detail})") }
-                )
-            })
-            .collect(),
-        _ => engine
-            .iter()
-            .enumerate()
-            .map(|(i, g)| {
-                let nm = format!(
-                    "{}{}",
-                    ok(&g["index"]).map_or(String::new(), |x| format!("GPU {} ", n(x))),
-                    names.get(i).filter(|x| !x.is_empty()).map_or("GPU", |x| x.as_str())
-                );
-                match (okp(&g["mem_total"]), ok(&g["mem_used"])) {
-                    (Some(t), Some(u)) => format!("{nm} ({} of {} GiB used{})", gib(u), gib(t), parts(g)),
-                    _ => nm,
-                }
-            })
-            .collect(),
-    };
-    let missing = match &src.machine {
-        Err(e) => format!(" (the machine's own list could not be read: {e})"),
-        _ => String::new(),
-    };
+        .map(|g| {
+            let mut d = Vec::new();
+            if let (Some(u), Some(t)) = (mib(&g["used_mib"]), mib(&g["vram_mib"]).filter(|x| *x > 0.0)) {
+                d.push(format!("{} of {} GiB used", gib(u), gib(t)));
+            }
+            if let Some(x) = ok(&g["util"]) {
+                d.push(format!("{}% busy", n(x)));
+            }
+            if let Some(x) = ok(&g["power_w"]) {
+                d.push(format!("{} W", x.round() as i64));
+            }
+            if let Some(x) = ok(&g["temp_c"]) {
+                d.push(format!("{} °C", n(x)));
+            }
+            d.push(match (mib(&g["engine_mib"]), model.is_empty()) {
+                (Some(e), true) => format!("the engine holds {} GiB", gib(e)),
+                (Some(e), false) => format!("used by {model} ({} GiB)", gib(e)),
+                (None, true) => "not used".into(),
+                (None, false) => format!("not used by {model}"),
+            });
+            let name = card_name(&txt(&g["name"]));
+            format!(
+                "GPU {} {} ({})",
+                ok(&g["index"]).map_or("?".into(), n),
+                if name.is_empty() { "GPU" } else { &name },
+                d.join(", ")
+            )
+        })
+        .collect();
     if cards.is_empty() {
-        return src.machine.as_ref().err().map(|e| format!("GPUs: could not be read ({e})"));
+        l.push("GPUs: none seen (no NVIDIA driver, or no NVIDIA GPU)".into());
+    } else {
+        l.push(format!("GPUs ({}): {}", cards.len(), cards.join("; ")));
     }
-    Some(format!("GPUs ({}){missing}: {}", cards.len(), cards.join("; ")))
+    if let (Some(u), Some(t)) = (mib(&h["ram_used_mib"]), mib(&h["ram_total_mib"]).filter(|x| *x > 0.0)) {
+        let engine =
+            mib(&h["engine_ram_mib"]).map_or(String::new(), |e| format!(", the engine holds {} GiB of it", gib(e)));
+        l.push(format!("RAM: {} of {} GiB used{engine}", gib(u), gib(t)));
+    }
+    let cpu = txt(&h["cpu"]);
+    if !cpu.is_empty() || okp(&h["cores"]).is_some() {
+        let p = [
+            (!cpu.is_empty()).then(|| cpu.clone()),
+            okp(&h["cores"]).map(|c| format!("{} cores", n(c))),
+            ok(&h["cpu_load"]).map(|x| format!("{}% busy", x.round() as i64)),
+        ];
+        l.push(format!("CPU: {}", p.into_iter().flatten().collect::<Vec<_>>().join(", ")));
+    }
+    let d = &h["disk"];
+    if let (Some(f), Some(t)) = (mib(&d["free_mib"]), mib(&d["total_mib"])) {
+        l.push(format!("Models folder disk: {} of {} GiB free ({})", gib(f), gib(t), txt(&d["path"])));
+    }
 }
 
 /// The config file's model entries: alias, pack, cards and the rest of their keys.
@@ -312,7 +301,7 @@ pub fn snapshot(src: &Sources, chat: &str, time: &str) -> String {
     let mut l = vec![format!("Live server state (as of {time})")];
     if !frame.is_object() {
         l.push("The engine is not running.".into());
-        l.extend(gpu_line(src));
+        hardware_lines(src, &mut l);
         model_lines(src, &mut l);
         return l.join("\n");
     }
@@ -329,7 +318,7 @@ pub fn snapshot(src: &Sources, chat: &str, time: &str) -> String {
     if !ver.is_empty() {
         l.push(format!("Basalt: {ver}"));
     }
-    l.extend(gpu_line(src));
+    hardware_lines(src, &mut l);
     if !chat.is_empty() {
         l.push(format!("The chat talks to: {chat}"));
     }
@@ -501,7 +490,7 @@ mod tests {
         });
         let src = |frame: Value| Sources {
             frame,
-            machine: Err("HTTP 401".into()),
+            hardware: Err("HTTP 401".into()),
             config: Ok(
                 json!({"text": "{\"models\": [{\"alias\": \"qwen4\", \"model\": \"/m/q.basalt\"}, {\"alias\": \"big\", \"model\": \"/m/b.basalt\", \"gpu\": \"all\"}]}"}),
             ),
@@ -512,7 +501,7 @@ mod tests {
         for want in [
             "Live server state (as of 10:00:00)",
             "Basalt: 1.2, commit abc",
-            "GPUs (1) (the machine's own list could not be read: HTTP 401): GPU 0 RTX 5060 Ti (8.0 of 16.0 GiB used)",
+            "Hardware: could not be read (HTTP 401)",
             "The chat talks to: qwen4",
             "- qwen4: pack /m/q.basalt, loaded, cards: engine default",
             "- big: pack /m/b.basalt, failed (oom), cards: all",
@@ -526,7 +515,7 @@ mod tests {
         let stopped = snapshot(&src(Value::Null), "", "t");
         assert!(
             stopped.starts_with(
-                "Live server state (as of t)\nThe engine is not running.\nGPUs: could not be read (HTTP 401)"
+                "Live server state (as of t)\nThe engine is not running.\nHardware: could not be read (HTTP 401)"
             ),
             "{stopped}"
         );
@@ -534,10 +523,34 @@ mod tests {
     }
 
     #[test]
+    fn with_the_engine_stopped_the_hardware_still_shows_and_no_card_is_used() {
+        let src = Sources {
+            frame: Value::Null,
+            hardware: Ok(json!({"gpus": [
+                {"index": 0, "name": "RTX 5090", "vram_mib": 32607, "used_mib": 600, "util": 0, "temp_c": 30},
+                {"index": 1, "name": "RTX 5060 Ti", "vram_mib": 16311, "used_mib": 2}],
+                "cpu": "CPU X", "cores": 16, "cpu_load": 3.0, "ram_total_mib": 65536, "ram_used_mib": 8192})),
+            config: Ok(json!({"text": "{\"models\": []}"})),
+            models: Ok(json!({"local": []})),
+            server: Ok(json!({"state": "stopped"})),
+        };
+        let t = snapshot(&src, "", "t");
+        for want in [
+            "The engine is not running.",
+            "GPUs (2): GPU 0 RTX 5090 (0.6 of 31.8 GiB used, 0% busy, 30 °C, not used); GPU 1 RTX 5060 Ti (0.0 of 15.9 GiB used, not used)",
+            "RAM: 8.0 of 64.0 GiB used\n",
+            "CPU: CPU X, 16 cores, 3% busy",
+            "Configured models: none",
+        ] {
+            assert!(t.contains(want), "{want}\n{t}");
+        }
+    }
+
+    #[test]
     fn live_state_adds_the_config_and_command_line_or_says_why_not() {
         let src = Sources {
             frame: Value::Null,
-            machine: Ok(json!({"gpus": []})),
+            hardware: Ok(json!({"gpus": []})),
             config: Ok(json!({"path": "/c.json", "text": "{\"models\": []}\n"})),
             models: Ok(json!({"local": []})),
             server: Ok(json!({"state": "running", "command": ["serve", "--name", "a b"]})),

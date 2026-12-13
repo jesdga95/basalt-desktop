@@ -37,6 +37,13 @@ export interface SetupLane { id: string; label: string; detail: string; done: nu
 /** The Manager's one-click setup: idle, running, done or failed, at a step (fetch, config, start, load, ready). */
 export interface SetupState { state: string; step?: string; model?: string; alias?: string; error?: string | null; lanes: SetupLane[] }
 
+/** The box's hardware from the Manager's sampler (manager/src/sample.rs), engine running or not. */
+export interface GpuNow { index: number; name: string; vram_mib: number; used_mib: number; util: number | null; power_w: number | null; temp_c: number | null; engine_mib: number | null }
+export interface Hardware {
+  gpus: GpuNow[]; cpu: string; cores: number; cpu_load: number; ram_total_mib: number; ram_used_mib: number;
+  engine_ram_mib: number | null; disk: { path: string; total_mib: number; free_mib: number } | null; problems: string[];
+}
+
 export interface Store {
   machines: MachineInfo[];
   machine: MachineInfo | null;
@@ -49,11 +56,12 @@ export interface Store {
   jobs: Map<string, Transfer>;
   configVersion: number;
   setup: SetupState | null;
+  hardware: Hardware | null;
 }
 
 export const S: Store = {
   machines: [], machine: null, connected: false, streamError: "",
-  server: { state: "stopped" }, frame: null, logs: [], downloads: new Map(), jobs: new Map(), configVersion: 0, setup: null,
+  server: { state: "stopped" }, frame: null, logs: [], downloads: new Map(), jobs: new Map(), configVersion: 0, setup: null, hardware: null,
 };
 
 const LOG_MAX = 2000;
@@ -71,6 +79,11 @@ export function handle(m: StreamMessage): void {
       // every frame is the whole state object
       S.frame = m.data as StateFrame;
       emit("state");
+      break;
+    }
+    case "hardware": {
+      S.hardware = m.data as Hardware;
+      emit("hardware");
       break;
     }
     case "log": {
@@ -111,7 +124,7 @@ export function handle(m: StreamMessage): void {
 
 /** Reset what belongs to one machine, after switching to another. */
 export function resetMachine(): void {
-  S.frame = null; S.logs = []; S.downloads.clear(); S.jobs.clear(); S.setup = null;
+  S.frame = null; S.logs = []; S.downloads.clear(); S.jobs.clear(); S.setup = null; S.hardware = null;
   S.server = { state: "stopped" }; S.connected = false; S.streamError = "";
 }
 

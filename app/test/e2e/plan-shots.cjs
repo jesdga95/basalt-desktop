@@ -1,7 +1,7 @@
 // The app's screens beside the prototype's (shots/app-proto), on the stand-in engine with a real-looking model and two
 // cards: new chat, conversation, tool steps, an edit waiting (the card docked above the composer), the edit applied, the Explorer,
 // Git changes, Salty, the server menu, the mode and thinking pickers, Models (and a model's settings), Engine, Settings.
-// Needs the same variables as plan-agent.cjs.
+// Needs the same variables as plan-agent.cjs, on a box made with E2E_BOX_GPU=fake-gpu-two (two cards).
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -40,6 +40,13 @@ module.exports = async (h) => {
     await idle(C, "the reply to end");
   }
   await shot("app-chat");
+  // the answer's action row up close, at 1x and as a 2x display draws it: every icon a clean 1.5 px stroke
+  const row = `${C} .msg.a:last-of-type .acts`;
+  await js(`document.querySelector("${row}").classList.add("show")`);
+  await h.hover(`${C} .msg.a:last-of-type .acts [data-act=regen]`);
+  await shot("icons-acts-1x", row, 16);
+  await h.zoom(2); await h.hover(`${C} .msg.a:last-of-type .acts [data-act=regen]`); await shot("icons-acts-2x", row, 16); await h.zoom(1);
+  await js(`document.querySelector("${row}").classList.remove("show")`);
 
   // a new chat in a folder: tool steps, an edit waiting, the edit applied
   await nav("chat");
@@ -53,6 +60,9 @@ module.exports = async (h) => {
   await until(`${lastAnswer(C)}.includes("All done.")`, "the reads", 20000);
   await idle(C, "the reads to end");
   await shot("app-tools");
+  // the Changes button with nothing changed: a square icon button, no count slot
+  await h.hover('[data-p="changes"]');
+  await shot("topbar-changes-0", "#tools", 10);
   await ask(C, "[edit] say hi");
   await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the edit waiting", 20000);
   await wait(300);
@@ -61,6 +71,14 @@ module.exports = async (h) => {
   await until(`${lastAnswer(C)}.includes("All done.")`, "the edit applied", 20000);
   await idle(C, "the edit to end");
   await shot("app-done");
+  // two more changed files: the button fits the icon and the count, evenly padded
+  fs.writeFileSync(path.join(work, "notes.txt"), "a note\n");
+  fs.writeFileSync(path.join(work, "todo.txt"), "a todo\n");
+  await click('[data-p="changes"]');
+  await until(`document.querySelector('[data-p="changes"] .cnum')?.textContent === "3"`, "three changes counted", 20000);
+  await click('[data-p="changes"]');
+  await h.hover('[data-p="changes"]');
+  await shot("topbar-changes-3", "#tools", 10);
   await click('[data-p="changes"]');
   await until(`document.querySelector("#p-changes [data-cf]")`, "the changed file", 20000);
   await click("#p-changes [data-cf]");
@@ -82,6 +100,12 @@ module.exports = async (h) => {
     await nav(v);
     await wait(1500);
     await shot(`app-v-${v}`);
+    if (v === "engine") {
+      // the rest of the page: slots, the doctor's checks and every card of the box's hardware
+      await until(`document.querySelector(".list.hw .hrow")`, "the hardware rows", 20000);
+      await js(`document.querySelector("#view .scroll").scrollTop = 1e6`); await wait(300);
+      await shot("app-v-engine-end");
+    }
   }
   await nav("models");
   await until(`document.querySelector("[data-msettings]")`, "a model's settings cog", 20000);
@@ -89,4 +113,24 @@ module.exports = async (h) => {
   await until(`document.querySelector(".dlg input[name=ctx]")`, "the model's settings");
   await shot("app-model-settings");
   await click(".dlg [data-dno]");
+
+  // every server page fits its column with Salty's panel open, down to a 1000 px window: no sideways scroll, nothing
+  // past the column's right edge
+  await click('[data-p="salty"]');
+  await until(`document.querySelector("#drawer.on")`, "Salty's panel");
+  for (const w of [1000, 1280, 1440]) {
+    await h.resize(w, 800);
+    for (const v of ["engine", "models", "settings"]) {
+      await nav(v);
+      await wait(1200);
+      const over = await js(`(() => { const s = document.querySelector("#view > *"); const r = s.getBoundingClientRect();
+        const edge = r.left + s.clientWidth;
+        const wide = [...s.querySelectorAll("*")].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > edge + 1 && !e.parentElement.closest(".logbox, .term, .diff, pre")).slice(0, 3).map((e) => e.tagName + "." + e.className);
+        return { sideways: s.scrollWidth - s.clientWidth, main: Math.round(r.width), wide }; })()`);
+      if (over.sideways > 1 || over.wide.length) throw new Error(`${v} at ${w} px overflows: ${JSON.stringify(over)}`);
+      await shot(`narrow-${v}-${w}`);
+    }
+  }
+  await h.resize(1440, 900);
+  await click('[data-p="salty"]');
 };

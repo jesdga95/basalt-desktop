@@ -15,6 +15,8 @@ import { shell } from "./views/view";
 export interface ConvoOptions {
   /** The agent the next question goes to. */
   kind: () => AgentKind;
+  /** The chat folder's name, for the steps that act on the folder itself. */
+  folder?: () => string;
   /** The composer's attach button, mode picker and thinking switch (the chat has them; Salty does not). */
   tools?: boolean;
   /** How edits and commands go in this chat, and a change to it from the picker. */
@@ -479,7 +481,7 @@ export class Convo {
   /** One tool call as a quiet step: an icon by kind (a spinner while it runs), the verb, the target and its outcome.
    * A done step opens to its diff, output or result; a running command streams its output below. */
   private stepRow(c: ToolCall, res: Turn | undefined): string {
-    const r = rowFor(this.opts.kind(), c);
+    const r = rowFor(this.opts.kind(), c, this.opts.folder?.() ?? "");
     const waits = !!res?.pending && !res.decided;
     const running = !res?.content && !waits;
     const failed = !!res?.content.startsWith("Error");

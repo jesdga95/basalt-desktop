@@ -43,6 +43,8 @@ pub struct App {
     pub setup: crate::setup::Progress,
     /// The speeds from the community runs, and when they were read (an empty answer is asked again after ten minutes).
     pub speeds: std::sync::Mutex<Option<(std::time::Instant, Arc<Vec<crate::runs::Speed>>)>>,
+    /// The box's hardware now (sample.rs): the Engine page and Salty read it.
+    pub hardware: crate::sample::Sampler,
 }
 
 type S = State<Arc<App>>;
@@ -117,6 +119,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/devices", get(devices))
         .route("/m/v1/devices/{id}", delete(device_remove))
         .route("/m/v1/machine", get(machine))
+        .route("/m/v1/hardware", get(hardware))
         .route("/m/v1/settings", get(settings_get).patch(settings_patch))
         .route("/m/v1/engine", get(engine))
         .route("/m/v1/engine/releases", get(releases))
@@ -248,6 +251,21 @@ async fn machine() -> R {
     let mut v = json!(m);
     v["blockers"] = json!(source::platform_problems(&m));
     Ok(Json(v))
+}
+
+/// The last hardware sample, or one taken now before the first.
+async fn hardware(State(app): S) -> R {
+    if let Some(h) = app.hardware.last() {
+        return Ok(Json(json!(h)));
+    }
+    let a = app.clone();
+    let h = tokio::task::spawn_blocking(move || {
+        let models = crate::models::writable_dir(&a.settings.read().unwrap().model_dirs).map(|d| d.path.clone());
+        a.hardware.sample(&a.paths.engines(), a.sup.status().pid, models.as_deref())
+    })
+    .await
+    .map_err(|e| fail(e.to_string()))?;
+    Ok(Json(json!(h)))
 }
 
 async fn settings_get(State(app): S) -> R {

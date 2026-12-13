@@ -19,7 +19,9 @@ describe("steps and the chat list", async () => {
     expect(rowFor("work", call("edit", { path: "a.ts", new: "y" })).verb).toBe("Wrote");
     expect(rowFor("work", call("run", { command: "cargo test" }))).toEqual({ verb: "Ran", ask: "Run", arg: "cargo test", icon: "run" });
     expect(rowFor("work", call("edit", { path: "a.ts", old: "x", new: "y" })).ask).toBe("Edit");
-    expect(rowFor("work", call("list", {})).arg).toBe(".");
+    expect(rowFor("work", call("list", {}), "pelican-test").arg).toBe("pelican-test");
+    expect(rowFor("work", call("list", { path: "." }), "pelican-test").arg).toBe("pelican-test");
+    expect(rowFor("work", call("list", { path: "./src/views/" }), "pelican-test").arg).toBe("src/views");
     expect(rowFor("salty", call("read_doc", { path: "a.md", section: "KV" }))).toEqual({ verb: "Read", arg: "a.md · KV", icon: "file" });
   });
 

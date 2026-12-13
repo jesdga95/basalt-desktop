@@ -35,9 +35,19 @@ app.whenReady().then(async () => {
     throw new Error(`timed out waiting for ${what}`);
   };
   const click = (selector) => js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error("no ${selector.replace(/"/g, "'")}"); el.click(); return true; })()`);
-  const shot = async (name) => {
+  /** The window as a PNG in the shots folder; with a selector, only that element's box and `pad` px around it, at the
+   * page's zoom (zoom(2) renders as a 2x display does). */
+  const shot = async (name, selector, pad = 12) => {
     await wait(400);
-    const img = await wc.capturePage();
+    const z = wc.getZoomFactor();
+    if (selector) { await js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: "center", behavior: "instant" })`); await wait(300); }
+    const r = selector ? await js(`(() => { const b = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; })()`) : null;
+    let img;
+    if (r) {
+      const [ww, wh] = win.getContentSize();
+      const x = Math.max(0, Math.floor((r.x - pad) * z)), y = Math.max(0, Math.floor((r.y - pad) * z));
+      img = await wc.capturePage({ x, y, width: Math.min(ww - x, Math.ceil((r.w + 2 * pad) * z)), height: Math.min(wh - y, Math.ceil((r.h + 2 * pad) * z)) });
+    } else img = await wc.capturePage();
     fs.mkdirSync(shotsDir, { recursive: true });
     fs.writeFileSync(path.join(shotsDir, `${name}.png`), img.toPNG());
     console.log(`shot ${name}`);
@@ -60,6 +70,14 @@ app.whenReady().then(async () => {
     await wait(200);
   };
   const resize = async (w, h) => { win.setSize(w, h); await wait(400); };
+  /** The pointer over an element's middle, as a mouse moves there (for :hover). */
+  const hover = async (selector) => {
+    const z = wc.getZoomFactor();
+    const c = await js(`(() => { const b = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+    wc.sendInputEvent({ type: "mouseMove", x: Math.round(c.x * z), y: Math.round(c.y * z) });
+    await wait(200);
+  };
+  const zoom = async (f) => { wc.setZoomFactor(f); await wait(400); };
   const record = (dir) => {
     fs.mkdirSync(dir, { recursive: true });
     let on = true, n = 0, last = Date.now();
@@ -90,7 +108,7 @@ app.whenReady().then(async () => {
   };
   let code = 0;
   try {
-    await require(path.resolve(planFile))({ js, click, until, wait, shot, record, paste, press, resize });
+    await require(path.resolve(planFile))({ js, click, until, wait, shot, record, paste, press, resize, zoom, hover });
   } catch (e) {
     console.log(`FAILED: ${e.message}`);
     await shot("failure").catch(() => {});

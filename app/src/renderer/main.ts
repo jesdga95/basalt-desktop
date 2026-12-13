@@ -28,7 +28,7 @@ app.innerHTML = `<div class="win">`
   + `<button type="button" class="icon" id="cog" aria-label="${place("settings")}" title="${place("settings")}">${ic("gear")}</button></div></aside>`
   + `<section class="main"><div class="top"><button type="button" class="btn bare" id="skip">Skip for now</button><div class="title" id="ttl"></div><div class="tools" id="tools">`
   + `<button type="button" class="icon" data-p="files" aria-label="${place("files")}" title="${place("files")}">${ic("folder")}</button>`
-  + `<button type="button" class="icon" data-p="changes" aria-label="${place("changes")}" title="${place("changes")}">${ic("branch")}<span id="cnum"></span></button>`
+  + `<button type="button" class="icon" data-p="changes" aria-label="${place("changes")}" title="${place("changes")}">${ic("branch")}</button>`
   + `<button type="button" class="icon" data-p="salty" aria-label="Salty" title="Salty">${ic("hex")}</button></div></div>`
   + `<div class="view" id="view"></div></section>`
   + `<aside class="panel">`
@@ -44,6 +44,8 @@ project.bind($("#p-files"), $("#p-changes"));
 let page: Page = "machines";
 let view: View | null = null;
 let panel: Panel | null = null;
+/** Files or Changes, put away while a server page shows, to come back with the chat. */
+let parked: Panel | null = null;
 
 function go(p: Page, arg?: unknown): void {
   if (!S.machine && p !== "machines") p = "machines";
@@ -62,7 +64,10 @@ function go(p: Page, arg?: unknown): void {
   el.appendChild(view.el);
   view.mount?.(arg);
   closeMenu();
-  chrome();
+  // Files and Changes belong to a chat's folder: a server page puts them away, the chat brings them back
+  if (p !== "chat" && (panel === "files" || panel === "changes")) { parked = panel; setPanel(null); }
+  else if (p === "chat" && parked) { const back = parked; parked = null; if (!panel) setPanel(back); }
+  else chrome();
 }
 
 function toast(message: string, ok = false): void {
@@ -75,9 +80,18 @@ function toast(message: string, ok = false): void {
 function chrome(): void {
   const c = chat();
   $("#ttl").textContent = page === "chat" ? c.title() : "";
-  const n = project.count();
-  $("#cnum").textContent = n ? String(n) : "";
-  $("#tools").querySelectorAll<HTMLElement>("[data-p]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.p === panel)));
+  // the Changes button holds its count only when there is one: with none it is a square icon button
+  const n = project.count(), cb = $("#tools").querySelector<HTMLElement>('[data-p="changes"]') as HTMLElement;
+  const num = cb.querySelector(".cnum");
+  if (!n) num?.remove();
+  else if (num) num.textContent = String(n);
+  else cb.insertAdjacentHTML("beforeend", `<span class="cnum">${n}</span>`);
+  cb.setAttribute("aria-label", n ? `${place("changes")}, ${n} changed` : place("changes"));
+  $("#tools").querySelectorAll<HTMLElement>("[data-p]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.p === panel));
+    // Files and Changes show only with a chat; the server pages keep Salty alone
+    if (b.dataset.p !== "salty") b.hidden = page !== "chat";
+  });
   const cur = page === "chat" ? c.cur().id : undefined;
   html($("#chats"), dayGroups(c.list()).map((g) => `<div class="group">${g.label}</div>`
     + g.chats.map((x) => `<div class="crow"><button type="button" class="chat" data-chat="${esc(x.id)}" title="${esc(x.title)}"${x.id === cur ? ' aria-current="true"' : ""}>${esc(x.title)}</button>`

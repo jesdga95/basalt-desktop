@@ -2,12 +2,14 @@
 import { num, pos } from "../dom";
 import type { StateFrame } from "../store";
 
-/** A sparkline of the last values (oldest first), in the accent colour; under two points, nothing. */
-export function spark(values: unknown, w = 240, h = 46): string {
+/** A sparkline of the last values (oldest first), in the accent colour, spread over the height between their lowest
+ * and highest (a flat run sits in the middle); under two points, nothing. */
+export function spark(values: unknown, w = 240, h = 28): string {
   const v = (Array.isArray(values) ? values.slice(-20) : []).map((x) => (num(x) && x > 0 ? x : 0));
-  const m = Math.max(...v, 0);
-  if (v.length < 2 || !m) return "";
-  return `<polyline points="${v.map((x, i) => `${((i / (v.length - 1)) * w).toFixed(1)},${(h - 2 - (x / m) * (h - 6)).toFixed(1)}`).join(" ")}" fill="none" stroke="#ff7a3d" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  const hi = Math.max(...v, 0), lo = Math.min(...v);
+  if (v.length < 2 || !hi) return "";
+  const y = (x: number) => (hi === lo ? h / 2 : h - 3 - ((x - lo) / (hi - lo)) * (h - 6));
+  return `<polyline points="${v.map((x, i) => `${((i / (v.length - 1)) * w).toFixed(1)},${y(x).toFixed(1)}`).join(" ")}" fill="none" stroke="#ff7a3d" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
 }
 
 /** The last requests' speeds, oldest first, for the sparklines: writing (decode) and reading (new prompt tokens a second). */

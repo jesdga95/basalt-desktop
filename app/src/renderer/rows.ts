@@ -20,8 +20,9 @@ export function args(c: ToolCall): Record<string, unknown> {
   }
 }
 
-/** The call's step: a verb and its target, such as "Read" and "src/app.ts". */
-export function rowFor(kind: AgentKind, c: ToolCall): Row {
+/** The call's step: a verb and its target, such as "Read" and "src/app.ts". `folder` is the chat folder's name, which
+ * a listing of the folder itself shows instead of ".". */
+export function rowFor(kind: AgentKind, c: ToolCall, folder = ""): Row {
   const a = args(c);
   const s = (k: string) => String(a[k] ?? "");
   if (kind === "salty") {
@@ -34,7 +35,10 @@ export function rowFor(kind: AgentKind, c: ToolCall): Row {
   switch (c.function.name) {
     case "read": return { verb: "Read", arg: s("path"), icon: "file" };
     case "search": return { verb: "Searched for", arg: `${s("query")}${a.path ? ` in ${s("path")}` : ""}`, icon: "search" };
-    case "list": return { verb: "Listed", arg: s("path") || ".", icon: "folder" };
+    case "list": {
+      const rel = s("path").replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+      return { verb: "Listed", arg: rel && rel !== "." ? rel : folder || "the folder", icon: "folder" };
+    }
     case "edit": return a.old ? { verb: "Edited", ask: "Edit", arg: s("path"), icon: "edit" } : { verb: "Wrote", ask: "Write", arg: s("path"), icon: "edit" };
     case "run": return { verb: "Ran", ask: "Run", arg: s("command"), icon: "run" };
     case "task": return { verb: "Asked a helper", arg: s("task"), icon: "search" };

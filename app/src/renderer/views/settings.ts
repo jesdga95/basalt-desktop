@@ -273,7 +273,7 @@ export function settingsView(): View {
       ["Driver", mc ? `${mc.driver || "Missing"} · CUDA ${mc.cuda || "missing"}` : ""],
     ];
     html(box("servers"), `<p class="h2 gap">Servers</p><div class="list">${rows}</div><div class="pact"><button type="button" class="btn" data-add>Add a server</button></div>`
-      + `<p class="h2 gap">This server</p><table class="req"><tbody>${facts.filter(([, v]) => v).map(([k, v]) => `<tr><td>${esc(k)}</td><td title="${esc(v)}">${esc(v)}</td></tr>`).join("")}</tbody></table>`
+      + `<p class="h2 gap">This server</p><table class="req facts"><tbody>${facts.filter(([, v]) => v).map(([k, v]) => `<tr><td>${esc(k)}</td><td title="${esc(v)}">${esc(v)}</td></tr>`).join("")}</tbody></table>`
       + (mc?.problems.length ? `<p class="err">${mc.problems.map(esc).join("<br>")}</p>` : ""));
   }
 

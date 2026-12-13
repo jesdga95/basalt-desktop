@@ -124,11 +124,11 @@ pub fn platform_problems(m: &Machine) -> Vec<String> {
     let mut p = Vec::new();
     let want_sm = if m.arch == "arm64" { "12.1" } else { "12.0" };
     if m.os == "macos" {
-        p.push("the engine does not run on macOS: pair a Linux or Windows GPU machine instead".to_string());
+        p.push("The engine does not run on macOS: pair a Linux or Windows GPU machine instead".to_string());
         return p;
     }
     match m.gpus.first() {
-        None => p.push("no NVIDIA GPU found: Basalt needs a Blackwell card (compute capability 12.0)".into()),
+        None => p.push("No NVIDIA GPU found: Basalt needs a Blackwell card (compute capability 12.0)".into()),
         Some(g) if g.sm != want_sm => p.push(format!(
             "GPU 0 is {} (compute capability {}): the main card must be Blackwell, compute capability {want_sm}",
             g.name, g.sm
@@ -144,11 +144,11 @@ pub fn platform_problems(m: &Machine) -> Vec<String> {
         };
         if v < min {
             p.push(format!(
-                "driver {d} is too old: install the {branch} branch or newer from NVIDIA or your distribution"
+                "Driver {d} is too old: install the {branch} branch or newer from NVIDIA or your distribution"
             ));
         }
         if m.os == "linux" && v.first() == Some(&615) && v < vec![615, 71, 9] {
-            p.push(format!("driver {d} loops on every reply: install 615.71.09 or newer"));
+            p.push(format!("Driver {d} loops on every reply: install 615.71.09 or newer"));
         }
     }
     if let Some(g) = &m.glibc {
@@ -209,6 +209,24 @@ pub struct DoctorLine {
     pub what: String,
     pub fix: String,
     pub text: String,
+    /// The row as the app lays it out: a sentence-case label, its value, and a detail line (a path) under the label.
+    pub label: String,
+    pub value: String,
+    pub detail: String,
+}
+
+/// The first letter in upper case.
+pub fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// A check's words as a row: "GPU 0: RTX 5090" is the label GPU 0 and the value RTX 5090; anything else is the label.
+fn row(what: &str) -> (String, String) {
+    match what.split_once(": ") {
+        Some((l, v)) if l.len() <= 40 => (sentence(l), v.to_string()),
+        _ => (sentence(what), String::new()),
+    }
 }
 
 /// `basalt doctor` prints `TAG: error: <what>: <fix>` for a problem and `TAG: <what>` for a passed check.
@@ -220,9 +238,29 @@ pub fn parse_doctor(text: &str) -> Vec<DoctorLine> {
             match body.strip_prefix("error: ") {
                 Some(rest) => {
                     let (what, fix) = rest.split_once(": ").unwrap_or((rest, ""));
-                    DoctorLine { level: "error".into(), what: what.into(), fix: fix.into(), text: l.into() }
+                    let (label, value) = row(what);
+                    DoctorLine {
+                        level: "error".into(),
+                        what: what.into(),
+                        fix: sentence(fix),
+                        text: l.into(),
+                        label,
+                        value,
+                        detail: String::new(),
+                    }
                 }
-                None => DoctorLine { level: "ok".into(), what: body.into(), fix: String::new(), text: l.into() },
+                None => {
+                    let (label, value) = row(body);
+                    DoctorLine {
+                        level: "ok".into(),
+                        what: body.into(),
+                        fix: String::new(),
+                        text: l.into(),
+                        label,
+                        value,
+                        detail: String::new(),
+                    }
+                }
             }
         })
         .collect()
@@ -274,14 +312,36 @@ pub async fn doctor(dir: &Path, config: Option<&Path>, m: &Machine, libs: Option
     // a doctor that ends badly without a line of its own format (a crash): one error line with its last words
     if !out.status.success() && !lines.iter().any(|l| l.level == "error") {
         let last = raw.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_string();
-        lines = vec![line("error", format!("basalt doctor failed ({})", out.status), &last)];
+        let why = out.status.to_string().replace(": ", " ");
+        lines = vec![shaped(
+            "error",
+            format!("basalt doctor failed ({why})"),
+            &last,
+            "Basalt doctor",
+            &format!("Failed ({why})"),
+            "",
+        )];
     }
     Ok(Doctor { source: "engine".into(), ok: out.status.success(), lines, raw })
 }
 
 fn line(level: &str, what: String, fix: &str) -> DoctorLine {
+    let (label, value) = row(&what);
+    shaped(level, what, fix, &label, &value, "")
+}
+
+/// A check with its row given: label, value and detail.
+fn shaped(level: &str, what: String, fix: &str, label: &str, value: &str, detail: &str) -> DoctorLine {
     let text = if fix.is_empty() { format!("manager: {what}") } else { format!("manager: {level}: {what}: {fix}") };
-    DoctorLine { level: level.into(), what, fix: fix.into(), text }
+    DoctorLine {
+        level: level.into(),
+        what,
+        fix: sentence(fix),
+        text,
+        label: label.into(),
+        value: value.into(),
+        detail: detail.into(),
+    }
 }
 
 /// The pieces `basalt doctor` checks, as the Manager sees them: GPU, driver, glibc, cuBLAS and the Python environment.
@@ -294,30 +354,41 @@ pub fn manager_checks(m: &Machine, python_env: bool, libs: Option<&Path>) -> Vec
         })
         .collect();
     for g in &m.gpus {
-        v.push(line(
-            "ok",
-            format!("GPU {}: {} (compute capability {}, {} MiB)", g.index, g.name, g.sm, g.vram_mib),
-            "",
-        ));
+        let value = format!("{} (compute capability {}, {} MiB)", g.name, g.sm, g.vram_mib);
+        v.push(shaped("ok", format!("GPU {}: {value}", g.index), "", &format!("GPU {}", g.index), &value, ""));
     }
     if let Some(d) = &m.driver {
-        v.push(line("ok", format!("driver {d}"), ""));
+        v.push(shaped("ok", format!("Driver {d}"), "", "Driver", d, ""));
     }
+    let cublas = crate::engine::cuda::VERSION;
     match libs {
-        Some(p) => v.push(line("ok", format!("cuBLAS {} at {}", crate::engine::cuda::VERSION, p.display()), "")),
-        None => v.push(line(
+        Some(p) => v.push(shaped(
+            "ok",
+            format!("cuBLAS {cublas} at {}", p.display()),
+            "",
+            "cuBLAS",
+            cublas,
+            &p.display().to_string(),
+        )),
+        None => v.push(shaped(
             "error",
             "cuBLAS is not fetched yet".into(),
             "start the engine once: the Manager fetches it from NVIDIA",
+            "cuBLAS",
+            "Not fetched yet",
+            "",
         )),
     }
     if python_env {
-        v.push(line("ok", "the server's Python environment is there".into(), ""));
+        v.push(shaped("ok", "Python environment is there".into(), "", "Python environment", "Ready", ""));
     } else {
-        v.push(line(
+        v.push(shaped(
             "error",
-            "the server's Python environment is missing".into(),
+            "Python environment is missing".into(),
             "install the engine again from the Engine page",
+            "Python environment",
+            "Missing",
+            "",
         ));
     }
     v
@@ -446,7 +517,8 @@ mod tests {
         let l = parse_doctor("basalt: GPU 0: RTX 5090 (12.0)\nbasalt: error: cuBLAS 13 is not on the loader path: install the CUDA 13 toolkit\n");
         assert_eq!(l[0].level, "ok");
         assert_eq!(l[1].what, "cuBLAS 13 is not on the loader path");
-        assert_eq!(l[1].fix, "install the CUDA 13 toolkit");
+        assert_eq!(l[1].fix, "Install the CUDA 13 toolkit");
+        assert_eq!((l[0].label.as_str(), l[0].value.as_str()), ("GPU 0", "RTX 5090 (12.0)"));
     }
 
     #[test]

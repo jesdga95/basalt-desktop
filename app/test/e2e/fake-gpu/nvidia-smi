@@ -1,6 +1,8 @@
 #!/bin/sh
 # A stand-in for nvidia-smi: an RTX 5090 on a driver older than Basalt needs, for the old-driver smoke.
 case "$*" in
+  *utilization.gpu*) echo "0, GPU-00000000-0000-0000-0000-000000000000, NVIDIA GeForce RTX 5090, 32607, 0, 0, 20.00, 30" ;;
+  *--query-compute-apps*) ;;
   *--query-gpu*) echo "0, NVIDIA GeForce RTX 5090, 12.0, 32607, 0, 550.54.14" ;;
   -L) echo "GPU 0: NVIDIA GeForce RTX 5090 (UUID: GPU-00000000-0000-0000-0000-000000000000)" ;;
   *) echo "| NVIDIA-SMI 550.54.14    Driver Version: 550.54.14    CUDA Version: 12.4 |" ;;

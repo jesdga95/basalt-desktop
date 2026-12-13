@@ -64,7 +64,7 @@ export function timeLeft(seconds: number): string {
 export function machineHeroes(m: Machine): string {
   const cell = (lbl: string, v: string, unit: string, sub: string) => `<div class="hero"><div class="lbl">${esc(lbl)}</div><div class="v" style="font-size:64px">${hero(v)}<small>${esc(unit)}</small></div><div class="sub">${esc(sub)}</div></div>`;
   const disk = m.disks.slice().sort((a, b) => b.free_mib - a.free_mib)[0];
-  const none = m.gpus.length ? "" : cell("GPU", "0", "cards", m.problems.find((p) => p.includes("nvidia-smi")) || "no NVIDIA GPU found");
+  const none = m.gpus.length ? "" : cell("GPU", "0", "cards", m.problems.find((p) => p.includes("nvidia-smi")) || "No NVIDIA GPU found");
   return none + m.gpus.slice(0, 2).map((g, i) => cell(`GPU ${g.index}`, String(Math.round(g.vram_mib / 1024)), "GB", `${g.name} · sm_${g.sm.replace(".", "")} · ${i ? "peer" : "main card"}`)).join("")
     + cell("Memory", String(Math.round(m.ram_mib / 1024)), "GB", `RAM${disk ? ` · ${disk.mount} with ${gb(disk.free_mib)} free` : ""}`);
 }
@@ -169,7 +169,7 @@ export function firstView(): View {
       return { title: `${where() === "this PC" ? "This PC has" : `${where()} has`} no NVIDIA GPU.`, text: "Basalt runs on NVIDIA GPUs. Connect to a PC that has one.",
         primary: `<button type="button" class="btn primary" data-remote>Connect to another PC</button>`, quiet: "" };
     }
-    const driver = bl.find((b) => b.startsWith("driver"));
+    const driver = bl.find((b) => b.startsWith("Driver"));
     if (driver) {
       const loops = driver.includes("loops");
       const need = loops ? "615.71.09 or newer" : m.os === "linux" ? "580.95.05 or newer" : m.arch === "arm64" ? "R616 branch or newer" : "R580 branch or newer";

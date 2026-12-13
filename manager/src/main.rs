@@ -11,6 +11,7 @@ mod models;
 mod pair;
 mod recommend;
 mod runs;
+mod sample;
 mod server;
 mod settings;
 mod setup;
@@ -127,7 +128,9 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         releases: Default::default(),
         setup: Default::default(),
         speeds: Default::default(),
+        hardware: Default::default(),
     });
+    sample::spawn(app.clone());
     let tls = axum_server::tls_rustls::RustlsConfig::from_der(vec![id.cert_der], id.key_der)
         .await
         .map_err(|e| e.to_string())?;

@@ -1,0 +1,274 @@
+//! The box's hardware as it is now, sampled by the Manager every few seconds whether the engine runs or not: every GPU
+//! (VRAM, load, power, temperature, and the VRAM the engine holds on it), RAM (and what the engine holds), the CPU's
+//! load, and the free space of the models folder. One sampler feeds the Engine page (the `hardware` stream message)
+//! and Salty's live state (GET /m/v1/hardware).
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::json;
+use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+/// How often the hardware is read.
+pub const EVERY: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct GpuNow {
+    pub index: u32,
+    pub name: String,
+    pub vram_mib: u64,
+    pub used_mib: u64,
+    /// Percent of the time a kernel ran, over the last sample period.
+    pub util: Option<u32>,
+    pub power_w: Option<f64>,
+    pub temp_c: Option<u32>,
+    /// The VRAM the engine's processes hold on this card; None when the engine is not on it.
+    pub engine_mib: Option<u64>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct DiskNow {
+    pub path: PathBuf,
+    pub total_mib: u64,
+    pub free_mib: u64,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct Hardware {
+    pub gpus: Vec<GpuNow>,
+    pub cpu: String,
+    pub cores: usize,
+    /// Percent over every core.
+    pub cpu_load: f64,
+    pub ram_total_mib: u64,
+    pub ram_used_mib: u64,
+    /// RAM the engine's processes hold (experts in RAM, parked models); None while it is stopped.
+    pub engine_ram_mib: Option<u64>,
+    /// The models folder's disk.
+    pub disk: Option<DiskNow>,
+    /// What could not be read, in a sentence each.
+    pub problems: Vec<String>,
+}
+
+/// The query for the live card rows.
+pub const GPU_QUERY: &str =
+    "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,power.draw,temperature.gpu";
+
+/// A number nvidia-smi printed, None for "[N/A]" and the like.
+fn num<T: std::str::FromStr>(s: &str) -> Option<T> {
+    s.trim().parse().ok()
+}
+
+/// Rows of `nvidia-smi GPU_QUERY --format=csv,noheader,nounits`, each with its uuid.
+pub fn parse_gpus(csv: &str) -> Vec<(GpuNow, String)> {
+    csv.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(',').map(str::trim).collect();
+            if f.len() < 8 {
+                return None;
+            }
+            Some((
+                GpuNow {
+                    index: num(f[0])?,
+                    name: f[2].trim_start_matches("NVIDIA ").trim_start_matches("GeForce ").to_string(),
+                    vram_mib: num(f[3]).unwrap_or(0),
+                    used_mib: num(f[4]).unwrap_or(0),
+                    util: num(f[5]),
+                    power_w: num(f[6]),
+                    temp_c: num(f[7]),
+                    engine_mib: None,
+                },
+                f[1].to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// Rows of `nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader,nounits`.
+pub fn parse_apps(csv: &str) -> Vec<(u32, String, u64)> {
+    csv.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(',').map(str::trim).collect();
+            (f.len() >= 3).then(|| Some((num(f[0])?, f[1].to_string(), num(f[2]).unwrap_or(0))))?
+        })
+        .collect()
+}
+
+/// The cards with the VRAM the engine's processes (`pids`) hold on each.
+pub fn mark_engine(gpus: Vec<(GpuNow, String)>, apps: &[(u32, String, u64)], pids: &HashSet<u32>) -> Vec<GpuNow> {
+    gpus.into_iter()
+        .map(|(mut g, uuid)| {
+            let mine: Vec<u64> =
+                apps.iter().filter(|(pid, u, _)| *u == uuid && pids.contains(pid)).map(|(_, _, m)| *m).collect();
+            if !mine.is_empty() {
+                g.engine_mib = Some(mine.iter().sum());
+            }
+            g
+        })
+        .collect()
+}
+
+fn run(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(cmd).args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub struct Sampler {
+    sys: Mutex<System>,
+    last: RwLock<Option<Hardware>>,
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        let mut sys = System::new().expect("system info");
+        sys.refresh_cpu_all();
+        Sampler { sys: Mutex::new(sys), last: RwLock::new(None) }
+    }
+}
+
+impl Sampler {
+    /// The last sample; None before the first one.
+    pub fn last(&self) -> Option<Hardware> {
+        self.last.read().unwrap().clone()
+    }
+
+    /// Read the hardware now. The engine's processes are the ones started from `engines` (the Manager's engines
+    /// folder), and the children of `engine_pid`. Blocking: nvidia-smi runs here.
+    pub fn sample(&self, engines: &Path, engine_pid: Option<u32>, models: Option<&Path>) -> Hardware {
+        let mut problems = Vec::new();
+        let (gpus_csv, apps_csv) = (
+            run("nvidia-smi", &[GPU_QUERY, "--format=csv,noheader,nounits"]),
+            run("nvidia-smi", &["--query-compute-apps=pid,gpu_uuid,used_memory", "--format=csv,noheader,nounits"]),
+        );
+        if gpus_csv.is_none() {
+            problems.push("nvidia-smi did not run: no NVIDIA driver, or no NVIDIA GPU".into());
+        }
+        let mut sys = self.sys.lock().unwrap();
+        sys.refresh_memory();
+        sys.refresh_cpu_usage();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_memory()
+                .with_cmd(UpdateKind::OnlyIfNotSet)
+                .with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        let pids = engine_pids(&sys, engines, engine_pid);
+        let engine_ram: u64 =
+            pids.iter().filter_map(|p| sys.processes().get(&Pid::from_u32(*p))).map(|p| p.memory() >> 20).sum();
+        let hw = Hardware {
+            gpus: mark_engine(
+                gpus_csv.as_deref().map(parse_gpus).unwrap_or_default(),
+                &apps_csv.as_deref().map(parse_apps).unwrap_or_default(),
+                &pids,
+            ),
+            cpu: sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default(),
+            cores: sys.cpus().len(),
+            cpu_load: (sys.global_cpu_usage() as f64 * 10.0).round() / 10.0,
+            ram_total_mib: sys.total_memory() >> 20,
+            ram_used_mib: (sys.total_memory() - sys.available_memory()) >> 20,
+            engine_ram_mib: (!pids.is_empty()).then_some(engine_ram),
+            disk: models.and_then(disk_of),
+            problems,
+        };
+        drop(sys);
+        *self.last.write().unwrap() = Some(hw.clone());
+        hw
+    }
+}
+
+/// The engine's processes: those whose program or first words are under the engines folder (a wrapper such as
+/// systemd-run starts it outside the Manager's tree), and every descendant of `root`.
+fn engine_pids(sys: &System, engines: &Path, root: Option<u32>) -> HashSet<u32> {
+    let under = |p: &sysinfo::Process| {
+        p.exe().is_some_and(|e| e.starts_with(engines))
+            || p.cmd().iter().take(2).any(|a| Path::new(a).starts_with(engines))
+    };
+    let mut set: HashSet<u32> = sys.processes().iter().filter(|(_, p)| under(p)).map(|(pid, _)| pid.as_u32()).collect();
+    if let Some(r) = root {
+        set.insert(r);
+    }
+    // children of anything in the set, until nothing is added
+    loop {
+        let more: Vec<u32> = sys
+            .processes()
+            .iter()
+            .filter(|(pid, p)| !set.contains(&pid.as_u32()) && p.parent().is_some_and(|pp| set.contains(&pp.as_u32())))
+            .map(|(pid, _)| pid.as_u32())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        set.extend(more);
+    }
+    // only processes that exist
+    set.retain(|p| sys.processes().contains_key(&Pid::from_u32(*p)));
+    set
+}
+
+/// The disk holding `path`: the mount point with the longest match.
+fn disk_of(path: &Path) -> Option<DiskNow> {
+    let disks = Disks::new_with_refreshed_list().ok()?;
+    let d =
+        disks.iter().filter(|d| path.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len())?;
+    Some(DiskNow { path: path.to_path_buf(), total_mib: d.total_space() >> 20, free_mib: d.available_space() >> 20 })
+}
+
+/// Sample every EVERY and send each sample to the stream as `{"type": "hardware", "data": ...}`.
+pub fn spawn(app: Arc<crate::api::App>) {
+    tokio::spawn(async move {
+        loop {
+            let a = app.clone();
+            let hw = tokio::task::spawn_blocking(move || {
+                let models =
+                    crate::models::writable_dir(&a.settings.read().unwrap().model_dirs).map(|d| d.path.clone());
+                a.hardware.sample(&a.paths.engines(), a.sup.status().pid, models.as_deref())
+            })
+            .await;
+            if let Ok(hw) = hw {
+                app.hub.send(json!({"type": "hardware", "data": hw}));
+            }
+            tokio::time::sleep(EVERY).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GPUS: &str = "0, GPU-aaa, NVIDIA GeForce RTX 5090, 32607, 27648, 41, 92.30, 41\n1, GPU-bbb, NVIDIA GeForce RTX 5060 Ti, 16311, 2, 0, [N/A], 33\n";
+
+    #[test]
+    fn two_cards_where_the_engine_uses_one() {
+        let apps = parse_apps("4242, GPU-aaa, 27000\n999, GPU-bbb, 2\n");
+        let g = mark_engine(parse_gpus(GPUS), &apps, &HashSet::from([4242, 4243]));
+        assert_eq!(
+            g[0],
+            GpuNow {
+                index: 0,
+                name: "RTX 5090".into(),
+                vram_mib: 32607,
+                used_mib: 27648,
+                util: Some(41),
+                power_w: Some(92.3),
+                temp_c: Some(41),
+                engine_mib: Some(27000),
+            }
+        );
+        assert_eq!((g[1].name.as_str(), g[1].engine_mib, g[1].power_w), ("RTX 5060 Ti", None, None));
+    }
+
+    #[test]
+    fn with_the_engine_stopped_no_card_is_marked() {
+        let apps = parse_apps("999, GPU-bbb, 2\n");
+        let g = mark_engine(parse_gpus(GPUS), &apps, &HashSet::new());
+        assert!(g.iter().all(|x| x.engine_mib.is_none()));
+        assert_eq!(g.len(), 2);
+        assert!(parse_apps("").is_empty());
+    }
+}

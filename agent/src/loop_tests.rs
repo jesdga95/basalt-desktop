@@ -35,7 +35,7 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
     let app = axum::Router::new()
         .route("/v1/chat/completions", post(chat))
         .route("/m/v1/state", get(|| async { Json(manager_fixture()["state"].clone()) }))
-        .route("/m/v1/machine", get(|| async { Json(manager_fixture()["machine"].clone()) }))
+        .route("/m/v1/hardware", get(|| async { Json(manager_fixture()["hardware"].clone()) }))
         .route("/m/v1/config", get(|| async { Json(manager_fixture()["config"].clone()) }))
         .route("/m/v1/models", get(|| async { Json(manager_fixture()["models"].clone()) }))
         .route("/m/v1/server", get(|| async { Json(manager_fixture()["server"].clone()) }))
@@ -56,10 +56,14 @@ fn manager_fixture() -> Value {
             "hardware_static": {"gpus": [{"name": "NVIDIA GeForce RTX 5090"}]},
             "models": [{"id": "qwen4", "status": {"value": "loaded"}}, {"id": "coder", "status": {"value": "unloaded"}}],
         },
-        "machine": {"gpus": [
-            {"index": 0, "name": "NVIDIA GeForce RTX 5090", "sm": "12.0", "vram_mib": 32607, "used_mib": 27648},
-            {"index": 1, "name": "NVIDIA GeForce RTX 5060 Ti", "sm": "12.0", "vram_mib": 16311, "used_mib": 0},
-        ]},
+        "hardware": {
+            "gpus": [
+                {"index": 0, "name": "RTX 5090", "vram_mib": 32607, "used_mib": 27648, "util": 41, "power_w": 92.3, "temp_c": 41, "engine_mib": 27000},
+                {"index": 1, "name": "RTX 5060 Ti", "vram_mib": 16311, "used_mib": 0, "util": 0, "power_w": null, "temp_c": 33, "engine_mib": null},
+            ],
+            "cpu": "AMD Ryzen 9 9950X", "cores": 32, "cpu_load": 12.4, "ram_total_mib": 128000, "ram_used_mib": 40960,
+            "engine_ram_mib": 12288, "disk": {"path": "/m", "total_mib": 3814697, "free_mib": 1048576}, "problems": [],
+        },
         "config": {"path": "/d/basalt_config.json", "text": config, "valid": true},
         "models": {"local": [
             {"file": "Qwen4-35B-A3B.basalt", "path": "/m/Qwen4-35B-A3B.basalt", "size": 21474836480u64},
@@ -454,7 +458,10 @@ async fn salty_reads_the_live_state_with_every_question_and_needs_no_tool_for_it
         let sys = b["messages"][0]["content"].as_str().unwrap();
         assert_eq!(sys.matches("Live server state (as of").count(), 1, "one block, replaced each question");
         for want in [
-            "GPUs (2): GPU 0 RTX 5090 (27.0 of 31.8 GiB used, used by qwen4); GPU 1 RTX 5060 Ti (0.0 of 15.9 GiB used, not used by qwen4)",
+            "GPUs (2): GPU 0 RTX 5090 (27.0 of 31.8 GiB used, 41% busy, 92 W, 41 °C, used by qwen4 (26.4 GiB)); GPU 1 RTX 5060 Ti (0.0 of 15.9 GiB used, 0% busy, 33 °C, not used by qwen4)",
+            "RAM: 40.0 of 125.0 GiB used, the engine holds 12.0 GiB of it",
+            "CPU: AMD Ryzen 9 9950X, 32 cores, 12% busy",
+            "Models folder disk: 1024.0 of 3725.3 GiB free (/m)",
             "Configured models (2, from the config file):",
             "- qwen4: pack /m/Qwen4-35B-A3B.basalt, loaded, cards: 0",
             "- coder: pack /m/Coder-30B.basalt, unloaded, cards: engine default",
