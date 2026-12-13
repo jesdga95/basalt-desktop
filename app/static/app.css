@@ -656,6 +656,8 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 /* a picture, a page or a message fills the panel under the path line */
 .pbody.vfill { display: flex; flex-direction: column; }
 .pbody.vfill .empty { margin: auto; }
+.pbody.codefill { display: flex; flex-direction: column; }
+.pbody.codefill .code { flex: 1; min-height: 0; max-height: none; }
 .imeta { margin: 0; color: var(--fg3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 /* text files wrap long lines in the viewer instead of scrolling sideways */
 .panel .code.wrap { display: block; }
