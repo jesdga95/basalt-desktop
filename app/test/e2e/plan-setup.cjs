@@ -7,7 +7,7 @@ module.exports = async ({ js, click, until, shot }) => {
   }
   await until(`!document.querySelector(".machines")`, "pairing this PC", 40000);
   await until(`document.querySelector(".first [data-setup]:not([disabled]), .first .obfix")`, "the recommendation", 40000).catch(() => {});
-  if (await js(`!!document.querySelector(".first")`)) { await shot("02-first-run"); await click('.first [data-go="machines"]'); }
+  if (await js(`!!document.querySelector(".first")`)) { await shot("02-first-run"); await click('.first [data-remote]'); }
   for (const [page, sel, name] of [["models", ".models .mrow", "03-models"], ["engine", ".engine .heroes", "04-engine-stopped"], ["machines", ".machines", "05-machines"]]) {
     await js(`document.querySelector('[data-go="${page}"]') ? document.querySelector('[data-go="${page}"]').click() : null`);
     await until(`document.querySelector("${sel}")`, page);
