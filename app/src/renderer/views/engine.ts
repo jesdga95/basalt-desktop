@@ -132,7 +132,7 @@ export function engineView(): View {
         : info?.active === r.tag ? `<span class="ok">active</span>`
         : inst ? `<button type="button" class="btn q" data-activate="${esc(r.tag)}">Use this version</button>`
         : r.pick ? `<button type="button" class="btn" data-install="${esc(r.tag)}">Install · ${esc(size(r.pick.size))}</button>` : `<span class="dim">${esc((r.problems || ["no build for this platform"])[0])}</span>`;
-      return `<div class="mrow" style="cursor:default"><div><div class="nm">Basalt ${esc(r.tag)}</div><div class="fx">${esc(r.pick?.name || "")}${r.date ? ` · ${esc(r.date.slice(0, 10))}` : ""}</div></div><div class="r">${right}</div></div>`;
+      return `<div class="mrow" style="cursor:default"><div><div class="nm">Basalt ${esc(r.tag)}</div><div class="fx">${esc([r.pick?.name, r.date?.slice(0, 10)].filter(Boolean).join(" · "))}</div></div><div class="r">${right}</div></div>`;
     });
     const fails = jobs.filter((j) => j.state === "failed").map((j) => `<div class="err-line">${esc(j.id)}: ${esc(j.error || "failed")}</div>`).join("");
     return `<div style="padding-top:10px">${fails}${rows.join("") || '<div class="note" style="padding:14px 0">Asking GitHub for releases...</div>'}</div>`

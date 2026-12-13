@@ -23,7 +23,8 @@ export const alias = (id: string): string => id.toLowerCase().split(/[-.]/)[0].r
 export function machineHeroes(m: Machine): string {
   const cell = (lbl: string, v: string, unit: string, sub: string) => `<div class="hero"><div class="lbl">${esc(lbl)}</div><div class="v" style="font-size:64px">${hero(v)}<small>${esc(unit)}</small></div><div class="sub">${esc(sub)}</div></div>`;
   const disk = m.disks.slice().sort((a, b) => b.free_mib - a.free_mib)[0];
-  return m.gpus.slice(0, 2).map((g, i) => cell(`GPU ${g.index}`, String(Math.round(g.vram_mib / 1024)), "GB", `${g.name} · sm_${g.sm.replace(".", "")} · ${i ? "peer" : "main card"}`)).join("")
+  const none = m.gpus.length ? "" : cell("GPU", "0", "cards", m.problems.find((p) => p.includes("nvidia-smi")) || "no NVIDIA GPU found");
+  return none + m.gpus.slice(0, 2).map((g, i) => cell(`GPU ${g.index}`, String(Math.round(g.vram_mib / 1024)), "GB", `${g.name} · sm_${g.sm.replace(".", "")} · ${i ? "peer" : "main card"}`)).join("")
     + cell("Memory", String(Math.round(m.ram_mib / 1024)), "GB", `RAM${disk ? ` · ${disk.mount} with ${gb(disk.free_mib)} free` : ""}`);
 }
 
@@ -75,7 +76,9 @@ export function firstView(): View {
     html(el.querySelector(".cards") as HTMLElement, machineHeroes(machine));
     const s = setup(), c = cat(), l = local();
     const rec = el.querySelector(".rec") as HTMLElement, plan = el.querySelector(".plan") as HTMLElement;
-    if (!s) {
+    if (!s && !machine.gpus.length) {
+      html(rec, `<div class="lbl">Recommended setup</div><h2>No NVIDIA GPU on this machine</h2><p class="note">Basalt runs on an NVIDIA card. Pair a GPU machine from Machines, or install the NVIDIA driver here and open Basalt Desktop again.</p><div class="act"><button type="button" class="btn q" data-go="machines">Machines</button><button type="button" class="btn q" data-models>Browse models</button></div>`);
+    } else if (!s) {
       html(rec, `<div class="lbl">Recommended setup</div><h2>No measured setup fits this machine</h2><p class="note">The Models page lists every Basalt pack; pick one and the config editor shows the entry it adds.</p><div class="act"><button type="button" class="btn q" data-models>Choose a model</button></div>`);
     } else {
       const facts = [c?.type === "moe" ? "MoE" : c?.type || "", (c?.input || []).join(", "), s.entry.kv ? `kv ${s.entry.kv}` : "", s.entry.gpu != null ? `GPU ${s.entry.gpu}` : ""].filter(Boolean).join(" · ");
