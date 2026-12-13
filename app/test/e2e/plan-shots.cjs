@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 module.exports = async (h) => {
-  const { js, click, until, wait, shot } = h;
+  const { js, click, until, wait, shot, hover } = h;
   const { data, work } = require("./fake-setup.cjs").prepare();
   // the catalog and the community runs the engine release ships, under the stand-in engine
   const docs = path.join(data, "engines", "v9.0.1", "docs");
@@ -40,6 +40,21 @@ module.exports = async (h) => {
     await idle(C, "the reply to end");
   }
   await shot("app-chat");
+  // the context ring: low as it is, its popover on hover, then amber past 80% of the point where old tool results are
+  // shortened (the ring's fill is set by hand for that shot: the stand-in engine's usage stays small)
+  await until(`document.querySelector("${C} .cnote .ring")`, "the context ring", 10000);
+  if (!/^\d+%$/.test(await js(`document.querySelector("${C} .cnote").firstChild.nextSibling.textContent`))) throw new Error("the ring has no percentage");
+  await shot("composer-ring-low", `${C} .box`, 16);
+  await js(`document.querySelectorAll(".toast").forEach((t) => t.remove())`); // a stray toast may sit over the ring
+  await hover("#chats"); await hover(`${C} .cnote .ring`);
+  await wait(200);
+  if (!(await js(`getComputedStyle(document.querySelector("${C} .cnote .cpop")).display !== "none" && document.querySelector("${C} .cnote .cpop b").textContent.includes(" tokens")`))) throw new Error("no popover on hover: " + await js(`JSON.stringify([document.querySelector("${C} .cnote").matches(":hover"), getComputedStyle(document.querySelector("${C} .cnote .cpop")).display, JSON.stringify(document.querySelector("${C} .cnote").getBoundingClientRect()), (() => { const b = document.querySelector("${C} .cnote").getBoundingClientRect(); return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.outerHTML.slice(0, 150); })()])`));
+  await shot("composer-ring-hover", `${C} .box`, 90);
+  await hover("#chats");
+  // the composer redraws the ring as frames come; it is held still for this shot
+  await js(`(() => { const n = document.querySelector("${C} .cnote"), r = n.querySelector(".ring"); r.classList.add("hot"); const f = r.querySelector(".fill"), c = 2 * Math.PI * 6; f.setAttribute("stroke-dasharray", (0.9 * c) + " " + c); n.childNodes[1].textContent = "90%"; Object.defineProperty(n, "innerHTML", { set() {} }); Object.defineProperty(n, "textContent", { set() {} }); })()`);
+  await shot("composer-ring-high", `${C} .box`, 16);
+  await hover("#chats");
   // the answer's action row up close, at 1x and as a 2x display draws it: every icon a clean 1.5 px stroke
   const row = `${C} .msg.a:last-of-type .acts`;
   await js(`document.querySelector("${row}").classList.add("show")`);
