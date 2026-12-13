@@ -80,7 +80,7 @@ export class Service {
       target,
       args: sshArgs,
       name: this.hostname,
-      binary: (s) => managerBinary(this.opts.env ?? process.env, this.opts.userData, s.os, s.arch, (text) => onProgress({ step: "Fetch the Manager", output: text })),
+      binary: async (s) => managerBinary(this.opts.env ?? process.env, s.os, s.arch),
       onProgress,
     });
     return this.adopt({ name: r.name, kind: "ssh", host: hostOf(target), port: r.port, fingerprint: r.fingerprint, token: r.token, sshTarget: target, sshArgs });

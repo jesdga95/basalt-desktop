@@ -8,8 +8,8 @@ describe("discovery", () => {
   });
 
   it("turns an announcement into a pairing target, IPv4 first", () => {
-    const m = foundManager({ name: "forge", port: 7443, addresses: ["fd12::1", "8.8.8.8", "192.168.1.40"], txt: { fp: "ab12", v: "0.1.0" } });
-    expect(m).toEqual({ name: "forge", host: "192.168.1.40", port: 7443, fingerprint: "ab12", version: "0.1.0" });
+    const m = foundManager({ name: "forge", port: 7443, addresses: ["fd12::1", "8.8.8.8", "192.168.1.40"], txt: { fp: "ab12", v: "0.1.0", gpus: "RTX 5090,RTX 5060 Ti" } });
+    expect(m).toEqual({ name: "forge", host: "192.168.1.40", port: 7443, fingerprint: "ab12", version: "0.1.0", gpus: ["RTX 5090", "RTX 5060 Ti"] });
   });
 
   it("skips announcements without a private address or a fingerprint", () => {

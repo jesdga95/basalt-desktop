@@ -6,3 +6,6 @@ node_modules/
 *.key
 *.minisign.key
 .env
+
+app/manager-bin/
+app/resources/managers/

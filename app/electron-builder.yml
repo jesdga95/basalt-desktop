@@ -14,7 +14,10 @@ files:
 extraResources:
   - from: resources/release.pub
     to: release.pub
+  - from: resources/managers
+    to: managers
 mac:
+  icon: build/icon.icns
   category: public.app-category.developer-tools
   target:
     - target: dmg
@@ -23,6 +26,7 @@ mac:
   hardenedRuntime: false
   notarize: false
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch: [x64]
@@ -36,6 +40,7 @@ msi:
   oneClick: true
   perMachine: false
 linux:
+  icon: build/icons
   category: Development
   target:
     - target: AppImage
