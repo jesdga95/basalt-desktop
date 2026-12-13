@@ -252,6 +252,8 @@ impl Switcher {
             config: config_for(&self.paths, tag),
             key_file: self.paths.engine_key(),
             wrapper: self.wrapper.clone(),
+            libs: super::cuda::ready(&self.paths)
+                .ok_or("the CUDA libraries are not fetched yet: start the engine once")?,
         })
     }
 
@@ -417,6 +419,9 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_foreve
 
         fn switcher(d: &Path) -> Switcher {
             let paths = Paths::new(d.to_path_buf());
+            let libs = crate::engine::cuda::dir(&paths);
+            std::fs::create_dir_all(&libs).unwrap();
+            std::fs::write(libs.join(".complete"), "").unwrap();
             let http = crate::fetch::client();
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let hub = Arc::new(Hub::default());

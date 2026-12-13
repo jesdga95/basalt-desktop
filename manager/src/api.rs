@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use crate::auth::Devices;
 use crate::config;
 use crate::engine::switch::{self, ConfigChoice, Fit, Switcher};
-use crate::engine::{install, source, versions};
+use crate::engine::{cuda, install, source, versions};
 use crate::events::Hub;
 use crate::models::{self, Downloads};
 use crate::pair::Pairing;
@@ -580,6 +580,7 @@ async fn server_start(State(app): S) -> R {
         return Err(bad("there is no config yet: add a model first"));
     }
     let wrapper = app.settings.read().unwrap().engine_wrapper.clone();
+    let libs = cuda::ensure_job(&app.http, &app.paths, &app.hub).await.map_err(bad)?;
     app.sup
         .start(Launch {
             engine_dir: dir,
@@ -587,6 +588,7 @@ async fn server_start(State(app): S) -> R {
             config: config_path,
             key_file: app.paths.engine_key(),
             wrapper,
+            libs,
         })
         .map_err(bad)?;
     Ok(Json(json!(app.sup.status())))

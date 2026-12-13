@@ -46,6 +46,8 @@ pub struct Launch {
     pub config: PathBuf,
     pub key_file: PathBuf,
     pub wrapper: Vec<String>,
+    /// The folder with the engine's cuBLAS, first on its library path.
+    pub libs: PathBuf,
 }
 
 /// The engine's command line: the wrapper, then `bin/basalt serve` bound to loopback on `port`.
@@ -124,7 +126,9 @@ impl Supervisor {
         let argv = command_line(&launch, self.port);
         self.hub.log("manager", &format!("starting: {}", argv.join(" ")));
         let mut cmd = tokio::process::Command::new(&argv[0]);
+        let (var, value) = crate::engine::cuda::env(&launch.libs);
         cmd.args(&argv[1..])
+            .env(var, value)
             .current_dir(&launch.engine_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -366,6 +370,7 @@ mod tests {
             config: "/d/basalt_config.json".into(),
             key_file: "/d/engine.key".into(),
             wrapper: vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--".into()],
+            libs: "/d/cuda/13.1.0.3".into(),
         };
         let argv = command_line(&l, 18080);
         assert_eq!(argv[0], "systemd-run");

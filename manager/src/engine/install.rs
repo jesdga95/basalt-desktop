@@ -223,11 +223,16 @@ pub async fn install(
                "done": done, "total": total, "state": state, "error": error})
     };
     let dest = paths.engines().join(&tag);
-    if !source::engine_binary(&dest).exists() {
-        fetch_and_unpack(&paths, &http, &hub, &tag, &asset, &dest, &job).await?;
-    }
-    hub.send(job("python", 0, 0, "running", None));
-    uv_sync(&paths, &http, &hub, &dest).await?;
+    let engine = async {
+        if !source::engine_binary(&dest).exists() {
+            fetch_and_unpack(&paths, &http, &hub, &tag, &asset, &dest, &job).await?;
+        }
+        hub.send(job("python", 0, 0, "running", None));
+        uv_sync(&paths, &http, &hub, &dest).await
+    };
+    let (engine, libs) = tokio::join!(engine, super::cuda::ensure_job(&http, &paths, &hub));
+    engine?;
+    libs?;
     super::versions::touch(&paths, &tag)?;
     if active(&paths).is_none() {
         activate(&paths, &tag)?;

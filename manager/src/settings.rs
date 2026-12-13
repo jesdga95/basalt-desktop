@@ -115,6 +115,9 @@ impl Paths {
     pub fn default_models(&self) -> PathBuf {
         self.root.join("models")
     }
+    pub fn cuda(&self) -> PathBuf {
+        self.root.join("cuda")
+    }
     pub fn tools(&self) -> PathBuf {
         self.root.join("tools")
     }
