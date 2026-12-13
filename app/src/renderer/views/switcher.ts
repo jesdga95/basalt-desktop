@@ -11,7 +11,7 @@ export function openSwitcher(): void {
   if (box) { (box.querySelector("input") as HTMLInputElement).select(); return; }
   box = document.createElement("div");
   box.className = "ksw";
-  box.innerHTML = `<div class="kp pp"><input placeholder="Search chats" spellcheck="false"><div class="kl"></div><div class="kh"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div></div>`;
+  box.innerHTML = `<div class="kp pp"><input placeholder="Search chats" spellcheck="false"><div class="kl"></div></div>`;
   document.body.appendChild(box);
   const input = box.querySelector("input") as HTMLInputElement, list = box.querySelector(".kl") as HTMLElement;
   let hits: ChatHit[] = [], at = 0, asked = 0;

@@ -166,8 +166,8 @@ document.addEventListener("keydown", (e) => {
 let salty: Convo | null = null;
 function saltyEmpty(): string {
   const model = loadedModel();
-  if (!model && S.setup?.state === "running") {
-    return `<div class="greet"><img src="salty.png" alt="Salty, a basalt rock wizard reading a scroll"><b>Ask me anything while this downloads.</b><span>I answer from Basalt's docs until the model is ready, then from the model itself.</span>`
+  if (document.body.classList.contains("onb-setup")) {
+    return `<div class="greet"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><b>Ask me anything while this downloads.</b><span>I answer from Basalt's docs until the model is ready, then from the model itself.</span>`
       + `<div class="sugg"><button type="button" class="sq" data-ask>What does the conversation cache do?</button><button type="button" class="sq" data-ask>Can I use both GPUs?</button></div></div>`;
   }
   return `<div class="greet"><img src="salty.png" alt=""><b>Ask Salty about ${esc(S.machine?.name || "this machine")}</b>`
@@ -183,7 +183,7 @@ function toggleDrawer(open = $("#drawer").hidden): void {
   if (open && !salty) {
     d.innerHTML = `<div class="dh"></div><div class="conv"></div>`;
     salty = new Convo($(".conv", d), {
-      kind: () => "salty", book: true, empty: saltyEmpty, changed: drawDrawerHead,
+      kind: () => "salty", book: true, sendLabel: "Ask", empty: saltyEmpty, changed: drawDrawerHead,
       // Salty's conversation is not kept: the agent holds it for this session only
       ensureChat: async () => salty?.chatId ?? ((await api.agent.request("POST", "/a/v1/chats", { ephemeral: true })) as { id: string }).id,
       placeholder: () => (loadedModel() ? `Ask Salty about ${S.machine?.name ?? "this machine"}` : "Search Basalt's docs"),

@@ -14,6 +14,8 @@ import { shell } from "./views/view";
 export interface ConvoOptions {
   /** The agent the next question goes to. */
   kind: () => AgentKind;
+  /** The send button's word when it is not "Send". */
+  sendLabel?: string;
   /** The chat's folder, for the approval rules shown under the composer. */
   folderId?: () => string | undefined;
   /** The conversation's id in the agent, made on the first question. */
@@ -64,7 +66,7 @@ export class Convo {
   private queued: { text: string; files: Attachment[] } | null = null;
 
   constructor(readonly root: HTMLElement, private readonly opts: ConvoOptions) {
-    root.innerHTML = `<div class="msgs"></div><div class="att" hidden></div><div class="cin"><textarea rows="1"></textarea><button type="button" class="btn">Send</button></div><div class="tgl"></div>`;
+    root.innerHTML = `<div class="msgs"></div><div class="att" hidden></div><div class="cin"><textarea rows="1"></textarea><button type="button" class="btn">${esc(this.opts.sendLabel ?? "Send")}</button></div><div class="tgl"></div>`;
     this.att = root.querySelector(".att") as HTMLElement;
     this.msgs = root.querySelector(".msgs") as HTMLElement;
     this.ta = root.querySelector("textarea") as HTMLTextAreaElement;
@@ -210,7 +212,7 @@ export class Convo {
   chrome(): void {
     const model = loadedModel();
     this.ta.placeholder = this.opts.placeholder();
-    this.sendBtn.textContent = this.streaming ? "Stop" : "Send";
+    this.sendBtn.textContent = this.streaming ? "Stop" : this.opts.sendLabel ?? "Send";
     // a message typed while the model loads waits for it, like one typed during a reply
     const coming = !model && !this.opts.book && !!modelComing();
     this.sendBtn.disabled = !this.streaming && !model && !this.opts.book && !coming;
@@ -385,7 +387,7 @@ export class Convo {
       const what = p.kind === "edit"
         ? `<div class="cc"><div class="cch"><span>${esc(p.path || "")} · +${p.added ?? 0} −${p.removed ?? 0}</span></div><pre>${diffLines(p.diff || "")}</pre></div>`
         : `<div class="cc"><div class="cch"><span>run in the folder</span></div><pre>$ ${esc(p.command || "")}</pre></div>`;
-      h += `<div class="appr">${what}<div class="act"><button type="button" class="btn" data-decide="${esc(p.id)}" data-approve>${p.kind === "edit" ? "Apply the edit" : "Run it"}<kbd>Enter</kbd></button>${p.kind === "run" ? `<button type="button" class="btn q" data-decide="${esc(p.id)}" data-approve data-always>Always allow this command</button>` : ""}<button type="button" class="btn q" data-decide="${esc(p.id)}">Deny<kbd>Esc</kbd></button></div></div>`;
+      h += `<div class="appr">${what}<div class="act"><button type="button" class="btn" data-decide="${esc(p.id)}" data-approve>${p.kind === "edit" ? "Apply the edit" : "Run it"}</button>${p.kind === "run" ? `<button type="button" class="btn q" data-decide="${esc(p.id)}" data-approve data-always>Always allow this command</button>` : ""}<button type="button" class="btn q" data-decide="${esc(p.id)}">Deny</button></div></div>`;
     }
     return h;
   }

@@ -206,10 +206,11 @@ export function firstView(): View {
     const there = local()
       ? `${short} is already on ${where()}, so one click gets the engine and NVIDIA's libraries, each file checked.`
       : `The fastest model that fits ${where()}. One click gets the engine, NVIDIA's libraries and the model, each file checked.`;
-    const dl = !loaded ? "..." : bytes ? (bytes / 1e9).toFixed(1) + " GB" : "Nothing";
+    const have = loaded && !bytes;
+    const dl = !loaded ? "..." : bytes ? (bytes / 1e9).toFixed(1) + " GB" : `Already on ${where()}`;
     return `<section class="screen"><h1>Your ${esc(card())} can run ${esc(short)}${s.speed_tps ? ` at up to ${s.speed_tps} tok/s` : ""}.</h1>`
       + `<p class="lede">${esc(there)}</p>`
-      + `<div class="pick"><h2>${esc(name)}</h2><div class="size"><b>${esc(dl)}</b>to download</div><p>${esc(facts)}</p></div>`
+      + `<div class="pick"><h2>${esc(name)}</h2><div class="size"><b>${esc(dl)}</b>${have ? "" : "to download"}</div><p>${esc(facts)}</p></div>`
       + `<div class="actions"><button type="button" class="btn primary" data-primary data-setup ${loaded && !starting ? "" : "disabled"}>${starting ? "Starting" : `Get ${esc(short)} and start`}</button>`
       + `<button type="button" class="quiet" data-models>Choose another model</button></div></section>`;
   }

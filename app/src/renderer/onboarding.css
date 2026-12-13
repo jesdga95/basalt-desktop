@@ -126,3 +126,4 @@ body.onb-setup #drawer .cm.a { max-width: 100%; font-size: 16px; line-height: 1.
 body.onb-setup #drawer .cin { border-top: 0; padding: 14px 0 0; }
 body.onb-setup #drawer .cin textarea { background: #0f1011; border-color: #343e48; min-height: 48px; font: 400 16px "Geist", sans-serif; }
 body.onb-setup #drawer .cin .btn { height: 48px; }
+body.onb-setup #drawer .tgl { display: none; }
