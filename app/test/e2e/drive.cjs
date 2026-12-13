@@ -47,7 +47,9 @@ app.whenReady().then(async () => {
     const loop = (async () => {
       while (on) {
         const t0 = Date.now();
-        const img = await wc.capturePage();
+        // a capture can fail while the page is between paints; that frame is skipped
+        const img = await wc.capturePage().catch(() => null);
+        if (!img || img.isEmpty()) { await wait(100); continue; }
         const name = `f${String(n++).padStart(5, "0")}.jpg`;
         fs.writeFileSync(path.join(dir, name), img.toJPEG(90));
         const now = Date.now();
