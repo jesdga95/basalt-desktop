@@ -179,4 +179,10 @@ describe("chat titles", async () => {
     expect(cleanTitle("Title: KV cache basics")).toBe("KV cache basics");
     expect(cleanTitle("<think>x</think>\n**GPU terms list**")).toBe("GPU terms list");
   });
+  it("writes titles in sentence case and keeps acronyms and file names", () => {
+    expect(cleanTitle("Multi-Helper Billing and Shipping Lookup")).toBe("Multi-helper billing and shipping lookup");
+    expect(cleanTitle("KV Cache in Transformer Models")).toBe("KV cache in transformer models");
+    expect(cleanTitle("Fixing greet.py Test Failure")).toBe("Fixing greet.py test failure");
+    expect(cleanTitle("what is vLLM")).toBe("What is vLLM");
+  });
 });

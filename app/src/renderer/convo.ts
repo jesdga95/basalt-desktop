@@ -523,7 +523,18 @@ export async function readAttachment(f: File, images: boolean): Promise<Attachme
 /** The first line of a model's title answer, without quotes, a "Title:" lead or a final full stop. */
 export function cleanTitle(raw: string): string {
   const line = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim().split("\n")[0] ?? "";
-  return line.replace(/^(title\s*:\s*)/i, "").replace(/^["'*`]+|["'*`]+$/g, "").replace(/[.!]+$/, "").trim().slice(0, 60);
+  return sentenceCase(line.replace(/^(title\s*:\s*)/i, "").replace(/^["'*`]+|["'*`]+$/g, "").replace(/[.!]+$/, "").trim()).slice(0, 60);
+}
+
+/** Sentence case, as everywhere in the UI: words after the first lose a leading capital, while acronyms (KV, GPU),
+ * mixed-case names (vLLM) and file names (greet.py) stay as written. */
+export function sentenceCase(title: string): string {
+  const keep = (w: string) => /[A-Z].*[A-Z]|[a-z].*[A-Z]|[\d._/]/.test(w);
+  return title.split(" ").map((word, n) => word.split("-").map((w, k) => {
+    if (keep(w)) return w;
+    if (n === 0 && k === 0) return w.charAt(0).toUpperCase() + w.slice(1);
+    return w.charAt(0).toLowerCase() + w.slice(1);
+  }).join("-")).join(" ");
 }
 
 /** A 3 to 6 word title for a conversation, from its first question and reply, asked of the loaded model with thinking
