@@ -31,7 +31,8 @@ use serde_json::{json, Value};
     about = "Installs, configures and runs the Basalt engine for Basalt Desktop"
 )]
 struct Cli {
-    /// The data folder (default: ~/.local/share/basalt-manager, or %LOCALAPPDATA%\Basalt\Manager).
+    /// The data folder (default: ~/.local/share/basalt-manager or $XDG_DATA_HOME/basalt-manager on Linux,
+    /// ~/Library/Application Support/Basalt/Manager on macOS, %LOCALAPPDATA%\Basalt\Manager on Windows).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     /// The port the Manager answers on, for this run only (default: `port` in manager.json).

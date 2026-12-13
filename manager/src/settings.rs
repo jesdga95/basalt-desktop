@@ -123,17 +123,32 @@ impl Paths {
     }
 }
 
-/// The default data folder: ~/.local/share/basalt-manager on Linux, %LOCALAPPDATA%\Basalt\Manager on Windows.
+/// The default data folder, by the OS's pattern (as the agent's): $XDG_DATA_HOME/basalt-manager or
+/// ~/.local/share/basalt-manager on Linux, ~/Library/Application Support/Basalt/Manager on macOS,
+/// %LOCALAPPDATA%\Basalt\Manager on Windows.
 pub fn default_root() -> PathBuf {
-    if cfg!(windows) {
-        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        base.join("Basalt").join("Manager")
+    let os = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
     } else {
-        let base = std::env::var_os("XDG_DATA_HOME")
+        "linux"
+    };
+    root_for(os, |k| std::env::var_os(k))
+}
+
+/// `default_root` for `os`, reading the environment through `var`.
+fn root_for(os: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    let home = || var("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    match os {
+        "windows" => {
+            var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Basalt").join("Manager")
+        }
+        "macos" => home().join("Library").join("Application Support").join("Basalt").join("Manager"),
+        _ => var("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
-            .unwrap_or_else(|| PathBuf::from("."));
-        base.join("basalt-manager")
+            .unwrap_or_else(|| home().join(".local").join("share"))
+            .join("basalt-manager"),
     }
 }
 
@@ -164,6 +179,29 @@ pub fn save(paths: &Paths, s: &Settings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_data_folder_follows_each_os() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).into())
+        };
+        assert_eq!(
+            root_for("linux", env(&[("HOME", "/home/j")])),
+            PathBuf::from("/home/j/.local/share/basalt-manager")
+        );
+        assert_eq!(
+            root_for("linux", env(&[("HOME", "/home/j"), ("XDG_DATA_HOME", "/data")])),
+            PathBuf::from("/data/basalt-manager")
+        );
+        assert_eq!(
+            root_for("macos", env(&[("HOME", "/Users/j"), ("XDG_DATA_HOME", "/data")])),
+            PathBuf::from("/Users/j/Library/Application Support/Basalt/Manager")
+        );
+        assert_eq!(
+            root_for("windows", env(&[("LOCALAPPDATA", "C:/Users/j/AppData/Local")])),
+            PathBuf::from("C:/Users/j/AppData/Local/Basalt/Manager")
+        );
+    }
 
     #[test]
     fn defaults_are_written_and_reloaded() {

@@ -30,6 +30,15 @@ cargo build --release -p basalt-agent -p basalt-manager --target aarch64-apple-d
 The binaries are `basalt-agent` and `basalt-manager` (`.exe` on Windows). The release profile optimises for size and
 strips symbols.
 
+## Data folders
+
+Each keeps its state in one folder, by the OS's pattern; `--data-dir` picks another.
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Agent | `$XDG_DATA_HOME/basalt-agent`, else `~/.local/share/basalt-agent` | `~/Library/Application Support/Basalt/Agent` | `%LOCALAPPDATA%\Basalt\Agent` |
+| Manager | `$XDG_DATA_HOME/basalt-manager`, else `~/.local/share/basalt-manager` | `~/Library/Application Support/Basalt/Manager` | `%LOCALAPPDATA%\Basalt\Manager` |
+
 ## App
 
 ```sh
