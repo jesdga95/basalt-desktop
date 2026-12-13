@@ -12,5 +12,6 @@ await Promise.all([
 ]);
 cpSync("static", "dist", { recursive: true });
 cpSync("src/renderer/onboarding.css", "dist/onboarding.css");
+cpSync("src/renderer/picker.css", "dist/picker.css");
 cpSync("src/renderer/contours.svg", "dist/contours.svg");
 if (watch) console.log("built");

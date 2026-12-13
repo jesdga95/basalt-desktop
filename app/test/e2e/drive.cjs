@@ -59,7 +59,8 @@ app.whenReady().then(async () => {
     wc.sendInputEvent({ type: "keyUp", keyCode });
     await wait(200);
   };
-  const resize = async (w, h) => { win.setSize(w, h); await wait(400); };
+  // below the window's minimum too, for the layouts that only show in a narrow viewport
+  const resize = async (w, h) => { const [mw, mh] = win.getMinimumSize(); win.setMinimumSize(Math.min(mw, w), Math.min(mh, h)); win.setSize(w, h); await wait(400); };
   const record = (dir) => {
     fs.mkdirSync(dir, { recursive: true });
     let on = true, n = 0, last = Date.now();

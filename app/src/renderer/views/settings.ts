@@ -9,6 +9,7 @@ import { addPack, applyEngine, applyEntry, engineSetting, type Entry } from "../
 import { api, req, S } from "../store";
 import type { Machine } from "./first";
 import { confirmDialog, formDialog, type Ask } from "../dialog";
+import { pick } from "../picker";
 import { act, page, shell, type View } from "./view";
 
 interface Problem { at: string; message: string }
@@ -120,8 +121,7 @@ export function settingsView(): View {
     (el.querySelector(".sub") as HTMLElement).textContent = `For ${S.machine?.name ?? "this server"}.`;
     const dirs = settings?.model_dirs || [];
     const home = dirs.find((d) => d.writable), picked = dirs.find((d) => !d.writable);
-    const local = S.machine?.kind === "local";
-    const dirRow = `<div class="mrow"><div><b>Models folder</b><span>${picked ? `Loads models from here too; downloads go to ${esc(home?.path ?? "the data folder")}` : `Where ${esc(S.machine?.name ?? "the server")} keeps its models`}</span></div><code title="${esc((picked ?? home)?.path ?? "")}">${esc(midCut((picked ?? home)?.path ?? "", 48))}</code><button type="button" class="btn" data-dir="${local ? "pick" : "type"}">Change</button></div>`;
+    const dirRow = `<div class="mrow"><div><b>Models folder</b><span>${picked ? `Loads models from here too; downloads go to ${esc(home?.path ?? "the data folder")}` : `Where ${esc(S.machine?.name ?? "the server")} keeps its models`}</span></div><code title="${esc((picked ?? home)?.path ?? "")}">${esc(midCut((picked ?? home)?.path ?? "", 48))}</code><button type="button" class="btn" data-dir>Change</button></div>`;
     html(box("top"), `<div class="list">${dirRow}`
       + `<div class="mrow"><div><b>Engine version</b><span>Updates install when nothing is running</span></div><div class="spd"><b>${esc(engineTag || "None")}</b></div><button type="button" class="btn" data-checkver>Check</button></div></div>`);
   }
@@ -343,10 +343,8 @@ export function settingsView(): View {
     }
     const dir = t.closest<HTMLElement>("[data-dir]");
     if (dir) {
-      if (dir.dataset.dir === "pick") void api.pickFolder().then((p) => { if (p) void setDir(p); });
-      else void formDialog({ title: "Models folder", text: `A folder on ${S.machine?.name ?? "the server"} that already holds models. Its models show in Models; downloads still go to the data folder.`,
-        fields: [{ name: "path", label: "Folder path", placeholder: "/path/on/the/server", mono: true, value: (settings?.model_dirs.find((d) => !d.writable)?.path ?? "") }], yes: "Use this folder",
-        check: (v) => (v.path ? "" : "Type the folder's path.") }).then((v) => { if (v) void setDir(v.path); });
+      const now = settings?.model_dirs.find((d) => !d.writable) ?? settings?.model_dirs.find((d) => d.writable);
+      void pick({ mode: "folder", side: "server", title: "Models folder", yes: "Use this folder", start: now?.path }).then((p) => { if (p) void setDir(p.path); });
       return;
     }
     if (t.closest("[data-checkver]")) { shell.go("engine", { versions: true }); return; }

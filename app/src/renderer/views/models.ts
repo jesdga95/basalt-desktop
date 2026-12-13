@@ -4,7 +4,8 @@
 // also has its settings (its entry in basalt_config.json: context length, KV cache, cards), edited in the dialog.
 import { formDialog } from "../dialog";
 import { esc, ic, size } from "../dom";
-import { applyEntry, entryFor } from "../entry";
+import { addPack, aliases, applyEntry, entryFor } from "../entry";
+import { pick, slugAlias } from "../picker";
 import { loadedModel, req, S, type Transfer } from "../store";
 import { alias, inputs, pickFile, type CatalogModel, type ModelsAnswer, type RemoteFile, type Setup } from "./first";
 import { act, page, shell, type View } from "./view";
@@ -14,15 +15,20 @@ interface Speed { model: string; quant: string; tps: number; runs: number }
 const ctxWord = (n: number): string => (n >= 1048576 ? `${Math.round(n / 1048576)}M` : `${Math.round(n / 1024)}K`);
 
 export function modelsView(): View {
-  const el = page("scroll", `<div class="page"><h1>Models</h1><p class="sub"></p><div class="fld" style="margin-bottom:12px">${ic("search")}<input placeholder="Search models" spellcheck="false" aria-label="Search models"></div><div class="list"></div></div>`);
+  const el = page("scroll", `<div class="page"><h1>Models</h1><p class="sub"></p><div class="fld msearch" style="margin-bottom:12px">${ic("search")}<input placeholder="Search models" spellcheck="false" aria-label="Search models"><button type="button" class="icon" data-addfile aria-label="Add a model file" title="Add a model file">${ic("fplus")}</button></div><div class="list"></div></div>`);
   let data: ModelsAnswer | null = null, setups: Setup[] = [], speeds: Speed[] = [], q = "", shownLoaded = loadedModel();
   const files = new Map<string, RemoteFile[]>();
   const seen = new Set<string>();
+  let entryAlias = new Map<string, string>();
   const input = el.querySelector("input") as HTMLInputElement;
 
   async function load(): Promise<void> {
     [data, setups, speeds] = await Promise.all([req<ModelsAnswer>("GET", "/m/v1/models"), req<{ setups: Setup[] }>("GET", "/m/v1/recommend").then((r) => r.setups),
       req<{ speeds: Speed[] }>("GET", "/m/v1/speeds").then((r) => r.speeds, () => [])]);
+    // a pack added from a file is loaded by the alias its config entry gives it
+    const extra = data.local.filter((l) => !l.model);
+    const cfg = extra.length ? await req<{ text: string }>("GET", "/m/v1/config").catch(() => null) : null;
+    entryAlias = new Map(extra.map((l) => [l.path, (cfg && entryFor(cfg.text, l.path)?.alias) || ""]));
     draw();
   }
   async function filesOf(m: CatalogModel): Promise<RemoteFile[]> {
@@ -61,7 +67,7 @@ export function modelsView(): View {
       : t ? `<button type="button" class="btn" data-pause="${esc(t.id)}">Pause</button>`
         : l ? `<button type="button" class="btn" data-use="${esc(m.id)}">Use</button>${gear}`
           : m.repo ? `<button type="button" class="btn" data-get="${esc(m.id)}">${paused ? "Resume" : "Get"}</button>` : `<span class="tag dim">Not published</span>`;
-    return `<div class="mrow${loaded ? " cur" : ""}"><div><b>${esc(m.name)}</b><span>${esc(what)}</span></div><div class="spd">${spd}</div><span class="macts">${action}</span></div>`;
+    return `<div class="mrow${loaded ? " cur" : ""}" data-model="${esc(m.id)}"><div><b>${esc(m.name)}</b><span>${esc(what)}</span></div><div class="spd">${spd}</div><span class="macts">${action}</span></div>`;
   }
 
   function draw(): void {
@@ -69,11 +75,17 @@ export function modelsView(): View {
     (el.querySelector(".sub") as HTMLElement).textContent = `What runs on ${S.machine?.name ?? "this server"}, fastest first.`;
     const speed = (m: CatalogModel) => (isLoaded(m) ? 1e9 : 0) + (locals(m).length ? 1e8 : 0) + (setupOf(m)?.fit === "no" ? -1e8 : 0) + (speedOf(m) ?? 0);
     const shown = data.catalog.models.filter((m) => !q || `${m.name} ${m.id} ${m.input.join(" ")}`.toLowerCase().includes(q)).sort((a, b) => speed(b) - speed(a));
-    (el.querySelector(".list") as HTMLElement).innerHTML = shown.map(row).join("") || `<p class="pnull">No model matches.</p>`;
+    // packs added from a file that no catalog model claims, by the name in their header
+    const added = data.local.filter((l) => !l.model && l.name && (!q || `${l.name} ${l.file}`.toLowerCase().includes(q))).map((l) => {
+      const on = !!loadedModel() && entryAlias.get(l.path)?.toLowerCase() === loadedModel().toLowerCase();
+      return `<div class="mrow${on ? " cur" : ""}" data-pack="${esc(l.path)}"><div><b>${esc(l.name)}</b><span>${esc([l.file, size(l.size)].join(" · "))}</span></div><div class="spd"></div><span class="macts">${on ? `<span class="tag">Loaded</span>` : ""}</span></div>`;
+    });
+    (el.querySelector(".list") as HTMLElement).innerHTML = shown.map(row).join("") + added.join("") || `<p class="pnull">No model matches.</p>`;
   }
 
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
+    if (t.closest("[data-addfile]")) { void addFile(); return; }
     const get = t.closest<HTMLButtonElement>("[data-get]");
     if (get) {
       const m = data?.catalog.models.find((x) => x.id === get.dataset.get);
@@ -97,6 +109,26 @@ export function modelsView(): View {
       if (m && l) shell.go("settings", { add: { model: l.path, alias: alias(m.id), ...(setupOf(m)?.entry ?? {}) } });
     }
   });
+  /** A pack picked on the server becomes a config entry, named after its model; one already in the config is shown. */
+  async function addFile(): Promise<void> {
+    const p = await pick({ mode: "file", side: "server", title: "Add a model file", yes: "Add model", accept: [".basalt"] });
+    if (!p) return;
+    const cfg = await act(() => req<{ text: string }>("GET", "/m/v1/config"));
+    if (!cfg) return;
+    if (!entryFor(cfg.text, p.path)) {
+      // a pack the catalog knows takes the alias this page knows it by; any other is named after its model
+      const known = data?.catalog.models.filter((m) => p.name.toLowerCase().startsWith(m.id.toLowerCase())).sort((a, b) => b.id.length - a.id.length)[0];
+      const taken = aliases(cfg.text);
+      const name = known && !taken.includes(alias(known.id)) ? alias(known.id) : slugAlias(p.model || p.name.replace(/\.basalt$/i, ""), taken);
+      const ok = await act(async () => { await req("PUT", "/m/v1/config", { text: addPack(cfg.text, { model: p.path, alias: name }) }); return true; });
+      if (!ok) return;
+      shell.toast(`Added ${p.model || p.name} as ${name}.`, true);
+      await act(load);
+    }
+    const l = data?.local.find((x) => x.path === p.path);
+    const target = l?.model ? el.querySelector(`[data-model="${CSS.escape(l.model)}"]`) : el.querySelector(`[data-pack="${CSS.escape(p.path)}"]`);
+    target?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
   /** A model's own settings, its entry in the config, in the dialog; saving restarts a running engine to use them. */
   async function modelSettings(m: CatalogModel): Promise<void> {
     const l = locals(m)[0];

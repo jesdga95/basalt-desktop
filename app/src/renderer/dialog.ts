@@ -3,6 +3,8 @@
 // A dim backdrop and a centred card: a title, one plain sentence, an optional preview (a diff or a command, in its own
 // scroll) or the fields, then the secondary and the primary button. Escape is the secondary, Enter the primary; focus
 // stays inside and goes back where it was. Several asks queue and show one at a time, "1 of 3" in the title row.
+// A panel (the file picker, picker.ts) is a card of its own on the same backdrop, with the same queue and focus trap:
+// Escape or a click on the backdrop closes it, and the panel answers through the function it is given.
 import { esc } from "./dom";
 
 export interface Ask {
@@ -26,8 +28,16 @@ export interface Form extends Ask {
   check?: (v: Record<string, string>) => string;
 }
 
-type Answer = boolean | null | Record<string, string>;
-interface Queued { ask: Ask | Form; done: (v: Answer) => void }
+/** A card the caller builds: `build` fills it and calls `done` with the answer. */
+export interface Panel {
+  label: string;
+  cls: string;
+  key?: string;
+  build(card: HTMLElement, done: (v: unknown) => void): void;
+}
+
+type Answer = unknown;
+interface Queued { ask: Ask | Form | Panel; done: (v: Answer) => void }
 const queue: Queued[] = [];
 let shown: { q: Queued; el: HTMLElement; back: Element | null } | null = null;
 
@@ -39,10 +49,16 @@ export function confirmDialog(ask: Ask): Promise<boolean | null> {
 /** Ask for values: the fields' values for the primary, null for the secondary. */
 export async function formDialog(form: Form): Promise<Record<string, string> | null> {
   const v = await open(form);
-  return v && typeof v === "object" ? v : null;
+  return v && typeof v === "object" ? (v as Record<string, string>) : null;
 }
 
-function open(ask: Ask | Form): Promise<Answer> {
+/** Show a panel: its answer, or null when it is closed. */
+export async function panelDialog<T>(p: Panel): Promise<T | null> {
+  const v = await open(p);
+  return v === false || v === true || v == null ? null : (v as T);
+}
+
+function open(ask: Ask | Form | Panel): Promise<Answer> {
   if (ask.key && (shown?.q.ask.key === ask.key || queue.some((q) => q.ask.key === ask.key))) return Promise.resolve(null);
   return new Promise((done) => { queue.push({ ask, done }); if (!shown) next(); else count(); });
 }
@@ -73,6 +89,19 @@ function next(): void {
   const a = q.ask;
   const el = document.createElement("div");
   el.className = "dlg-back";
+  if ("build" in a) {
+    const card = document.createElement("div");
+    card.className = a.cls;
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-label", a.label);
+    el.appendChild(card);
+    document.body.appendChild(el);
+    shown = { q, el, back: document.activeElement };
+    el.addEventListener("click", (e) => { if (e.target === el) close(false); });
+    a.build(card, (v) => { if (shown?.q === q) close(v); });
+    return;
+  }
   el.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-t"><div class="dlg-h"><b id="dlg-t">${esc(a.title)}</b><span class="dlg-n"></span></div>`
     + `<p>${esc(a.text)}</p>${a.preview ? `<div class="dlg-pre">${a.preview}</div>` : ""}`
     + ("fields" in a ? a.fields.map((f) => f.multiline
@@ -95,6 +124,7 @@ function next(): void {
 function yes(): void {
   if (!shown) return;
   const a = shown.q.ask;
+  if ("build" in a) return;
   if (!("fields" in a)) { close(true); return; }
   const v: Record<string, string> = {};
   shown.el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[name]").forEach((i) => { v[i.name] = i.value.trim(); });
@@ -117,8 +147,10 @@ function close(v: Answer): void {
 // keys while a dialog is up: Escape is the secondary, Enter the primary (or the focused button), Tab stays inside
 function onKey(e: KeyboardEvent): void {
   if (!shown) return;
-  const btns = [...shown.el.querySelectorAll<HTMLElement>("input, textarea, button")];
+  const btns = [...shown.el.querySelectorAll<HTMLElement>("input, textarea, button")].filter((b) => !(b as HTMLButtonElement).disabled && b.offsetParent !== null);
+  const panel = "build" in shown.q.ask;
   if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(false); }
+  else if (e.key === "Enter" && panel) e.stopImmediatePropagation();
   else if (e.key === "Enter" && !(e.shiftKey && (e.target as HTMLElement).matches("textarea"))) { e.preventDefault(); e.stopImmediatePropagation(); if (document.activeElement?.hasAttribute("data-dno")) close(false); else yes(); }
   else if (e.key === "Tab") {
     e.preventDefault();
