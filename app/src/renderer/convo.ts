@@ -438,9 +438,9 @@ export class Convo {
       const live = this.streaming && j === this.turns.length;
       const sp = split(answer.reasoning || "", answer.content || "");
       let h = "";
+      const waiting = this.turns.slice(i, j).some((x) => x.pending && !x.decided);
       if (work.length) {
         // open while it works or waits on the user; afterwards one line, until clicked
-        const waiting = this.turns.slice(i, j).some((x) => x.pending && !x.decided);
         const open = this.openWork.has(i) !== (live || waiting);
         h += `<div class="worked" data-work="${i}"><span class="ti">${ICON.pulse}</span>Worked <em>${work.length} step${work.length === 1 ? "" : "s"}</em><span style="margin-left:auto">${open ? ICON.up : ICON.down}</span></div>`;
         if (open) h += `<div class="tth">${work.join("")}</div>`;
@@ -451,7 +451,8 @@ export class Convo {
       const tail = thinking ? sp.think.trim().split("\n").pop()?.slice(-140) ?? "" : "";
       if (sp.think) h += `<details class="think" data-i="${i}"${thinkOpen ? " open" : ""}><summary>${thinking ? "Thinking" : "Thought"}${tail && !thinkOpen ? `<span class="tail">${esc(tail)}</span>` : ""}</summary><div>${esc(sp.think)}</div></details>`;
       const caret = live ? '<span class="caret"></span>' : "";
-      if (sp.body || live) h += `<div class="bb">${sp.body ? render(sp.body) : ""}${caret && !sp.body ? caret : ""}</div>`;
+      // while an action waits for the user, nothing is being written: no empty bubble with a caret
+      if (sp.body || (live && !waiting)) h += `<div class="bb">${sp.body ? render(sp.body) : ""}${caret && !sp.body ? caret : ""}</div>`;
       if (answer.error) h += `<div class="err-line">${esc(answer.error)}</div>`;
       if (answer.stopped) h += `<div class="st">stopped</div>`;
       const stats = [this.opts.agent() && work.length ? `${work.length} tool call${work.length === 1 ? "" : "s"}` : "", answer.stats || ""].filter(Boolean).join(" · ");

@@ -81,7 +81,7 @@ export class WorkPanel {
       h += g.changes.length ? g.changes.map((c) => `<div class="gr${this.diff?.path === c.path ? " on" : ""}" data-diff="${esc(c.path)}"><span class="fi">${ICON.branch}</span><span class="fn">${esc(c.path)}</span><span class="nums">${c.added != null ? `<b class="add">+${c.added}</b> <b class="del">−${c.removed}</b>` : esc(changeMark(c.code))}</span></div>`).join("") : `<p class="note">No changes.</p>`;
       if (this.diff) h += `<div class="cc"><div class="cch"><span>${esc(this.diff.path)}</span></div><pre>${diffLines(this.diff.text) || "no difference"}</pre></div>`;
       const push = g.remote && (g.ahead > 0 || !g.upstream) ? `<button type="button" class="btn${g.changes.length ? " q" : ""}" data-push ${this.busy ? "disabled" : ""}>${this.busy === "push" ? "Pushing..." : g.upstream ? "Push" : "Push and track origin"}</button>` : "";
-      if (g.changes.length) h += `<div class="fld"><textarea data-msg rows="3" placeholder="Commit message" spellcheck="false">${esc(this.message)}</textarea></div>`;
+      if (g.changes.length) h += `<div class="cmsg"><textarea data-msg rows="3" placeholder="Commit message" spellcheck="false">${esc(this.message)}</textarea></div>`;
       if (g.changes.length || push) h += `<div class="act">${g.changes.length ? `<button type="button" class="btn" data-commit>${this.busy === "commit" ? "Committing..." : "Commit"}</button>` : ""}${push}</div>`;
     }
     if (this.note) h += `<p class="note">${esc(this.note)}</p>`;
