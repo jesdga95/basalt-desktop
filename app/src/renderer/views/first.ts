@@ -11,12 +11,26 @@ export interface Machine {
   gpus: { index: number; name: string; sm: string; vram_mib: number; used_mib: number }[];
   driver?: string | null; cuda?: string | null; problems: string[]; blockers?: string[];
 }
-export interface Setup { title: string; measured: boolean; model: string; source: string; entry: Record<string, unknown>; reasons: Record<string, string> }
+export interface Setup {
+  title: string; measured: boolean; model: string; source: string; entry: Record<string, unknown>; reasons: Record<string, string>;
+  /** vram: all on the card; ram: the experts that do not fit stay in RAM; no: does not fit this machine. */
+  fit: "vram" | "ram" | "no"; fit_note: string; pack_gib: number; vram_gib: number; ram_gib: number;
+  /** Decode tokens a second, only when measured for this card class. */
+  speed_tps: number | null; recommended: boolean; why: string;
+}
 export interface CatalogModel { id: string; name: string; type: string; input: string[]; maxContext: number; repo?: string; guide?: string; expertsInRam?: boolean; maxGpus?: number }
 export interface LocalPack { file: string; dir: string; path: string; size: number; model?: string; writable: boolean }
 export interface ModelsAnswer { dirs: { path: string; writable: boolean }[]; local: LocalPack[]; catalog: { models: CatalogModel[] }; downloading: string[]; paused: { file: string; done: number }[] }
 export interface RemoteFile { file: string; size: number; sha256: string }
 interface Release { tag: string; pick?: { name: string; size: number } | null }
+
+/** The pack of a model among a repo's files, as the Manager picks it: names that start with the id, NVFP4 first. */
+export function pickFile(files: RemoteFile[], model: string): RemoteFile | undefined {
+  const id = model.toLowerCase();
+  const mine = files.filter((f) => f.file.toLowerCase().startsWith(id));
+  const pool = mine.length ? mine : files;
+  return pool.find((f) => /nvfp4/i.test(f.file)) || pool[0];
+}
 
 export const alias = (id: string): string => id.toLowerCase().split(/[-.]/)[0].replace(/[^a-z0-9]/g, "") || "model";
 
@@ -73,15 +87,17 @@ export function firstView(): View {
   const el = page("first ob");
   let machine: Machine | null = null, setups: Setup[] = [], models: ModelsAnswer | null = null;
   let release: Release | null = null, engineTag: string | null = null, cudaReady = false;
-  let files: RemoteFile[] = [], loaded = false, starting = false;
+  let files: RemoteFile[] = [], loaded = false, starting = false, pick = 0, others = false;
   const rate = new Rate();
   let timer: ReturnType<typeof setInterval> | null = null;
 
-  const setup = (): Setup | undefined => setups[0];
-  const cat = (): CatalogModel | undefined => models?.catalog.models.find((m) => m.id === setup()?.model);
+  const setup = (): Setup | undefined => setups[pick];
+  const catOf = (id: string): CatalogModel | undefined => models?.catalog.models.find((m) => m.id === id);
+  const where = (): string => (S.machine && S.machine.kind !== "local" ? S.machine.name : "this PC");
+  const cat = (): CatalogModel | undefined => catOf(setup()?.model || "");
   const local = (): LocalPack | undefined => models?.local.find((l) => l.model === setup()?.model);
-  const file = (): RemoteFile | undefined => files.find((f) => /NVFP4\.basalt$/.test(f.file)) || files[0];
-  const writable = (): string | undefined => models?.dirs.find((d) => d.writable)?.path;
+  const file = (): RemoteFile | undefined => pickFile(files, setup()?.model || "");
+  const writableDir = (): string | undefined => models?.dirs.find((d) => d.writable)?.path;
   const card = (): string => {
     const g = machine?.gpus.find((x) => String(x.index) === String(setup()?.entry.gpu ?? "").split(",")[0]) || machine?.gpus[0];
     return g ? shortCard(g.name) : "GPU";
@@ -96,12 +112,18 @@ export function firstView(): View {
     machine = m; setups = r.setups; models = ms; engineTag = eng.active; cudaReady = !!eng.cuda;
     if (st.state !== "idle") S.setup = st;
     draw();
-    const [rel, fs] = await Promise.all([
+    const [rel] = await Promise.all([
       engineTag ? Promise.resolve([] as Release[]) : req<Release[]>("GET", "/m/v1/engine/releases").catch(() => [] as Release[]),
-      cat()?.repo && !local() ? req<RemoteFile[]>("GET", `/m/v1/models/files?repo=${encodeURIComponent(cat()!.repo!)}`).catch(() => [] as RemoteFile[]) : Promise.resolve([] as RemoteFile[]),
+      fetchFiles(),
     ]);
-    release = rel.find((x) => x.pick) || null; files = fs; loaded = true;
+    release = rel.find((x) => x.pick) || null; loaded = true;
     draw();
+  }
+
+  /** The pack files of the chosen model's repo (several models can share one repo). */
+  async function fetchFiles(): Promise<void> {
+    const repo = cat()?.repo;
+    files = repo && !local() ? await req<RemoteFile[]>("GET", `/m/v1/models/files?repo=${encodeURIComponent(repo)}`).catch(() => [] as RemoteFile[]) : [];
   }
 
   /** What one click downloads, in bytes. */
@@ -121,7 +143,7 @@ export function firstView(): View {
     const bl = m.blockers || [];
     if (!m.gpus.length) {
       return fix("This PC has no NVIDIA GPU", "Basalt runs on NVIDIA cards. Drive a PC or server that has one from here: on your network, or over SSH.",
-        [], `<button type="button" class="btn" data-go="machines">Use a GPU on another machine</button>`);
+        [], `<button type="button" class="btn" data-remote>Use a GPU on another machine</button>`);
     }
     const driver = bl.find((b) => b.startsWith("driver"));
     if (driver) {
@@ -133,8 +155,8 @@ export function firstView(): View {
         [["Found", m.driver || "none"], ["Needed", need], ["Card", card()]],
         `<button type="button" class="btn" data-open-url="https://www.nvidia.com/en-us/drivers/">Get the driver from nvidia.com</button><button type="button" class="btn q" data-recheck>Check again</button>`);
     }
-    if (bl.length) return fix("Basalt cannot run on this PC yet", bl.join(". ") + ".", [], `<button type="button" class="btn q" data-recheck>Check again</button><a class="ql" data-go="machines">Use a GPU on another machine</a>`);
-    const where = writable();
+    if (bl.length) return fix("Basalt cannot run on this PC yet", bl.join(". ") + ".", [], `<button type="button" class="btn q" data-recheck>Check again</button><a class="ql" data-remote>Use a GPU on another machine</a>`);
+    const where = writableDir();
     const free = where ? freeAt(m, where) : null;
     const need = toFetch() + (CUDA_BYTES[`${m.os}-${m.arch}`] || 0) + (1 << 30);
     if (loaded && free !== null && need > free) {
@@ -146,23 +168,25 @@ export function firstView(): View {
 
   function welcome(): string {
     const m = machine!, s = setup(), c = cat();
-    const eyebrow = `This PC · ${m.gpus.map((g) => `${shortCard(g.name)} · ${Math.round(g.vram_mib / 1024)} GB`).join(" · ") || "no NVIDIA GPU"} · ${Math.round(m.ram_mib / 1024)} GB RAM`;
+    const eyebrow = `${where() === "this PC" ? "This PC" : where()} · ${m.gpus.map((g) => `${shortCard(g.name)} · ${Math.round(g.vram_mib / 1024)} GB`).join(" · ") || "no NVIDIA GPU"} · ${Math.round(m.ram_mib / 1024)} GB RAM`;
     const stop = blockers();
     if (stop || !s) {
       return `<div class="eyebrow">${esc(eyebrow)}</div><h1>${stop ? "One thing first." : "No measured setup for this card."}</h1>`
-        + (stop || fix("Pick a model by hand", "Basalt's docs have no measured setup for this card yet. The Models page lists every pack with its size.", [], `<button type="button" class="btn" data-models>Choose a model</button>`));
+        + (stop || fix("Pick a model by hand", "Basalt's docs have no measured setup for this card yet. The Models page lists every pack with its size.", [], `<button type="button" class="btn" data-allpacks>Choose a model</button>`));
     }
     const name = c?.name || s.model;
     const bytes = toFetch();
-    const fit = /experts that do not fit/.test(s.title) ? "experts that do not fit stay in RAM" : `fits on the ${card()}`;
+    const own = s.recommended ? "" : `<p class="why">You picked this one from Other models: ${esc(s.fit_note)}.</p>`;
+    const fit = s.fit === "ram" ? "experts that do not fit stay in RAM" : `fits on the ${card()}`;
     const ctx = Number(s.entry["max-context"] || c?.maxContext || 0);
     const facts = [c?.type === "moe" ? "MoE" : c?.type || "", (c?.input || []).join(", "), ctx ? `${Math.round(ctx / 1024)}K context` : "", fit].filter(Boolean).join(" · ");
     const check = (k: string, v: string, ok = true) => `<div>${esc(k)}<span class="${ok ? "ok" : ""}">${esc(v)}</span></div>`;
-    const disk = writable() ? freeAt(m, writable()!) : null;
+    const disk = writableDir() ? freeAt(m, writableDir()!) : null;
     const short = alias(s.model) === "qwen4" ? "Qwen4" : name;
     return `<div class="eyebrow">${esc(eyebrow)}</div>`
-      + `<h1>Your ${esc(card())} can run<br><em>${esc(name)}.</em></h1>`
+      + `<h1>Your ${esc(card())} can run<br><em>${esc(name)}</em>${s.speed_tps ? ` at about ${s.speed_tps} tok/s` : ""}.</h1>`
       + `<p class="lede">One click gets the engine, NVIDIA's CUDA libraries and the model, all at once, each file checked against its hash. Then you are chatting.</p>`
+      + (s.recommended && s.why ? `<p class="why">${esc(s.why)}</p>` : own)
       + `<div class="obcard"><div><div class="mname">${esc(name)}</div><div class="msub">${esc(facts)}</div>`
       + `<div class="big"><div><div class="v">${loaded ? (bytes / 1e9).toFixed(1) : "..."}<small>GB</small></div><div class="l">${!bytes && loaded ? "nothing to download" : models?.paused.some((p) => p.file === file()?.file) ? "left to download, picking up where it stopped" : "to download"}</div></div>`
       + `${local() ? `<div><div class="v">ready</div><div class="l">${esc(local()!.file)} is on disk</div></div>` : ""}</div></div>`
@@ -172,7 +196,25 @@ export function firstView(): View {
       + check("Engine", engineTag ? `${engineTag} installed` : release?.pick ? `${release.tag} · ${size(release.pick.size)}` : "...", !!engineTag)
       + `<div class="q">Your config stays a plain file you can edit.</div></div></div>`
       + `<div class="go"><button type="button" class="btn xl" data-setup ${loaded && !starting ? "" : "disabled"}>${starting ? "Starting..." : `Get ${esc(short)} and start`}<kbd>Enter</kbd></button>`
-      + `<span class="quiet">${!local() && S.machine?.kind === "local" ? `<a data-have>I already have the model file</a>` : ""}<a data-models>Other models</a><a data-go="machines">Use a GPU on another machine</a></span></div>`;
+      + `<span class="quiet">${!local() && S.machine?.kind === "local" ? `<a data-have>I already have the model file</a>` : ""}<a data-models>Other models</a><a data-remote>${where() === "this PC" ? "Use a GPU on another machine" : "Use another machine"}</a></span></div>`;
+  }
+
+  /** Every model this machine's card could run, with how it fits: on the card, experts in RAM, or not at all. */
+  function othersPanel(): string {
+    const rows = setups.map((s, i) => {
+      const c = catOf(s.model), peer = s.title.includes("peer expert tier");
+      const name = peer ? `${c?.name || s.model} with a second card` : c?.name || s.model;
+      const facts = [c?.type === "moe" ? "MoE" : c?.type || "", s.recommended ? "recommended" : ""].filter(Boolean).join(" · ");
+      const needs = s.fit === "no" ? "" : `about ${s.vram_gib} GB on the card${s.fit === "ram" ? `, ${s.ram_gib} GB of RAM` : ""}`;
+      return `<div class="orow${s.fit === "no" ? " no" : ""}"><div><div class="nm">${esc(name)}</div><div class="fx">${esc(facts)}</div></div>`
+        + `<div class="fit">${esc(s.fit_note)}${needs ? `<div class="fx">${esc(needs)}</div>` : ""}</div>`
+        + `<div class="spd">${s.speed_tps ? `about ${s.speed_tps} tok/s` : ""}</div><div class="sz">${s.pack_gib ? esc(size(s.pack_gib * 1073741824)) : ""}</div>`
+        + `<div>${s.fit === "no" ? "" : `<button type="button" class="btn${s.recommended ? "" : " q"}" data-get="${i}">Get</button>`}</div></div>`;
+    }).join("");
+    return `<div class="eyebrow">Other models for ${esc(where() === "this PC" ? "this PC" : where())}</div><h1>Every model, with how it fits here.</h1>`
+      + `<p class="lede">Sizes are what you download.</p>`
+      + `<div class="orows">${rows || `<div class="note">No model is listed for this card.</div>`}</div>`
+      + `<div class="go"><span class="quiet"><a data-back>Back</a><a data-allpacks>All packs and quants</a></span></div>`;
   }
 
   function progress(st: SetupState): string {
@@ -191,7 +233,7 @@ export function firstView(): View {
     const lanes = st.lanes.map((l) => lane(l.label, l.detail, l.done, l.total, l.state,
       l.state === "done" ? "ready" : l.step === "python" ? "Python environment" : l.step === "unpack" ? "unpacking" : amount(l.done, l.total))).join("");
     const loading = st.step === "load" || st.step === "start" || st.step === "config";
-    return `<div class="eyebrow">Setting up ${esc(st.model || "the model")} on this PC</div>`
+    return `<div class="eyebrow">Setting up ${esc(st.model || "the model")} on ${esc(where())}</div>`
       + `<div class="pct">${pct}<small>%</small></div><div class="eta">${esc(line)}</div>`
       + (st.state === "failed" ? `<div class="obfix"><h2>The setup stopped</h2><p>${esc(st.error || "")}</p><div class="act"><button type="button" class="btn" data-setup>Try again</button><span class="quiet">Finished pieces are kept, and downloads resume where they stopped.</span></div></div>` : "")
       + `<div class="lanes">${lanes}${lane(`Load into the ${card()}`, "", st.state === "done" ? 1 : 0, 1, st.state === "done" ? "done" : loading ? "" : "wait", st.state === "done" ? "ready" : loading ? STEP[st.step!].toLowerCase() : "next")}</div>`
@@ -199,17 +241,17 @@ export function firstView(): View {
   }
 
   function draw(): void {
-    if (!machine) { html(el, `<div class="obin"><div class="eyebrow">Reading this PC...</div></div>`); return; }
+    if (!machine) { html(el, `<div class="obin"><div class="eyebrow">Reading the machine...</div></div>`); return; }
     const st = S.setup;
     const busy = !!st && (st.state === "running" || st.state === "failed");
-    html(el, `<div class="contour"></div><div class="obin">${busy ? progress(st!) : welcome()}</div>`);
+    html(el, `<div class="contour"></div><div class="obin">${busy ? progress(st!) : others ? othersPanel() : welcome()}</div>`);
   }
 
   async function begin(): Promise<void> {
     if (starting) return;
     starting = true; draw();
     await act(async () => {
-      S.setup = await req<SetupState>("POST", "/m/v1/setup", { setup: 0 });
+      S.setup = await req<SetupState>("POST", "/m/v1/setup", { setup: pick });
       shell.salty();
     });
     starting = false; draw();
@@ -220,7 +262,15 @@ export function firstView(): View {
   };
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
-    if (t.closest("[data-models]")) shell.go("models");
+    if (t.closest("[data-models]")) { others = true; draw(); }
+    if (t.closest("[data-back]")) { others = false; draw(); }
+    if (t.closest("[data-allpacks]")) shell.go("models");
+    if (t.closest("[data-remote]")) shell.go("machines", "remote");
+    const get = t.closest<HTMLElement>("[data-get]");
+    if (get) {
+      pick = Number(get.dataset.get); others = false;
+      void act(async () => { await fetchFiles(); await begin(); });
+    }
     if (t.closest("[data-setup]")) void begin();
     if (t.closest("[data-recheck]")) void act(load);
     if (t.closest("[data-have]")) {
