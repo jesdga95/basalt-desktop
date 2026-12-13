@@ -130,7 +130,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.manager }}
-          path: manager-bin
+          path: app/manager-bin
       - run: npm ci
       - run: npm run build
       - name: Pair this PC's Manager and open every page
