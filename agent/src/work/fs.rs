@@ -209,12 +209,34 @@ pub struct Edit {
 
 /// Replace `old` (which must occur exactly once) with `new`; with `old` empty, write the whole file: a new one, or all
 /// of an existing one (the diff shows every line that changes).
+/// Why an edit found no file: it says so, names the files of the same kind beside it (the model often half-remembers a
+/// name), and says how to create one.
+fn missing(path: &Path, rel: &str) -> String {
+    let ext = path.extension();
+    let mut near: Vec<String> = path
+        .parent()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file() && e.path().extension() == ext)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    near.sort();
+    near.truncate(5);
+    let beside = if near.is_empty() { String::new() } else { format!(" Files like it there: {}.", near.join(", ")) };
+    format!("{rel} does not exist.{beside} To create a file, send its whole text with old left empty.")
+}
+
 pub fn plan_edit(root: &Path, rel_path: &str, old: &str, new: &str) -> Result<Edit, String> {
     let path = resolve(root, rel_path)?;
     let (before, after) = if old.is_empty() {
         let before = if path.exists() { Some(text_of(&path, rel_path)?) } else { None };
         (before, new.to_string())
     } else {
+        if !path.exists() {
+            return Err(missing(&path, rel_path));
+        }
         let text = text_of(&path, rel_path)?;
         match text.matches(old).count() {
             1 => (Some(text.clone()), text.replacen(old, new, 1)),
@@ -294,6 +316,15 @@ mod tests {
         assert_eq!(names, ["src", "src/charts", "src/charts/bench.ts", "logo.png"]);
         let hits = search(d.path(), "", "LEGEND").unwrap();
         assert_eq!(hits, vec![Hit { path: "src/charts/bench.ts".into(), line: 2, text: "legend: top".into() }]);
+    }
+
+    #[test]
+    fn an_edit_of_a_missing_file_names_the_files_beside_it() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pelican-on-a-bicycle.svg"), "<svg/>").unwrap();
+        std::fs::write(d.path().join("notes.md"), "x").unwrap();
+        let e = plan_edit(d.path(), "pelican-bicycle.svg", "<svg", "<svg ").unwrap_err();
+        assert_eq!(e, "pelican-bicycle.svg does not exist. Files like it there: pelican-on-a-bicycle.svg. To create a file, send its whole text with old left empty.");
     }
 
     #[test]

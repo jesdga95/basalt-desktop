@@ -529,8 +529,8 @@ export class Convo {
     const running = !res?.content && !waits;
     const failed = !!res?.content.startsWith("Error");
     const denied = res?.decided === "denied";
-    // a held step reads as what it would do until it is allowed, and says so once denied
-    const verb = waits ? r.ask ?? r.verb : denied ? `Denied: ${(r.ask ?? r.verb).toLowerCase()}` : r.verb;
+    // a held or failed step reads as what it would do (it did not happen), and says so once denied
+    const verb = waits || failed ? r.ask ?? r.verb : denied ? `Denied: ${(r.ask ?? r.verb).toLowerCase()}` : r.verb;
     const meta = waits ? "Waiting for you" : running || denied ? "" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
       : esc([res?.note, res?.compacted ? "shortened" : ""].filter(Boolean).join(" · "));
     const detail = res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
