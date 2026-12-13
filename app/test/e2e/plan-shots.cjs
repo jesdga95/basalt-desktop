@@ -73,7 +73,7 @@ module.exports = async (h) => {
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
   await wait(300);
   await shot("app-p-files");
-  await click("#p-files [data-x]");
+  await click('#tools [data-p="files"]');
   await ask(C, "[reads] look around");
   await until(`${lastAnswer(C)}.includes("All done.")`, "the reads", 20000);
   await idle(C, "the reads to end");
@@ -150,7 +150,7 @@ module.exports = async (h) => {
   await click('#p-files [data-file="badge.png"]');
   await until(`document.querySelector("#p-files .imeta")?.textContent.startsWith("160 × 160 px")`, "the transparent PNG", 10000);
   await shot("files-png-transparent");
-  await click("#p-files [data-x]");
+  await click('#tools [data-p="files"]');
   await ask(C, "[img] draw a logo");
   await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the SVG write waiting", 20000);
   await click(`${C} .dock [data-allow=once]`);
@@ -163,7 +163,7 @@ module.exports = async (h) => {
   await click("#p-files [data-fsvg]");
   await until(`document.querySelector("#p-files .code.wrap")`, "the SVG as code", 10000);
   await shot("files-svg-code");
-  await click("#p-files [data-x]");
+  await click('#tools [data-p="files"]');
 
   // the HTML preview: a page the model writes, opened from its step, runs its script but cannot reach the network;
   // a page beside its stylesheet and image shows them inlined, and a URL it names stays blocked
@@ -192,7 +192,7 @@ module.exports = async (h) => {
   await until(`document.querySelector("#p-files .code.wrap")`, "the page as code", 10000);
   await click("#p-files [data-fsvg]");
   await until(`document.querySelector("#p-files iframe.htmlv") && document.querySelector("#p-files [data-freload]")`, "the preview again with Reload", 10000);
-  await click("#p-files [data-x]");
+  await click('#tools [data-p="files"]');
   await click('[data-p="salty"]');
   await until(`document.querySelector("#drawer.on .sconv textarea")`, "Salty's panel");
   await wait(300);

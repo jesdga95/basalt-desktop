@@ -35,7 +35,7 @@ module.exports = async (h) => {
   await shot("folder-02-picked");
   await click('[data-p="files"]');
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
-  await click("#p-files [data-x]");
+  await click('#tools [data-p="files"]');
 
   // Ask: the edit waits in the card above the composer, its step says so, and the file is untouched until Allow once
   const card = `${C} .dock .pcard:not(.later)`;

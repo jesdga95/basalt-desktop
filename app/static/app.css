@@ -29,14 +29,19 @@ code, .mono { font-family: var(--mono); font-size: 13px; font-weight: 400; }
 
 /* the window: sidebar, main column, and one right panel */
 #app { position: fixed; inset: 0; }
-.win { height: 100%; background: var(--bg); display: grid; grid-template-columns: 260px minmax(0, 1fr); }
+.win { height: 100%; background: var(--bg); display: grid; grid-template-columns: 260px minmax(0, 1fr); grid-template-rows: 52px minmax(0, 1fr); }
+/* the top bar spans the main column and the open panel; the panel's own header is its first row */
+.side { grid-row: 1 / 3; grid-column: 1; }
+.top { grid-row: 1; grid-column: 2 / -1; }
+.main { grid-row: 2; grid-column: 2; }
+.panel { grid-row: 2; grid-column: 3; }
 .win.panel-on { grid-template-columns: 260px minmax(0, 1fr) 400px; }
 
 /* sidebar */
 .side { background: var(--side); display: flex; flex-direction: column; padding: 0 10px 12px; min-height: 0; }
-/* full screen (macOS) hides the traffic lights, so their band shrinks to the sidebar's own padding */
-body.fs .drag { height: 6px; }
-.drag { height: 52px; flex: none; -webkit-app-region: drag; }
+/* only macOS keeps a band at the top for the traffic lights, and not in full screen where they are hidden */
+.drag { height: 6px; flex: none; -webkit-app-region: drag; }
+body.mac:not(.fs) .drag { height: 52px; }
 .new { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 12px; border-radius: 8px; background: var(--card); font-weight: 500; margin: 4px 0 10px; flex: none; }
 .new:hover { background: var(--card2); }
 .new .ic { width: 16px; height: 16px; color: var(--fg2); }
@@ -89,7 +94,8 @@ body.fs .drag { height: 6px; }
 .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { display: flex; gap: 2px; flex: none; }
 .icon { height: 36px; min-width: 36px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--icon); padding: 0 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
-.icon:hover, .icon[aria-pressed=true] { background: var(--card); color: var(--fg); }
+.icon:hover { background: var(--card); color: var(--fg); }
+.icon[aria-pressed=true] { background: var(--card2); color: var(--fg); }
 .view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .scroll { flex: 1; overflow: auto; min-height: 0; }
 
@@ -98,7 +104,9 @@ body.fs .drag { height: 6px; }
 .wc button { width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; color: var(--icon); }
 .wc button:hover { background: var(--card); color: var(--fg); }
 .wc .ic { width: 16px; height: 16px; }
-body.wc-on .win:not(.panel-on) .top, body.wc-on .win.panel-on .ptop { padding-right: 132px; }
+.wc { align-items: center; }
+.wsep { width: 1px; height: 16px; background: #2a2b30; margin: 0 8px; flex: none; }
+body.wc-on .top { padding-right: 137px; }
 
 /* the conversation */
 .thread { max-width: 760px; margin: 0 auto; padding: 12px 28px 28px; display: flex; flex-direction: column; gap: 20px; min-width: 0; }
@@ -312,7 +320,7 @@ body.wc-on .win:not(.panel-on) .top, body.wc-on .win.panel-on .ptop { padding-ri
 .panel-on .panel { display: flex; }
 .pane { display: none; flex-direction: column; min-height: 0; flex: 1; }
 .pane.on { display: flex; }
-.ptop { height: 52px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 16px; -webkit-app-region: drag; }
+.ptop { height: 44px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 16px; -webkit-app-region: drag; }
 .ptop button { -webkit-app-region: no-drag; }
 .ptop .t { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--fg2); font-size: 14px; white-space: nowrap; overflow: hidden; }
 .ptop .t b { color: var(--fg); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
@@ -478,7 +486,8 @@ body.wc-on .win:not(.panel-on) .top, body.wc-on .win.panel-on .ptop { padding-ri
 .kr .ks { display: block; font-size: 13px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* onboarding owns the whole window: no sidebar, no title or tools, and the panel only for Salty during setup */
-body.onboarding .win, body.onboarding .win.panel-on { grid-template-columns: minmax(0, 1fr); background: #090b0d; }
+body.onboarding .win, body.onboarding .win.panel-on { grid-template-columns: minmax(0, 1fr); background: #090b0d; position: relative; }
+body.onboarding .main { grid-row: 1 / 3; grid-column: 1; }
 body.onboarding .side, body.onboarding .top > * { display: none; }
 /* the terrain runs up to the window's top edge: the title bar floats over it, holding only the window controls */
 body.onboarding .main { position: relative; }
@@ -563,7 +572,7 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 .panel .code.wrap div { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 14px; align-items: start; min-width: 0; }
 .panel .code.wrap i { width: auto; padding-right: 0; }
 .panel .code.wrap span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.fpath { flex: none; display: flex; margin: 0 0 8px; padding: 0 2px; font-size: 12.5px; color: var(--fg3); white-space: nowrap; min-width: 0; }
+.fpath { flex: 1; display: flex; margin: 0; padding: 0; font-size: 13px; color: var(--fg3); white-space: nowrap; min-width: 0; }
 .fpath .fdir { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
 .fpath .fsep { flex: none; white-space: pre; }
 .fpath b { flex: none; color: var(--fg2); font-weight: 400; max-width: 100%; }

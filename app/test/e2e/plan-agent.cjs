@@ -114,7 +114,7 @@ module.exports = async (h) => {
   // in a folder: reads run together and a helper reports back, as live steps folded into "Worked for"
   await click('[data-p="files"]');
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
-  await click('#p-files [data-x]');
+  await click('#tools [data-p="files"]');
   await ask(C, "[reads] look");
   await until(`${lastAnswer(C)}.includes("All done.")`, "the reads");
   await idle(C, "the reads turn to end");

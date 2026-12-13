@@ -151,14 +151,14 @@ class Project {
       const canSave = !v.error && v.big == null;
       const copy = canCopy ? `<button type="button" class="icon" data-fcopy aria-label="Copy contents" title="Copy contents">${ic("copy")}</button>` : "";
       const save = canSave ? `<button type="button" class="icon" data-fsave aria-label="Save a copy" title="Save a copy">${ic("dl")}</button>` : "";
-      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button><span class="fgrp">${flip}${reload}${copy}${save}</span>`;
       const parts = v.path.split("/"), file = parts.pop() as string;
-      const pathLine = `<p class="fpath"><span class="fdir">${esc([f.name, ...parts].join(" / "))}</span><span class="fsep"> / </span><b>${esc(file)}</b></p>`;
-      if (v.error) fb.innerHTML = pathLine + `<p class="empty">${esc(v.error)}</p>`;
-      else if (v.big != null) fb.innerHTML = pathLine + `<p class="empty">Too large to preview, ${esc(size(v.big))}</p>`;
+      ft.innerHTML = `<button type="button" class="icon" data-fback aria-label="Back to files" title="Back to files">${ic("back")}</button>`
+        + `<p class="fpath" title="${esc([f.name, ...parts, file].join(" / "))}"><span class="fdir">${esc([f.name, ...parts].join(" / "))}</span><span class="fsep"> / </span><b>${esc(file)}</b></p><span class="fgrp">${flip}${reload}${copy}${save}</span>`;
+      if (v.error) fb.innerHTML = `<p class="empty">${esc(v.error)}</p>`;
+      else if (v.big != null) fb.innerHTML = `<p class="empty">Too large to preview, ${esc(size(v.big))}</p>`;
       // an image goes in as an <img> from a data URL, never inlined into the page, so an SVG's scripts cannot run
       else if (v.image && !v.code) {
-        fb.innerHTML = pathLine + `<div class="imgv"><button type="button" class="imgbox" data-fzoom title="Open full size"><img alt="${esc(v.path)}" src="${esc(v.image.url)}"></button><p class="imeta">${esc(size(v.image.size))}</p></div>`;
+        fb.innerHTML = `<div class="imgv"><button type="button" class="imgbox" data-fzoom title="Open full size"><img alt="${esc(v.path)}" src="${esc(v.image.url)}"></button><p class="imeta">${esc(size(v.image.size))}</p></div>`;
         const img = fb.querySelector("img") as HTMLImageElement, meta = fb.querySelector(".imeta") as HTMLElement, area = fb.querySelector(".imgv") as HTMLElement;
         // contain in the room the panel leaves (less the size line), never past twice its own size
         const place = () => {
@@ -172,8 +172,8 @@ class Project {
         if (img.complete) say(); else img.addEventListener("load", say, { once: true });
       } else if (v.page && !v.code) {
         // the page runs sandboxed to scripts alone, served with a CSP that blocks the network (see main/preview.ts)
-        fb.innerHTML = pathLine + `<iframe class="htmlv" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(v.path)}" src="${esc(v.page)}"></iframe>`;
-      } else fb.innerHTML = pathLine + `<div class="code wrap">${v.text.replace(/\n$/, "").split("\n").map((l, i) => `<div><i>${i + 1}</i><span>${esc(l)}</span></div>`).join("")}</div>`;
+        fb.innerHTML = `<iframe class="htmlv" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(v.path)}" src="${esc(v.page)}"></iframe>`;
+      } else fb.innerHTML = `<div class="code wrap">${v.text.replace(/\n$/, "").split("\n").map((l, i) => `<div><i>${i + 1}</i><span>${esc(l)}</span></div>`).join("")}</div>`;
     } else {
       ft.innerHTML = `${ic("folder")}<b title="${esc(f.path)}">${esc(f.name)}</b>${g ? `${ic("branch")}<span>${esc(g.branch)}</span>` : ""}`;
       fb.innerHTML = `<div class="tree">${this.treeRows("", 0) || '<p class="empty">This folder is empty</p>'}</div>`;

@@ -18,9 +18,4 @@ describe("context ring", () => {
   it("says so when the count is an estimate", () => {
     expect(ring(900, 8192, false, 0.7).tip).toBe("About 900 of 8K tokens");
   });
-  it("falls back to the whole window when the agent reports no point", () => {
-    const r = ring(50000, 100000, true, 0);
-    expect(r.pct).toBe(50);
-    expect(r.limit).not.toContain("shortens");
-  });
 });

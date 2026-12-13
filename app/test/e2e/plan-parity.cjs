@@ -51,7 +51,7 @@ module.exports = async (h) => {
   // 33 and 17: an edit that creates a file waits for the user (no caret, no red row), then lands without an error
   await click('[data-p="files"]');
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
-  await click("#p-files [data-x]");
+  await click('#tools [data-p="files"]');
   await ask(C, "[create] a file");
   await until(`document.querySelector("${C} .dock [data-allow=once]")`, "the creation to wait in the docked card");
   if (!(await js(`document.querySelector("${C} .dock .phead").textContent.includes("Wants to create a file")`))) throw new Error("the creation card does not say so");

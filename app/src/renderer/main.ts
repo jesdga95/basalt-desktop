@@ -22,24 +22,24 @@ const PAGES: Record<Page, () => View> = { first: firstView, chat: chatView, mode
 const place = (id: Page | Panel): string => PLACES.find((p) => p.id === id)?.name ?? id;
 const app = $("#app");
 const mac = api.window.platform === "darwin";
-const close = `<button type="button" class="icon" data-x aria-label="Close" title="Close">${ic("x")}</button>`;
 app.innerHTML = `<div class="win">`
   + `<aside class="side"><div class="drag"></div><button type="button" class="new" id="new">${ic("plus")}New chat</button><div class="grow" id="chats"></div>`
   + `<div class="mwrap"><div class="mmenu" id="mmenu" hidden></div><button type="button" class="machine" id="machine" aria-haspopup="true" aria-expanded="false"></button>`
   + `<button type="button" class="icon" id="cog" aria-label="${place("settings")}" title="${place("settings")}">${ic("gear")}</button></div></aside>`
-  + `<section class="main"><div class="top"><button type="button" class="btn bare" id="skip">Skip for now</button><div class="title" id="ttl"></div><div class="tools" id="tools">`
+  + `<div class="top"><button type="button" class="btn bare" id="skip">Skip for now</button><div class="title" id="ttl"></div><div class="tools" id="tools">`
   + `<button type="button" class="icon" data-p="files" aria-label="${place("files")}" title="${place("files")}">${ic("folder")}</button>`
   + `<button type="button" class="icon" data-p="changes" aria-label="${place("changes")}" title="${place("changes")}">${ic("branch")}</button>`
   + `<button type="button" class="icon" data-p="salty" aria-label="Salty" title="Salty">${ic("hex")}</button></div></div>`
-  + `<div class="view" id="view"></div></section>`
+  + `<section class="main"><div class="view" id="view"></div></section>`
   + `<aside class="panel">`
-  + `<div class="pane" id="p-files"><div class="ptop"><div class="t"></div><button type="button" class="icon" data-fadd aria-label="Add to chat" title="Add to chat" hidden>${ic("plus")}</button>${close}</div><div class="pbody"></div></div>`
-  + `<div class="pane" id="p-changes"><div class="ptop"><div class="t"></div>${close}</div><div class="pbody"></div><div class="pfoot" hidden></div></div>`
-  + `<div class="pane spanel" id="drawer"><div class="ptop"><div class="t"></div><button type="button" class="icon" data-snew aria-label="New conversation" title="New conversation" hidden>${ic("plus")}</button>${close}</div><div class="sconv"></div></div>`
+  + `<div class="pane" id="p-files"><div class="ptop"><div class="t"></div><button type="button" class="icon" data-fadd aria-label="Add to chat" title="Add to chat" hidden>${ic("plus")}</button></div><div class="pbody"></div></div>`
+  + `<div class="pane" id="p-changes"><div class="ptop"><div class="t"></div></div><div class="pbody"></div><div class="pfoot" hidden></div></div>`
+  + `<div class="pane spanel" id="drawer"><div class="ptop"><div class="t"></div><button type="button" class="icon" data-snew aria-label="New conversation" title="New conversation" hidden>${ic("plus")}</button></div><div class="sconv"></div></div>`
   + `</aside></div>`
-  + (mac ? "" : `<div class="wc"><button type="button" data-win="minimize" aria-label="Minimize" title="Minimize">${ic("min")}</button><button type="button" data-win="maximize" aria-label="Maximize" title="Maximize">${ic("max")}</button><button type="button" data-win="close" aria-label="Close" title="Close">${ic("x")}</button></div>`)
+  + (mac ? "" : `<div class="wc"><i class="wsep"></i><button type="button" data-win="minimize" aria-label="Minimize" title="Minimize">${ic("min")}</button><button type="button" data-win="maximize" aria-label="Maximize" title="Maximize">${ic("max")}</button><button type="button" data-win="close" aria-label="Close" title="Close">${ic("x")}</button></div>`)
   + `<div class="lb" id="lb"><img alt=""></div><div id="toast"></div>`;
 document.body.classList.toggle("wc-on", !mac);
+document.body.classList.toggle("mac", mac);
 trackFullScreen(api.window, document.body);
 project.bind($("#p-files"), $("#p-changes"));
 
@@ -228,13 +228,17 @@ document.addEventListener("click", (e) => {
   if (!t.closest(".mwrap")) closeMenu();
   const p = t.closest<HTMLElement>("[data-p]");
   if (p) { const want = p.dataset.p as Panel; setPanel(panel === want ? null : want); return; }
-  if (t.closest("[data-x]")) { setPanel(null); return; }
   const w = t.closest<HTMLElement>("[data-win]");
   if (w) { void api.window.control(w.dataset.win as "minimize"); return; }
   if (t.closest("#lb")) $("#lb").classList.remove("on");
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeMenu(); closeChatMenu(); $("#lb").classList.remove("on"); }
+  if (e.key === "Escape") {
+    // Escape puts away what is on top: a menu, the lightbox, else the open panel (unless a dialog or a stop took the key)
+    const top = !$("#mmenu").hidden || !!document.querySelector(".ctx") || $("#lb").classList.contains("on");
+    closeMenu(); closeChatMenu(); $("#lb").classList.remove("on");
+    if (!top && !e.defaultPrevented && !document.querySelector(".dlg")) setPanel(null);
+  }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); openSwitcher(); }
 });
 

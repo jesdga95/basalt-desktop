@@ -329,8 +329,10 @@ export class Convo {
     const ctx = num(S.frame?.engine?.max_context) ? S.frame?.engine?.max_context : 0;
     const counted = usedTokens(this.turns);
     const used = counted || Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
-    if (ctx && this.turns.length) {
-      const r = ring(used, ctx, !!counted, agentCompactAt(() => api.agent.request("GET", "/a/v1/hello"), () => this.chrome())), C = 2 * Math.PI * 6;
+    // the ring shows once the agent has said where it compacts
+    const compactAt = agentCompactAt(() => api.agent.request("GET", "/a/v1/hello"), () => this.chrome());
+    if (ctx && this.turns.length && compactAt != null) {
+      const r = ring(used, ctx, !!counted, compactAt), C = 2 * Math.PI * 6;
       this.note.innerHTML = `<svg class="ring${r.amber ? " hot" : ""}" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle class="fill" cx="8" cy="8" r="6" stroke-dasharray="${(r.frac * C).toFixed(2)} ${C.toFixed(2)}" transform="rotate(-90 8 8)"/></svg>${r.label}`
         + `<span class="cpop"><b>${esc(r.tip)}</b>${esc(r.limit)}</span>`;
     } else this.note.textContent = "";
