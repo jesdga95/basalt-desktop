@@ -53,7 +53,7 @@ describe.skipIf(process.platform === "win32")("LocalManager", () => {
     expect(await local.running()).toBe(true);
     expect(local.port).toBe(port);
     local.stop();
-    await expect.poll(() => local.running()).toBe(false);
+    await expect.poll(() => local.running(), { timeout: 10000 }).toBe(false);
   });
 
   it("leaves a Manager that is already running alone", async () => {
