@@ -293,10 +293,11 @@ async fn settings_patch(State(app): S, Json(b): Json<SettingsPatch>) -> R {
             if !d.is_dir() {
                 return Err(bad(format!("{} is not a folder on this machine", d.display())));
             }
-            if !s.model_dirs.iter().any(|m| m.path == d) {
-                s.model_dirs.retain(|m| m.writable);
-                s.model_dirs.push(crate::settings::ModelDir { path: d, writable: false });
-            }
+            // the picked folder is the one models folder: models load from it and downloads go to it
+            let probe = d.join(".basalt-write-check");
+            std::fs::write(&probe, b"").map_err(|e| bad(format!("can't write to {}: {e}", d.display())))?;
+            let _ = std::fs::remove_file(&probe);
+            s.model_dirs = vec![crate::settings::ModelDir { path: d, writable: true }];
         }
         s.clone()
     };

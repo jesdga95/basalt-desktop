@@ -120,8 +120,8 @@ export function settingsView(): View {
   function drawTop(): void {
     (el.querySelector(".sub") as HTMLElement).textContent = `For ${S.machine?.name ?? "this server"}.`;
     const dirs = settings?.model_dirs || [];
-    const home = dirs.find((d) => d.writable), picked = dirs.find((d) => !d.writable);
-    const dirRow = `<div class="mrow"><div><b>Models folder</b><span>${picked ? `Loads models from here too; downloads go to ${esc(home?.path ?? "the data folder")}` : `Where ${esc(S.machine?.name ?? "the server")} keeps its models`}</span></div><code title="${esc((picked ?? home)?.path ?? "")}">${esc(midCut((picked ?? home)?.path ?? "", 48))}</code><button type="button" class="btn" data-dir>Change</button></div>`;
+    const dir = dirs.find((d) => d.writable);
+    const dirRow = `<div class="mrow"><div><b>Models folder</b><span>Where ${esc(S.machine?.name ?? "the server")} keeps and downloads its models</span></div><code title="${esc(dir?.path ?? "")}">${esc(midCut(dir?.path ?? "", 48))}</code><button type="button" class="btn" data-dir>Change</button></div>`;
     html(box("top"), `<div class="list">${dirRow}`
       + `<div class="mrow"><div><b>Engine version</b><span>Updates install when nothing is running</span></div><div class="spd"><b>${esc(engineTag || "None")}</b></div><button type="button" class="btn" data-checkver>Check</button></div></div>`);
   }
