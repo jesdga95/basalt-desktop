@@ -38,44 +38,6 @@ describe("ManagerClient", () => {
     expect(await client.hello()).toMatchObject({ auth: null, product: "basalt-manager" });
   });
 
-  it("streams chat frames until [DONE]", async () => {
-    let seen: Record<string, unknown> = {};
-    const { client } = await manager((req, res) => {
-      let b = "";
-      req.on("data", (d) => (b += d));
-      req.on("end", () => {
-        seen = JSON.parse(b);
-        res.setHeader("content-type", "text/event-stream");
-        res.write('data: {"n":1}\n\n');
-        setTimeout(() => res.write('data: {"n":2}\n\nda'), 10);
-        setTimeout(() => res.end('ta: [DONE]\n\n'), 20);
-      });
-    });
-    const got: unknown[] = [];
-    await client.chat({ messages: [] }, (d) => got.push(d));
-    expect(got).toEqual([{ n: 1 }, { n: 2 }]);
-    expect(seen.stream).toBe(true);
-  });
-
-  it("reports a truncated chat and an engine error", async () => {
-    let mode = 0;
-    const { client } = await manager((req, res) => {
-      req.resume();
-      if (mode++ === 0) { res.end('data: {"n":1}\n\n'); return; }
-      res.statusCode = 503;
-      res.end('{"error":{"message":"no model loaded"}}');
-    });
-    await expect(client.chat({}, () => {})).rejects.toThrow(/The reply was cut off/);
-    await expect(client.chat({}, () => {})).rejects.toThrow("no model loaded");
-  });
-
-  it("aborts a chat", async () => {
-    const { client } = await manager((req, res) => { req.resume(); res.write("data: {}\n\n"); });
-    const ac = new AbortController();
-    const p = client.chat({}, () => ac.abort(), ac.signal);
-    await expect(p).rejects.toThrow();
-  });
-
   it("stream delivers messages and reconnects after the server drops it", async () => {
     const { client, sockets } = await manager((_q, res) => res.end("{}"));
     const versions: unknown[] = [];

@@ -1,6 +1,6 @@
 // The narrow API the renderer gets: every call goes to the main process, which holds tokens and pinned connections.
 import { contextBridge, ipcRenderer } from "electron";
-import type { BasaltApi, ChatEvent, InstallProgress, StreamMessage, StreamStatus } from "../shared/api";
+import type { AgentEvent, BasaltApi, InstallProgress, StreamMessage, StreamStatus } from "../shared/api";
 import { PUSH, type Invocations, type Reply } from "../shared/channels";
 
 async function call<C extends keyof Invocations>(channel: C, ...args: Invocations[C][0]): Promise<Invocations[C][1]> {
@@ -11,17 +11,15 @@ async function call<C extends keyof Invocations>(channel: C, ...args: Invocation
 
 const streamListeners = new Set<(m: StreamMessage) => void>();
 const statusListeners = new Set<(s: StreamStatus) => void>();
-const chatListeners = new Map<number, (e: ChatEvent) => void>();
+const agentListeners = new Set<(e: AgentEvent) => void>();
 const progressListeners = new Map<number, (p: InstallProgress) => void>();
 let nextId = 1;
 let subscribed = false;
+let agentSubscribed = false;
 
 ipcRenderer.on(PUSH.streamMessage, (_e, m: StreamMessage) => streamListeners.forEach((cb) => cb(m)));
 ipcRenderer.on(PUSH.streamStatus, (_e, s: StreamStatus) => statusListeners.forEach((cb) => cb(s)));
-ipcRenderer.on(PUSH.chatEvent, (_e, ev: ChatEvent) => {
-  chatListeners.get(ev.id)?.(ev);
-  if (ev.type !== "chunk") chatListeners.delete(ev.id);
-});
+ipcRenderer.on(PUSH.agentEvent, (_e, ev: AgentEvent) => agentListeners.forEach((cb) => cb(ev)));
 ipcRenderer.on(PUSH.progress, (_e, p: InstallProgress & { progressId: number }) => progressListeners.get(p.progressId)?.(p));
 
 const api: BasaltApi = {
@@ -31,13 +29,6 @@ const api: BasaltApi = {
     select: (id) => call("machines:select", id),
     current: () => call("machines:current") as ReturnType<BasaltApi["machines"]["current"]>,
     discover: () => call("machines:discover") as ReturnType<BasaltApi["machines"]["discover"]>,
-  },
-  chats: {
-    list: () => call("chats:list") as ReturnType<BasaltApi["chats"]["list"]>,
-    get: (id) => call("chats:get", id) as ReturnType<BasaltApi["chats"]["get"]>,
-    put: (c) => call("chats:put", c) as ReturnType<BasaltApi["chats"]["put"]>,
-    remove: (id) => call("chats:remove", id),
-    search: (q) => call("chats:search", q) as ReturnType<BasaltApi["chats"]["search"]>,
   },
   pickFolder: () => call("dialog:folder") as ReturnType<BasaltApi["pickFolder"]>,
   pair: {
@@ -55,7 +46,7 @@ const api: BasaltApi = {
     },
   },
   manager: {
-    request: (method, path, body, machine) => call("manager:request", method, path, body, machine),
+    request: (method, path, body) => call("manager:request", method, path, body),
     onStream(cb, onStatus) {
       streamListeners.add(cb);
       if (onStatus) statusListeners.add(onStatus);
@@ -69,19 +60,16 @@ const api: BasaltApi = {
       };
     },
   },
-  chat: {
-    async start(body, onEvent) {
-      const id = nextId++;
-      chatListeners.set(id, onEvent);
-      try {
-        await call("chat:start", id, body);
-      } catch (e) {
-        chatListeners.delete(id);
-        throw e;
+  agent: {
+    request: (method, path, body, withMachine) => call("agent:request", method, path, body, withMachine),
+    onEvent(cb) {
+      agentListeners.add(cb);
+      if (!agentSubscribed) {
+        agentSubscribed = true;
+        void call("agent:subscribe");
       }
-      return id;
+      return () => agentListeners.delete(cb);
     },
-    abort: (id) => call("chat:abort", id),
   },
   window: {
     platform: process.platform,

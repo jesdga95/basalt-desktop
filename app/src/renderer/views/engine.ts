@@ -2,7 +2,7 @@
 // engine's versions and doctor.
 import { area, honeycomb, type ExpertMap } from "../charts";
 import { errText, esc, fmt, gib, hero, html, num, pos, short, size } from "../dom";
-import { tiers } from "../salty";
+import { tiers } from "../tiers";
 import { req, S, type StateFrame } from "../store";
 import { act, page, shell, type View } from "./view";
 

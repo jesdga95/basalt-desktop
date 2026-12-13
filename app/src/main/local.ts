@@ -1,14 +1,10 @@
-// Local mode: find or download the Manager binary, keep a Manager running on this machine and pair with it.
+// Local mode: keep the bundled Manager running on this machine (Windows and Linux with an NVIDIA GPU) and pair with it.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import { promisify } from "node:util";
-import releasePub from "../../resources/release.pub";
+import { binaryPath, platformName } from "./binaries";
 import { PinnedAgent, readText, send } from "./pinned";
-import { download, fetchManifest, pickArtifact } from "./release";
 
-export const RELEASE_URL = "https://github.com/jesdga95/basalt-desktop/releases/latest/download/release.json";
 const DEFAULT_PORT = 7443;
 const START_TIMEOUT_MS = 20000;
 
@@ -21,40 +17,13 @@ export interface PairResult {
 }
 
 export interface LocalOptions {
-  /** The app's data folder: downloaded Managers live in `manager/<os>-<arch>/` below it. */
-  userData: string;
+  /** The app's resources folder, where the installer put the Manager (`bin/<os>-<arch>/`). */
+  resources: string;
   env?: NodeJS.ProcessEnv;
   onProgress?: (text: string) => void;
 }
 
 const execFileP = promisify(execFile);
-
-/** The release manifest's name for this platform. */
-export function platformName(): { os: string; arch: string } {
-  const osName = { win32: "windows", darwin: "macos", linux: "linux" }[process.platform as string];
-  if (!osName) throw new Error(`Local mode does not support ${process.platform}.`);
-  return { os: osName, arch: process.arch };
-}
-
-/**
- * The Manager binary for a platform: BASALT_MANAGER_BIN (a build for this platform, for development and the smoke),
- * else the signed release's, downloaded once into the data folder.
- */
-export async function managerBinary(env: NodeJS.ProcessEnv, userData: string, osName: string, arch: string, onProgress?: (text: string) => void): Promise<string> {
-  if (env.BASALT_MANAGER_BIN) {
-    const here = platformName();
-    if (here.os !== osName || here.arch !== arch) throw new Error(`BASALT_MANAGER_BIN is a ${here.os}-${here.arch} build; this machine needs ${osName}-${arch}.`);
-    return env.BASALT_MANAGER_BIN;
-  }
-  const file = path.join(userData, "manager", `${osName}-${arch}`, osName === "windows" ? "basalt-manager.exe" : "basalt-manager");
-  if (existsSync(file)) return file;
-  onProgress?.("Fetching the signed release list");
-  const artifact = pickArtifact(await fetchManifest(RELEASE_URL, releasePub), "manager", osName, arch);
-  mkdirSync(path.dirname(file), { recursive: true });
-  onProgress?.(`Downloading ${artifact.name}`);
-  await download(artifact.url, file, artifact.sha256);
-  return file;
-}
 
 export class LocalManager {
   private child: ChildProcess | null = null;
@@ -75,7 +44,7 @@ export class LocalManager {
   /** The Manager binary for this machine. */
   async binary(): Promise<string> {
     const { os: osName, arch } = platformName();
-    return managerBinary(this.env, this.opts.userData, osName, arch, this.opts.onProgress);
+    return binaryPath("manager", this.env, this.opts.resources, osName, arch);
   }
 
   /** True when something answers hello on the local port. */

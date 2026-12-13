@@ -1,15 +1,18 @@
 // What the renderer can do, without Electron: paired machines, one connection per machine (through an SSH tunnel when
-// needed), the shared event stream and chat streams.
+// needed) and the shared event stream.
 import os from "node:os";
-import type { ChatBody, ChatEvent, InstallProgress, MachineInfo, StreamMessage, StreamStatus } from "../shared/api";
+import type { InstallProgress, MachineInfo, ModelEndpoint, StreamMessage, StreamStatus } from "../shared/api";
 import { ManagerClient, type StreamHandle } from "./client";
-import { LocalManager, managerBinary } from "./local";
+import { binaryPath } from "./binaries";
+import { LocalManager } from "./local";
 import { MachineStore, type Machine, type TokenCodec } from "./machines";
 import { pairLan } from "./pair";
 import { installOverSsh, openTunnel, type Tunnel } from "./ssh";
 
 export interface ServiceOptions {
   userData: string;
+  /** The app's resources folder: the bundled Manager builds are in `bin/`. */
+  resources: string;
   codec: TokenCodec;
   env?: NodeJS.ProcessEnv;
   hostname?: string;
@@ -30,13 +33,12 @@ export class Service {
   private readonly connections = new Map<string, Connection>();
   /** Connections being opened, so concurrent callers share one tunnel. */
   private readonly opening = new Map<string, Promise<Connection>>();
-  private readonly chats = new Map<number, AbortController>();
   private readonly subscribers = new Set<{ onMessage: (m: StreamMessage) => void; onStatus: (s: StreamStatus) => void }>();
   private upstream: { id: string; handle: StreamHandle } | null = null;
 
   constructor(private readonly opts: ServiceOptions) {
     this.store = new MachineStore(opts.userData, opts.codec);
-    this.local = new LocalManager({ userData: opts.userData, env: opts.env });
+    this.local = new LocalManager({ resources: opts.resources, env: opts.env });
     this.hostname = opts.hostname ?? os.hostname();
   }
 
@@ -80,7 +82,7 @@ export class Service {
       target,
       args: sshArgs,
       name: this.hostname,
-      binary: (s) => managerBinary(this.opts.env ?? process.env, this.opts.userData, s.os, s.arch, (text) => onProgress({ step: "Fetch the Manager", output: text })),
+      binary: async (s) => binaryPath("manager", this.opts.env ?? process.env, this.opts.resources, s.os, s.arch),
       onProgress,
     });
     return this.adopt({ name: r.name, kind: "ssh", host: hostOf(target), port: r.port, fingerprint: r.fingerprint, token: r.token, sshTarget: target, sshArgs });
@@ -95,25 +97,18 @@ export class Service {
 
   // Requests and chat
 
-  /** A Manager route on the current machine, or on `machine`. */
-  async request(method: string, path: string, body?: unknown, machine?: string): Promise<unknown> {
-    return (await this.connection(machine)).client.request(method, path, body);
+  /** A Manager route on the current machine. */
+  async request(method: string, path: string, body?: unknown): Promise<unknown> {
+    return (await this.connection()).client.request(method, path, body);
   }
 
-  /** Start a streamed chat under the caller's `id`; `onEvent` always gets a final `done` or `error`. */
-  async chat(id: number, body: ChatBody, onEvent: (e: ChatEvent) => void): Promise<void> {
-    const { client } = await this.connection();
-    const ac = new AbortController();
-    this.chats.set(id, ac);
-    client
-      .chat(body, (data) => onEvent({ id, type: "chunk", data }), ac.signal)
-      .then(() => onEvent({ id, type: "done" }))
-      .catch((e: Error) => (ac.signal.aborted ? onEvent({ id, type: "done" }) : onEvent({ id, type: "error", error: e.message })))
-      .finally(() => this.chats.delete(id));
-  }
-
-  abortChat(id: number): void {
-    this.chats.get(id)?.abort();
+  /** Where the agent reaches the current machine's Manager and engine: the host and port the app itself uses (an SSH
+   * tunnel's local port included), the certificate fingerprint to pin, and the device token. Null with no machine. */
+  async endpoint(): Promise<ModelEndpoint | null> {
+    const m = this.store.current();
+    if (!m) return null;
+    const { client } = await this.connection(m.id);
+    return client.endpoint();
   }
 
   // The event stream, shared by every subscriber
@@ -208,7 +203,6 @@ export class Service {
   shutdown(): void {
     this.upstream?.handle.close();
     this.upstream = null;
-    this.chats.forEach((c) => c.abort());
     [...this.connections.keys()].forEach((id) => this.drop(id));
     this.local.stop();
   }

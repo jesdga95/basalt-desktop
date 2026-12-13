@@ -19,7 +19,7 @@ export function openSwitcher(): void {
   const draw = () => html(list, rows().map((h, i) => `<button type="button" class="kr${i === at ? " on" : ""}" data-k="${i}"><span class="kt">${esc(h.title)}</span>${h.snippet ? `<span class="ks">${esc(h.snippet)}</span>` : ""}${h.folder ? `<span class="kf">${esc(h.folder.name)}</span>` : ""}</button>`).join(""));
   const search = async () => {
     const n = ++asked;
-    const r = await api.chats.search(input.value).catch(() => []);
+    const r = await (api.agent.request("GET", `/a/v1/chats?q=${encodeURIComponent(input.value)}`) as Promise<{ chats: ChatHit[] }>).then((x) => x.chats, () => []);
     if (n !== asked) return; // a newer search is on its way
     hits = r; at = input.value.trim() && hits.length ? 1 : 0; draw();
   };

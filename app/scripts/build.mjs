@@ -3,7 +3,7 @@ import { build } from "esbuild";
 import { cpSync, mkdirSync } from "node:fs";
 
 const watch = process.argv.includes("--watch");
-const common = { bundle: true, loader: { ".pub": "text" }, sourcemap: true, logLevel: "info", target: "es2023" };
+const common = { bundle: true, sourcemap: true, logLevel: "info", target: "es2023" };
 mkdirSync("dist", { recursive: true });
 await Promise.all([
   build({ ...common, entryPoints: ["src/main/main.ts"], outfile: "dist/main.js", platform: "node", format: "cjs", external: ["electron"] }),

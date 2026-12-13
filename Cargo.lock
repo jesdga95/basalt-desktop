@@ -274,6 +274,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "basalt-fake-engine"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "basalt-manager"
 version = "0.1.0"
 dependencies = [

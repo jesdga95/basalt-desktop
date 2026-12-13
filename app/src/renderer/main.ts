@@ -2,7 +2,6 @@
 import { Convo } from "./convo";
 import { $, clock, errText, esc, html, ICON, MARK, num, short } from "./dom";
 import { api, emit, handle, loadedModel, onChange, req, resetMachine, S, type ServerStatus } from "./store";
-import { SALTY } from "./salty";
 import { chatView } from "./views/chat";
 import { engineView } from "./views/engine";
 import { firstView } from "./views/first";
@@ -183,7 +182,9 @@ function toggleDrawer(open = $("#drawer").hidden): void {
   if (open && !salty) {
     d.innerHTML = `<div class="dh"></div><div class="conv"></div>`;
     salty = new Convo($(".conv", d), {
-      agent: () => SALTY, book: true, empty: saltyEmpty, changed: drawDrawerHead,
+      kind: () => "salty", book: true, empty: saltyEmpty, changed: drawDrawerHead,
+      // Salty's conversation is not kept: the agent holds it for this session only
+      ensureChat: async () => salty?.chatId ?? ((await api.agent.request("POST", "/a/v1/chats", { ephemeral: true })) as { id: string }).id,
       placeholder: () => (loadedModel() ? `Ask Salty about ${S.machine?.name ?? "this machine"}` : "Search Basalt's docs"),
     });
     d.addEventListener("click", (e) => {

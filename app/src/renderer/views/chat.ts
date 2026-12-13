@@ -1,15 +1,16 @@
 // Chat: conversations kept on this computer, grouped by folder. A chat in a folder works in it: the model gets the
 // folder's tools (writes and commands wait for approval) and the files and git panel sits beside it.
 import type { ChatFolder, ChatSummary } from "../../shared/api";
-import type { Turn } from "../agent";
-import { Convo, shortTitle } from "../convo";
+import { Convo } from "../convo";
 import { errText, esc, html, ICON, num } from "../dom";
-import { api, loadedModel, modelComing, req, reqOn, S } from "../store";
-import { workAgent } from "../work";
+import { api, loadedModel, modelComing, req, S } from "../store";
+import { rules } from "../rows";
+import type { Turn } from "../turns";
 import { page, shell, type View } from "./view";
 import { WorkPanel } from "./workpanel";
 
-interface Open { id?: string; title: string; folder: ChatFolder | null; turns: Turn[]; named?: boolean }
+/** A conversation as the agent holds it. */
+interface Open { id?: string; title: string; folder: ChatFolder | null; turns: Turn[]; named?: boolean; streaming?: boolean }
 
 const titleOf = (turns: Turn[]): string => (turns.find((t) => t.role === "user")?.content || "New chat").replace(/\s+/g, " ").slice(0, 60);
 
@@ -17,8 +18,9 @@ const titleOf = (turns: Turn[]): string => (turns.find((t) => t.role === "user")
 export function groups(list: ChatSummary[]): { folder: ChatFolder | null; chats: ChatSummary[] }[] {
   const out: { folder: ChatFolder | null; chats: ChatSummary[] }[] = [];
   for (const c of list) {
-    const key = c.folder ? `${c.folder.machine}/${c.folder.id}` : "";
-    let g = out.find((x) => (x.folder ? `${x.folder.machine}/${x.folder.id}` : "") === key);
+    // by path: a folder's id is the agent's, and chats from before it carry another
+    const key = c.folder ? c.folder.path : "";
+    let g = out.find((x) => (x.folder ? x.folder.path : "") === key);
     if (!g) { g = { folder: c.folder, chats: [] }; out.push(g); }
     g.chats.push(c);
   }
@@ -46,7 +48,16 @@ export function chatView(): View {
   let picking = { path: "", error: "", busy: false };
 
   const convo = new Convo(el.querySelector(".body") as HTMLElement, {
-    agent: () => (cur.folder ? workAgent(cur.folder) : null),
+    kind: () => (cur.folder ? "work" : "none"),
+    folderId: () => cur.folder?.id,
+    ensureChat: async () => {
+      if (cur.id) return cur.id;
+      const r = (await api.agent.request("POST", "/a/v1/chats", { folder: cur.folder })) as Open;
+      cur.id = r.id; cur.folder = r.folder;
+      return r.id as string;
+    },
+    always: (command) => { const f = cur.folder; if (f) rules.set(f.id, { ...(rules.get(f.id) ?? { auto_edit: false, allow: [] }), allow: [...(rules.get(f.id)?.allow ?? []), command] }); },
+    titled: (title) => { cur.title = title; cur.named = true; drawHead(); void loadList(); },
     placeholder: () => (loadedModel() ? `Message ${loadedModel()}` : modelComing() ? "Type now; it sends when the model is ready" : S.server.state === "running" ? "No model is loaded" : "Start the engine to chat"),
     empty: () => {
       const model = loadedModel();
@@ -61,60 +72,40 @@ export function chatView(): View {
       if (S.server.state === "running") return `<div class="empty"><h2>No model is loaded</h2>The engine runs without a model. Load one from the model menu at the top.<button type="button" class="btn" data-engine>Open the Engine page</button></div>`;
       return `<div class="empty"><h2>The engine is not running</h2>Start it here; you can type your first message while the model loads.<div class="act"><button type="button" class="btn" data-start>Start the engine</button><button type="button" class="btn q" data-engine>Open the Engine page</button></div></div>`;
     },
-    changed: () => { drawHead(); if (!convo.streaming) void save(); void panel.refresh(); },
+    changed: () => { drawHead(); if (!convo.streaming) void loadList(); void panel.refresh(); },
     speed: () => firstReply() && !cur.folder,
     spoke: () => localStorage.setItem(FIRST_REPLY, "1"),
-    branch: (turns) => { show({ title: "", folder: cur.folder, turns }); void save(); shell.toast("Branched into a new chat."); },
+    branch: (turns) => { void api.agent.request("POST", "/a/v1/chats", { folder: cur.folder, turns }).then((r) => { const b = r as Open; show(b); void loadList(); shell.toast("Branched into a new chat."); }); },
   });
   convo.turns = cur.turns;
 
-  async function save(): Promise<void> {
-    if (!cur.turns.length) return;
-    if (!cur.named) cur.title = titleOf(cur.turns);
-    const c = cur;
-    const rec = await api.chats.put({ id: c.id, title: c.title, folder: c.folder, turns: c.turns, named: c.named });
-    c.id = rec.id;
-    await loadList();
-    if (!c.named && c.turns.some((t) => t.role === "assistant" && t.content)) void name(c);
-  }
-
-  /** A short title for a chat, written by the loaded model once its first reply is in; the first question stays the
-   * title when no model answers. */
-  async function name(c: Open): Promise<void> {
+  /** The loaded model's short title for a chat saved before titles were written; the agent saves it and says so. */
+  function name(c: Open): void {
+    const ep = loadedModel();
+    if (!c.id || !ep) return;
     c.named = true;
-    const title = await shortTitle(c.turns).catch(() => "");
-    if (!title) return;
-    c.title = title;
-    await api.chats.put({ id: c.id, title, folder: c.folder, turns: c.turns, named: true });
-    if (c === cur) drawHead();
-    await loadList();
+    void api.agent.request("POST", `/a/v1/chats/${c.id}/title`, { model: ep }, true).catch(() => undefined);
   }
 
   async function loadList(): Promise<void> {
-    chats = await api.chats.list();
+    chats = ((await api.agent.request("GET", "/a/v1/chats")) as { chats: ChatSummary[] }).chats;
     drawList();
   }
 
   function drawList(): void {
-    const machine = (id: string) => (id === S.machine?.id ? (S.machine?.kind === "local" ? "this PC" : S.machine.name) : S.machines.find((m) => m.id === id)?.name || "gone");
     const item = (c: ChatSummary) => `<button type="button" class="it${c.id === cur.id ? " on" : ""}" data-chat="${esc(c.id)}" title="${esc(c.title)}">${esc(c.title)}</button>`;
     html(list, groups(chats).map((g) => g.folder
-      ? `<div class="fg"><span class="fi">${ICON.folder}</span><span class="fn">${esc(g.folder.name)}</span><span class="fm">${esc(machine(g.folder.machine))}</span></div><div class="fc">${g.chats.map(item).join("")}</div>`
+      ? `<div class="fg"><span class="fi">${ICON.folder}</span><span class="fn">${esc(g.folder.name)}</span></div><div class="fc">${g.chats.map(item).join("")}</div>`
       : `${chats.some((c) => c.folder) ? `<div class="fg"><span class="fn dim">Without a folder</span></div>` : ""}<div class="fc">${g.chats.map(item).join("")}</div>`).join("")
       + (!cur.id ? `<div class="fc"><button type="button" class="it on">${esc(cur.folder ? `New chat in ${cur.folder.name}` : "New chat")}</button></div>` : ""));
   }
 
-  /** This PC's Manager, when it is paired: folders on this computer are served by it, whatever runs the model. */
-  const thisPc = () => S.machines.find((m) => m.kind === "local");
-
   function drawPick(): void {
     pick.hidden = !picking.path && !picking.error && pick.dataset.on !== "1";
     if (pick.hidden) return;
-    const pc = thisPc(), remote = S.machine && S.machine.kind !== "local" ? S.machine : null;
     html(pick, `<div class="fld"><input data-path placeholder="the folder's full path" value="${esc(picking.path)}" spellcheck="false"></div>`
-      + `<div class="act">${pc ? `<button type="button" class="btn q" data-browse>Browse</button>` : ""}`
-      + (pc ? `<button type="button" class="btn" data-openf="${esc(pc.id)}" ${picking.busy ? "disabled" : ""}>Open on this PC</button>` : "")
-      + (remote ? `<button type="button" class="btn${pc ? " q" : ""}" data-openf="${esc(remote.id)}" ${picking.busy ? "disabled" : ""}>Open on ${esc(remote.name)}</button>` : "")
+      + `<div class="act"><button type="button" class="btn q" data-browse>Browse</button>`
+      + `<button type="button" class="btn" data-openf ${picking.busy ? "disabled" : ""}>Open</button>`
       + `<button type="button" class="btn q" data-cancelf>Cancel</button></div>`
       + (picking.error ? `<div class="err-line">${esc(picking.error)}</div>` : ""));
   }
@@ -122,8 +113,7 @@ export function chatView(): View {
   function drawHead(): void {
     const model = loadedModel();
     const ctx = num(S.frame?.engine?.max_context) ? (S.frame?.engine?.max_context as number) : 0;
-    const fm = cur.folder ? S.machines.find((m) => m.id === cur.folder?.machine) : undefined;
-    const where = cur.folder ? `${cur.folder.path} · tools on ${fm?.kind === "local" ? "this PC" : fm?.name || "a machine no longer paired"}` : `${S.machine?.name ?? ""}${model ? ` · ${model}` : ""}`;
+    const where = cur.folder ? `${cur.folder.path} · on this computer` : `${S.machine?.name ?? ""}${model ? ` · ${model}` : ""}`;
     const title = cur.turns.length ? (cur.named ? cur.title : titleOf(cur.turns)) : cur.folder ? `New chat in ${cur.folder.name}` : "New chat";
     html(head, `<b title="${esc(title)}">${esc(title)}</b><span class="dim mono" style="font-size:12px">${esc(where)}</span>`
       + `<span class="r">${ctx ? `context ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}` : ""}</span>`
@@ -132,22 +122,21 @@ export function chatView(): View {
 
   function show(o: Open): void {
     cur = o;
-    convo.load(cur.turns); drawHead(); drawList();
+    convo.load(o.id ?? null, cur.turns, !!o.streaming); drawHead(); drawList();
     void panel.show(cur.folder);
     // a chat saved before titles were written gets one the first time it opens with a model loaded
-    if (o.id && !o.named && loadedModel() && o.turns.some((t) => t.role === "assistant" && t.content)) void name(o);
+    if (o.id && !o.named && loadedModel() && o.turns.some((t) => t.role === "assistant" && t.content)) name(o);
   }
 
-  /** Open the typed folder on `machine` (this PC's Manager by default, else the current machine). */
-  async function openFolder(machine = thisPc()?.id ?? S.machine?.id): Promise<void> {
+  /** Open the typed folder on this computer. */
+  async function openFolder(): Promise<void> {
     const path = picking.path.trim();
     if (!path) { picking.error = "Type the folder's full path."; drawPick(); return; }
-    if (!machine) { picking.error = "Pair a machine first."; drawPick(); return; }
     picking.busy = true; picking.error = ""; drawPick();
     try {
-      const f = await reqOn<{ id: string; path: string; name: string }>(machine, "POST", "/m/v1/folders", { path });
+      const f = (await api.agent.request("POST", "/a/v1/folders", { path })) as { id: string; path: string; name: string };
       picking = { path: "", error: "", busy: false }; pick.dataset.on = ""; drawPick();
-      show({ title: "", folder: { machine, id: f.id, name: f.name, path: f.path }, turns: [] });
+      show({ title: "", folder: { id: f.id, name: f.name, path: f.path }, turns: [] });
       convo.focus();
     } catch (e) {
       picking.busy = false; picking.error = errText(e); drawPick();
@@ -179,26 +168,24 @@ export function chatView(): View {
     if (del && cur.id && !convo.streaming) {
       // one row: the button asks, a second click deletes
       if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = "Delete this chat?"; return; }
-      void api.chats.remove(cur.id).then(async () => { show({ title: "", folder: cur.folder, turns: [] }); await loadList(); }, (x) => shell.toast(errText(x)));
+      void api.agent.request("DELETE", `/a/v1/chats/${cur.id}`).then(async () => { show({ title: "", folder: cur.folder, turns: [] }); await loadList(); }, (x) => shell.toast(errText(x)));
       return;
     }
-    const of = t.closest<HTMLElement>("[data-openf]");
-    if (of) { void openFolder(of.dataset.openf); return; }
+    if (t.closest("[data-openf]")) { void openFolder(); return; }
     const c = t.closest<HTMLElement>("[data-chat]");
     if (c?.dataset.chat) openChat(c.dataset.chat);
   });
 
-  /** Before showing another chat: a reply still streaming stops, and the chat it belongs to is saved with it. */
+  /** Before showing another chat: a reply still streaming stops (the agent keeps what it wrote). */
   async function leave(): Promise<void> {
     if (!convo.streaming) return;
     convo.stop();
     await convo.idle();
-    await save();
   }
 
   function openChat(id: string): void {
     if (id === cur.id) return;
-    void leave().then(() => api.chats.get(id)).then((r) => show({ id: r.id, title: r.title, folder: r.folder, turns: r.turns as Turn[], named: r.named }), (x) => shell.toast(errText(x)));
+    void leave().then(() => api.agent.request("GET", `/a/v1/chats/${id}`)).then((r) => show(r as Open), (x) => shell.toast(errText(x)));
   }
   el.addEventListener("input", (e) => { const t = e.target as HTMLInputElement; if (t.dataset.path !== undefined) picking.path = t.value; });
   el.addEventListener("keydown", (e) => { if ((e.target as HTMLElement).dataset.path !== undefined && e.key === "Enter") void openFolder(); });

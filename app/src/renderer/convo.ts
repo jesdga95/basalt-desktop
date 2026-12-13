@@ -1,18 +1,25 @@
-// One conversation pane: the messages, streamed from the machine's loaded model, and the composer. The Chat page and the
-// Salty drawer each hold one; an agent (Salty, or the workspace of a chat's folder) adds its prompt and tools.
-import type { ChatEvent, SentMessage, ToolCall } from "../shared/api";
+// One conversation pane: the messages and the composer. The conversation itself lives in the agent (a Rust binary),
+// which streams the model's reply, runs the tools and keeps the chat; this pane sends questions, approvals and stops,
+// and draws the patches of turns the agent sends back. The Chat page and the Salty drawer each hold one.
+import type { AgentEvent, ToolCall } from "../shared/api";
 import { diffLines, esc, ICON, num } from "./dom";
 import { render, split } from "./markdown";
-import { calls, compact, run, toolDeltas, usedTokens, type Agent, type Attachment, type ExecContext, type Round, type Turn } from "./agent";
-import { bestHeading, plainLine, type DocHit } from "./salty";
-import { api, loadedModel, modelComing, req, S } from "./store";
-import { decideAction, denyAll } from "./work";
+import { modeFor, rowFor, type AgentKind } from "./rows";
+import { usedTokens, type Attachment, type Turn } from "./turns";
+import { bestHeading, plainLine } from "./salty";
+import { api, loadedModel, modelComing, S } from "./store";
 import { modelEntry } from "./entry";
 import { shell } from "./views/view";
 
 export interface ConvoOptions {
-  /** The agent for the next question, or null for plain chat. */
-  agent: () => Agent | null;
+  /** The agent the next question goes to. */
+  kind: () => AgentKind;
+  /** The chat's folder, for the approval rules shown under the composer. */
+  folderId?: () => string | undefined;
+  /** The conversation's id in the agent, made on the first question. */
+  ensureChat: () => Promise<string>;
+  /** A command was approved "always": the folder's rules now hold it. */
+  always?: (command: string) => void;
   /** Without a loaded model, answer from the docs (Salty's book mode). */
   book?: boolean;
   placeholder: () => string;
@@ -22,6 +29,8 @@ export interface ConvoOptions {
   changed?: () => void;
   /** Start a new conversation from these turns (Branch from here); without it the action is not offered. */
   branch?: (turns: Turn[]) => void;
+  /** The model wrote the chat's title. */
+  titled?: (title: string) => void;
   /** Whether the next reply shows its speed large (the first reply ever); `spoke` is told once it has. */
   speed?: () => boolean;
   spoke?: () => void;
@@ -31,9 +40,8 @@ export class Convo {
   turns: Turn[] = [];
   streaming = false;
   think = true;
-  // the streams in flight: the chat's own round and any helpers running beside it
-  private chatIds = new Set<number>();
-  private stopping = false;
+  /** The conversation in the agent that this pane shows. */
+  chatId: string | null = null;
   private openWork = new Set<number>();
   // tool rows opened to show their result, by call id
   private openRows = new Set<string>();
@@ -126,7 +134,7 @@ export class Convo {
       const act = t.closest<HTMLElement>("[data-act]");
       if (act) { this.act(act.dataset.act as string, Number(act.dataset.i)); return; }
       const dec = t.closest<HTMLElement>("[data-decide]");
-      if (dec) { decideAction(dec.dataset.decide as string, dec.dataset.approve !== undefined, dec.dataset.always !== undefined); return; }
+      if (dec) { this.decide(dec.dataset.decide as string, dec.dataset.approve !== undefined, dec.dataset.always !== undefined); return; }
       const ext = t.closest<HTMLAnchorElement>("a[data-ext]");
       if (ext) e.preventDefault();
     });
@@ -135,23 +143,56 @@ export class Convo {
       const d = (e.target as HTMLElement).closest("summary")?.parentElement;
       if (d instanceof HTMLDetailsElement && d.classList.contains("think")) this.thinkOpen.set(Number(d.dataset.i), !d.open);
     }, true);
+    api.agent.onEvent((ev) => this.onEvent(ev));
     this.chrome();
     this.draw();
   }
 
+  /** What the agent says about the conversation shown here. */
+  private onEvent(ev: AgentEvent): void {
+    if (ev.type === "folders" || ev.chat !== this.chatId) return;
+    if (ev.type === "turns") {
+      this.turns.length = Math.min(this.turns.length, ev.from);
+      this.turns.push(...(ev.turns as Turn[]));
+      this.turns.length = ev.len;
+      // the first reply's speed is on screen once it is final
+      if (this.turns.some((t) => t.speed?.done)) this.opts.spoke?.();
+      this.schedule();
+    } else if (ev.type === "status") {
+      const was = this.streaming;
+      this.streaming = ev.streaming;
+      // a question typed during the reply is settled first: it goes, or (after a stop) returns to the composer
+      if (was && !ev.streaming) this.ended(ev.stopped);
+      this.chrome(); this.draw(); this.opts.changed?.();
+    } else {
+      this.opts.titled?.(ev.title);
+    }
+  }
+
+  /** A reply ended: whoever waited for it is told, and a question typed meanwhile goes, unless the reply was stopped. */
+  private ended(stopped: boolean): void {
+    this.idlers.splice(0).forEach((r) => r());
+    const next = this.queued;
+    this.queued = null;
+    if (next && !stopped) setTimeout(() => void this.send(next.text, next.files));
+    else if (next) { this.ta.value = next.text; this.attached = next.files; this.drawAttached(); }
+  }
+
   focus(): void { this.ta.focus(); }
 
-  /** Show another conversation: its turns, with this pane's per-conversation state reset. */
-  load(turns: Turn[]): void {
-    this.stop();
-    this.turns = turns; this.openWork.clear(); this.openRows.clear(); this.thinkOpen.clear(); this.editing = -1;
+  /** Show a conversation of the agent: its turns, with this pane's per-conversation state reset. */
+  load(id: string | null, turns: Turn[], streaming = false): void {
+    this.chatId = id;
+    this.turns = turns; this.streaming = streaming; this.openWork.clear(); this.openRows.clear(); this.thinkOpen.clear(); this.editing = -1;
     this.draw(); this.chrome();
   }
 
+  /** Start over: Salty's conversation is not kept, so the agent drops it. */
   clear(): void {
+    const id = this.chatId;
     this.stop();
-    this.turns = []; this.openWork.clear(); this.openRows.clear(); this.thinkOpen.clear();
-    this.draw(); this.chrome();
+    if (id) void api.agent.request("DELETE", `/a/v1/chats/${id}`).catch(() => undefined);
+    this.load(null, []);
   }
 
   /** Redraw what depends on the machine: the placeholder, the send button and the empty state. */
@@ -175,7 +216,7 @@ export class Convo {
     const bookOnly = this.opts.book && !model;
     this.tgl.innerHTML = (bookOnly ? "" : `<button type="button" data-think class="${this.think ? "on" : ""}">Thinking</button>`)
       + (this.queued ? `<span class="acc">${this.streaming ? "Sends when this reply ends" : "Sends when the model is ready"}: ${esc(this.queued.text.slice(0, 40))}${this.queued.text.length > 40 ? "..." : ""}</span>` : "")
-      + (bookOnly ? `<span>Answers come from Basalt's docs</span>` : this.opts.book ? `<span>Reads Basalt's docs and this machine's state</span>` : `${this.opts.agent()?.mode ? `<span>${esc(this.opts.agent()?.mode as string)}</span>` : ""}<span>Sampling: the model's own</span>`)
+      + (bookOnly ? `<span>Answers come from Basalt's docs</span>` : this.opts.book ? `<span>Reads Basalt's docs and this machine's state</span>` : `${modeFor(this.opts.kind(), this.opts.folderId?.()) ? `<span>${esc(modeFor(this.opts.kind(), this.opts.folderId?.()))}</span>` : ""}<span>Sampling: the model's own</span>`)
       + (ctx ? `<span class="r">${counted ? "" : "~"}${used >= 1000 ? `${(used / 1000).toFixed(1)}K` : used} / ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}</span>` : "");
   }
 
@@ -189,8 +230,7 @@ export class Convo {
       const files = this.turns[i].files || [];
       if (!text && !files.length) return;
       this.editing = -1;
-      this.turns.splice(i);
-      void this.send(text ?? "", files);
+      void this.send(text ?? "", files, i);
       return;
     }
     if (what === "regen") {
@@ -199,8 +239,7 @@ export class Convo {
       while (u >= 0 && this.turns[u].role !== "user") u--;
       if (u < 0) return;
       const q = this.turns[u];
-      this.turns.splice(u);
-      void this.send(q.content, q.files || []);
+      void this.send(q.content, q.files || [], u);
       return;
     }
     if (what === "branch") { this.opts.branch?.(structuredClone(this.turns.slice(0, this.groupEnd(i)))); return; }
@@ -216,7 +255,7 @@ export class Convo {
   private decideKey(yes: boolean): boolean {
     const held = this.turns.find((t) => t.role === "tool" && t.pending && !t.decided);
     if (!held?.pending) return false;
-    decideAction(held.pending.id, yes);
+    this.decide(held.pending.id, yes, false);
     return true;
   }
 
@@ -234,10 +273,17 @@ export class Convo {
   }
 
   stop(): void {
-    if (!this.streaming) return;
-    this.stopping = true;
-    denyAll();
-    this.chatIds.forEach((id) => void api.chat.abort(id));
+    if (!this.streaming || !this.chatId) return;
+    void api.agent.request("POST", `/a/v1/chats/${this.chatId}/stop`).catch((e) => shell.toast((e as Error).message));
+  }
+
+  /** The user's decision on a held action; for a command, whether to allow it from now on. */
+  private decide(id: string, yes: boolean, always: boolean): void {
+    if (!this.chatId) return;
+    const command = this.turns.find((t) => t.pending?.id === id)?.pending?.command ?? "";
+    void api.agent.request("POST", `/a/v1/chats/${this.chatId}/decide`, { id, approve: yes, always })
+      .then(() => { if (always && yes) this.opts.always?.(command); })
+      .catch((e) => shell.toast((e as Error).message));
   }
 
   /** Read pasted or dropped files: text files by content, images as data URLs when the model reads images. */
@@ -259,7 +305,8 @@ export class Convo {
     this.att.innerHTML = this.attached.map((a, i) => `<span class="af">${a.image ? `<img src="${esc(a.image)}" alt="">` : ICON.doc}<span>${esc(a.name)}</span><em>${esc(kb(a.size))}</em><button type="button" data-unattach="${i}" title="Remove">${ICON.close}</button></span>`).join("");
   }
 
-  async send(text = this.ta.value.trim(), files: Attachment[] = this.attached): Promise<void> {
+  /** Ask a question: `from` is the turn an edited or regenerated question starts at (it and what follows go). */
+  async send(text = this.ta.value.trim(), files: Attachment[] = this.attached, from?: number): Promise<void> {
     if (!text && !files.length) return;
     if (this.streaming || (!loadedModel() && !this.opts.book && modelComing())) {
       // typing never waits on the model: the question goes as soon as this reply ends, or the model is in
@@ -273,96 +320,31 @@ export class Convo {
     if (!model && !this.opts.book) return;
     this.ta.value = ""; this.resize();
     if (files === this.attached) { this.attached = []; this.drawAttached(); }
-    this.turns.push({ role: "user", content: text, ...(files.length ? { files } : {}) });
-    if (!model) {
-      await this.book(text);
-      return;
-    }
-    this.streaming = true; this.stopping = false;
+    this.streaming = !!model;
     this.chrome(); this.draw(); this.opts.changed?.();
-    const agent = this.opts.agent();
-    await run({
-      turns: this.turns, agent,
-      stream: (m, sent, last) => this.round(model, agent, m, sent, last),
-      exec: (c, t) => (agent as Agent).exec(c, t, this.context(model)),
-      prepare: () => { if (compact(this.turns, num(S.frame?.engine?.max_context) ? (S.frame?.engine?.max_context as number) : 0)) this.chrome(); },
-      changed: () => this.draw(),
-    });
-    this.streaming = false; this.chatIds.clear();
-    this.chrome(); this.draw(); this.opts.changed?.();
-    this.idlers.splice(0).forEach((r) => r());
-    const next = this.queued;
-    this.queued = null;
-    if (next && !this.stopping) void this.send(next.text, next.files);
-    else if (next) { this.ta.value = next.text; this.attached = next.files; this.drawAttached(); this.chrome(); }
-  }
-
-  /** Book mode: no model is loaded, so Salty answers from the docs alone, as a list of the matching sections. */
-  private async book(q: string): Promise<void> {
-    const m: Turn = { role: "assistant", content: "", query: q, alone: true };
-    this.turns.push(m);
     try {
-      const r = await req<{ results?: DocHit[] }>("GET", `/m/v1/docs/search?q=${encodeURIComponent(q)}`);
-      m.hits = (r.results || []).slice(0, 6);
+      const id = await this.opts.ensureChat();
+      this.chatId = id;
+      const ctx = S.frame?.engine?.max_context;
+      await api.agent.request("POST", `/a/v1/chats/${id}/send`, {
+        text, files, from, agent: this.opts.kind(), think: this.think, big: this.opts.speed?.() ?? false, model,
+        max_context: num(ctx) ? ctx : 0, tz_min: new Date().getTimezoneOffset(),
+      }, true);
     } catch (e) {
-      m.error = (e as Error).message;
+      this.streaming = false;
+      shell.toast((e as Error).message);
+      this.chrome(); this.draw(); this.opts.changed?.();
     }
-    this.draw(); this.chrome();
   }
 
   /** Open one docs section from a book-mode list: its text arrives as Salty's next turn. */
   private async openDoc(path: string, heading: string): Promise<void> {
-    const r = await req<{ content?: string; error?: string }>("GET", `/m/v1/docs/read?path=${encodeURIComponent(path)}&section=${encodeURIComponent(heading)}`).catch((e: Error): { content?: string; error?: string } => ({ error: e.message }));
-    this.turns.push({ role: "assistant", alone: true, content: r.content ?? "", error: r.error, stats: `docs/${path} · ${heading}` });
-    this.draw();
+    if (!this.chatId) return;
+    await api.agent.request("POST", `/a/v1/chats/${this.chatId}/doc`, { path, heading }, true).catch((e) => shell.toast((e as Error).message));
     // a section is read from its top
-    const last = this.msgs.lastElementChild as HTMLElement | null;
-    if (last) this.msgs.scrollTop = last.offsetTop - this.msgs.offsetTop - 12;
-  }
-
-  private round(model: string, agent: Agent | null, m: Turn, sent: SentMessage[], last: boolean): Promise<Round> {
-    const body: Record<string, unknown> = {
-      model, messages: sent, stream_options: { include_usage: true }, chat_template_kwargs: { enable_thinking: this.think },
-    };
-    if (!this.think) body.reasoning_effort = "none";
-    if (agent && !last) body.tools = agent.tools;
-    const acc: ToolCall[] = [];
-    const t0 = performance.now();
-    let first = 0, end = 0, chunks = 0, finish = "";
-    const big = !m.speed && (this.opts.speed?.() ?? false);
-    let usage: { completion_tokens?: number; prompt_tokens?: number } | null = null;
-    return new Promise<Round>((resolve, reject) => {
-      const onEvent = (ev: ChatEvent): void => {
-        if (ev.type === "chunk") {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const d = ev.data as any;
-          if (d?.usage) usage = d.usage;
-          const ch = d?.choices?.[0];
-          if (ch?.finish_reason) finish = ch.finish_reason;
-          const dl = ch?.delta;
-          if (!dl) return;
-          if (dl.tool_calls) toolDeltas(acc, dl.tool_calls);
-          const rc = dl.reasoning_content || dl.reasoning || "";
-          if (!rc && !dl.content && !dl.tool_calls) return;
-          if (!first) first = performance.now();
-          end = performance.now(); chunks++;
-          if (rc) m.reasoning = (m.reasoning || "") + rc;
-          if (dl.content) m.content += dl.content;
-          if (big) m.speed = { tps: chunks > 1 ? (chunks - 1) / ((end - first) / 1000) : 0, ttft: (first - t0) / 1000, n: chunks };
-          this.schedule();
-          return;
-        }
-        const n = usage?.completion_tokens ?? chunks;
-        if (usage?.prompt_tokens != null) m.usage = { prompt: usage.prompt_tokens, completion: usage.completion_tokens ?? n };
-        const rate = first && end > first && n > 1 ? (n - 1) / ((end - first) / 1000) : 0;
-        m.stats = [rate ? `${Math.round(rate)} tok/s` : "", first ? `${((first - t0) / 1000).toFixed(2)} s to first token` : "", n ? `${n} tokens` : ""].filter(Boolean).join(" · ");
-        if (big && first) { m.speed = { tps: rate, ttft: (first - t0) / 1000, n, done: true }; this.opts.spoke?.(); }
-        if (this.stopping) { const e = new Error("stopped"); e.name = "AbortError"; reject(e); }
-        else if (ev.type === "done") resolve({ finish, calls: calls(acc) });
-        else reject(new Error(ev.error));
-      };
-      api.chat.start({ ...body, messages: sent }, (ev) => { if (ev.type !== "chunk") this.chatIds.delete(ev.id); onEvent(ev); })
-        .then((id) => { this.chatIds.add(id); if (this.stopping) void api.chat.abort(id); }, reject);
+    requestAnimationFrame(() => {
+      const last = this.msgs.lastElementChild as HTMLElement | null;
+      if (last) this.msgs.scrollTop = last.offsetTop - this.msgs.offsetTop - 12;
     });
   }
 
@@ -373,26 +355,12 @@ export class Convo {
 
   private schedule(): void {
     if (this.frame) return;
-    this.frame = requestAnimationFrame(() => { this.frame = 0; this.draw(); });
-  }
-
-  /** The context calls run in: redraw, and ask a helper agent on the same model, out of sight of this chat. */
-  private context(model: string): ExecContext {
-    const ctx: ExecContext = {
-      changed: () => this.draw(),
-      ask: async (sub, task) => {
-        const turns: Turn[] = [{ role: "user", content: task }];
-        await run({ turns, agent: sub, stream: (m, sent, last) => this.round(model, sub, m, sent, last), exec: (c, t) => sub.exec(c, t, ctx), changed: () => {} });
-        const last = turns.filter((t) => t.role === "assistant").pop();
-        return { answer: last?.content || last?.error || "The helper gave no answer.", steps: turns.filter((t) => t.role === "tool").length };
-      },
-    };
-    return ctx;
+    this.frame = requestAnimationFrame(() => { this.frame = 0; this.draw(); this.chrome(); });
   }
 
   /** One tool call as a row; a held edit or command adds its diff or command line and the approve and deny buttons. */
   private toolRow(c: ToolCall, res: Turn | undefined): string {
-    const r = this.opts.agent()?.row(c) ?? { verb: c.function.name, arg: "", icon: ICON.pulse };
+    const r = rowFor(this.opts.kind(), c);
     const state = !res || (!res.content && !res.pending) ? "running" : res.pending ? "waiting for you" : res.content.startsWith("Error") ? "error" : res.decided === "denied" ? "denied" : [res.note, res.compacted ? "shortened" : ""].filter(Boolean).join(" · ");
     const done = !!res?.content && !res.pending;
     let h = `<div class="tch${done ? " can" : ""}"${done ? ` data-row="${esc(c.id)}"` : ""}><span class="ti">${r.icon}</span><span>${esc(r.verb)}</span><span class="ta">${esc(r.arg)}</span><span class="to${state === "running" || state === "waiting for you" ? " run" : ""}">${esc(state)}</span></div>`;
@@ -473,7 +441,7 @@ export class Convo {
       if (bubble) h += `<div class="bb">${think}${sp.body ? render(sp.body) : ""}${caret && !sp.body ? caret : ""}</div>`;
       if (answer.error) h += `<div class="err-line">${esc(answer.error)}</div>`;
       if (answer.stopped) h += `<div class="st">stopped</div>`;
-      const stats = [this.opts.agent() && work.length ? `${work.length} tool call${work.length === 1 ? "" : "s"}` : "", answer.stats || ""].filter(Boolean).join(" · ");
+      const stats = [this.opts.kind() !== "none" && work.length ? `${work.length} tool call${work.length === 1 ? "" : "s"}` : "", answer.stats || ""].filter(Boolean).join(" · ");
       if (stats && !live) h += `<div class="st">${esc(stats)}</div>`;
       if (!live && !this.streaming && !this.opts.book) {
         h += `<div class="acts${answer.error || answer.stopped ? " show" : ""}"><button type="button" data-act="copy" data-i="${i}">Copy</button><button type="button" data-act="regen" data-i="${i}">${answer.error || answer.stopped ? "Retry" : "Regenerate"}</button>`
@@ -535,50 +503,6 @@ export async function readAttachment(f: File, images: boolean): Promise<Attachme
   const text = await f.text();
   if (text.includes("\u0000")) throw new Error(`${name} is not a text file or an image`);
   return { name, size: f.size, text };
-}
-
-/** The first line of a model's title answer, without quotes, a "Title:" lead or a final full stop. */
-export function cleanTitle(raw: string): string {
-  const line = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim().split("\n")[0] ?? "";
-  return sentenceCase(line.replace(/^(title\s*:\s*)/i, "").replace(/^["'*`]+|["'*`]+$/g, "").replace(/[.!]+$/, "").trim()).slice(0, 60);
-}
-
-/** Sentence case, as everywhere in the UI: words after the first lose a leading capital, while acronyms (KV, GPU),
- * mixed-case names (vLLM) and file names (greet.py) stay as written. */
-export function sentenceCase(title: string): string {
-  const keep = (w: string) => /[A-Z].*[A-Z]|[a-z].*[A-Z]|[\d._/]/.test(w);
-  return title.split(" ").map((word, n) => word.split("-").map((w, k) => {
-    if (keep(w)) return w;
-    if (n === 0 && k === 0) return w.charAt(0).toUpperCase() + w.slice(1);
-    return w.charAt(0).toLowerCase() + w.slice(1);
-  }).join("-")).join(" ");
-}
-
-/** A 3 to 6 word title for a conversation, from its first question and reply, asked of the loaded model with thinking
- * off. Empty when no model is loaded. */
-export function shortTitle(turns: Turn[]): Promise<string> {
-  const model = loadedModel();
-  const q = turns.find((t) => t.role === "user")?.content ?? "";
-  const a = turns.find((t) => t.role === "assistant" && t.content)?.content ?? "";
-  if (!model || !q) return Promise.resolve("");
-  const body = {
-    model, max_tokens: 24, reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false },
-    messages: [
-      { role: "system" as const, content: "Write a title of 3 to 6 words for this conversation. Answer with the title alone." },
-      { role: "user" as const, content: `Question: ${q.slice(0, 1200)}\n\nReply: ${split("", a).body.slice(0, 1200)}` },
-    ],
-  };
-  return new Promise((resolve) => {
-    let text = "";
-    void api.chat.start(body, (ev) => {
-      if (ev.type === "chunk") {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        text += (ev.data as any)?.choices?.[0]?.delta?.content ?? "";
-        return;
-      }
-      resolve(ev.type === "done" ? cleanTitle(text) : "");
-    }).catch(() => resolve(""));
-  });
 }
 
 /** The first reply's speed, large and calm: live while it streams, the final figures once it ends. */

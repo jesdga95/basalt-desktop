@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
-import type { ChatEvent, StreamMessage } from "../src/shared/api";
+import type { StreamMessage } from "../src/shared/api";
 import { Service } from "../src/main/service";
 import { makeCert } from "./tls-helper";
 
@@ -26,7 +26,7 @@ let dir: string;
 let service: Service;
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "basalt-service-"));
-  service = new Service({ userData: dir, codec: { encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString() }, hostname: "test" });
+  service = new Service({ userData: dir, resources: dir, codec: { encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString() }, hostname: "test" });
   closers.push(() => service.shutdown(), () => rmSync(dir, { recursive: true, force: true }));
 });
 afterEach(() => { while (closers.length) closers.pop()!(); });
@@ -61,32 +61,12 @@ describe("Service", () => {
     expect(service.currentMachine()?.id).toBe(a.id);
   });
 
-  it("streams chat events and ends with done", async () => {
-    service.store.add(lan("a", await fakeManager("a")));
-    const events: ChatEvent[] = [];
-    const finished = new Promise<void>((r) => void service.chat(7, { messages: [] }, (e) => { events.push(e); if (e.type !== "chunk") r(); }));
-    await finished;
-    expect(events).toEqual([{ id: 7, type: "chunk", data: { from: "a" } }, { id: 7, type: "done" }]);
-  });
-
-  it("reports a chat error as an event", async () => {
-    service.store.add(lan("a", await fakeManager("a")));
-    const server = https.createServer({ key: cert.key, cert: cert.cert }, (req, res) => { req.resume(); res.statusCode = 503; res.end('{"error":"no model loaded"}'); });
-    const port = await new Promise<number>((r) => server.listen(0, "127.0.0.1", () => r((server.address() as net.AddressInfo).port)));
-    closers.push(() => { server.closeAllConnections(); server.close(); });
-    const m = service.store.add(lan("down", port));
-    service.selectMachine(m.id);
-    const events: ChatEvent[] = [];
-    await new Promise<void>((r) => void service.chat(1, {} as never, (e) => { events.push(e); r(); }));
-    expect(events).toEqual([{ id: 1, type: "error", error: "no model loaded" }]);
-  });
-
-  it("asks another machine than the selected one when told to", async () => {
-    const a = service.store.add(lan("a", await fakeManager("a")));
-    const b = service.store.add(lan("b", await fakeManager("b")));
+  it("tells the agent where the current machine is, tunnel and fingerprint as the app uses them", async () => {
+    expect(await service.endpoint()).toBeNull();
+    const port = await fakeManager("a");
+    const a = service.store.add(lan("a", port));
     service.selectMachine(a.id);
-    expect(await service.request("GET", "/x")).toMatchObject({ name: "a" });
-    expect(await service.request("GET", "/x", undefined, b.id)).toMatchObject({ name: "b" });
+    expect(await service.endpoint()).toEqual({ host: "127.0.0.1", port, fingerprint: cert.fingerprint, token: "tok-a" });
   });
 
   it("shares one stream and follows the selected machine", async () => {

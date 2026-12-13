@@ -1,6 +1,6 @@
 // The Manager protocol client: JSON requests, the event stream with reconnect, and streamed chat completions.
 import { WebSocket } from "ws";
-import type { StreamMessage, StreamStatus } from "../shared/api";
+import type { ModelEndpoint, StreamMessage, StreamStatus } from "../shared/api";
 import { openWebSocket, PinnedAgent, readText, send, type Target } from "./pinned";
 
 export interface ManagerEndpoint {
@@ -113,39 +113,9 @@ export class ManagerClient {
     };
   }
 
-  /** Streamed chat completion through the Manager's proxy: each `data:` frame goes to `onEvent`, resolves after [DONE]. */
-  async chat(body: Record<string, unknown>, onEvent: (data: unknown) => void, signal?: AbortSignal): Promise<void> {
-    const res = await send(this.target, this.agent, {
-      method: "POST",
-      path: "/v1/chat/completions",
-      headers: { ...this.headers(true, true), accept: "text/event-stream" },
-      body: JSON.stringify({ ...body, stream: true }),
-      signal,
-    });
-    const status = res.statusCode ?? 0;
-    if (status < 200 || status >= 300) throw new Error(errorText(status, await readText(res)));
-    res.setEncoding("utf8");
-    let buf = "";
-    for await (const piece of res as AsyncIterable<string>) {
-      buf += piece;
-      let at: number;
-      while ((at = buf.search(/\r?\n\r?\n/)) >= 0) {
-        const frame = buf.slice(0, at);
-        buf = buf.slice(at).replace(/^\r?\n\r?\n/, "");
-        if (this.frame(frame, onEvent)) return;
-      }
-    }
-    if (buf.trim() && this.frame(buf, onEvent)) return;
-    throw new Error("The reply was cut off: the engine stopped or the connection to it closed. Retry once the engine runs again.");
-  }
-
-  /** Handle one SSE frame; true when it was [DONE]. */
-  private frame(frame: string, onEvent: (data: unknown) => void): boolean {
-    const data = frame.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
-    if (data === "") return false;
-    if (data === "[DONE]") return true;
-    onEvent(JSON.parse(data));
-    return false;
+  /** What the agent needs to call this machine itself. */
+  endpoint(): ModelEndpoint {
+    return { host: this.ep.host, port: this.ep.port, fingerprint: this.ep.fingerprint, token: this.ep.token };
   }
 
   private headers(auth: boolean, json: boolean): Record<string, string> {

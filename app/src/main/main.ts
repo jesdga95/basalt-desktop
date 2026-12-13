@@ -1,7 +1,7 @@
-// The Electron main process: one window, the IPC surface the renderer uses, and the connections to Managers.
+// The Electron main process: one window, the IPC surface the renderer uses, and the agent process and the connections to Managers.
 import { app, BrowserWindow, safeStorage, shell } from "electron";
 import path from "node:path";
-import { ChatStore } from "./chats";
+import { AgentProcess } from "./agent";
 import { registerIpc } from "./ipc";
 import type { TokenCodec } from "./machines";
 import { Service } from "./service";
@@ -39,12 +39,13 @@ const keychainCodec: TokenCodec = {
 };
 
 void app.whenReady().then(() => {
-  const service = new Service({
-    userData: app.getPath("userData"),
-    codec: keychainCodec,
-  });
-  registerIpc(service, new ChatStore(app.getPath("userData")));
-  app.on("will-quit", () => service.shutdown());
+  const userData = app.getPath("userData");
+  // the installer's copy of the binaries: next to the app when packaged, in the project's resources in development
+  const resources = app.isPackaged ? process.resourcesPath : path.join(__dirname, "..", "resources");
+  const service = new Service({ userData, resources, codec: keychainCodec });
+  const agent = new AgentProcess({ userData, resources });
+  registerIpc(service, agent);
+  app.on("will-quit", () => { agent.stop(); service.shutdown(); });
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });

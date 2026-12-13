@@ -12,8 +12,9 @@ files:
   - "!dist/**/*.map"
   - package.json
 extraResources:
-  - from: resources/release.pub
-    to: release.pub
+  # the agent and the Manager for every OS: the agent runs here, the Manager serves local mode and the SSH install
+  - from: resources/bin
+    to: bin
 mac:
   category: public.app-category.developer-tools
   target:

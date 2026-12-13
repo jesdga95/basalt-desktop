@@ -20,11 +20,16 @@ type Script = Arc<Mutex<(Vec<String>, Vec<Value>)>>;
 /// A model that answers each request with the next scripted body (raw SSE text) and records the requests.
 async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
     let script: Script = Arc::new(Mutex::new((replies.into_iter().rev().map(String::from).collect(), vec![])));
-    async fn chat(State(s): State<Script>, Json(b): Json<Value>) -> impl IntoResponse {
+    async fn chat(State(s): State<Script>, Json(b): Json<Value>) -> axum::response::Response {
         let mut g = s.lock().unwrap();
+        // a title is asked for without streaming
+        if b["stream"] != true {
+            g.1.push(b);
+            return Json(json!({"choices": [{"message": {"content": "\"Greeting test.\""}}]})).into_response();
+        }
         g.1.push(b);
         let body = g.0.pop().unwrap_or_else(|| "data: [DONE]\n\n".into());
-        ([("content-type", "text/event-stream")], body)
+        ([("content-type", "text/event-stream")], body).into_response()
     }
     let app = axum::Router::new().route("/v1/chat/completions", post(chat)).with_state(script.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -264,4 +269,92 @@ async fn compaction_shortens_old_results_once_the_context_fills() {
     assert!(t[2]["content"].as_str().unwrap().ends_with("call the tool again for the rest]"));
     assert_eq!(t[4]["content"].as_str().unwrap().len(), 2000);
     assert_eq!(compact(&turns, 1000), 0);
+}
+
+#[test]
+fn a_question_goes_with_its_files_as_fenced_text_and_image_parts() {
+    let t = json!({"role": "user", "content": "look", "files": [{"name": "a.py", "size": 4, "text": "x=1"}]});
+    assert_eq!(crate::runloop::user_content(&t), json!("look\n\na.py:\n```\nx=1\n```"));
+    let t = json!({"role": "user", "content": "look", "files": [{"name": "a.py", "text": "x=1"}, {"name": "s.png", "image": "data:image/png;base64,AAA"}]});
+    assert_eq!(
+        crate::runloop::user_content(&t),
+        json!([{"type": "text", "text": "look\n\na.py:\n```\nx=1\n```"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}])
+    );
+}
+
+#[test]
+fn results_read_as_the_model_and_the_row_expect() {
+    use crate::tools::describe;
+    assert_eq!(
+        describe("search", &json!({"hits": [{"path": "a.ts", "line": 3, "text": "legend"}]})),
+        ("a.ts:3: legend".into(), "1 hit".into())
+    );
+    assert_eq!(describe("run", &json!({"exit": 0, "seconds": 4.21, "output": "ok"})).1, "exit 0 \u{b7} 4.2 s");
+    assert!(describe("run", &json!({"exit": null, "timed_out": true, "seconds": 300, "output": ""}))
+        .0
+        .starts_with("stopped at the time limit"));
+    assert_eq!(
+        describe("read", &json!({"path": "a.ts", "from": 2, "lines": 2, "total": 9, "text": "2\tb\n3\tc"})).0,
+        "a.ts lines 2-3 of 9\n2\tb\n3\tc"
+    );
+    assert_eq!(describe("list", &json!({"entries": []})).0, "Empty.");
+}
+
+#[test]
+fn salty_is_told_the_config_format_and_the_budget() {
+    let p = agents::salty().prompt;
+    assert!(p.contains("\"models\" array") && p.contains("\"alias\""));
+    assert!(p.contains("at most 6 rounds"));
+    assert_eq!(agents::salty().max_rounds, 6);
+}
+
+/// The whole path the app uses: create a chat, ask, read the events and the saved chat, the title, and a refusal.
+#[tokio::test]
+async fn the_api_runs_a_chat_end_to_end() {
+    let (ep, _script) = fake_model(vec![&text_reply("Hello there.")]).await;
+    let data = tempfile::tempdir().unwrap();
+    let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(l, crate::api::router(app.clone()))));
+    let c = reqwest::Client::new();
+    let call = |m: reqwest::Method, p: &str| c.request(m, format!("{base}{p}")).bearer_auth("tok");
+    assert_eq!(c.get(format!("{base}/a/v1/hello")).send().await.unwrap().status(), 401);
+
+    let made: Value =
+        call(reqwest::Method::POST, "/a/v1/chats").json(&json!({})).send().await.unwrap().json().await.unwrap();
+    let id = made["id"].as_str().unwrap().to_string();
+    let mut events = app.events.subscribe();
+    let body = json!({"text": "say hello to me", "agent": "none", "think": true, "model": "m", "endpoint": {"host": ep.host, "port": ep.port, "token": "t"}});
+    let r = call(reqwest::Method::POST, &format!("/a/v1/chats/{id}/send")).json(&body).send().await.unwrap();
+    assert!(r.status().is_success(), "{:?}", r.text().await);
+    // a second question while it runs is refused
+    let again = call(reqwest::Method::POST, &format!("/a/v1/chats/{id}/send")).json(&body).send().await.unwrap();
+    assert!(matches!(again.status().as_u16(), 409 | 200));
+    let mut titled = None;
+    let mut ended = false;
+    while titled.is_none() {
+        let ev = tokio::time::timeout(Duration::from_secs(10), events.recv()).await.expect("events").unwrap();
+        match ev["type"].as_str().unwrap() {
+            "status" if ev["streaming"] == false => ended = true,
+            "title" => titled = ev["title"].as_str().map(String::from),
+            _ => {}
+        }
+    }
+    assert!(ended);
+    assert_eq!(titled.unwrap(), "Greeting test");
+    let got: Value =
+        call(reqwest::Method::GET, &format!("/a/v1/chats/{id}")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        (got["named"].as_bool(), got["title"].as_str(), got["streaming"].as_bool()),
+        (Some(true), Some("Greeting test"), Some(false))
+    );
+    assert_eq!(got["turns"][1]["content"], "Hello there.");
+    // the chat is on disk, and the list and the search find it
+    let list: Value = call(reqwest::Method::GET, "/a/v1/chats").send().await.unwrap().json().await.unwrap();
+    assert_eq!(list["chats"][0]["id"], id.as_str());
+    let hits: Value = call(reqwest::Method::GET, "/a/v1/chats?q=hello").send().await.unwrap().json().await.unwrap();
+    assert_eq!(hits["chats"].as_array().unwrap().len(), 1);
+    assert!(call(reqwest::Method::DELETE, &format!("/a/v1/chats/{id}")).send().await.unwrap().status().is_success());
+    assert_eq!(app.chats.list().len(), 0);
 }

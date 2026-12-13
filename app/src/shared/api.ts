@@ -47,36 +47,31 @@ export type ContentPart = { type: "text"; text: string } | { type: "image_url"; 
 /** A message as sent to the engine: like ChatMessage, with a user message's images as content parts. */
 export type SentMessage = Omit<ChatMessage, "content"> & { content: string | ContentPart[] };
 
-/** The body of the proxied POST /v1/chat/completions; the main process always streams. */
-export interface ChatBody {
-  model?: string;
-  messages: SentMessage[];
-  [key: string]: unknown;
-}
-
-export type ChatEvent =
-  | { id: number; type: "chunk"; data: unknown }
-  | { id: number; type: "done" }
-  | { id: number; type: "error"; error: string };
-
 export interface InstallProgress {
   step: string;
   output: string;
 }
 
-/** A workspace folder on a machine: tools for a chat in it run there. */
-export interface ChatFolder { machine: string; id: string; name: string; path: string }
+/** A workspace folder on this computer: the agent's tools for a chat in it run there. */
+export interface ChatFolder { id: string; name: string; path: string }
+
+/** Where the agent reaches a machine's Manager and engine. The app resolves it (tunnels included); the token never reaches the page. */
+export interface ModelEndpoint { host: string; port: number; fingerprint: string | null; token: string }
 
 export interface ChatSummary { id: string; title: string; folder: ChatFolder | null; updated: number; /** The title was written by the model. */ named?: boolean }
 
 /** A chat that matched a search, with the text around the first match ("" when only the title matched). */
 export interface ChatHit extends ChatSummary { snippet: string }
 
-/** A saved conversation: the turns as the renderer keeps them (OpenAI messages plus display fields). */
-export interface ChatRecord extends ChatSummary { turns: unknown[] }
-
 /** A Manager found on the local network: where to pair, and the certificate it announced. */
 export interface FoundManager { name: string; host: string; port: number; fingerprint: string; version: string }
+
+/** What the agent pushes: a patch of a chat's turns (replace from `from`, cut to `len`), whether it streams, its title. */
+export type AgentEvent =
+  | { type: "turns"; chat: string; from: number; len: number; turns: unknown[] }
+  | { type: "status"; chat: string; streaming: boolean; stopped: boolean }
+  | { type: "title"; chat: string; title: string }
+  | { type: "folders" };
 
 export interface BasaltApi {
   machines: {
@@ -86,14 +81,6 @@ export interface BasaltApi {
     current(): Promise<MachineInfo | null>;
     /** Managers announcing themselves on the local network (mDNS), found in a short browse. */
     discover(): Promise<FoundManager[]>;
-  };
-  chats: {
-    list(): Promise<ChatSummary[]>;
-    get(id: string): Promise<ChatRecord>;
-    put(c: Omit<ChatRecord, "id" | "updated"> & { id?: string }): Promise<ChatRecord>;
-    remove(id: string): Promise<void>;
-    /** Chats whose title or messages hold every word of the query. */
-    search(q: string): Promise<ChatHit[]>;
   };
   /** A folder picked in the system dialog, or null when cancelled. */
   pickFolder(): Promise<string | null>;
@@ -105,14 +92,16 @@ export interface BasaltApi {
     ssh(target: string, sshArgs: string[], onProgress: (p: InstallProgress) => void): Promise<MachineInfo>;
   };
   manager: {
-    /** A Manager route on the current machine, or on `machine` (a workspace folder's). */
-    request(method: string, path: string, body?: unknown, machine?: string): Promise<unknown>;
+    /** A Manager route on the current machine. */
+    request(method: string, path: string, body?: unknown): Promise<unknown>;
     /** Subscribe to the current machine's stream; returns the unsubscribe function. */
     onStream(cb: (m: StreamMessage) => void, onStatus?: (s: StreamStatus) => void): () => void;
   };
-  chat: {
-    start(body: ChatBody, onEvent: (e: ChatEvent) => void): Promise<number>;
-    abort(id: number): Promise<void>;
+  agent: {
+    /** A route of the agent on this computer; with `withMachine`, the current machine's endpoint goes in the body as `endpoint`. */
+    request(method: string, path: string, body?: unknown, withMachine?: boolean): Promise<unknown>;
+    /** Subscribe to the agent's events (turn patches, status, titles); returns the unsubscribe function. */
+    onEvent(cb: (ev: AgentEvent) => void): () => void;
   };
   window: {
     platform: string;

@@ -40,7 +40,7 @@ async function setup(serveExits = false) {
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const port = await freePort();
   const env = { BASALT_MANAGER_BIN: fakeBinary(dir, serveExits), BASALT_MANAGER_ARGS: `--data-dir ${dir} --port ${port}` };
-  const local = new LocalManager({ userData: dir, env });
+  const local = new LocalManager({ resources: dir, env });
   cleanup.push(() => local.stop());
   return { local, port };
 }

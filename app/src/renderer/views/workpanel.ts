@@ -1,8 +1,8 @@
 // The panel beside a chat in a folder: the folder's files, and its git changes with a diff and a commit.
 import type { ChatFolder } from "../../shared/api";
 import { diffLines, errText, esc, html, ICON } from "../dom";
-import { reqOn, S } from "../store";
-import { rules, type Rules } from "../work";
+import { api } from "../store";
+import { rules, type Rules } from "../rows";
 
 interface Entry { path: string; dir: boolean }
 interface Change { path: string; code: string; added: number | null; removed: number | null }
@@ -32,12 +32,12 @@ export class WorkPanel {
     el.addEventListener("input", (e) => { const t = e.target as HTMLTextAreaElement; if (t.dataset.msg !== undefined) { this.message = t.value; this.commitState(); } });
   }
 
-  private base(): string { return `/m/v1/folders/${encodeURIComponent((this.folder as ChatFolder).id)}`; }
-  private req<T>(method: string, path: string, body?: unknown): Promise<T> { return reqOn<T>((this.folder as ChatFolder).machine, method, path, body); }
+  private base(): string { return `/a/v1/folders/${encodeURIComponent((this.folder as ChatFolder).id)}`; }
+  private req<T>(method: string, path: string, body?: unknown): Promise<T> { return api.agent.request(method, path, body) as Promise<T>; }
 
   /** Show `f` (or nothing for a chat without a folder) and read it again. */
   async show(f: ChatFolder | null): Promise<void> {
-    if (f?.id !== this.folder?.id || f?.machine !== this.folder?.machine) {
+    if (f?.id !== this.folder?.id) {
       this.entries.clear(); this.open = new Set([""]); this.diff = null; this.git = null; this.note = "";
     }
     this.folder = f;
@@ -49,7 +49,7 @@ export class WorkPanel {
     if (!this.folder) return;
     await Promise.all([...this.open].map((p) => this.loadDir(p)));
     try { this.git = await this.req<Git>("GET", `${this.base()}/git`); this.gitErr = ""; } catch (e) { this.git = null; this.gitErr = errText(e); }
-    const f = (await this.req<{ folders: ({ id: string } & Rules)[] }>("GET", "/m/v1/folders").catch(() => ({ folders: [] }))).folders.find((x) => x.id === this.folder?.id);
+    const f = (await this.req<{ folders: ({ id: string } & Rules)[] }>("GET", "/a/v1/folders").catch(() => ({ folders: [] }))).folders.find((x) => x.id === this.folder?.id);
     if (f) rules.set(f.id, { auto_edit: f.auto_edit, allow: f.allow });
     if (this.diff && !this.git?.changes.some((c) => c.path === this.diff?.path)) this.diff = null;
     this.draw();
@@ -73,7 +73,6 @@ export class WorkPanel {
   private draw(): void {
     const f = this.folder;
     if (!f) return;
-    const machine = S.machines.find((m) => m.id === f.machine)?.name || "another machine";
     const g = this.git;
     let h = `<div class="lbl">Files <span class="dim">${esc(f.name)}</span></div><div class="tree">${this.treeRows("", 0) || '<div class="note">Empty folder</div>'}</div>`;
     h += `<div class="lbl">Git ${g ? `<span class="dim">${esc(g.branch)}${g.ahead ? ` · ${g.ahead} ahead` : ""}${g.behind ? ` · ${g.behind} behind` : ""}</span>` : ""}</div>`;
@@ -94,7 +93,7 @@ export class WorkPanel {
     const r = rules.get(f.id) ?? { auto_edit: false, allow: [] };
     h += `<div class="lbl">Approvals</div><p class="note">${r.auto_edit ? "Edits apply without asking." : "Edits ask first."}</p><div class="act"><button type="button" class="btn q" data-autoedit>${r.auto_edit ? "Ask before edits" : "Apply edits without asking"}</button></div>`
       + (r.allow.length ? r.allow.map((c, i) => `<div class="gr" style="cursor:default"><span class="fi">${ICON.run}</span><span class="fn">${esc(c)}</span><span class="nums"><button type="button" class="btn q" data-unallow="${i}">Remove</button></span></div>`).join("") : `<p class="note">Commands always ask. "Always allow" on a command adds it here.</p>`);
-    h += `<p class="note wfoot">Git runs as you on ${esc(machine)}, with your identity and keys.</p>`;
+    h += `<p class="note wfoot">Git runs as you on this computer, with your identity and keys.</p>`;
     html(this.el, h);
     this.commitState();
   }

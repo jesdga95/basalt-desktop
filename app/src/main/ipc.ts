@@ -2,7 +2,7 @@
 import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { InstallProgress } from "../shared/api";
 import { PUSH, type Invocations, type Reply } from "../shared/channels";
-import type { ChatStore } from "./chats";
+import type { AgentProcess } from "./agent";
 import { discover } from "./discover";
 import { localGpu } from "./local";
 import type { Service } from "./service";
@@ -17,7 +17,7 @@ function handle<C extends keyof Invocations>(channel: C, fn: (e: IpcMainInvokeEv
   });
 }
 
-export function registerIpc(service: Service, chats: ChatStore): void {
+export function registerIpc(service: Service, agent: AgentProcess): void {
   const subscribed = new Set<number>();
   const push = (wc: WebContents, channel: string, payload: unknown): void => {
     if (!wc.isDestroyed()) wc.send(channel, payload);
@@ -28,11 +28,6 @@ export function registerIpc(service: Service, chats: ChatStore): void {
   handle("machines:select", (_e, id) => service.selectMachine(id));
   handle("machines:current", () => service.currentMachine());
   handle("machines:discover", () => discover());
-  handle("chats:list", () => chats.list());
-  handle("chats:get", (_e, id) => chats.get(id));
-  handle("chats:put", (_e, c) => chats.put(c as Parameters<ChatStore["put"]>[0]));
-  handle("chats:remove", (_e, id) => chats.remove(id));
-  handle("chats:search", (_e, q) => chats.search(q));
   handle("dialog:folder", async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     const r = await (win ? dialog.showOpenDialog(win, { properties: ["openDirectory"] }) : dialog.showOpenDialog({ properties: ["openDirectory"] }));
@@ -44,7 +39,20 @@ export function registerIpc(service: Service, chats: ChatStore): void {
   handle("pair:ssh", (e, target, sshArgs, progressId) =>
     service.pairSsh(target, sshArgs, (p: InstallProgress) => push(e.sender, PUSH.progress, { progressId, ...p })),
   );
-  handle("manager:request", (_e, method, path, body, machine) => service.request(method, path, body, machine));
+  handle("manager:request", (_e, method, path, body) => service.request(method, path, body));
+  handle("agent:request", async (_e, method, path, body, withMachine) => {
+    // the model's machine goes with the question; its token stays in this process
+    if (withMachine) body = { ...(body as object), endpoint: await service.endpoint() };
+    return agent.request(method, path, body);
+  });
+  const agentSubs = new Set<number>();
+  handle("agent:subscribe", (e) => {
+    const wc = e.sender;
+    if (agentSubs.has(wc.id)) return;
+    agentSubs.add(wc.id);
+    const off = agent.subscribe((ev) => push(wc, PUSH.agentEvent, ev));
+    wc.once("destroyed", () => { agentSubs.delete(wc.id); off(); });
+  });
   handle("stream:subscribe", (e) => {
     const wc = e.sender;
     if (subscribed.has(wc.id)) return;
@@ -55,8 +63,6 @@ export function registerIpc(service: Service, chats: ChatStore): void {
     );
     wc.once("destroyed", () => { subscribed.delete(wc.id); unsubscribe(); });
   });
-  handle("chat:start", (e, id, body) => service.chat(id, body, (ev) => push(e.sender, PUSH.chatEvent, ev)));
-  handle("chat:abort", (_e, id) => service.abortChat(id));
   handle("window:control", (e, op) => {
     const win = BrowserWindow.fromWebContents(e.sender);
     if (!win) return;

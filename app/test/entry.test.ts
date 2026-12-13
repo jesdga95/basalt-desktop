@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addPack, applyEntry, modelEntry } from "../src/renderer/entry";
 import { render } from "../src/renderer/markdown";
-import { SALTY_PROMPT } from "../src/renderer/salty";
 
 const config = `// the running file
 {
@@ -39,10 +38,5 @@ describe("model entries", () => {
   it("offers the config diff on entry code blocks only", () => {
     expect(render('```json\n{"alias": "qwen4", "kv": "nvfp4"}\n```')).toContain("data-entry");
     expect(render('```json\n{"qwen4": {"kv": "nvfp4"}}\n```')).not.toContain("data-entry");
-  });
-
-  it("asks Salty for entries in the config's own format", () => {
-    expect(SALTY_PROMPT).toContain('"models" array');
-    expect(SALTY_PROMPT).toContain('"alias"');
   });
 });
