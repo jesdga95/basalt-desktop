@@ -254,6 +254,10 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
                 lane["done"] = lane["total"].clone();
             }
             "failed" => {
+                let label = lane["label"].as_str().unwrap_or("");
+                if ev["damaged"] == true {
+                    return Err(format!("The download of {label} was damaged, so I removed it. Try again."));
+                }
                 let why = ev["error"].as_str().unwrap_or("failed").to_string();
                 return Err(format!("{}: {why}", lane["label"].as_str().unwrap_or("")));
             }

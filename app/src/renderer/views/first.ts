@@ -22,7 +22,7 @@ export interface Setup {
 export interface CatalogModel { id: string; name: string; type: string; input: string[]; maxContext: number; repo?: string; guide?: string; expertsInRam?: boolean; maxGpus?: number }
 export interface LocalPack { file: string; dir: string; path: string; size: number; model?: string; writable: boolean }
 export interface ModelsAnswer { dirs: { path: string; writable: boolean }[]; local: LocalPack[]; catalog: { models: CatalogModel[] }; downloading: string[]; paused: { file: string; done: number }[] }
-export interface RemoteFile { file: string; size: number; sha256: string }
+export interface RemoteFile { file: string; size: number; sha256: string; revision?: string }
 interface Release { tag: string; pick?: { name: string; size: number } | null }
 
 /** The pack of a model among a repo's files, as the Manager picks it: names that start with the id, NVFP4 first. */

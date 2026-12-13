@@ -238,10 +238,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::new(root.path().to_path_buf());
         let a = Archive { path: "x/a.tar.xz", size: 0, sha256: "00" };
-        assert!(fetch_from(&fetch::client(), &url, &a, &paths, |_, _| {})
-            .await
-            .unwrap_err()
-            .contains("does not match"));
+        assert_eq!(fetch_from(&fetch::client(), &url, &a, &paths, |_, _| {}).await.unwrap_err(), fetch::DAMAGED);
         assert!(ready(&paths).is_none());
     }
 
