@@ -2,7 +2,6 @@
 // which streams the model's reply, runs the tools and keeps the chat; this pane sends questions, decisions and stops,
 // and draws the patches of turns the agent sends back. The chat and Salty's panel each hold one.
 import type { AgentEvent, ToolCall } from "../shared/api";
-import { formDialog } from "./dialog";
 import { chatLevel, fit, levels, rememberLevel, takesImages, think } from "./thinking";
 import { counts, diffRows, errText, esc, ic, lightbox, num } from "./dom";
 import { render, split } from "./markdown";
@@ -95,7 +94,8 @@ export class Convo {
   private frame = 0;
   // the markup each message was last drawn with, so a redraw replaces only the messages that changed
   private drawn: string[] = [];
-  // the user message being edited in place, by turn index
+  // the user message being edited in place: its turn index and the text it had when the editor opened
+  private editing: { i: number; text: string } | null = null;
   private idlers: (() => void)[] = [];
   // a question typed while a reply streams, sent when it ends
   private queued: { text: string; files: Attachment[] } | null = null;
@@ -117,6 +117,15 @@ export class Convo {
     this.att = root.querySelector(".atts") as HTMLElement;
     this.dock = root.querySelector(".dock") as HTMLElement;
     this.gateEl = root.querySelector(".gate") as HTMLElement;
+    this.thread.addEventListener("input", (e) => {
+      const ta = e.target as HTMLTextAreaElement;
+      if (ta.matches(".me.editing textarea")) { this.growEdit(ta); this.editState(); }
+    });
+    this.thread.addEventListener("keydown", (e) => {
+      if (!(e.target as HTMLElement).matches(".me.editing textarea")) return;
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.sendEdit(); }
+      else if (e.key === "Escape") { e.preventDefault(); this.cancelEdit(); }
+    });
     this.dock.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-allow]");
       if (b && !b.disabled) this.answer1(b.dataset.allow as string);
@@ -212,6 +221,8 @@ export class Convo {
     const img = t.closest<HTMLElement>("[data-img]");
     if (img) { this.opts.openFile?.(img.dataset.img as string); return; }
     if (row && !row.disabled) { const id = row.dataset.row as string; if (this.openRows.has(id)) this.openRows.delete(id); else this.openRows.add(id); this.draw(); return; }
+    if (t.closest("[data-edit-cancel]")) { this.cancelEdit(); return; }
+    if (t.closest("[data-edit-send]")) { this.sendEdit(); return; }
     const act = t.closest<HTMLElement>("[data-act]");
     if (act) { this.act(act.dataset.act as string, Number(act.dataset.i)); return; }
     const ext = t.closest<HTMLAnchorElement>("a[data-ext]");
@@ -271,7 +282,7 @@ export class Convo {
   /** Show a conversation of the agent: its turns, with this pane's per-conversation state reset. */
   load(id: string | null, turns: Turn[], streaming = false): void {
     this.chatId = id; this.level = chatLevel(id);
-    this.turns = turns; this.streaming = streaming; this.opened.clear(); this.foldWork.clear(); this.denying.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear();
+    this.turns = turns; this.streaming = streaming; this.editing = null; this.opened.clear(); this.foldWork.clear(); this.denying.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear();
     this.draw(); this.chrome();
   }
 
@@ -352,9 +363,10 @@ export class Convo {
   private act(what: string, i: number): void {
     if (this.streaming && what !== "copy") return;
     if (what === "edit") {
-      const files = this.turns[i].files || [];
-      void formDialog({ title: "Edit your question", text: "It is asked again; the answer to it and everything after go.", fields: [{ name: "q", label: "Question", value: this.turns[i].content, multiline: true }],
-        yes: "Send", check: (v) => (v.q || files.length ? "" : "Write the question.") }).then((v) => { if (v) void this.send(v.q, files, i); });
+      this.editing = { i, text: this.turns[i].content };
+      this.draw();
+      const ta = this.thread.querySelector<HTMLTextAreaElement>(".me.editing textarea");
+      if (ta) { this.growEdit(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
       return;
     }
     if (what === "regen") {
@@ -373,6 +385,31 @@ export class Convo {
       void navigator.clipboard.writeText(this.turns[i].role === "user" ? this.turns[i].content : split(answer?.reasoning || "", answer?.content || "").body);
       shell.toast("Copied.", true);
     }
+  }
+
+  private growEdit(ta: HTMLTextAreaElement): void {
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ta.scrollHeight, 360)}px`;
+  }
+
+  /** Send is for a changed, non-empty question (or one that has files). */
+  private editState(): void {
+    const ta = this.thread.querySelector<HTMLTextAreaElement>(".me.editing textarea");
+    const b = this.thread.querySelector<HTMLButtonElement>("[data-edit-send]");
+    if (!ta || !b || !this.editing) return;
+    const v = ta.value.trim();
+    b.disabled = v === this.editing.text.trim() || (!v && !(this.turns[this.editing.i].files || []).length);
+  }
+
+  private cancelEdit(): void { this.editing = null; this.draw(); }
+
+  private sendEdit(): void {
+    const ta = this.thread.querySelector<HTMLTextAreaElement>(".me.editing textarea");
+    const e = this.editing;
+    if (!ta || !e || this.thread.querySelector<HTMLButtonElement>("[data-edit-send]")?.disabled) return;
+    const files = this.turns[e.i].files || [];
+    this.editing = null;
+    void this.send(ta.value.trim(), files, e.i);
   }
 
   /** The held edits and commands, oldest first. */
@@ -585,6 +622,7 @@ export class Convo {
 
   draw(): void {
     const stick = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 40;
+    if (this.editing && (this.streaming || this.turns[this.editing.i]?.role !== "user")) this.editing = null;
     if (!this.turns.length) { this.thread.innerHTML = this.opts.empty(); this.drawn = []; return; }
     const out: string[] = [];
     let i = 0;
@@ -635,6 +673,11 @@ export class Convo {
     const files = (t.files || []).map((a) => a.image
       ? `<button type="button" class="shot" aria-label="Open ${esc(a.name)}"><img src="${esc(a.image)}" alt="${esc(a.name)}"></button>`
       : `<div class="fcard">${ic("file")}<div><b>${esc(a.name)}</b><span>${esc(kb(a.size))}${a.text ? ` · ${((a.text.match(/\n/g)?.length ?? 0) + 1).toLocaleString("en-US")} lines` : ""}</span></div></div>`).join("");
+    if (this.editing?.i === i) {
+      return `<div class="msg u"><div class="me editing">${files}<textarea rows="1" aria-label="Edit your question">${esc(this.editing.text)}</textarea></div>`
+        + `<div class="erow"><span>Sends again; the reply and everything after it are replaced.</span><button type="button" class="btn bare" data-edit-cancel>Cancel</button>`
+        + `<button type="button" class="btn primary" data-edit-send disabled>Send</button></div></div>`;
+    }
     return `<div class="msg u"><div class="me">${files}${t.content ? `<p>${esc(t.content)}</p>` : ""}</div>`
       + (`<div class="acts"><button type="button" data-act="edit" data-i="${i}" aria-label="Edit" title="Edit">${ic("edit")}</button><button type="button" data-act="copy" data-i="${i}" aria-label="Copy" title="Copy">${ic("copy")}</button></div>`) + `</div>`;
   }

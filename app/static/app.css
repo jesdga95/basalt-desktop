@@ -129,6 +129,12 @@ body.wc-on .top { padding-right: 137px; }
 .msg.a { gap: 20px; }
 .glist .gsay { font-size: 14px; color: var(--fg2); padding: 4px 0 6px; }
 .me { background: var(--card2); border-radius: 14px; padding: 10px 16px; max-width: 78%; }
+.me.editing { width: 100%; max-width: 100%; }
+.me.editing textarea { display: block; width: 100%; background: none; border: 0; outline: 0; resize: none; padding: 0; color: inherit; font: inherit; line-height: inherit; overflow-y: auto; }
+.me.editing .fcard, .me.editing .shot { margin-bottom: 8px; }
+.erow { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; margin-top: 8px; }
+.erow span { margin-right: auto; font-size: 13px; color: var(--fg3); }
+.erow .btn { min-height: 32px; padding: 0 14px; font-size: 14px; }
 .me p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai { overflow-wrap: anywhere; }
 .ai p { margin: 0 0 12px; }

@@ -33,14 +33,32 @@ module.exports = async (h) => {
   await click(`${C} [data-act="regen"]`);
   await until(`document.querySelectorAll("${C} .msg.a").length === 1 && ${lastAnswer(C)}.includes("Hello from the fake engine.")`, "the regenerated reply");
   await idle(C, "regenerate to end");
+  await ask(C, "and a second question");
+  await idle(C, "the second reply");
+  if (await js(`document.querySelectorAll("${C} .msg.u").length !== 2`)) throw new Error("there are not two questions before the edit");
   await until(`document.querySelector('${C} [data-act="edit"]')`, "the Edit button after the reply");
   await click(`${C} [data-act="edit"]`);
-  await until(`document.querySelector(".dlg textarea")`, "the edit dialog");
-  await js(`document.querySelector(".dlg textarea").value = "hello again"`);
-  await click(".dlg [data-dyes]");
+  // the question is edited in place: Cancel and Escape put the bubble back, Send replaces the answer after it
+  await until(`document.querySelector("${C} .msg.u .me.editing textarea")`, "the inline editor");
+  if (await js(`!!document.querySelector(".dlg")`)) throw new Error("editing opened a modal");
+  if (await js(`document.querySelector("${C} [data-edit-send]").disabled !== true`)) throw new Error("Send is enabled for an unchanged question");
+  if (await js(`document.querySelectorAll("${C} .me.editing").length !== 1 || document.activeElement !== document.querySelector("${C} .me.editing textarea")`)) throw new Error("the editor is not focused");
+  await click(`${C} [data-edit-cancel]`);
+  await until(`!document.querySelector("${C} .me.editing") && document.querySelector("${C} .msg.u .me")?.textContent === "hello there"`, "Cancel restoring the bubble");
+  await click(`${C} [data-act="edit"]`);
+  await until(`document.querySelector("${C} .me.editing textarea")`, "the editor again");
+  await js(`document.querySelector("${C} .me.editing textarea").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  await until(`!document.querySelector("${C} .me.editing")`, "Escape cancelling");
+  await click(`${C} [data-act="edit"]`);
+  await until(`document.querySelector("${C} .me.editing textarea")`, "the editor a third time");
+  await js(`(() => { const t = document.querySelector("${C} .me.editing textarea"); t.value = "hello again"; t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await until(`document.querySelector("${C} [data-edit-send]").disabled === false`, "Send enabled by a change");
+  await shot("inlineedit-open");
+  await js(`document.querySelector("${C} .me.editing textarea").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
   await until(`document.querySelector("${C} .msg.u .me")?.textContent === "hello again"`, "the edited question");
   await idle(C, "the resent reply");
-  if (await js(`document.querySelectorAll("${C} .msg.u").length !== 1`)) throw new Error("the edit left the old question");
+  await shot("inlineedit-sent");
+  if (await js(`document.querySelectorAll("${C} .msg.u").length !== 1 || document.body.textContent.includes("and a second question")`)) throw new Error("the edit left the later turns");
 
   // branch from here makes a second chat
   const before = await js(`document.querySelectorAll("#chats [data-chat]").length`);
