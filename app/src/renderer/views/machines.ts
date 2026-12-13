@@ -81,7 +81,7 @@ export function machinesView(): View {
         + row("data-pairlan", "Another address", "its address and the code it shows", "Pair")
         + row("data-obssh", "A box with no Basalt yet", "install the Manager over SSH with your keys", "Install over SSH")
         + `</div>${status ? `<p class="why">${esc(status)} <a data-search>${searching ? "" : "Look again"}</a></p>` : ""}`
-        + (back ? `<div class="go"><span class="quiet">${back}</span></div>` : "");
+        + `<div class="go"><span class="quiet">${back}${local() ? "" : `<a data-local>Use this PC anyway</a>`}</span></div>`;
     } else if (obStep === "code") {
       const named = found.some((f) => f.host === lan.host);
       h = `<div class="eyebrow">${esc(named ? `Connecting to ${boxName()} · ${lan.host}` : "Another address")}</div><h1>${named ? `Type the code ${esc(boxName())} <em>shows.</em>` : `Type its address and <em>code.</em>`}</h1>`

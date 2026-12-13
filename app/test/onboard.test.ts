@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { freeAt, Rate, timeLeft, type Machine } from "../src/renderer/views/first";
+import { freeAt, pickFile, Rate, timeLeft, type Machine } from "../src/renderer/views/first";
 
 describe("onboarding", () => {
   it("says the time left the way a person would", () => {
@@ -26,5 +26,14 @@ describe("onboarding", () => {
     const m = { disks: [{ mount: "/", free_mib: 1000, total_mib: 9000 }, { mount: "/mnt/nvme", free_mib: 600000, total_mib: 900000 }] } as unknown as Machine;
     expect(freeAt(m, "/mnt/nvme/models")).toBe(600000 * 1048576);
     expect(freeAt(m, "/home/jay/models")).toBe(1000 * 1048576);
+  });
+
+  it("picks a model's pack among the files of a repo several models share", () => {
+    const f = (file: string) => ({ file, size: 1, sha256: "" });
+    const gemma = [f("Gemma-4-12B-it-F8.basalt"), f("Gemma-4-26B-A4B-it-NVFP4-F8.basalt")];
+    expect(pickFile(gemma, "Gemma-4-12B")?.file).toBe("Gemma-4-12B-it-F8.basalt");
+    expect(pickFile(gemma, "Gemma-4-26B-A4B")?.file).toBe("Gemma-4-26B-A4B-it-NVFP4-F8.basalt");
+    expect(pickFile([f("Qwen4-35B-A3B-MXFP8.basalt"), f("Qwen4-35B-A3B-NVFP4.basalt")], "Qwen4-35B-A3B")?.file).toBe("Qwen4-35B-A3B-NVFP4.basalt");
+    expect(pickFile([], "x")).toBeUndefined();
   });
 });

@@ -3,7 +3,10 @@
 module.exports = async ({ js, click, until, shot }) => {
   const target = process.env.E2E_SSH_TARGET, args = process.env.E2E_SSH_ARGS || "";
   if (!target) throw new Error("set E2E_SSH_TARGET");
-  await until(`document.querySelector("[data-ssh]")`, "the machines page");
+  await until(`document.querySelector("[data-obssh], [data-ssh]")`, "the machines page");
+  // a first launch with nothing paired is the remote onboarding: pick "a box with no Basalt yet"
+  if (await js(`!!document.querySelector("[data-obssh]")`)) { await shot("ssh-00-remote-onboarding"); await click("[data-obssh]"); }
+  await until(`document.querySelector("[data-ssh]")`, "the SSH step");
   await js(`(() => { for (const [sel, v] of [["[data-ssh]", ${JSON.stringify(target)}], ["[data-sshargs]", ${JSON.stringify(args)}]]) { const i = document.querySelector(sel); i.value = v; i.dispatchEvent(new Event("input", { bubbles: true })); } })()`);
   await click("[data-install]");
   await until(`document.querySelector(".steps")`, "the install steps");

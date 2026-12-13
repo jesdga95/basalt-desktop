@@ -16,6 +16,8 @@ const MAX_RUN_FILE: u64 = 64 << 10;
 const MAX_FILES: usize = 800;
 /// Runs older than this, against the newest run of the same model, quant and card, are not counted: the engine moved on.
 const STALE_DAYS: u32 = 90;
+/// Fewer runs than this are not a speed: one or two machines say little about a card.
+const MIN_RUNS: usize = 3;
 
 /// One community run, reduced to what a speed needs.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,7 +81,7 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 /// One speed per (model, quant, card): the median chat speed of the recent runs, with clear outliers (under half or
-/// over double the median) set aside first.
+/// over double the median) set aside first. A group with fewer than three runs left has no speed.
 pub fn aggregate(runs: &[Run]) -> Vec<Speed> {
     let mut groups: BTreeMap<(&str, &str, &str), Vec<&Run>> = BTreeMap::new();
     for r in runs {
@@ -101,6 +103,9 @@ pub fn aggregate(runs: &[Run]) -> Vec<Speed> {
         }
         let m = median(&mut recent.clone());
         let mut kept: Vec<f64> = recent.into_iter().filter(|t| *t >= m / 2.0 && *t <= m * 2.0).collect();
+        if kept.len() < MIN_RUNS {
+            continue;
+        }
         let tps = median(&mut kept);
         out.push(Speed {
             model: model.into(),
@@ -271,8 +276,8 @@ mod tests {
         };
         let ti = one(q, "NVFP4", "RTX 5060 Ti").unwrap();
         assert_eq!((ti.tps, ti.runs), (160, 3));
-        assert_eq!(one(q, "NVFP4", "RTX 5090").unwrap().runs, 1);
-        assert_eq!(one(q, "MXFP8", "RTX 5060 Ti").unwrap().tps, 80, "a quant is its own speed");
+        assert!(one(q, "NVFP4", "RTX 5090").is_none(), "one run is not a speed");
+        assert!(one(q, "MXFP8", "RTX 5060 Ti").is_none(), "a quant is its own group");
         assert!(one(q, "NVFP4", "RTX 5080").is_none(), "no runs for a card: no number");
         runs.clear();
         assert!(aggregate(&runs).is_empty());
