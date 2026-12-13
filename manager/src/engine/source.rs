@@ -103,7 +103,9 @@ pub fn platform_problems(m: &Machine) -> Vec<String> {
             _ => (vec![580], "R580"),
         };
         if v < min {
-            p.push(format!("driver {d} is too old: install the {branch} branch or newer from NVIDIA or your distribution"));
+            p.push(format!(
+                "driver {d} is too old: install the {branch} branch or newer from NVIDIA or your distribution"
+            ));
         }
         if m.os == "linux" && v.first() == Some(&615) && v < vec![615, 71, 9] {
             p.push(format!("driver {d} loops on every reply: install 615.71.09 or newer"));
@@ -348,7 +350,10 @@ mod tests {
         let mut arm = machine();
         arm.arch = "arm64".into();
         arm.gpus[0].sm = "12.1".into();
-        assert!(choose(&arm, t.clone(), d.clone(), a.clone()).problems.iter().any(|p| p.contains("no archive for linux-arm64")));
+        assert!(choose(&arm, t.clone(), d.clone(), a.clone())
+            .problems
+            .iter()
+            .any(|p| p.contains("no archive for linux-arm64")));
         let mut spark = arm.clone();
         spark.os = "windows".into();
         spark.glibc = None;

@@ -1,0 +1,4 @@
+# Signed and hashed files must reach every checkout byte for byte.
+app/test/fixtures/** -text
+*.minisig -text
+*.pub -text

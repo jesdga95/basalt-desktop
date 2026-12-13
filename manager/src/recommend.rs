@@ -168,7 +168,10 @@ mod tests {
         for gpus in [&[(32607, "12.0"), (16311, "12.0")][..], &[(16311, "12.0")], &[(12000, "12.0")]] {
             for setup in setups(&machine(gpus)) {
                 for (key, value) in setup.entry.as_object().unwrap() {
-                    assert!(flags.lines().any(|l| l.starts_with(&format!("{key}.flag "))), "{key} is not a Basalt flag");
+                    assert!(
+                        flags.lines().any(|l| l.starts_with(&format!("{key}.flag "))),
+                        "{key} is not a Basalt flag"
+                    );
                     if key == "kv" {
                         assert!(accepted.contains(&value.as_str().unwrap()), "kv {value} in {}", setup.title);
                     }
