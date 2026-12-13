@@ -193,7 +193,7 @@ export function firstView(): View {
       + `<div class="pct">${pct}<small>%</small></div><div class="eta">${esc(line)}</div>`
       + (st.state === "failed" ? `<div class="obfix"><h2>The setup stopped</h2><p>${esc(st.error || "")}</p><div class="act"><button type="button" class="btn" data-setup>Try again</button><span class="quiet">Finished pieces are kept, and downloads resume where they stopped.</span></div></div>` : "")
       + `<div class="lanes">${lanes}${lane(`Load into the ${card()}`, "", st.state === "done" ? 1 : 0, 1, st.state === "done" ? "done" : loading ? "" : "wait", st.state === "done" ? "ready" : loading ? STEP[st.step!].toLowerCase() : "next")}</div>`
-      + `<p class="quiet" style="margin-top:30px">You can close the window: the setup carries on, and downloads pick up where they stopped.</p>`;
+      + `<p class="quiet" style="margin-top:30px">${S.machine?.kind === "local" ? "If you close Basalt, the downloads pick up where they stopped next time." : `This runs on ${esc(S.machine?.name ?? "the machine")}: you can close Basalt and it carries on.`}</p>`;
   }
 
   function draw(): void {
