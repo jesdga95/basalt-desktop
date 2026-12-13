@@ -1,4 +1,4 @@
-//! The agent's data folder: folders it was given, chats, docs fetched for book mode, and the token the app reads.
+//! The agent's data folder: folders it was given, chats, docs Salty reads, and the token the app reads.
 use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
@@ -18,7 +18,7 @@ impl Paths {
     pub fn chats(&self) -> PathBuf {
         self.chats.clone().unwrap_or_else(|| self.root.join("chats"))
     }
-    /// Docs fetched for book mode, one folder per release commit.
+    /// The docs Salty reads, fetched one folder per release commit.
     pub fn docs(&self) -> PathBuf {
         self.root.join("docs")
     }

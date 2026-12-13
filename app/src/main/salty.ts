@@ -1,11 +1,14 @@
 // Salty's own model, too big to ship in the installer: fetched on the first launch, before the welcome, into the app's
 // data folder ("Getting everything ready"). Each file is pinned here by size and SHA-256; a download resumes from its
 // .part file after a restart, a dropped connection or Try again, and a file is used only once its checksum matches.
-// On later launches the files are found checked and the screen never shows.
-import { createHash } from "node:crypto";
+// On later launches the files are found checked and the screen never shows. `SaltyRuntime` then runs the bundled
+// basalt-salty on them, on 127.0.0.1, for as long as the app runs: Salty's questions go to it and nowhere else.
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SaltyStatus } from "../shared/api";
+import { binaryPath, platformName } from "./binaries";
 
 /** Where the pinned files are served. A placeholder until the real location is published. */
 export const SALTY_SOURCE = "https://salty-model.invalid/basalt/salty/";
@@ -136,5 +139,62 @@ export class SaltyModel {
     if ((await hashFile(dest)) !== f.sha256) { rmSync(dest); return false; }
     writeFileSync(`${dest}.sha256`, f.sha256);
     return true;
+  }
+}
+
+/** Where Salty's runtime listens and the token it wants. */
+export interface SaltyEndpoint { host: string; port: number; fingerprint: null; token: string }
+
+const RUNTIME_START_MS = 60_000;
+
+/** basalt-salty, run on the checked model as a child of the app: a port the OS picks on 127.0.0.1, a fresh token in a
+ * file only this user can read, and stdin held open so it stops with the app. Started once, on the first need. */
+export class SaltyRuntime {
+  private child: ChildProcess | null = null;
+  private starting: Promise<SaltyEndpoint> | null = null;
+
+  constructor(private readonly model: SaltyModel, private readonly resources: string, private readonly env: NodeJS.ProcessEnv = process.env) {}
+
+  ensure(): Promise<SaltyEndpoint> {
+    this.starting ??= this.start().catch((e) => { this.starting = null; throw e; });
+    return this.starting;
+  }
+
+  stop(): void {
+    this.child?.kill();
+    this.child = null;
+    this.starting = null;
+  }
+
+  private start(): Promise<SaltyEndpoint> {
+    const modelFile = this.model.modelPath();
+    if (!modelFile) return Promise.reject(new Error("Salty's model is not downloaded yet."));
+    const { os: osName, arch } = platformName();
+    const bin = binaryPath("salty", this.env, this.resources, osName, arch);
+    const token = randomBytes(24).toString("hex");
+    const tokenFile = path.join(this.model.dir, "token");
+    rmSync(tokenFile, { force: true });
+    writeFileSync(tokenFile, token, { mode: 0o600 });
+    const child = spawn(bin, ["serve", "--model", modelFile, "--tokenizer", path.join(this.model.dir, "tokenizer.json"), "--token-file", tokenFile, "--stop-with-stdin"],
+      { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    this.child = child;
+    return new Promise<SaltyEndpoint>((resolve, reject) => {
+      let out = "", err = "";
+      const fail = (m: string): void => { clearTimeout(t); reject(new Error(`${m} ${err.trim()}`.trim())); };
+      const t = setTimeout(() => { this.stop(); fail(`Salty's runtime did not start within ${RUNTIME_START_MS / 1000} seconds.`); }, RUNTIME_START_MS);
+      child.stderr?.on("data", (d: Buffer) => { err = (err + d).slice(-2000); });
+      child.stdout?.on("data", (d: Buffer) => {
+        out += d;
+        const m = /^port=(\d+)$/m.exec(out);
+        if (!m) return;
+        clearTimeout(t);
+        resolve({ host: "127.0.0.1", port: Number(m[1]), fingerprint: null, token });
+      });
+      child.once("error", (e) => fail(String(e)));
+      child.once("exit", (code) => {
+        if (this.child === child) { this.child = null; this.starting = null; }
+        fail(`Salty's runtime stopped (exit ${code}).`);
+      });
+    });
   }
 }

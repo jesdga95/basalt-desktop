@@ -6,7 +6,6 @@ import { counts, diffRows, esc, ic, lightbox, num } from "./dom";
 import { render, split } from "./markdown";
 import { rowFor, type AgentKind, type Mode } from "./rows";
 import { usedTokens, type Attachment, type Turn } from "./turns";
-import { bestHeading, plainLine } from "./salty";
 import { api, loadedModel, modelComing, S } from "./store";
 import { modelEntry } from "./entry";
 import { shell } from "./views/view";
@@ -21,8 +20,8 @@ export interface ConvoOptions {
   setMode?: (m: Mode) => void;
   /** The conversation's id in the agent, made on the first question. */
   ensureChat: () => Promise<string>;
-  /** Without a loaded model, answer from the docs (Salty's book mode). */
-  book?: boolean;
+  /** Answers from its own model on this computer (Salty), so a question never waits for the server's model. */
+  own?: boolean;
   placeholder: () => string;
   /** Markup shown while the conversation is empty. */
   empty: () => string;
@@ -176,8 +175,6 @@ export class Convo {
     if (th) { const i = Number(th.dataset.thought); if (this.thinkOpen.has(i)) this.thinkOpen.delete(i); else this.thinkOpen.add(i); this.draw(); return; }
     const row = t.closest<HTMLButtonElement>("[data-row]");
     if (row && !row.disabled) { const id = row.dataset.row as string; if (this.openRows.has(id)) this.openRows.delete(id); else this.openRows.add(id); this.draw(); return; }
-    const doc = t.closest<HTMLElement>("[data-doc]");
-    if (doc) { void this.openDoc(doc.dataset.doc as string, doc.dataset.heading as string); return; }
     const act = t.closest<HTMLElement>("[data-act]");
     if (act) { this.act(act.dataset.act as string, Number(act.dataset.i)); return; }
     const dec = t.closest<HTMLElement>("[data-decide]");
@@ -254,7 +251,7 @@ export class Convo {
   private sendState(): void {
     const model = loadedModel();
     // a message typed while the model loads waits for it, like one typed during a reply
-    const can = !!model || !!this.opts.book || !!modelComing();
+    const can = !!model || !!this.opts.own || !!modelComing();
     this.sendBtn.disabled = !this.streaming && (!can || (!this.ta.value.trim() && !this.attached.length));
   }
 
@@ -331,7 +328,7 @@ export class Convo {
   private groupEnd(i: number): number {
     if (this.turns[i]?.role === "user") return i + 1;
     let j = i;
-    while (j < this.turns.length && this.turns[j].role !== "user" && !(j > i && this.turns[j].alone)) j++;
+    while (j < this.turns.length && this.turns[j].role !== "user") j++;
     return j;
   }
 
@@ -372,7 +369,7 @@ export class Convo {
   /** Ask a question: `from` is the turn an edited or regenerated question starts at (it and what follows go). */
   async send(text = this.ta.value.trim(), files: Attachment[] = this.attached, from?: number): Promise<void> {
     if (!text && !files.length) return;
-    if (this.streaming || (!loadedModel() && !this.opts.book && modelComing())) {
+    if (this.streaming || (!loadedModel() && !this.opts.own && modelComing())) {
       // typing never waits on the model: the question goes as soon as this reply ends, or the model is in
       this.queued = { text, files };
       this.ta.value = ""; this.resize();
@@ -381,10 +378,10 @@ export class Convo {
       return;
     }
     const model = loadedModel();
-    if (!model && !this.opts.book) return;
+    if (!model && !this.opts.own) return;
     this.ta.value = ""; this.resize();
     if (files === this.attached) { this.attached = []; this.drawAttached(); }
-    this.streaming = !!model;
+    this.streaming = true;
     this.chrome(); this.draw(); this.opts.changed?.();
     try {
       const id = await this.opts.ensureChat();
@@ -399,17 +396,6 @@ export class Convo {
       shell.toast((e as Error).message);
       this.chrome(); this.draw(); this.opts.changed?.();
     }
-  }
-
-  /** Open one docs section from a book-mode list: its text arrives as Salty's next turn. */
-  private async openDoc(path: string, heading: string): Promise<void> {
-    if (!this.chatId) return;
-    await api.agent.request("POST", `/a/v1/chats/${this.chatId}/doc`, { path, heading }, true).catch((e) => shell.toast((e as Error).message));
-    // a section is read from its top
-    requestAnimationFrame(() => {
-      const last = this.thread.lastElementChild as HTMLElement | null;
-      if (last) this.scroller.scrollTop = last.offsetTop - this.scroller.offsetTop - 12;
-    });
   }
 
   private resize(): void {
@@ -523,7 +509,6 @@ export class Convo {
   private answer(i: number, j: number): string {
     const group = this.turns.slice(i, j);
     const answer = group.filter((x) => x.role === "assistant").pop() as Turn;
-    if (answer.hits || (answer.query !== undefined && answer.error)) return `<div class="msg a"><div class="ai">${bookList(answer)}</div></div>`;
     const live = this.streaming && j === this.turns.length;
     const result = (c: ToolCall) => group.find((y) => y.role === "tool" && y.tool_call_id === c.id);
     let intro = "", steps = 0, held = "";
@@ -565,7 +550,7 @@ export class Convo {
       const extra = [steps ? `${steps} tool call${steps === 1 ? "" : "s"}` : "", images ? `${images} image${images === 1 ? "" : "s"}` : "", files ? `${files} file${files === 1 ? "" : "s"}` : "", answer.stopped ? "stopped" : ""];
       const meta = live ? "" : metaLine(answer.stats || "", extra.filter(Boolean));
       const retry = answer.error || answer.stopped ? "Retry" : "Regenerate";
-      const acts = !live && !this.streaming && !this.opts.book
+      const acts = !live && !this.streaming && !this.opts.own
         ? `<div class="acts${answer.error || answer.stopped ? " show" : ""}"><button type="button" data-act="copy" data-i="${i}" aria-label="Copy" title="Copy">${ic("copy")}</button>`
           + `<button type="button" data-act="regen" data-i="${i}" aria-label="${retry}" title="${retry}">${ic("redo")}</button>`
           + `${this.opts.branch ? `<button type="button" data-act="branch" data-i="${i}" aria-label="Branch from here" title="Branch from here">${ic("fork")}</button>` : ""}</div>`
@@ -587,21 +572,6 @@ export function metaLine(stats: string, extra: string[]): string {
 function clip(text: string): string {
   const lines = text.split("\n");
   return lines.slice(0, 60).join("\n") + (lines.length > 60 ? `\n... ${lines.length - 60} more lines` : "");
-}
-
-function bookList(t: Turn): string {
-  const hits = t.hits || [];
-  const best = bestHeading(t.query || "", hits);
-  let h = `<div class="book"><p>No model is loaded, so Salty is reading Basalt's docs instead of answering.`;
-  if (best) h += ` The closest section is <b>${esc(best.heading)}</b> in ${esc(best.path)}.`;
-  else if (hits.length) h += " These sections mention it:";
-  else if (!t.error) h += " The docs have nothing on that; try other words.";
-  h += `</p>`;
-  for (const x of hits) {
-    h += `<div class="hit"><div><b>${esc(x.path)} · ${esc(x.heading)}</b><span>${esc(plainLine(x.snippet))}</span></div><button type="button" class="btn" data-doc="${esc(x.path)}" data-heading="${esc(x.heading)}">Open</button></div>`;
-  }
-  if (t.error) h += `<div class="err">${esc(t.error)}</div>`;
-  return `${h}</div>`;
 }
 
 /** Where the caret goes in the streamed text: the last block's deepest last inline element. */

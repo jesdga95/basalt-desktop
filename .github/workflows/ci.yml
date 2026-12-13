@@ -55,9 +55,9 @@ jobs:
               aarch64-apple-darwin) p=macos-arm64 ;;
               x86_64-apple-darwin) p=macos-x64 ;;
             esac
-            CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p basalt-agent -p basalt-manager --target "$t"
+            CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p basalt-agent -p basalt-manager -p basalt-salty --target "$t"
             mkdir -p "out/$p"
-            cp "target/$t/release/basalt-agent${{ matrix.exe }}" "target/$t/release/basalt-manager${{ matrix.exe }}" "out/$p/"
+            cp "target/$t/release/basalt-agent${{ matrix.exe }}" "target/$t/release/basalt-manager${{ matrix.exe }}" "target/$t/release/basalt-salty${{ matrix.exe }}" "out/$p/"
           done
       - uses: actions/upload-artifact@v4
         with:

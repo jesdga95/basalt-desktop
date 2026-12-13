@@ -206,23 +206,22 @@ document.addEventListener("keydown", (e) => {
 let salty: Convo | null = null;
 const SUGGEST = ["Why is my second turn slow?", "Can I use both GPUs?"];
 function saltyEmpty(): string {
-  const model = loadedModel();
   if (document.body.classList.contains("onb-setup")) {
-    return `<div class="greet"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><b>Ask me anything while this downloads.</b><span>I answer from Basalt's docs until the model is ready, then from the model itself.</span>`
+    return `<div class="greet"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><b>Ask me anything while this downloads.</b><span>I run on this computer, so I can answer while the server sets up.</span>`
       + `<div class="sugg"><button type="button" class="sq" data-ask>What does the conversation cache do?</button><button type="button" class="sq" data-ask>Can I use both GPUs?</button></div></div>`;
   }
   return `<div class="hi"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><h3>Ask me about Basalt.</h3>`
-    + `<p>${model ? `I read the live state of ${esc(S.machine?.name ?? "this server")} and Basalt's docs, and suggest config changes for you to save.` : "No model is loaded, so I answer from Basalt's docs alone."}</p>`
+    + `<p>I read the live state of ${esc(S.machine?.name ?? "this server")} and Basalt's docs, and suggest config changes for you to save.</p>`
     + SUGGEST.map((q) => `<button type="button" class="sq" data-ask>${esc(q)}</button>`).join("") + `</div>`;
 }
 function openSalty(): void {
   const d = $("#drawer");
   if (!salty) {
     salty = new Convo($(".sconv", d), {
-      kind: () => "salty", book: true, empty: saltyEmpty,
+      kind: () => "salty", own: true, empty: saltyEmpty,
       // Salty's conversation is not kept: the agent holds it for this session only
       ensureChat: async () => salty?.chatId ?? ((await api.agent.request("POST", "/a/v1/chats", { ephemeral: true })) as { id: string }).id,
-      placeholder: () => (document.body.classList.contains("onb-setup") ? `Ask Salty about ${S.machine?.name ?? "this server"}` : loadedModel() ? "Ask Salty" : "Search Basalt's docs"),
+      placeholder: () => (document.body.classList.contains("onb-setup") ? `Ask Salty about ${S.machine?.name ?? "this server"}` : "Ask Salty"),
     });
     d.addEventListener("click", (e) => {
       const ask = (e.target as HTMLElement).closest<HTMLElement>("[data-ask]");
@@ -294,7 +293,7 @@ onChange((why) => {
   view?.update(why);
   if (salty && panel === "salty" && (why === "state" || why === "server" || why === "setup")) {
     salty.chrome();
-    // the greeting says what Salty can do now: book mode while the model downloads, the model once it is in
+    // the greeting names the server Salty reads
     if (!salty.turns.length && why !== "state") salty.draw();
   }
   if (why === "state" || why === "server" || why === "stream") drawMachine();

@@ -149,13 +149,6 @@ body.wc-on .win:not(.panel-on) .top, body.wc-on .win.panel-on .ptop { padding-ri
 .cfg > div { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 8px 10px; background: #1c1d20; }
 .cfg > div span { margin-right: auto; font: 12.5px var(--mono); color: var(--fg3); }
 .cfg .btn { min-height: 32px; padding: 0 12px; font-size: 13px; }
-.book { display: flex; flex-direction: column; gap: 6px; }
-.book > p { margin-bottom: 6px; }
-.hit { display: flex; align-items: center; gap: 14px; background: var(--card); border-radius: 8px; padding: 10px 14px; }
-.hit div { flex: 1; overflow: hidden; }
-.hit b { display: block; font-weight: 500; font-size: 14px; }
-.hit span { display: block; font-size: 13px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hit .btn { min-height: 32px; padding: 0 12px; font-size: 13px; }
 
 /* tool calls */
 .steps { display: flex; flex-direction: column; }

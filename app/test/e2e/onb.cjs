@@ -18,8 +18,9 @@ module.exports.fits = async ({ js, resize, shot }, name) => {
 module.exports.pairBox = async ({ js, click, until, paste, press }) => {
   const port = process.env.E2E_BOX_PORT, code = process.env.E2E_BOX_CODE;
   if (!port || !code) throw new Error("set E2E_BOX_PORT and E2E_BOX_CODE (test/e2e/box.sh)");
-  await until(`document.querySelector(".machines.onb [data-addr], #mdl .stx")`, "the app", 60000);
-  if (await js(`!!document.querySelector("#mdl .stx")`)) return;
+  const shell = `!document.body.classList.contains("onboarding") && !!document.querySelector("#view").firstElementChild && document.querySelector("#machine span")?.textContent !== "No server"`;
+  await until(`document.querySelector(".machines.onb [data-addr]") || (${shell})`, "the app", 60000);
+  if (await js(shell)) return;
   await click("[data-addr]");
   await until(`document.querySelector("[data-host]")`, "the address field");
   await js(`(() => { const i = document.querySelector("[data-host]"); i.value = "127.0.0.1:${port}"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
@@ -28,4 +29,5 @@ module.exports.pairBox = async ({ js, click, until, paste, press }) => {
   await js(`document.querySelector('[data-code="0"]').focus()`);
   await paste(code);
   await press("Return");
+  await until(shell, "the app after pairing", 60000);
 };

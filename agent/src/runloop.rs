@@ -22,7 +22,10 @@ const KEEP_CHARS: usize = 300;
 /// The model a conversation talks to and how: resolved by the app for each question.
 #[derive(Clone)]
 pub struct Model {
+    /// Where the model answers: the machine's engine, or Salty's own runtime on this computer.
     pub ep: Endpoint,
+    /// The machine whose state and docs Salty reads; none before one is paired.
+    pub machine: Option<Endpoint>,
     pub name: String,
     pub think: bool,
     /// The first reply ever: its speed is measured for the large header.

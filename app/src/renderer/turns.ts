@@ -1,7 +1,6 @@
 // A conversation's turns as the page draws them. The agent (a Rust binary) owns the loop and sends these as patches;
 // this file only names their shape.
 import type { ChatMessage } from "../shared/api";
-import type { DocHit } from "./salty";
 
 /** A turn as the drawer keeps it: assistant turns carry their reasoning, tool calls and stats beside the OpenAI fields. */
 export interface Turn extends ChatMessage {
@@ -9,11 +8,6 @@ export interface Turn extends ChatMessage {
   error?: string;
   stopped?: boolean;
   stats?: string;
-  /** Book mode: the docs sections found for the question, shown as a list instead of text. */
-  hits?: DocHit[];
-  query?: string;
-  /** Drawn on its own, not folded into the answer before it: book-mode lists and opened docs sections. */
-  alone?: boolean;
   /** A tool turn's short outcome for its row, such as "6 hits" or "exit 0 · 4.2 s". */
   note?: string;
   /** A tool turn waiting for the user: the edit (with its diff) or the command, until approved or denied. */

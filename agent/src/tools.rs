@@ -90,7 +90,15 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
     let args = if args.is_object() { args } else { json!({}) };
     let (folder, helper) = match &agent.kind {
         Kind::Salty => {
-            return crate::salty::exec(&ctx.app, &ctx.model.ep, &ctx.model.name, ctx.model.tz_min, name, &args).await
+            return crate::salty::exec(
+                &ctx.app,
+                ctx.model.machine.as_ref(),
+                &ctx.model.name,
+                ctx.model.tz_min,
+                name,
+                &args,
+            )
+            .await
         }
         Kind::Work(f) => (f, false),
         Kind::Helper(f) => (f, true),

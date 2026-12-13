@@ -3,7 +3,7 @@ import { app, BrowserWindow, safeStorage, shell } from "electron";
 import path from "node:path";
 import { AgentProcess } from "./agent";
 import { registerIpc } from "./ipc";
-import { SaltyModel, type PinnedFile } from "./salty";
+import { SaltyModel, SaltyRuntime, type PinnedFile } from "./salty";
 import type { TokenCodec } from "./machines";
 import { Service } from "./service";
 
@@ -48,8 +48,9 @@ void app.whenReady().then(() => {
   // the end-to-end runs serve a small stand-in listing on loopback: BASALT_E2E_SALTY is {"source", "files"}
   const e2e = process.env.BASALT_E2E_SALTY ? (JSON.parse(process.env.BASALT_E2E_SALTY) as { source: string; files: PinnedFile[] }) : null;
   const salty = e2e ? new SaltyModel(userData, e2e.source, e2e.files) : new SaltyModel(userData);
-  registerIpc(service, agent, salty);
-  app.on("will-quit", () => { agent.stop(); service.shutdown(); salty.stop(); });
+  const runtime = new SaltyRuntime(salty, resources);
+  registerIpc(service, agent, salty, runtime);
+  app.on("will-quit", () => { agent.stop(); service.shutdown(); salty.stop(); runtime.stop(); });
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });

@@ -65,7 +65,6 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/a/v1/chats/{id}/stop", post(stop))
         .route("/a/v1/chats/{id}/decide", post(decide))
         .route("/a/v1/chats/{id}/title", post(title))
-        .route("/a/v1/chats/{id}/doc", post(doc))
         .merge(crate::folders::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
@@ -207,8 +206,10 @@ struct Send {
     big: bool,
     /// Drop this turn and everything after it first (edit and regenerate).
     from: Option<usize>,
-    /// The machine that runs the model, and the model; without a model the question is answered from the docs.
+    /// The machine that runs the model, and the model. Salty reads this machine's state and docs.
     endpoint: Option<Endpoint>,
+    /// Salty's own model on this computer (basalt-salty): Salty's questions go to it, and only to it.
+    salty: Option<Endpoint>,
     #[serde(default)]
     model: String,
     #[serde(default)]
@@ -239,25 +240,12 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     s.turns.push(q);
     s.turns.flush();
     app.save(&s)?;
-    let book = b.model.is_empty();
-    if book {
-        // no model: Salty answers from the docs alone, as a list of the matching sections
-        let (a, s2) = (app.clone(), s.clone());
-        tokio::spawn(async move {
-            let m = s2.turns.push(json!({"role": "assistant", "content": "", "query": b.text, "alone": true}));
-            match a.docs_search(b.endpoint.as_ref(), &b.text).await {
-                Ok(r) => {
-                    let hits: Vec<Value> =
-                        r["results"].as_array().map(|x| x.iter().take(6).cloned().collect()).unwrap_or_default();
-                    s2.turns.edit(m, |t| t["hits"] = json!(hits));
-                }
-                Err(e) => s2.turns.edit(m, |t| t["error"] = json!(e)),
-            }
-            s2.turns.flush();
-        });
-        return Ok(Json(view_head(&app, &s)));
-    }
-    let ep = b.endpoint.ok_or_else(|| "no machine to ask: pair one first".to_string())?;
+    let salty = b.agent == "salty";
+    let ep = if salty {
+        b.salty.clone().ok_or_else(|| "Salty's model is not running".to_string())?
+    } else {
+        b.endpoint.clone().ok_or_else(|| "no machine to ask: pair one first".to_string())?
+    };
     let folder = if b.agent == "work" { Some(folder_of(&app, &s.folder.lock().unwrap().clone())?) } else { None };
     let agent: Option<Agent> = match (b.agent.as_str(), folder) {
         ("salty", _) => Some(agents::salty()),
@@ -268,6 +256,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     };
     let model = Model {
         ep: ep.clone(),
+        machine: if salty { b.endpoint.clone() } else { Some(ep.clone()) },
         name: b.model.clone(),
         think: b.think,
         big: b.big && b.agent != "work",
@@ -356,29 +345,5 @@ async fn decide(State(app): S, Path(id): Path<String>, Json(b): Json<Decide>) ->
     if !known {
         return Err(format!("no waiting action {}", b.id).into());
     }
-    Ok(Json(json!({"ok": true})))
-}
-
-#[derive(Deserialize)]
-struct Doc {
-    path: String,
-    heading: String,
-    endpoint: Option<Endpoint>,
-}
-
-/// Open one docs section from a book-mode list: its text arrives as Salty's next turn.
-async fn doc(State(app): S, Path(id): Path<String>, Json(b): Json<Doc>) -> R {
-    let s = session(&app, &id)?;
-    let r = app.docs_read(b.endpoint.as_ref(), &b.path, &b.heading).await;
-    let mut t = json!({"role": "assistant", "alone": true, "stats": format!("docs/{} \u{b7} {}", b.path, b.heading)});
-    match r {
-        Ok(v) => t["content"] = v["content"].clone(),
-        Err(e) => {
-            t["content"] = json!("");
-            t["error"] = json!(e);
-        }
-    }
-    s.turns.push(t);
-    s.turns.flush();
     Ok(Json(json!({"ok": true})))
 }

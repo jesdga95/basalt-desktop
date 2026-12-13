@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hero, midCut, short, size } from "../src/renderer/dom";
 import { render, split } from "../src/renderer/markdown";
-import { bestHeading, plainLine } from "../src/renderer/salty";
 
 describe("numbers", () => {
   it("gives the hero's decimal point a narrow cell", () => {
@@ -32,14 +31,5 @@ describe("markdown", () => {
   it("splits a leading think block from the answer", () => {
     expect(split("", "<think>hmm</think>\n\nYes.")).toEqual({ think: "hmm", body: "Yes.", closed: true });
     expect(split("", "<think>still")).toEqual({ think: "still", body: "", closed: false });
-  });
-});
-
-describe("Salty book mode", () => {
-  it("turns a docs hit into one plain line and finds the matching heading", () => {
-    expect(plainLine("...| `kv` | engine | KV storage. More here.")).toBe("kv engine KV storage.");
-    const hits = [{ path: "a.md", heading: "Sampling", snippet: "" }, { path: "b.md", heading: "KV cache", snippet: "" }];
-    expect(bestHeading("which kv cache format", hits)?.path).toBe("b.md");
-    expect(bestHeading("hello", hits)).toBeNull();
   });
 });

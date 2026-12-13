@@ -45,6 +45,10 @@ enum Cmd {
         /// Use Metal (needs the `metal` cargo feature)
         #[arg(long)]
         metal: bool,
+        /// Exit when stdin closes: the app that started this process keeps the pipe open while it runs, so the
+        /// server never outlives it, even after a crash.
+        #[arg(long)]
+        stop_with_stdin: bool,
     },
     /// Greedy-generate from token ids (JSON array on stdin); prints a JSON array of ids. Used for parity tests.
     /// Teacher-forced check: stdin {"ids":[..],"ref":[..]}; prints per-position top-1 agreement and logit margins.
@@ -103,7 +107,13 @@ fn main() -> Result<()> {
         rayon::ThreadPoolBuilder::new().num_threads(threads).build_global()?;
     }
     match cli.cmd {
-        Cmd::Serve { model, token_file, tokenizer, ctx, model_name, metal } => {
+        Cmd::Serve { model, token_file, tokenizer, ctx, model_name, metal, stop_with_stdin } => {
+            if stop_with_stdin {
+                std::thread::spawn(|| {
+                    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                    std::process::exit(0);
+                });
+            }
             let token = read_token(&token_file)?;
             let tok_path = tokenizer.unwrap_or_else(|| model.with_file_name("tokenizer.json"));
             let tok = tokenizers::Tokenizer::from_file(&tok_path)
