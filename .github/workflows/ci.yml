@@ -101,3 +101,47 @@ jobs:
           name: app-${{ matrix.os }}
           path: ${{ matrix.files }}
           if-no-files-found: error
+
+  smoke:
+    name: smoke (${{ matrix.os }}, no GPU)
+    needs: manager
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            manager: basalt-manager-linux-x64
+            flags: --no-sandbox --ozone-platform=headless --ozone-override-screen-size=1440,900
+          - os: windows-latest
+            manager: basalt-manager-windows-x64.exe
+            flags: ""
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.manager }}
+          path: manager-bin
+      - run: npm ci
+      - run: npm run build
+      - name: Pair this PC's Manager and open every page
+        run: |
+          bin="$GITHUB_WORKSPACE/app/manager-bin/${{ matrix.manager }}"
+          chmod +x "$bin"
+          data="$RUNNER_TEMP/smoke"
+          BASALT_E2E_USER_DATA="$data/app" BASALT_MANAGER_BIN="$bin" BASALT_MANAGER_ARGS="--data-dir $data/manager" \
+            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-nogpu.cjs "$data/shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-shots-${{ matrix.os }}
+          path: ${{ runner.temp }}/smoke/shots
