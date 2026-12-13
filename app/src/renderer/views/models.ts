@@ -8,6 +8,7 @@ import { confirmDialog, formDialog, type Field } from "../dialog";
 import { esc, ic, size } from "../dom";
 import { addPack, aliases, applyEntry, entryFor } from "../entry";
 import { pick, slugAlias } from "../picker";
+import { kvChoices, modelRow } from "../kv";
 import { loadedModel, req, S, type Hardware, type Transfer } from "../store";
 import { alias, inputs, pickFile, type CatalogModel, type ModelsAnswer, type RemoteFile, type Setup } from "./first";
 import { act, page, shell, type View } from "./view";
@@ -161,18 +162,17 @@ export function modelsView(): View {
     const running = S.server.state === "running";
     const hw = await req<Hardware>("GET", "/m/v1/hardware").catch(() => null);
     const gpus = hw?.gpus ?? [];
-    // the KV formats the engine lists for this model, after Default (the engine's own choice)
-    const kvs = (m.kv ?? []).map((k) => ({ value: k, label: k }));
+    // the KV formats come from the model's row in the engine's /v1/models, after Default
     const curKv = e.kv == null ? "" : String(e.kv);
-    if (curKv && !kvs.some((k) => k.value === curKv)) kvs.push({ value: curKv, label: curKv });
+    const kv = kvChoices(modelRow(S.frame, e.alias), curKv);
     const max = m.maxContext;
     const quick = [32768, 65536, 131072, 262144, 524288, 1048576].filter((n) => n < max).slice(-3).map((n) => ({ value: String(n), label: ctxWord(n) }))
       .concat(max ? [{ value: String(max), label: `${ctxWord(max)}, the most` }] : []);
     const gpuNow = e.gpu == null ? "" : String(e.gpu);
     const fields: Field[] = [
       { name: "ctx", label: "Context length, in tokens", type: "number", value: e["max-context"] == null ? "" : String(e["max-context"]), placeholder: "Engine default", suffix: max ? `Up to ${max.toLocaleString("en-US")}` : undefined, quick },
-      { name: "kv", label: "KV cache", type: "choice", value: curKv, options: [{ value: "", label: "Default" }, ...kvs] },
     ];
+    if (!kv.hidden) fields.push({ name: "kv", label: "KV cache", type: "choice", value: curKv, options: kv.options });
     if (gpus.length > 1) fields.push({ name: "gpu", label: "Cards", type: "cards", value: gpuNow, options: gpus.map((g) => ({ value: String(g.index), label: `${g.index} · ${g.name.replace(/^NVIDIA (GeForce )?/, "")}` })) });
     const v = await formDialog({
       title: `${m.name} settings`,
@@ -189,7 +189,7 @@ export function modelsView(): View {
     });
     if (!v) return;
     await act(async () => {
-      const text = applyEntry(cfg.text, { alias: e.alias, model: l.path, "max-context": v.ctx ? Math.round(Number(v.ctx)) : null, kv: v.kv || null, gpu: v.gpu == null ? e.gpu ?? null : v.gpu === "all" && !gpuNow ? null : v.gpu || null });
+      const text = applyEntry(cfg.text, { alias: e.alias, model: l.path, "max-context": v.ctx ? Math.round(Number(v.ctx)) : null, kv: v.kv === undefined ? e.kv ?? null : v.kv || null, gpu: v.gpu == null ? e.gpu ?? null : v.gpu === "all" && !gpuNow ? null : v.gpu || null });
       await req("PUT", "/m/v1/config", { text });
       if (running) { await req("POST", "/m/v1/server/stop"); await req("POST", "/m/v1/server/start"); await shell.refreshServer(); }
       shell.toast(`Saved ${m.name}'s settings${running ? "; the engine is starting again" : ""}.`, true);

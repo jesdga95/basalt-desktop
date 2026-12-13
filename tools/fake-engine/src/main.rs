@@ -116,6 +116,9 @@ fn frame() -> Value {
     let mut f = json!({"engine": {"model": file, "version": "fake", "max_context": 8192}, "live": {"state": "idle", "slots": {"total": 1, "active": 0}, "tok_s": 0},
            "models": [{"id": id, "status": {"value": "loaded"}, "reasoning": {"supported_efforts": ["xhigh", "high", "low", "none"]}}], "slots": [{"is_processing": false}], "requests": reqs});
     if id != "fake" {
+        // a model that takes --kv: its formats, as the engine reports them on a checked row (the "fake" model takes none)
+        f["models"][0]["kv"] =
+            json!({"supported": ["fp16", "int8", "nvfp4"], "default": "fp16", "experimental": ["nvfp4"]});
         let best = reqs.iter().filter_map(|r| r["decode_tok_s"].as_f64()).fold(0.0, f64::max);
         f["engine"]["max_context"] = json!(131072);
         f["best"] = json!({"decode": {"tok_s": best}});

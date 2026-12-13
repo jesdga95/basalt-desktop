@@ -187,7 +187,13 @@ module.exports = async (h) => {
   // KV from the engine with Default first, the cards with All (one always stays on), the context with quick values
   // up to the model's most, checked as it is typed
   const kv = await js(`[...document.querySelectorAll(".dlg [name=kv] ~ *, .dlg .seg:not(.multi) button")].map((b) => b.textContent)`);
-  if (kv[0] !== "Default" || !kv.includes("int8")) throw new Error(`the KV choices: ${kv}`);
+  if (kv.join("|") !== "Default (fp16)|fp16|int8|nvfp4") throw new Error(`the KV choices: ${kv}`);
+  // the experimental note shows under the control only while that format is picked
+  const note = () => js(`(() => { const n = document.querySelector(".dlg [data-note]"); return n && !n.hidden ? n.textContent : ""; })()`);
+  if (await note()) throw new Error("the experimental note shows with int8 picked");
+  await click('.dlg .seg:not(.multi) [data-opt="nvfp4"]');
+  if ((await note()) !== "Experimental") throw new Error("no experimental note for nvfp4");
+  await shot("model-settings-kv-experimental", ".dlg", 16);
   await click('.dlg .seg:not(.multi) [data-opt="int8"]');
   await until(`document.querySelector('.dlg .seg.multi [data-opt="all"]')?.getAttribute("aria-pressed") === "true"`, "the cards, all on", 5000);
   await click('.dlg .seg.multi [data-opt="1"]');

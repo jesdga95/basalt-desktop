@@ -21,7 +21,7 @@ export interface Ask {
 }
 
 /** One choice of a segmented field or a card of a cards field. */
-export interface Option { value: string; label: string }
+export interface Option { value: string; label: string; /** said quietly under a choice while it is the one picked */ note?: string }
 
 /** A form field: a text or number input (with quick values under it), a segmented choice of one, or cards to toggle
  * with All (at least one stays on; the value is "all" or the numbers, "0,1"). */
@@ -136,7 +136,7 @@ function fieldHtml(f: Field): string {
   const label = `<span>${esc(f.label)}</span>`, hidden = `<input type="hidden" name="${esc(f.name)}" value="${esc(f.value ?? "")}">`;
   if (f.multiline) return `<label class="dlg-f">${label}<textarea name="${esc(f.name)}" rows="5" spellcheck="false">${esc(f.value ?? "")}</textarea></label>`;
   if (f.type === "choice") {
-    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="seg">${(f.options ?? []).map((o) => `<button type="button" data-opt="${esc(o.value)}" aria-pressed="${o.value === (f.value ?? "")}">${esc(o.label)}</button>`).join("")}</div>${hidden}</div>`;
+    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="seg">${(f.options ?? []).map((o) => `<button type="button" data-opt="${esc(o.value)}" aria-pressed="${o.value === (f.value ?? "")}">${esc(o.label)}</button>`).join("")}</div>${notes(f)}${hidden}</div>`;
   }
   if (f.type === "cards") {
     // every card named reads as All too; the value stays as written until a card is pressed
@@ -149,6 +149,11 @@ function fieldHtml(f: Field): string {
     + `${f.quick?.length ? `<span class="quick">${f.quick.map((q) => `<button type="button" data-quick="${esc(f.name)}" data-v="${esc(q.value)}">${esc(q.label)}</button>`).join("")}</span>` : ""}</label>`;
 }
 
+/** The notes of a choice's options, each shown while its option is the picked one. */
+function notes(f: Field): string {
+  return (f.options ?? []).filter((o) => o.note).map((o) => `<span class="dlg-note" data-note="${esc(o.value)}"${o.value === (f.value ?? "") ? "" : " hidden"}>${esc(o.note as string)}</span>`).join("");
+}
+
 /** A segment pressed: a choice of one moves to it; a card toggles (never the last one off), All turns every card on. */
 function pick(b: HTMLElement): void {
   const seg = b.closest(".seg") as HTMLElement, input = seg.parentElement?.querySelector<HTMLInputElement>('input[type="hidden"]');
@@ -157,6 +162,7 @@ function pick(b: HTMLElement): void {
   if (!seg.classList.contains("multi")) {
     btns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     input.value = b.dataset.opt as string;
+    seg.parentElement?.querySelectorAll<HTMLElement>("[data-note]").forEach((n) => { n.hidden = n.dataset.note !== input.value; });
     return;
   }
   const cards = btns.filter((x) => x.dataset.opt !== "all"), allBtn = btns.find((x) => x.dataset.opt === "all") as HTMLElement;
