@@ -51,6 +51,7 @@ module.exports = async (h) => {
   await js(`${row("attach-b.txt")}.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }))`);
   await until(`document.querySelector(".dlg-back .fp [data-ok]").textContent === "Attach 2 files"`, "Attach 2 files");
   await wait(300);
+  await js(`document.querySelector("#toast").innerHTML = ""`);
   await h.shot("attach-picker");
   await click(".dlg-back .fp [data-ok]");
   await until(`document.querySelectorAll("${C} .atts .att").length === 2`, "two attachment chips");

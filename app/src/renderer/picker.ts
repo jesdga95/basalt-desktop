@@ -155,7 +155,7 @@ export function pickMany(o: PickOptions): Promise<Picked[] | null> {
           const es = picked();
           const one = es.length === 1 && listing ? join(listing.path, es[0].name) : "";
           s.innerHTML = one ? `<span class="p" title="${esc(one)}">${esc(midCut(one, 72))}</span>`
-            : es.length ? `<span class="p">${es.length} files</span><span>${size(es.reduce((n, e) => n + (e.size ?? 0), 0))}</span>`
+            : es.length ? `<span class="p">${es.length} files</span><span>${fileSize(es.reduce((n, e) => n + (e.size ?? 0), 0))}</span>`
             : `<span class="hint">${o.accept ? `Pick a ${esc(o.accept.join(" or "))} file` : o.multi ? "Pick files" : "Pick a file"}</span>`;
           yes.disabled = !es.length;
           if (o.multi) yes.textContent = es.length ? `${o.yes} ${es.length} ${es.length === 1 ? "file" : "files"}` : o.yes;
