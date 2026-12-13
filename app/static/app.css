@@ -146,7 +146,7 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .first .act { display: flex; align-items: center; gap: 16px; padding-top: 24px; }
 
 /* models */
-.models { flex: 1; display: grid; grid-template-columns: minmax(380px, 1fr) 1.25fr; min-height: 0; }
+.models { flex: 1; display: grid; grid-template-columns: minmax(340px, 1fr) minmax(0, 1.25fr); min-height: 0; }
 .models .list { border-right: 1px solid var(--line); padding: 24px 28px; overflow: auto; }
 .models .detail { padding: 30px 36px; overflow: auto; display: grid; align-content: start; gap: 18px; }
 .models h1 { font: 650 28px/1.15 var(--sans); letter-spacing: -.025em; }
@@ -296,7 +296,7 @@ table.t th + th, table.t td + td { padding-left: 14px; }
 .hist > div.on { color: var(--accent); }
 
 /* machines */
-.machines { flex: 1; display: grid; grid-template-columns: 400px 1fr; min-height: 0; }
+.machines { flex: 1; display: grid; grid-template-columns: 400px minmax(0, 1fr); min-height: 0; }
 .machines .left { border-right: 1px solid var(--line); padding: 28px 30px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
 .machines .left .lbl { margin-top: 18px; }
 .machines .left .lbl:first-child { margin-top: 0; }
