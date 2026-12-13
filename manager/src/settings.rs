@@ -80,6 +80,10 @@ impl Paths {
     pub fn owner_token(&self) -> PathBuf {
         self.root.join("owner.token")
     }
+    /// Docs fetched for book mode before any engine is installed, one folder per release.
+    pub fn book_docs(&self) -> PathBuf {
+        self.root.join("docs")
+    }
     pub fn engines(&self) -> PathBuf {
         self.root.join("engines")
     }

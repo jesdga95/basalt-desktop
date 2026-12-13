@@ -44,7 +44,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | GET /m/v1/server | | `{state: stopped|starting|running|failed, port, pid, model, health, error}` |
 | POST /m/v1/server/start, /stop | | |
 | POST /m/v1/server/load, /unload, /sleep, /wake | `{model?}` | the engine's own answer |
-| GET /m/v1/docs/search?q= | | Basalt's docs search (`results[{path,heading,snippet}]`) |
+| GET /m/v1/docs/search?q= | | Basalt's docs search (`results[{path,heading,snippet}]`); before any engine is installed, over the newest release's docs, fetched once into `docs/<tag>` |
 | GET /m/v1/docs/read?path=&section= | | one docs page or section |
 | GET /m/v1/stream | | WebSocket, see below |
 | GET /m/v1/folders, POST /m/v1/folders, DELETE /m/v1/folders/{id} | `{path}` (absolute) | the workspace folders on this machine `[{id, path, name}]` |

@@ -616,13 +616,24 @@ struct DocsQ {
     section: Option<String>,
 }
 
+/// The installed engine's docs, or before any install, the newest release's docs fetched for book mode.
+async fn docs_dir(app: &App) -> Result<PathBuf, ApiError> {
+    if let Some(dir) = active_dir(app) {
+        return Ok(dir);
+    }
+    let tag =
+        release_list(app).await?.first().map(|r| r.tag.clone()).ok_or(bad("no Basalt release to read docs from"))?;
+    let repo = app.settings.read().unwrap().engine_repo.clone();
+    crate::docs::book(&app.http, &repo, &tag, &app.paths.book_docs()).await.map_err(fail)
+}
+
 async fn docs_search(State(app): S, Query(q): Query<DocsQ>) -> R {
-    let dir = active_dir(&app).ok_or(bad("no engine installed yet: the docs come with it"))?;
+    let dir = docs_dir(&app).await?;
     Ok(Json(crate::docs::run(&dir, "search", q.q.as_deref().unwrap_or(""), "").await.map_err(bad)?))
 }
 
 async fn docs_read(State(app): S, Query(q): Query<DocsQ>) -> R {
-    let dir = active_dir(&app).ok_or(bad("no engine installed yet: the docs come with it"))?;
+    let dir = docs_dir(&app).await?;
     let v = crate::docs::run(&dir, "read", q.path.as_deref().unwrap_or(""), q.section.as_deref().unwrap_or(""))
         .await
         .map_err(bad)?;
