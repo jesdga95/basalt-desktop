@@ -83,7 +83,7 @@ export function freeAt(m: Machine, path: string): number | null {
 
 const shortCard = (name: string): string => name.replace(/^NVIDIA (GeForce )?/, "");
 /** "Text, images and video". */
-const inputs = (input: string[]): string => {
+export const inputs = (input: string[]): string => {
   const w = input.map((i) => (i === "text" ? "Text" : i === "image" ? "images" : i === "video" ? "video" : i === "audio" ? "audio" : i));
   return w.length > 1 ? `${w.slice(0, -1).join(", ")} and ${w.at(-1)}` : w.join("");
 };

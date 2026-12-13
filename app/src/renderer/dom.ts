@@ -54,35 +54,78 @@ export function ago(sec: number): string {
   return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${hm}`;
 }
 
-const svg = (body: string, vb = "0 0 16 16"): string => `<svg class="ic" viewBox="${vb}" aria-hidden="true">${body}</svg>`;
-export const ICON = {
-  copy: svg('<path d="M10.5 5.5V4.5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h1"/><rect x="5.5" y="5.5" width="8" height="8" rx="2"/>'),
-  search: svg('<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>'),
-  plus: svg('<path d="M8 3v10M3 8h10"/>'),
-  close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
-  server: svg('<rect x="2.5" y="3" width="11" height="4" rx="1"/><rect x="2.5" y="9" width="11" height="4" rx="1"/><path d="M5 5h.01M5 11h.01"/>'),
-  laptop: svg('<rect x="3" y="3.5" width="10" height="7" rx="1"/><path d="M1.5 12.5h13"/>'),
-  pulse: svg('<path d="M1.5 8h3l1.5-4 3 8 1.5-4h4"/>'),
-  doc: svg('<path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3"/>'),
-  up: svg('<path d="M4 10l4-4 4 4"/>'),
-  down: svg('<path d="M4 6l4 4 4-4"/>'),
-  edit: svg('<path d="M10.5 2.5l3 3L6 13H3v-3z"/>'),
-  run: svg('<path d="M3 4l4 4-4 4M8.5 12.5h4.5"/>'),
-  folder: svg('<path d="M1.5 4a1 1 0 0 1 1-1h3.5l1.5 1.5h6a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/>'),
-  branch: svg('<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-2 3-7 4"/>'),
+/** The app's icons: 24-unit strokes, as the design draws them. */
+const P = {
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  back: '<path d="M15 6l-6 6 6 6"/>',
+  up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
+  folder: '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>',
+  branch: '<circle cx="6" cy="5.5" r="2"/><circle cx="6" cy="18.5" r="2"/><circle cx="18" cy="7.5" r="2"/><path d="M6 7.5v9M18 9.5v.5a5 5 0 0 1-5 5H8.5"/>',
+  clip: '<path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 17.2a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+  file: '<path d="M6.5 3h7.5l4 4v13.5a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-17a.5.5 0 0 1 .5-.5z"/><path d="M14 3v4h4"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+  run: '<path d="M5 7l5 5-5 5M12.5 17H19"/>',
+  hand: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/>',
+  bolt: '<path d="M13 3L5 13.5h6L10 21l8-10.5h-6z"/>',
+  server: '<rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/>',
+  laptop: '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 19h18"/>',
+  cube: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
+  gauge: '<path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 13l4-4"/>',
+  gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
+  redo: '<path d="M19 8v4.5h-4.5"/><path d="M18.6 12.5A7 7 0 1 1 17 7.4"/>',
+  fork: '<circle cx="6" cy="5.5" r="2"/><circle cx="18" cy="5.5" r="2"/><circle cx="12" cy="18.5" r="2"/><path d="M6 7.5v1a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-1M12 11.5v5"/>',
+  bulb: '<path d="M9.5 18h5M10.5 21h3"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.1v.1h5v-.1c0-.8.4-1.6 1.1-2.1A6 6 0 0 0 12 3z"/>',
+  trash: '<path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13"/>',
+  dots: '<circle cx="6" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="18" cy="12" r="1.2" fill="currentColor"/>',
+  min: '<path d="M6 12h12"/>',
+  max: '<rect x="6" y="6" width="12" height="12" rx="1"/>',
+  hex: '<path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor"/>',
 };
+export type IconName = keyof typeof P;
+/** An icon as markup, with extra classes. */
+export const ic = (n: IconName, cls = ""): string => `<svg class="ic${cls ? ` ${cls}` : ""}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 
-export const MARK = `<svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="ember" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFC566"/><stop offset="0.55" stop-color="#F2662B"/><stop offset="1" stop-color="#C9461C"/></linearGradient></defs><polygon points="47.59,23.90 54.60,27.95 54.60,36.05 47.59,40.10 40.57,36.05 40.57,27.95" fill="#2C353E"/><polygon points="39.79,37.40 46.81,41.45 46.81,49.55 39.79,53.60 32.78,49.55 32.78,41.45" fill="#222A31"/><polygon points="24.21,37.40 31.22,41.45 31.22,49.55 24.21,53.60 17.19,49.55 17.19,41.45" fill="#2C353E"/><polygon points="16.41,23.90 23.43,27.95 23.43,36.05 16.41,40.10 9.40,36.05 9.40,27.95" fill="#222A31"/><polygon points="24.21,10.40 31.22,14.45 31.22,22.55 24.21,26.60 17.19,22.55 17.19,14.45" fill="#3A4550"/><polygon points="39.79,10.40 46.81,14.45 46.81,22.55 39.79,26.60 32.78,22.55 32.78,14.45" fill="#2C353E"/><polygon points="32.00,23.90 39.01,27.95 39.01,36.05 32.00,40.10 24.99,36.05 24.99,27.95" fill="url(#ember)"/></svg>`;
+/** The one status mark: a small filled hexagon, never a dot or a pill. */
+export type Status = "ready" | "starting" | "offline" | "idle";
+const STATUS_WORD: Record<Status, string> = { ready: "Ready", starting: "Starting", offline: "Offline", idle: "Idle" };
+export const hs = (st: Status, label = STATUS_WORD[st]): string =>
+  `<svg class="hs ${st}" viewBox="0 0 10 11" role="img" aria-label="${esc(label)}"><title>${esc(label)}</title><path d="M5 0.3l4.5 2.6v5.2L5 10.7 0.5 8.1V2.9z"/></svg>`;
+
+/** "+3 −1" in the add and remove colours; the minus count is left out when it is zero. */
+export const counts = (a: number, d: number): string => `<span class="add">+${a}</span>${d ? ` <span class="del">\u2212${d}</span>` : ""}`;
 
 export const errText = (e: unknown): string => {
   const m = e instanceof Error ? e.message : String(e);
   return m.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 };
 
-/** A unified diff as lines with their kind, for the code frame. */
-export function diffLines(diff: string): string {
-  return diff.split("\n").filter((l) => l && !l.startsWith("---") && !l.startsWith("+++") && !l.startsWith("\\")).map((l) => {
-    const cls = l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "";
-    return cls ? `<span class="${cls}">${esc(l)}</span>` : `${esc(l)}\n`;
-  }).join("");
+/** A unified diff as the design draws it: one line per row, added and removed lines in their colours, the file
+ * headers left out. */
+export function diffRows(diff: string): string {
+  return diff.split("\n").filter((l, i, all) => !l.startsWith("---") && !l.startsWith("+++") && !l.startsWith("\\") && !l.startsWith("diff --git") && !l.startsWith("index ") && !l.startsWith("new file mode") && (l || i < all.length - 1))
+    .map((l) => `<div${l.startsWith("@@") ? ' class="h"' : l.startsWith("+") ? ' class="a"' : l.startsWith("-") ? ' class="d"' : ""}>${esc(l) || " "}</div>`).join("");
+}
+
+/** Added and removed lines of a unified diff. */
+export function diffCounts(diff: string): [number, number] {
+  let a = 0, d = 0;
+  for (const l of diff.split("\n")) {
+    if (l.startsWith("+") && !l.startsWith("+++")) a++;
+    else if (l.startsWith("-") && !l.startsWith("---")) d++;
+  }
+  return [a, d];
+}
+
+/** Show an image full size over the window; a click closes it. */
+export function lightbox(src: string): void {
+  const lb = document.querySelector<HTMLElement>("#lb");
+  if (!lb) return;
+  (lb.querySelector("img") as HTMLImageElement).src = src;
+  lb.classList.add("on");
 }

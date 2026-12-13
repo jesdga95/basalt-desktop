@@ -7,37 +7,54 @@ import { describe, expect, it } from "vitest";
 const folder = { id: "f_1", name: "site", path: "/code/site" };
 const call = (name: string, args: object) => ({ id: "c1", type: "function" as const, function: { name, arguments: JSON.stringify(args) } });
 
-describe("rows and the folder list", async () => {
-  const { rowFor, modeFor, rules } = await import("../src/renderer/rows");
-  const { groups } = await import("../src/renderer/views/chat");
-  const { changeMark } = await import("../src/renderer/views/workpanel");
+describe("steps and the chat list", async () => {
+  const { rowFor } = await import("../src/renderer/rows");
+  const { dayGroups, shortName } = await import("../src/renderer/views/chat");
+  const { metaLine } = await import("../src/renderer/convo");
+  const { diffRows, diffCounts, hs } = await import("../src/renderer/dom");
 
-  it("shows each tool call as a verb and its argument", () => {
-    expect(rowFor("work", call("search", { query: "legend", path: "src" }))).toMatchObject({ verb: "Searched", arg: '"legend" in src' });
+  it("shows each tool call as an icon, a verb and its target", () => {
+    expect(rowFor("work", call("search", { query: "legend", path: "src" }))).toEqual({ verb: "Searched for", arg: "legend in src", icon: "search" });
     expect(rowFor("work", call("edit", { path: "a.ts", old: "x", new: "y" })).verb).toBe("Edited");
     expect(rowFor("work", call("edit", { path: "a.ts", new: "y" })).verb).toBe("Wrote");
+    expect(rowFor("work", call("run", { command: "cargo test" }))).toEqual({ verb: "Ran", arg: "cargo test", icon: "run" });
     expect(rowFor("work", call("list", {})).arg).toBe(".");
-    expect(rowFor("salty", call("read_doc", { path: "a.md", section: "KV" }))).toMatchObject({ verb: "read_doc", arg: "a.md · KV" });
+    expect(rowFor("salty", call("read_doc", { path: "a.md", section: "KV" }))).toEqual({ verb: "Read", arg: "a.md · KV", icon: "file" });
   });
 
-  it("says how the agent asks", () => {
-    expect(modeFor("none", "f_1")).toBe("");
-    expect(modeFor("work", "f_1")).toBe("Edits and commands ask first");
-    rules.set("f_1", { auto_edit: true, allow: [] });
-    expect(modeFor("work", "f_1")).toBe("Edits apply without asking · commands ask");
+  it("groups chats by the day they last changed", () => {
+    const now = new Date(2026, 11, 13, 15, 0);
+    const at = (d: number, h: number) => new Date(2026, 11, d, h).getTime();
+    const g = dayGroups([
+      { id: "c_1", title: "now", folder: null, updated: at(13, 9) },
+      { id: "c_2", title: "last night", folder, updated: at(12, 23) },
+      { id: "c_3", title: "old", folder: null, updated: at(1, 10) },
+      { id: "c_4", title: "older", folder: null, updated: at(1, 9) },
+    ], now);
+    expect(g.map((x) => [x.label, x.chats.map((c) => c.title)])).toEqual([["Today", ["now"]], ["Yesterday", ["last night"]], ["Earlier", ["old", "older"]]]);
+    expect(dayGroups([], now)).toEqual([]);
   });
 
-  it("groups chats by folder path, folders first", () => {
-    const g = groups([
-      { id: "c_1", title: "plain", folder: null, updated: 3 },
-      { id: "c_2", title: "fix", folder, updated: 2 },
-      { id: "c_3", title: "notes", folder: { ...folder, id: "f_old" }, updated: 1 },
-    ]);
-    expect(g.map((x) => [x.folder?.path ?? null, x.chats.map((c) => c.title)])).toEqual([["/code/site", ["fix", "notes"]], [null, ["plain"]]]);
+  it("names the model the way the composer says it", () => {
+    expect(shortName("Qwen4 35B A3B")).toBe("Qwen4");
+    expect(shortName("qwen4-35b-a3b")).toBe("qwen4");
   });
 
-  it("marks changed files as git reports them", () => {
-    expect([" M", "??", "A ", " D", "R "].map(changeMark)).toEqual(["M", "U", "A", "D", "R"]);
+  it("writes the meta line: speed first, then what went with the answer, without the token count", () => {
+    expect(metaLine("431 tok/s · 0.14 s to first token · 120 tokens", ["7 tool calls"])).toBe("<b>431 tok/s</b> · 0.14 s to first token · 7 tool calls");
+    expect(metaLine("", ["1 image"])).toBe("1 image");
+  });
+
+  it("draws a diff without its file headers, and counts its lines", () => {
+    const d = "--- a/g.txt\n+++ b/g.txt\n@@ -1 +1 @@\n-Hello\n+Hi\n";
+    expect(diffRows(d)).toBe('<div class="h">@@ -1 +1 @@</div><div class="d">-Hello</div><div class="a">+Hi</div>');
+    expect(diffCounts(d)).toEqual([1, 1]);
+  });
+
+  it("marks status with a labelled hexagon", () => {
+    expect(hs("ready")).toContain('class="hs ready"');
+    expect(hs("starting")).toContain('aria-label="Starting"');
+    expect(hs("offline", "Not reachable")).toContain("<title>Not reachable</title>");
   });
 });
 
@@ -75,7 +92,7 @@ describe("attachments", async () => {
 });
 
 describe("storage and caches", async () => {
-  const { limitWords, cacheUse, folders } = await import("../src/renderer/views/storage");
+  const { limitWords, cacheUse, folders } = await import("../src/renderer/views/settings");
   it("groups each model's conversation folder under its cache folder", () => {
     const d = (path: string) => ({ path, bytes: 0, files: 0 });
     expect(folders([d("/h/.cache/basalt/a1/conversations"), d("/h/.cache/basalt/b2/conversations"), d("/srv/conv")]).map(([k, n]) => [k, n])).toEqual([["/h/.cache/basalt", 2], ["/srv/conv", 1]]);

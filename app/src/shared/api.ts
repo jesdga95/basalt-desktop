@@ -16,6 +16,9 @@ export interface MachineInfo {
   lan?: boolean;
 }
 
+/** Another paired machine at a glance: its engine's state ("offline" when it does not answer) and the loaded model. */
+export interface MachinePeek { state: "stopped" | "starting" | "running" | "failed" | "offline"; model: string }
+
 /** One message of `GET /m/v1/stream`: see docs/protocol.md. */
 export interface StreamMessage {
   type: "state" | "log" | "server" | "download" | "job" | "config" | "setup";
@@ -78,6 +81,8 @@ export interface BasaltApi {
     list(): Promise<MachineInfo[]>;
     remove(id: string): Promise<void>;
     select(id: string): Promise<void>;
+    /** Another paired machine's engine state and model, for the server menu. */
+    peek(id: string): Promise<MachinePeek>;
     current(): Promise<MachineInfo | null>;
     /** Managers announcing themselves on the local network (mDNS), found in a short browse. */
     discover(): Promise<FoundManager[]>;

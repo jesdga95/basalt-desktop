@@ -86,7 +86,7 @@ async fn rig(replies: Vec<&str>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
     let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
-    let model = Model { ep, name: "m".into(), think: true, big: false, max_context: 1000, tz_min: 0 };
+    let model = Model { ep, name: "m".into(), think: true, big: false, max_context: 1000, tz_min: 0, auto: false };
     let ctx = Ctx::new(app.clone(), model);
     let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
     Rig { app, ctx, turns, dir, script, _data: data }
@@ -94,7 +94,7 @@ async fn rig(replies: Vec<&str>) -> Rig {
 
 fn work_agent(r: &Rig) -> agents::Agent {
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
-    agents::work(&f, "box")
+    agents::work(&f, "box", r.ctx.model.auto)
 }
 
 #[tokio::test]
@@ -156,14 +156,31 @@ async fn an_edit_waits_for_the_user_and_is_decided_once() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(std::fs::read_to_string(r.dir.path().join("a.txt")).unwrap(), "old\n");
-    assert!(r.ctx.decide(&id, Decision { yes: true, always: false }));
-    assert!(!r.ctx.decide(&id, Decision { yes: true, always: false }));
+    assert!(r.ctx.decide(&id, Decision { yes: true }));
+    assert!(!r.ctx.decide(&id, Decision { yes: true }));
     assert_eq!(task.await.unwrap(), Outcome::Done);
     assert_eq!(std::fs::read_to_string(r.dir.path().join("a.txt")).unwrap(), "new\n");
     let t = r.turns.snapshot();
     assert_eq!(t[2]["decided"], "approved");
-    assert!(t[2].get("pending").is_none());
+    assert_eq!(t[2]["pending"]["path"], "a.txt");
     assert_eq!(t[2]["content"], "Edited a.txt (+1 -1).");
+    assert_eq!((t[2]["note"].as_str(), t[2]["edit"]["added"].as_u64()), (Some("+1 \u{2212}1"), Some(1)));
+    assert!(t[2]["edit"]["diff"].as_str().unwrap().contains("+new"));
+}
+
+#[tokio::test]
+async fn auto_mode_runs_a_command_and_streams_its_output_into_the_step() {
+    let cmd = if cfg!(windows) { "echo 3 passed" } else { "echo 'test result: ok. 3 passed; 0 failed'" };
+    let call = call_reply(&[("r1", "run", &json!({"command": cmd}).to_string())]);
+    let mut r = rig(vec![&call, &text_reply("ok")]).await;
+    r.ctx = Ctx::new(r.app.clone(), Model { auto: true, ..r.ctx.model.clone() });
+    let agent = work_agent(&r);
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
+    let t = r.turns.snapshot();
+    assert!(t[2].get("pending").is_none());
+    assert_eq!(t[2]["command"], cmd);
+    assert!(t[2]["output"].as_str().unwrap().contains("3 passed"));
+    assert_eq!((t[2]["exit"].as_i64(), t[2]["note"].as_str()), (Some(0), Some("3 passed")));
 }
 
 #[tokio::test]
@@ -287,9 +304,9 @@ fn results_read_as_the_model_and_the_row_expect() {
     use crate::tools::describe;
     assert_eq!(
         describe("search", &json!({"hits": [{"path": "a.ts", "line": 3, "text": "legend"}]})),
-        ("a.ts:3: legend".into(), "1 hit".into())
+        ("a.ts:3: legend".into(), "1 match".into())
     );
-    assert_eq!(describe("run", &json!({"exit": 0, "seconds": 4.21, "output": "ok"})).1, "exit 0 \u{b7} 4.2 s");
+    assert_eq!(describe("run", &json!({"exit": 0, "seconds": 4.21, "output": "ok"})).1, "exit 0");
     assert!(describe("run", &json!({"exit": null, "timed_out": true, "seconds": 300, "output": ""}))
         .0
         .starts_with("stopped at the time limit"));

@@ -62,13 +62,18 @@ fn work_tools() -> Vec<Value> {
     ]
 }
 
-pub fn work(f: &Folder, machine: &str) -> Agent {
+/// The workspace agent in folder `f`; with `auto`, its edits and commands run without waiting for the user.
+pub fn work(f: &Folder, machine: &str, auto: bool) -> Agent {
     let prompt = [
         "You are a coding assistant working in a folder on the user's computer, inside Basalt Desktop.".to_string(),
         format!("The folder is {} on {machine}. Every path you give is relative to it.", f.path.display()),
         "Look before you change: list, search and read the files you need. Make small, exact edits. Run the build or tests when they exist to check your change.".into(),
         "Reads, searches and helper tasks you call together run at the same time. For a wide question, hand separate parts to several helpers with task in one turn.".into(),
-        "Edits and commands wait for the user's approval. If the user denies one, do not retry it the same way; ask what they want instead.".into(),
+        if auto {
+            "Edits and commands run as you make them, and git keeps every change for the user to review.".into()
+        } else {
+            "Edits and commands wait for the user's approval. If the user denies one, do not retry it the same way; ask what they want instead.".into()
+        },
         "When you are done, say briefly what you changed and why.".into(),
     ]
     .join("\n\n");

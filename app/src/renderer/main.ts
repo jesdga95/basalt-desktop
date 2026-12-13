@@ -1,204 +1,234 @@
-// The renderer: the top bar, the pages, the Salty drawer and the footer, all drawn from the store.
+// The renderer's shell: the sidebar (new chat, the chats by day, the server and its menu, Settings), the title bar with
+// the chat's title and the Files, Changes and Salty buttons, the page in between and the one right panel.
+import type { MachineInfo, MachinePeek } from "../shared/api";
 import { Convo } from "./convo";
-import { $, clock, errText, esc, html, ICON, MARK, num, short } from "./dom";
-import { api, emit, handle, loadedModel, onChange, req, resetMachine, S, type ServerStatus } from "./store";
-import { chatView } from "./views/chat";
+import { $, errText, esc, hs, html, ic, type Status } from "./dom";
+import { api, emit, handle, loadedModel, modelComing, onChange, req, resetMachine, S, type ServerStatus } from "./store";
+import { chat, chatView, dayGroups } from "./views/chat";
 import { engineView } from "./views/engine";
 import { firstView } from "./views/first";
 import { machinesView } from "./views/machines";
 import { modelsView } from "./views/models";
+import { project } from "./views/project";
 import { settingsView } from "./views/settings";
-import { bindShell, type Page, type View } from "./views/view";
+import { bindShell, type Page, type Panel, type View } from "./views/view";
 import { openSwitcher } from "./views/switcher";
 
 const PAGES: Record<Page, () => View> = { first: firstView, chat: chatView, models: modelsView, engine: engineView, machines: machinesView, settings: settingsView };
-const NAV: [Page, string][] = [["chat", "Chat"], ["models", "Models"], ["engine", "Engine"], ["machines", "Machines"]];
 
 const app = $("#app");
 const mac = api.window.platform === "darwin";
-app.innerHTML = `<header class="top"><div class="brand">${MARK}<span class="wordmark">Basalt</span></div>`
-  + `<button type="button" class="mdl" id="mdl"></button><nav class="nav" id="nav"></nav>`
-  + (mac ? "" : `<div class="wc"><button type="button" data-win="minimize" title="Minimize"><svg viewBox="0 0 11 11"><path d="M1 5.5h9"/></svg></button><button type="button" data-win="maximize" title="Maximize"><svg viewBox="0 0 11 11"><rect x="1.5" y="1.5" width="8" height="8"/></svg></button><button type="button" data-win="close" title="Close"><svg viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8"/></svg></button></div>`)
-  + `</header><div class="main"><div class="view" id="view"></div><aside class="drawer" id="drawer" hidden></aside></div><footer class="foot" id="foot"></footer><div id="pop"></div><div id="toast"></div>`;
-// macOS keeps its traffic lights at the bar's left
-if (mac) { $(".top").style.paddingLeft = "84px"; $(".top").style.paddingRight = "24px"; }
+const close = `<button type="button" class="icon" data-x aria-label="Close" title="Close">${ic("x")}</button>`;
+app.innerHTML = `<div class="win">`
+  + `<aside class="side"><div class="drag"></div><button type="button" class="new" id="new">${ic("plus")}New chat</button><div class="grow" id="chats"></div>`
+  + `<div class="mwrap"><div class="mmenu" id="mmenu" hidden></div><button type="button" class="machine" id="machine" aria-haspopup="true" aria-expanded="false"></button>`
+  + `<button type="button" class="icon" id="cog" aria-label="Settings" title="Settings">${ic("gear")}</button></div></aside>`
+  + `<section class="main"><div class="top"><div class="title" id="ttl"></div><div class="tools" id="tools">`
+  + `<button type="button" class="icon" data-p="files" aria-label="Files" title="Files">${ic("folder")}</button>`
+  + `<button type="button" class="icon" data-p="changes" aria-label="Changes" title="Changes">${ic("branch")}<span id="cnum"></span></button>`
+  + `<button type="button" class="icon" data-p="salty" aria-label="Salty" title="Salty">${ic("hex")}</button></div></div>`
+  + `<div class="view" id="view"></div></section>`
+  + `<aside class="panel">`
+  + `<div class="pane" id="p-files"><div class="ptop"><div class="t"></div><button type="button" class="icon" data-fadd aria-label="Add to chat" title="Add to chat" hidden>${ic("plus")}</button>${close}</div><div class="pbody"></div></div>`
+  + `<div class="pane" id="p-changes"><div class="ptop"><div class="t"></div>${close}</div><div class="pbody"></div><div class="pfoot" hidden></div></div>`
+  + `<div class="pane spanel" id="drawer"><div class="ptop"><div class="t"></div>${close}</div><div class="sconv"></div></div>`
+  + `</aside></div>`
+  + (mac ? "" : `<div class="wc"><button type="button" data-win="minimize" aria-label="Minimize" title="Minimize">${ic("min")}</button><button type="button" data-win="maximize" aria-label="Maximize" title="Maximize">${ic("max")}</button><button type="button" data-win="close" aria-label="Close" title="Close">${ic("x")}</button></div>`)
+  + `<div class="lb" id="lb"><img alt=""></div><div id="toast"></div>`;
+document.body.classList.toggle("wc-on", !mac);
+project.bind($("#p-files"), $("#p-changes"));
 
 let page: Page = "machines";
 let view: View | null = null;
-let popover: "mdl" | "dots" | null = null;
-let confirmOp = "";
+let panel: Panel | null = null;
 
 function go(p: Page, arg?: unknown): void {
   if (!S.machine && p !== "machines") p = "machines";
+  if (p === "chat") {
+    const a = arg as { open?: string; fresh?: boolean } | undefined;
+    if (a?.open) chat().open(a.open);
+    else if (a?.fresh) chat().fresh();
+  }
   view?.unmount?.();
   page = p;
   const el = $("#view");
   el.innerHTML = "";
+  // the chat is kept across pages; the others are drawn fresh each time
   view = PAGES[p]();
   el.appendChild(view.el);
   view.mount?.(arg);
-  closePop();
-  drawTop();
-  drawFoot();
+  closeMenu();
+  chrome();
 }
 
-function toast(message: string): void {
+function toast(message: string, ok = false): void {
   const t = $("#toast");
-  t.innerHTML = `<div class="toast"><b>That did not work.</b> ${esc(message)}</div>`;
-  setTimeout(() => { if (t.textContent?.includes(message)) t.innerHTML = ""; }, 9000);
+  t.innerHTML = `<div class="toast">${ok ? esc(message) : `<b>That did not work.</b> ${esc(message)}`}</div>`;
+  setTimeout(() => { if (t.textContent?.includes(message)) t.innerHTML = ""; }, ok ? 2500 : 9000);
 }
 
-/** The model control's state word: what the engine is doing now. */
-function stateWord(): [string, string] {
+/* ---- the title bar and the sidebar ---- */
+function chrome(): void {
+  const c = chat();
+  $("#ttl").textContent = page === "chat" ? c.title() : "";
+  const n = project.count();
+  $("#cnum").textContent = n ? String(n) : "";
+  $("#tools").querySelectorAll<HTMLElement>("[data-p]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.p === panel)));
+  const cur = page === "chat" ? c.cur().id : undefined;
+  html($("#chats"), dayGroups(c.list()).map((g) => `<div class="group">${g.label}</div>`
+    + g.chats.map((x) => `<button type="button" class="chat" data-chat="${esc(x.id)}" title="${esc(x.title)}"${x.id === cur ? ' aria-current="true"' : ""}>${esc(x.title)}</button>`).join("")).join(""));
+  drawMachine();
+}
+
+/** The current server's status as the hexagon says it. */
+function status(): Status {
+  if (!S.machine) return "idle";
+  if (S.streamError && !S.connected) return "offline";
   const s = S.server.state;
-  if (s === "failed") return ["failed", "bad"];
-  if (s === "stopped") return ["stopped", ""];
-  if (s === "starting" || !S.frame) return ["starting", "busy"];
-  const live = S.frame.live || {};
-  const model = loadedModel();
-  if (live.state === "loading" || live.load) return ["loading", "busy"];
-  if (!model) return ["no model", ""];
-  if (S.frame.models?.find?.((m: { id: string; asleep?: boolean }) => m.id === model)?.asleep) return ["asleep", ""];
-  if (live.state === "reading") return ["reading", "ready"];
-  if (live.state === "generating" || (live.slots?.active ?? 0) > 0) return ["answering", "ready"];
-  return ["ready", "ready"];
+  if (s === "failed") return "offline";
+  if (s === "starting" || modelComing()) return "starting";
+  if (s === "running" && loadedModel()) return "ready";
+  return "idle";
 }
 
-function drawTop(): void {
+const peeks = new Map<string, MachinePeek>();
+const peekStatus = (p: MachinePeek | undefined): Status => (!p ? "starting" : p.state === "running" ? (p.model ? "ready" : "idle") : p.state === "starting" ? "starting" : p.state === "stopped" ? "idle" : "offline");
+const machineIcon = (m: MachineInfo): string => ic(m.kind === "local" ? "laptop" : "server");
+
+function drawMachine(): void {
   const m = S.machine;
-  const mdl = $("#mdl");
-  if (!m) {
-    mdl.className = "mdl";
-    mdl.innerHTML = `No machine<i class="chev"></i>`;
-  } else {
-    const [word, cls] = stateWord();
-    const model = loadedModel() || (S.frame?.engine?.model as string) || "";
-    mdl.className = `mdl ${page === "first" ? "" : cls}`;
-    mdl.innerHTML = `${esc(m.name)}${model ? ` · ${esc(model)}` : ""}<span class="stx">${esc(page === "first" ? "setting up" : word)}</span><i class="chev"></i>`;
+  $("#machine").innerHTML = m ? `${machineIcon(m)}<b><span>${esc(m.name)}</span>${hs(status())}</b>` : `${ic("server")}<b><span>No server</span>${hs("idle")}</b>`;
+  if (!$("#mmenu").hidden) drawMenu();
+}
+
+let gpuHere = false;
+function drawMenu(): void {
+  const model = loadedModel() || modelComing()?.name || "";
+  const servers = S.machines.map((m) => {
+    const cur = m.id === S.machine?.id;
+    const peek = peeks.get(m.id);
+    const st = cur ? status() : peekStatus(peek);
+    const what = cur ? model : peek ? peek.model : "Checking";
+    return `<button type="button" data-machine="${esc(m.id)}"><div><b>${esc(m.name)}${hs(st)}</b><span>${esc(what || (st === "offline" ? "Not reachable" : "No model loaded"))}</span></div>${cur ? `<em>${ic("check")}</em>` : ""}</button>`;
+  }).join("");
+  html($("#mmenu"), `<div class="lab">${esc(model || "No model loaded")}</div>`
+    + `<button type="button" data-go="models">${ic("cube")}Models</button><button type="button" data-go="engine">${ic("gauge")}Engine</button>`
+    + `<div class="lab">Servers</div>${servers}`
+    + (gpuHere && !S.machines.some((m) => m.kind === "local") ? `<button type="button" data-local>${ic("laptop")}Use this PC</button>` : "")
+    + `<button type="button" data-add>${ic("plus")}Add a server</button>`);
+}
+
+function openMenu(): void {
+  $("#mmenu").hidden = false;
+  $("#machine").setAttribute("aria-expanded", "true");
+  drawMenu();
+  for (const m of S.machines) {
+    if (m.id === S.machine?.id) continue;
+    void api.machines.peek(m.id).then((p) => { peeks.set(m.id, p); if (!$("#mmenu").hidden) drawMenu(); });
   }
-  const drawer = !$("#drawer").hidden;
-  html($("#nav"), (page === "first" ? "" : NAV.map(([p, label]) => `<a data-go="${p}" class="${page === p ? "on" : ""}">${label}</a>`).join("") + `<span class="vsep"></span>`)
-    + `<button type="button" class="btn" data-salty${drawer ? ' style="border-color:var(--accent)"' : ""}>Salty</button>`
-    + `<button type="button" class="dots${popover === "dots" || page === "settings" ? " on" : ""}" data-dots>···</button>`);
 }
 
-function drawFoot(): void {
-  const f = $("#foot");
-  if (!S.machine) { html(f, `<span>No machine yet</span><span class="r">Basalt Desktop 0.1.0</span>`); return; }
-  const custom = view?.foot?.();
-  if (custom != null) { html(f, custom); return; }
-  const last = S.logs.length ? S.logs[S.logs.length - 1] : null;
-  const t = S.frame?.totals;
-  const totals = t && num(t.requests) ? `${short(t.requests)} requests · ${short(t.prompt || 0)} prompt · ${short(t.written || 0)} output` : "Basalt Desktop 0.1.0";
-  html(f, `<span>${clock()}</span><span>${esc(S.machine.name)}</span><span>${esc(last ? last.text.slice(0, 110) : `engine ${S.server.state}`)}</span><span class="r">${esc(totals)}</span>`);
+function closeMenu(): void {
+  $("#mmenu").hidden = true;
+  $("#machine").setAttribute("aria-expanded", "false");
 }
 
-/* ---- popovers: the model control (machines and engine actions) and the menu ---- */
-function closePop(): void { popover = null; confirmOp = ""; $("#pop").innerHTML = ""; }
-
-function drawPop(): void {
-  const pop = $("#pop");
-  if (!popover) { pop.innerHTML = ""; return; }
-  if (popover === "dots") {
-    const r = $("[data-dots]").getBoundingClientRect();
-    pop.innerHTML = `<div class="pp" style="top:${r.bottom + 8}px;right:${innerWidth - r.right}px;min-width:240px">`
-      + `<button class="mi" data-go="settings">Settings</button><button class="mi" data-go="settings" data-open="storage">Storage and caches</button><button class="mi" data-go="engine">Engine and versions</button><button class="mi" data-go="machines">Machines</button>`
-      + `<div class="hr"></div><div class="lab">Basalt Desktop 0.1.0</div></div>`;
-    return;
-  }
-  const r = $("#mdl").getBoundingClientRect();
-  const s = S.server.state, model = loadedModel();
-  const asleep = !!S.frame?.models?.find?.((m: { id: string; asleep?: boolean }) => m.id === model)?.asleep;
-  const ops: [string, string, string][] = [];
-  if (s === "running") {
-    if (model) ops.push(asleep ? ["wake", "Wake", "back to VRAM"] : ["sleep", "Sleep", "free VRAM, keep the process"], ["unload", "Unload", model]);
-    else ops.push(["load", "Load the configured model", ""]);
-    ops.push(["stop", "Stop the engine", "ends the process"]);
-  } else if (s === "starting") ops.push(["stop", "Stop the engine", ""]);
-  else ops.push(["start", "Start the engine", "with basalt_config.json"]);
-  // one-row confirmation: the row asks, a check confirms
-  const row = ([op, label, q]: [string, string, string]) => confirmOp === op
-    ? `<div class="mi" style="cursor:default"><span>${esc(label)}?</span><button type="button" class="ok2" data-yes="${op}" title="Confirm">&#10003;</button></div>`
-    : `<button class="mi" data-op="${op}"><span>${esc(label)}${q ? `<span class="q2">${esc(q)}</span>` : ""}</span></button>`;
-  pop.innerHTML = `<div class="pp" style="top:${r.bottom + 8}px;left:${r.left}px">`
-    + (S.machine ? `<div class="lab">${esc(S.machine.name)} · engine ${esc(s)}</div>${ops.map(row).join("")}<div class="hr"></div>` : "")
-    + `<div class="lab">Machines</div>`
-    + S.machines.map((m) => `<button class="mi" data-machine="${esc(m.id)}"><span>${esc(m.name)}<span class="q2">${esc(m.kind === "local" ? "this PC" : m.kind === "ssh" ? `ssh ${m.sshTarget}` : `${m.host}:${m.port}`)}</span></span>${m.id === S.machine?.id ? '<span class="r acc mono">current</span>' : ""}</button>`).join("")
-    + `<button class="mi" data-go="machines"><span class="acc">Add a machine</span></button></div>`;
+/* ---- the right panel ---- */
+function setPanel(p: Panel | null): void {
+  panel = p;
+  $(".win").classList.toggle("panel-on", !!p);
+  document.querySelectorAll(".pane").forEach((x) => x.classList.toggle("on", x.id === (p === "salty" ? "drawer" : `p-${p}`)));
+  if (p === "salty") openSalty();
+  if (p === "files" || p === "changes") void project.refresh();
+  chrome();
 }
 
-async function serverOp(op: string): Promise<void> {
-  closePop();
-  const model = loadedModel();
-  const body = op === "unload" || op === "sleep" || op === "wake" ? { model } : op === "load" ? {} : undefined;
-  try { await req("POST", `/m/v1/server/${op}`, body); } catch (e) { toast(errText(e)); }
-  await refreshServer();
+/* ---- a chat's menu: right-click a chat to delete it ---- */
+function chatMenu(id: string, x: number, y: number): void {
+  document.querySelector(".ctx")?.remove();
+  const m = document.createElement("div");
+  m.className = "ctx";
+  m.style.left = `${Math.min(x, innerWidth - 210)}px`;
+  m.style.top = `${Math.min(y, innerHeight - 60)}px`;
+  m.innerHTML = `<button type="button" data-del="${esc(id)}">${ic("trash")}<span>Delete chat</span></button>`;
+  document.body.appendChild(m);
 }
 
-async function refreshServer(): Promise<void> {
-  const st = await req<ServerStatus>("GET", "/m/v1/server").catch(() => null);
-  if (st) { S.server = st; emit("server"); }
-}
+document.addEventListener("contextmenu", (e) => {
+  const c = (e.target as HTMLElement).closest<HTMLElement>("[data-chat]");
+  if (!c) return;
+  e.preventDefault();
+  chatMenu(c.dataset.chat as string, e.clientX, e.clientY);
+});
 
 document.addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
-  const goEl = t.closest<HTMLElement>("[data-go]");
-  if (goEl && (goEl.closest(".top") || goEl.closest("#pop"))) { go(goEl.dataset.go as Page, goEl.dataset.open ? { open: goEl.dataset.open } : undefined); return; }
-  if (t.closest("#mdl")) { popover = popover === "mdl" ? null : "mdl"; confirmOp = ""; drawPop(); return; }
-  if (t.closest("[data-dots]")) { popover = popover === "dots" ? null : "dots"; drawPop(); drawTop(); return; }
-  if (t.closest("[data-salty]")) { toggleDrawer(); return; }
+  const ctx = document.querySelector(".ctx");
+  const del = t.closest<HTMLElement>("[data-del]");
+  if (del) {
+    // one row: the first click asks, the check on the same row deletes
+    if (!del.dataset.armed) { del.dataset.armed = "1"; del.innerHTML = `${ic("trash")}<span>Delete this chat?</span><span class="ok">${ic("check")}</span>`; return; }
+    ctx?.remove();
+    void chat().remove(del.dataset.del as string).catch((x) => toast(errText(x)));
+    return;
+  }
+  if (ctx && !t.closest(".ctx")) ctx.remove();
+  if (t.closest("#new")) { go("chat", { fresh: true }); return; }
+  const c = t.closest<HTMLElement>("[data-chat]");
+  if (c) { go("chat", { open: c.dataset.chat }); return; }
+  if (t.closest("#machine")) { if ($("#mmenu").hidden) openMenu(); else closeMenu(); return; }
+  if (t.closest("#cog")) { go("settings"); return; }
+  if (t.closest("#mmenu")) {
+    const g = t.closest<HTMLElement>("[data-go]");
+    const mc = t.closest<HTMLElement>("[data-machine]");
+    closeMenu();
+    if (g) go(g.dataset.go as Page);
+    else if (mc && mc.dataset.machine !== S.machine?.id) void selectMachine(mc.dataset.machine as string).catch((x) => toast(errText(x)));
+    else if (t.closest("[data-add]")) go("machines", "add");
+    else if (t.closest("[data-local]")) void api.pair.local().then((m) => selectMachine(m.id), (x) => toast(errText(x)));
+    return;
+  }
+  if (!t.closest(".mwrap")) closeMenu();
+  const p = t.closest<HTMLElement>("[data-p]");
+  if (p) { const want = p.dataset.p as Panel; setPanel(panel === want ? null : want); return; }
+  if (t.closest("[data-x]")) { setPanel(null); return; }
   const w = t.closest<HTMLElement>("[data-win]");
   if (w) { void api.window.control(w.dataset.win as "minimize"); return; }
-  const op = t.closest<HTMLElement>("[data-op]");
-  if (op) { confirmOp = op.dataset.op as string; drawPop(); return; }
-  const yes = t.closest<HTMLElement>("[data-yes]");
-  if (yes) { void serverOp(yes.dataset.yes as string); return; }
-  const mc = t.closest<HTMLElement>("[data-machine]");
-  if (mc && t.closest("#pop")) { closePop(); void selectMachine(mc.dataset.machine as string).catch((x) => toast(errText(x))); return; }
-  if (popover && !t.closest(".pp")) { closePop(); drawTop(); }
+  if (t.closest("#lb")) $("#lb").classList.remove("on");
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && popover) { closePop(); drawTop(); }
+  if (e.key === "Escape") { closeMenu(); document.querySelector(".ctx")?.remove(); $("#lb").classList.remove("on"); }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); openSwitcher(); }
 });
 
-/* ---- the Salty drawer ---- */
+/* ---- Salty ---- */
 let salty: Convo | null = null;
+const SUGGEST = ["Why is my second turn slow?", "Can I use both GPUs?"];
 function saltyEmpty(): string {
   const model = loadedModel();
   if (document.body.classList.contains("onb-setup")) {
     return `<div class="greet"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><b>Ask me anything while this downloads.</b><span>I answer from Basalt's docs until the model is ready, then from the model itself.</span>`
       + `<div class="sugg"><button type="button" class="sq" data-ask>What does the conversation cache do?</button><button type="button" class="sq" data-ask>Can I use both GPUs?</button></div></div>`;
   }
-  return `<div class="greet"><img src="salty.png" alt=""><b>Ask Salty about ${esc(S.machine?.name || "this machine")}</b>`
-    + (model ? "He reads the live state and Basalt's docs before he answers, and suggests config changes for you to save."
-      : "No model is loaded, so Salty is in book mode: he answers from Basalt's docs alone.") + `</div>`;
+  return `<div class="hi"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><h3>Ask me about Basalt.</h3>`
+    + `<p>${model ? `I read the live state of ${esc(S.machine?.name ?? "this server")} and Basalt's docs, and suggest config changes for you to save.` : "No model is loaded, so I answer from Basalt's docs alone."}</p>`
+    + SUGGEST.map((q) => `<button type="button" class="sq" data-ask>${esc(q)}</button>`).join("") + `</div>`;
 }
-function drawDrawerHead(): void {
-  const model = loadedModel();
-  html($("#drawer .dh"), `<span>Salty · ${esc(model ? `${model} on ${S.machine?.name ?? ""}` : "book mode")}</span><span class="r"><button type="button" data-snew title="New conversation">${ICON.plus}</button><button type="button" data-sclose title="Close">${ICON.close}</button></span>`);
-}
-function toggleDrawer(open = $("#drawer").hidden): void {
+function openSalty(): void {
   const d = $("#drawer");
-  if (open && !salty) {
-    d.innerHTML = `<div class="dh"></div><div class="conv"></div>`;
-    salty = new Convo($(".conv", d), {
-      kind: () => "salty", book: true, sendLabel: "Ask", empty: saltyEmpty, changed: drawDrawerHead,
+  if (!salty) {
+    salty = new Convo($(".sconv", d), {
+      kind: () => "salty", book: true, empty: saltyEmpty,
       // Salty's conversation is not kept: the agent holds it for this session only
       ensureChat: async () => salty?.chatId ?? ((await api.agent.request("POST", "/a/v1/chats", { ephemeral: true })) as { id: string }).id,
-      placeholder: () => (loadedModel() ? `Ask Salty about ${S.machine?.name ?? "this machine"}` : "Search Basalt's docs"),
+      placeholder: () => (document.body.classList.contains("onb-setup") ? `Ask Salty about ${S.machine?.name ?? "this server"}` : loadedModel() ? "Ask Salty" : "Search Basalt's docs"),
     });
     d.addEventListener("click", (e) => {
-      const t = e.target as HTMLElement;
-      if (t.closest("[data-snew]")) salty?.clear();
-      const ask = t.closest<HTMLElement>("[data-ask]");
+      const ask = (e.target as HTMLElement).closest<HTMLElement>("[data-ask]");
       if (ask) void salty?.send(ask.textContent || "");
-      if (t.closest("[data-sclose]")) toggleDrawer(false);
     });
   }
-  d.hidden = !open;
-  if (open) { drawDrawerHead(); salty?.chrome(); salty?.draw(); salty?.focus(); }
-  drawTop();
+  salty.chrome(); salty.draw(); salty.focus();
 }
 
 /* ---- machines ---- */
@@ -220,10 +250,13 @@ async function connect(): Promise<void> {
   unsubscribe?.();
   unsubscribe = null;
   resetMachine();
+  peeks.clear();
+  // Salty starts over on another server
   salty?.clear();
+  chrome();
   if (!S.machine) {
     // a first launch on a computer with an NVIDIA GPU sets up this PC straight away; anywhere else, machines come first
-    if (!autoLocal && !S.machines.length && await api.pair.gpu()) {
+    if (!autoLocal && !S.machines.length && gpuHere) {
       autoLocal = true;
       go("first");
       const ok = await api.pair.local().then(() => true, (e) => { toast(errText(e)); return false; });
@@ -242,27 +275,33 @@ async function connect(): Promise<void> {
   const configured = !!config && /"model"\s*:/.test(config.text);
   if (!engine?.active || !configured) go("first");
   else go(S.server.state === "running" ? "chat" : "engine");
+  void chat().loadList();
 }
 
-bindShell({ go, toast, selectMachine, loadMachines, refreshServer, salty: () => { toggleDrawer(true); return salty as Convo; } });
+async function refreshServer(): Promise<void> {
+  const st = await req<ServerStatus>("GET", "/m/v1/server").catch(() => null);
+  if (st) { S.server = st; emit("server"); }
+}
 
-let footAt = 0;
+project.attach = (name, text) => { chat().convo.attachText(name, text); if (page !== "chat") go("chat"); };
+project.pick = (path) => chat().setFolder(path);
+project.changed = () => chrome();
+
+bindShell({ go, toast, selectMachine, loadMachines, refreshServer, salty: () => { setPanel("salty"); return salty as Convo; }, panel: setPanel, chrome });
+
 onChange((why) => {
   view?.update(why);
-  if (salty && !$("#drawer").hidden && (why === "state" || why === "server" || why === "setup")) {
-    drawDrawerHead(); salty.chrome();
+  if (salty && panel === "salty" && (why === "state" || why === "server" || why === "setup")) {
+    salty.chrome();
     // the greeting says what Salty can do now: book mode while the model downloads, the model once it is in
     if (!salty.turns.length && why !== "state") salty.draw();
   }
-  if (why === "state" || why === "server" || why === "stream") drawTop();
-  if (popover === "mdl" && why === "server") drawPop();
-  const now = Date.now();
-  if (now - footAt > 500 || why !== "log") { footAt = now; drawFoot(); }
+  if (why === "state" || why === "server" || why === "stream") drawMachine();
 });
-setInterval(drawFoot, 1000);
 
 void (async () => {
   try {
+    gpuHere = await api.pair.gpu().catch(() => false);
     await loadMachines();
     await connect();
   } catch (e) {

@@ -8,6 +8,7 @@ export interface Invocations {
   "machines:list": [[], unknown];
   "machines:remove": [[id: string], void];
   "machines:select": [[id: string], void];
+  "machines:peek": [[id: string], unknown];
   "machines:current": [[], unknown];
   "machines:discover": [[], unknown];
   "dialog:folder": [[], unknown];

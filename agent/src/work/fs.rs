@@ -56,6 +56,11 @@ fn text_of(path: &Path, rel: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{rel} is not UTF-8 text"))
 }
 
+/// A text file of the folder, whole (up to the size cap).
+pub fn content(root: &Path, rel: &str) -> Result<String, String> {
+    text_of(&resolve(root, rel)?, rel)
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Read {
     pub path: String,

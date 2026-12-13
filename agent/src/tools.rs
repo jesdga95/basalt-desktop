@@ -10,6 +10,9 @@ use crate::runloop::{run, Ctx, Decision};
 use crate::turns::Turns;
 use crate::work::Answer;
 
+/// How much of a running command's output a step keeps while it streams: the tail.
+const LIVE_MAX: usize = 32 << 10;
+
 fn n(r: &Value, k: &str) -> f64 {
     r[k].as_f64().unwrap_or(0.0)
 }
@@ -46,7 +49,7 @@ pub fn describe(name: &str, r: &Value) -> (String, String) {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            (t, plural(hits.len(), "hit", "hits"))
+            (t, plural(hits.len(), "match", "matches"))
         }
         "list" => {
             let e = r["entries"].as_array().cloned().unwrap_or_default();
@@ -59,12 +62,7 @@ pub fn describe(name: &str, r: &Value) -> (String, String) {
         }
         "edit" => (
             format!("Edited {} (+{} -{}).", text("path"), n(r, "added"), n(r, "removed")),
-            format!(
-                "+{} \u{2212}{} \u{b7} {}",
-                n(r, "added"),
-                n(r, "removed"),
-                if r["auto"] == true { "applied" } else { "approved" }
-            ),
+            format!("+{} \u{2212}{}", n(r, "added"), n(r, "removed")),
         ),
         "run" => {
             let exit = match r["exit"].as_i64() {
@@ -72,10 +70,9 @@ pub fn describe(name: &str, r: &Value) -> (String, String) {
                 None if r["timed_out"] == true => "stopped at the time limit".into(),
                 None => "ended by a signal".into(),
             };
-            let secs = format!("{:.1}", n(r, "seconds"));
             (
-                format!("{exit} after {secs} s\n{}", text("output")),
-                format!("{exit} \u{b7} {secs} s{}", if r["auto"] == true { " \u{b7} allowed" } else { "" }),
+                format!("{exit} after {:.1} s\n{}", n(r, "seconds"), text("output")),
+                crate::work::run::summary(&text("output"), r["exit"].as_i64(), r["timed_out"] == true),
             )
         }
         _ => (r.to_string(), String::new()),
@@ -115,32 +112,56 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
         turns.edit(t, |x| x["note"] = json!(plural(steps, "step", "steps")));
         return Ok(answer);
     }
-    let mut result = match ctx.app.work.tool(&folder.id, name, &args).await? {
+    // what the step shows besides its note: an edit's diff, a command and its output as it comes
+    if name == "run" {
+        turns.edit(t, |x| x["command"] = args["command"].clone());
+    }
+    let out = |piece: &str| {
+        turns.edit(t, |x| {
+            let mut o = x["output"].as_str().unwrap_or("").to_string() + piece;
+            if o.len() > LIVE_MAX {
+                let mut cut = o.len() - LIVE_MAX;
+                while !o.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                o.drain(..cut);
+            }
+            x["output"] = json!(o);
+        })
+    };
+    let mut result = match ctx.app.work.tool(&folder.id, name, &args, ctx.model.auto, &out).await? {
         Answer::Done(v) => v,
         Answer::Pending(p) => {
             let id = p["id"].as_str().unwrap_or("").to_string();
             let (tx, rx) = oneshot::channel();
             ctx.waiting.lock().unwrap().insert(id.clone(), tx);
             if ctx.cancel.is_cancelled() {
-                ctx.decide(&id, Decision { yes: false, always: false });
+                ctx.decide(&id, Decision { yes: false });
             }
             turns.edit(t, |x| x["pending"] = p.clone());
             turns.flush();
-            let d = rx.await.unwrap_or(Decision { yes: false, always: false });
-            turns.edit(t, |x| {
-                if let Some(o) = x.as_object_mut() {
-                    o.remove("pending");
-                }
-                x["decided"] = json!(if d.yes { "approved" } else { "denied" });
-            });
+            let d = rx.await.unwrap_or(Decision { yes: false });
+            // the held edit or command stays on the turn, so its card still shows what was applied or skipped
+            turns.edit(t, |x| x["decided"] = json!(if d.yes { "approved" } else { "denied" }));
             turns.flush();
-            let r = ctx.app.work.decide(&folder.id, &id, d.yes, d.always).await?;
+            let r = ctx.app.work.decide(&folder.id, &id, d.yes, &out).await?;
             if !d.yes {
                 return Ok(format!("The user denied this {}.", if name == "edit" { "edit" } else { "command" }));
             }
             r
         }
     };
+    if name == "edit" {
+        let e = json!({"path": result["path"], "diff": result["diff"], "added": result["added"], "removed": result["removed"]});
+        turns.edit(t, |x| x["edit"] = e);
+    }
+    if name == "run" {
+        let (o, exit) = (result["output"].clone(), result["exit"].clone());
+        turns.edit(t, |x| {
+            x["output"] = o;
+            x["exit"] = exit;
+        });
+    }
     if !result.is_object() {
         result = json!({});
     }

@@ -1,6 +1,7 @@
 //! A stand-in for the Basalt engine, for the end-to-end tests that run without a GPU: `basalt serve --config C
 //! --api-key-file K --host H --port P`. It reports one loaded model and answers chat completions by the markers in the
-//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [salty]; anything else gets a short greeting.
+//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [salty], [code]; anything else gets a short
+//! greeting. A request without streaming that asks for a commit message gets one.
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -89,10 +90,22 @@ fn decide(b: &Value) -> Step {
             Step::Call(vec![("search", json!({"query": "Hello"}).to_string())])
         };
     }
+    let q = msgs.iter().rev().find(|m| m["role"] == "user").map(text_of).unwrap_or_default();
+    if tools > 0 && q.contains("[code]") {
+        // a small coding task in rounds: search, read, edit, run the tests, then answer
+        let done = msgs.iter().rev().take_while(|m| m["role"] != "user").filter(|m| m["role"] == "tool").count();
+        let test = "for t in loads_name loads_greeting greets; do echo \"test $t ... ok\"; sleep 0.3; done; echo 'test result: ok. 3 passed; 0 failed'";
+        return match done {
+            0 => Step::Call(vec![("search", json!({"query": "Hello"}).to_string())]),
+            1 => Step::Call(vec![("read", json!({"path": "greet.txt"}).to_string())]),
+            2 => Step::Call(vec![("edit", json!({"path": "greet.txt", "old": "Hello", "new": "Hi"}).to_string())]),
+            3 => Step::Call(vec![("run", json!({"command": test}).to_string())]),
+            _ => say("Done. greet.txt now says Hi, and the 3 tests pass."),
+        };
+    }
     if last["role"] == "tool" {
         return say("All done.");
     }
-    let q = msgs.iter().rev().find(|m| m["role"] == "user").map(text_of).unwrap_or_default();
     if tools > 0 && q.contains("[create]") {
         // a model that writes a whole new file calls edit with no text to replace
         return Step::Call(vec![("edit", json!({"path": "fresh.txt", "old": "", "new": "fresh\n"}).to_string())]);
@@ -126,8 +139,9 @@ fn decide(b: &Value) -> Step {
 
 async fn chat(Json(b): Json<Value>) -> Response {
     if b["stream"] != true {
-        return Json(json!({"choices": [{"message": {"role": "assistant", "content": "Fake engine greeting"}}]}))
-            .into_response();
+        let commit = b["messages"][0]["content"].as_str().is_some_and(|s| s.contains("commit message"));
+        let text = if commit { "Say Hi instead of Hello in greet.txt" } else { "Fake engine greeting" };
+        return Json(json!({"choices": [{"message": {"role": "assistant", "content": text}}]})).into_response();
     }
     let prompt: usize = b["messages"].as_array().map_or(0, |m| m.iter().map(|x| text_of(x).len()).sum()) / 4;
     let chunk = |d: Value| format!("data: {}\n\n", json!({"choices": [{"delta": d}]}));

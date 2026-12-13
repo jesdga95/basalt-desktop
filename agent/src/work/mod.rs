@@ -19,19 +19,6 @@ pub struct Folder {
     pub id: String,
     pub path: PathBuf,
     pub name: String,
-    /// Edits apply without asking (commands still ask, unless allowed).
-    #[serde(default)]
-    pub auto_edit: bool,
-    /// Commands that run without asking: exact command lines the user allowed.
-    #[serde(default)]
-    pub allow: Vec<String>,
-}
-
-/// A change to a folder's approval rules.
-#[derive(Deserialize, Default)]
-pub struct Rules {
-    pub auto_edit: Option<bool>,
-    pub allow: Option<Vec<String>>,
 }
 
 /// A write or a command the model asked for, held until the user approves or denies it.
@@ -96,13 +83,7 @@ impl Work {
             return Ok(f.clone());
         }
         let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
-        let f = Folder {
-            id: format!("f_{}", &basalt_common::util::random_token()[..12]),
-            path: real,
-            name,
-            auto_edit: false,
-            allow: Vec::new(),
-        };
+        let f = Folder { id: format!("f_{}", &basalt_common::util::random_token()[..12]), path: real, name };
         list.push(f.clone());
         self.save(&list)?;
         Ok(f)
@@ -116,28 +97,20 @@ impl Work {
         Ok(())
     }
 
-    /// Change a folder's approval rules; answers the folder.
-    pub fn set_rules(&self, id: &str, r: Rules) -> Result<Folder, String> {
-        let mut list = self.folders.lock().unwrap();
-        let f = list.iter_mut().find(|f| f.id == id).ok_or_else(|| format!("no folder {id}"))?;
-        if let Some(a) = r.auto_edit {
-            f.auto_edit = a;
-        }
-        if let Some(allow) = r.allow {
-            f.allow = allow.into_iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
-        }
-        let out = f.clone();
-        self.save(&list)?;
-        Ok(out)
-    }
-
     pub fn folder(&self, id: &str) -> Result<Folder, String> {
         self.folders.lock().unwrap().iter().find(|f| f.id == id).cloned().ok_or_else(|| format!("no folder {id}"))
     }
 
-    /// One tool call in a folder. read, search and list answer now; edit and run wait for approval, unless the
-    /// folder applies edits without asking or allows that exact command.
-    pub async fn tool(&self, folder: &str, name: &str, args: &Value) -> Result<Answer, String> {
+    /// One tool call in a folder. read, search and list answer now. edit and run wait for approval, unless `auto`
+    /// (the chat's Auto mode) lets them through. A command's output goes to `out` while it runs.
+    pub async fn tool(
+        &self,
+        folder: &str,
+        name: &str,
+        args: &Value,
+        auto: bool,
+        out: &(dyn Fn(&str) + Sync),
+    ) -> Result<Answer, String> {
         let f = self.folder(folder)?;
         let s = |k: &str| args.get(k).and_then(Value::as_str);
         let n = |k: &str| args.get(k).and_then(Value::as_u64).map(|v| v as usize);
@@ -151,20 +124,16 @@ impl Work {
             }
             "edit" => {
                 let e = fs::plan_edit(&f.path, need("path")?, s("old").unwrap_or(""), need("new")?)?;
-                if f.auto_edit {
+                if auto {
                     fs::apply_edit(&e)?;
-                    return Ok(Answer::Done(
-                        json!({"path": e.rel, "added": e.added, "removed": e.removed, "auto": true}),
-                    ));
+                    return Ok(Answer::Done(edited(&e)));
                 }
                 Ok(Answer::Pending(self.hold(folder, Action::Edit(e))))
             }
             "run" => {
                 let command = need("command")?.trim().to_string();
-                if f.allow.contains(&command) {
-                    let mut v = json!(run::run(&f.path, &command, run::TIMEOUT).await?);
-                    v["auto"] = json!(true);
-                    return Ok(Answer::Done(v));
+                if auto {
+                    return Ok(Answer::Done(json!(run::run(&f.path, &command, run::TIMEOUT, out).await?)));
                 }
                 Ok(Answer::Pending(self.hold(folder, Action::Run(command))))
             }
@@ -179,9 +148,15 @@ impl Work {
         v
     }
 
-    /// Approve (do it and answer the result) or deny a held action. Each action is decided once. `always` on an
-    /// approved command adds it to the folder's allowed commands.
-    pub async fn decide(&self, folder: &str, id: &str, approve: bool, always: bool) -> Result<Value, String> {
+    /// Approve (do it and answer the result) or deny a held action. Each action is decided once. A command's output
+    /// goes to `out` while it runs.
+    pub async fn decide(
+        &self,
+        folder: &str,
+        id: &str,
+        approve: bool,
+        out: &(dyn Fn(&str) + Sync),
+    ) -> Result<Value, String> {
         let action = {
             let mut pending = self.pending.lock().unwrap();
             match pending.get(id) {
@@ -196,19 +171,16 @@ impl Work {
         match action {
             Action::Edit(e) => {
                 fs::apply_edit(&e)?;
-                Ok(json!({"path": e.rel, "added": e.added, "removed": e.removed}))
+                Ok(edited(&e))
             }
-            Action::Run(c) => {
-                let f = self.folder(folder)?;
-                if always && !f.allow.contains(&c) {
-                    let mut allow = f.allow.clone();
-                    allow.push(c.clone());
-                    self.set_rules(folder, Rules { allow: Some(allow), ..Rules::default() })?;
-                }
-                Ok(json!(run::run(&f.path, &c, run::TIMEOUT).await?))
-            }
+            Action::Run(c) => Ok(json!(run::run(&self.folder(folder)?.path, &c, run::TIMEOUT, out).await?)),
         }
     }
+}
+
+/// An applied edit as its result: the path, its counts and its diff (the chat shows it on the step).
+fn edited(e: &fs::Edit) -> Value {
+    json!({"path": e.rel, "added": e.added, "removed": e.removed, "diff": e.diff})
 }
 
 #[cfg(test)]
@@ -226,57 +198,57 @@ mod tests {
         assert!(w.add("relative/path").is_err());
 
         let Answer::Pending(p) =
-            w.tool(&f.id, "edit", &json!({"path": "a.txt", "old": "old", "new": "new"})).await.unwrap()
+            w.tool(&f.id, "edit", &json!({"path": "a.txt", "old": "old", "new": "new"}), false, &|_| {}).await.unwrap()
         else {
             panic!("an edit must wait")
         };
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "old\n");
         let id = p["id"].as_str().unwrap();
-        assert!(w.decide("f_other", id, true, false).await.is_err());
-        w.decide(&f.id, id, true, false).await.unwrap();
+        assert!(w.decide("f_other", id, true, &|_| {}).await.is_err());
+        let r = w.decide(&f.id, id, true, &|_| {}).await.unwrap();
+        assert!(r["diff"].as_str().unwrap().contains("+new"));
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "new\n");
-        assert!(w.decide(&f.id, id, true, false).await.is_err());
+        assert!(w.decide(&f.id, id, true, &|_| {}).await.is_err());
 
-        let Answer::Pending(r) = w.tool(&f.id, "run", &json!({"command": "echo hi > ran.txt"})).await.unwrap() else {
+        let Answer::Pending(r) =
+            w.tool(&f.id, "run", &json!({"command": "echo hi > ran.txt"}), false, &|_| {}).await.unwrap()
+        else {
             panic!("a command must wait")
         };
-        assert_eq!(w.decide(&f.id, r["id"].as_str().unwrap(), false, false).await.unwrap()["denied"], true);
+        assert_eq!(w.decide(&f.id, r["id"].as_str().unwrap(), false, &|_| {}).await.unwrap()["denied"], true);
         assert!(!dir.path().join("ran.txt").exists());
 
-        let Answer::Done(v) = w.tool(&f.id, "read", &json!({"path": "a.txt"})).await.unwrap() else { panic!() };
+        let Answer::Done(v) = w.tool(&f.id, "read", &json!({"path": "a.txt"}), false, &|_| {}).await.unwrap() else {
+            panic!()
+        };
         assert_eq!(v["text"], "1\tnew");
-        assert!(w.tool(&f.id, "delete", &json!({})).await.is_err());
+        assert!(w.tool(&f.id, "delete", &json!({}), false, &|_| {}).await.is_err());
         assert_eq!(Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap().folders(), vec![f]);
     }
 
     #[tokio::test]
-    async fn folder_rules_let_edits_and_allowed_commands_through() {
+    async fn auto_mode_applies_edits_and_runs_commands_without_asking() {
         let data = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
         let w = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
         let f = w.add(dir.path().to_str().unwrap()).unwrap();
-        w.set_rules(&f.id, Rules { auto_edit: Some(true), ..Rules::default() }).unwrap();
         let Answer::Done(v) =
-            w.tool(&f.id, "edit", &json!({"path": "a.txt", "old": "old", "new": "new"})).await.unwrap()
+            w.tool(&f.id, "edit", &json!({"path": "a.txt", "old": "old", "new": "new"}), true, &|_| {}).await.unwrap()
         else {
-            panic!("the folder applies edits without asking")
+            panic!("Auto applies edits without asking")
         };
-        assert_eq!(v["auto"], true);
+        assert_eq!((v["added"].as_u64(), v["removed"].as_u64()), (Some(1), Some(1)));
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "new\n");
-
-        let cmd = "echo hi";
-        let Answer::Pending(p) = w.tool(&f.id, "run", &json!({"command": cmd})).await.unwrap() else {
-            panic!("a new command asks")
-        };
-        w.decide(&f.id, p["id"].as_str().unwrap(), true, true).await.unwrap();
-        assert_eq!(w.folder(&f.id).unwrap().allow, vec![cmd.to_string()]);
-        let Answer::Done(v) = w.tool(&f.id, "run", &json!({"command": format!(" {cmd} ")})).await.unwrap() else {
-            panic!("an allowed command runs")
+        let seen = std::sync::Mutex::new(String::new());
+        let Answer::Done(v) = w
+            .tool(&f.id, "run", &json!({"command": "echo hi"}), true, &|p| seen.lock().unwrap().push_str(p))
+            .await
+            .unwrap()
+        else {
+            panic!("Auto runs commands without asking")
         };
         assert_eq!(v["exit"], 0);
-        assert!(matches!(w.tool(&f.id, "run", &json!({"command": "echo other"})).await.unwrap(), Answer::Pending(_)));
-        let reloaded = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
-        assert!(reloaded.folder(&f.id).unwrap().auto_edit);
+        assert!(seen.lock().unwrap().contains("hi"));
     }
 }

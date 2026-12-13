@@ -18,7 +18,15 @@ export interface Turn extends ChatMessage {
   note?: string;
   /** A tool turn waiting for the user: the edit (with its diff) or the command, until approved or denied. */
   pending?: { id: string; kind: "edit" | "run"; path?: string; diff?: string; added?: number; removed?: number; command?: string };
-  /** What the user decided on a held action, shown on its row. */
+  /** A run step's command, and its output as it comes (the tail, for a long one) and its exit code once it ends. */
+  command?: string;
+  output?: string;
+  exit?: number | null;
+  /** An applied edit: the file, its unified diff and the lines it added and removed. */
+  edit?: { path: string; diff: string; added: number; removed: number };
+  /** Seconds the question took, tool rounds included, on the last turn of its answer. */
+  took?: number;
+  /** What the user decided on a held action; the held action stays beside it. */
   decided?: "approved" | "denied";
   /** The server's token counts for the round that wrote this turn: the prompt it read and what it wrote. */
   usage?: { prompt: number; completion: number };

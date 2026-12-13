@@ -26,6 +26,7 @@ export function registerIpc(service: Service, agent: AgentProcess): void {
   handle("machines:list", () => service.machines());
   handle("machines:remove", (_e, id) => service.removeMachine(id));
   handle("machines:select", (_e, id) => service.selectMachine(id));
+  handle("machines:peek", (_e, id) => service.peek(id));
   handle("machines:current", () => service.currentMachine());
   handle("machines:discover", () => discover());
   handle("dialog:folder", async (e) => {

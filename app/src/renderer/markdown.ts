@@ -1,8 +1,7 @@
 // Model text to markup: marked with raw HTML shown as text, links only http(s), images as their alt text, headings as one
-// bold line, code blocks in the console's copyable frame (a model entry also opens as a config diff). The same rules
-// as the console's chat.
+// bold line, code blocks in a frame with Copy (a model entry also saves to the config, through its diff).
 import { Marked, type Tokens } from "marked";
-import { diffLines, esc, ICON } from "./dom";
+import { esc } from "./dom";
 import { modelEntry } from "./entry";
 
 const md = new Marked({ gfm: true, breaks: true, async: false });
@@ -17,10 +16,11 @@ md.use({
     },
     code(tok: Tokens.Code) {
       const lang = (tok.lang || "").split(/\s/)[0];
-      const entry = modelEntry(tok.text) ? `<button type="button" class="btn" data-entry>Open as config diff</button>` : "";
+      const entry = modelEntry(tok.text) ? `<button type="button" class="btn primary" data-entry>Save to config</button>` : "";
       // a diff or patch draws its added and removed lines in colour; Copy still takes the plain text
       const diff = lang === "diff" || lang === "patch";
-      return `<div class="cc"><div class="cch"><span>${esc(lang)}</span><span class="r">${entry}<button type="button" class="copy" data-copy title="Copy">${ICON.copy}</button></span></div><pre${diff ? ` data-raw="${esc(tok.text)}"` : ""}><code>${diff ? diffLines(tok.text) : esc(tok.text)}</code></pre></div>`;
+      const body = diff ? tok.text.split("\n").map((l) => `<span${l.startsWith("+") ? ' class="a"' : l.startsWith("-") ? ' class="d"' : l.startsWith("@@") ? ' class="h"' : ""}>${esc(l)}</span>`).join("\n") : esc(tok.text);
+      return `<div class="cfg"><pre data-raw="${esc(tok.text)}"><code>${body}</code></pre><div><span>${esc(lang)}</span><button type="button" class="btn" data-copy>Copy</button>${entry}</div></div>`;
     },
   },
 });

@@ -30,11 +30,12 @@ pub struct Model {
     pub max_context: u64,
     /// Minutes the user's clock is behind UTC, for the time Salty tells.
     pub tz_min: i32,
+    /// Auto mode: edits and commands run without waiting for the user.
+    pub auto: bool,
 }
 
 pub struct Decision {
     pub yes: bool,
-    pub always: bool,
 }
 
 /// What a running question can ask of the world around it, and how it is stopped.
@@ -65,7 +66,7 @@ impl Ctx {
         self.cancel.cancel();
         let held: Vec<_> = self.waiting.lock().unwrap().drain().collect();
         for (_, tx) in held {
-            let _ = tx.send(Decision { yes: false, always: false });
+            let _ = tx.send(Decision { yes: false });
         }
     }
 }

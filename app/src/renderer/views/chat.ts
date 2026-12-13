@@ -1,83 +1,105 @@
-// Chat: conversations kept on this computer, grouped by folder. A chat in a folder works in it: the model gets the
-// folder's tools (writes and commands wait for approval) and the files and git panel sits beside it.
+// The chat: one conversation at a time, kept on this computer by the agent. A chat may have a project folder (opened
+// from the Files panel); then the model gets the folder's tools, and edits and commands go by the composer's mode.
+// The chat is made once and kept, so the conversation stays as it was while pages come and go.
 import type { ChatFolder, ChatSummary } from "../../shared/api";
 import { Convo } from "../convo";
-import { errText, esc, html, ICON, num } from "../dom";
+import { errText, esc } from "../dom";
+import type { Mode } from "../rows";
 import { api, loadedModel, modelComing, req, S } from "../store";
-import { rules } from "../rows";
 import type { Turn } from "../turns";
+import { project } from "./project";
 import { page, shell, type View } from "./view";
-import { WorkPanel } from "./workpanel";
 
 /** A conversation as the agent holds it. */
-interface Open { id?: string; title: string; folder: ChatFolder | null; turns: Turn[]; named?: boolean; streaming?: boolean }
+export interface Open { id?: string; title: string; folder: ChatFolder | null; turns: Turn[]; named?: boolean; streaming?: boolean }
 
 const titleOf = (turns: Turn[]): string => (turns.find((t) => t.role === "user")?.content || "New chat").replace(/\s+/g, " ").slice(0, 60);
 
-/** Chats grouped by folder (in first-seen order, newest chat first), then the chats without one. */
-export function groups(list: ChatSummary[]): { folder: ChatFolder | null; chats: ChatSummary[] }[] {
-  const out: { folder: ChatFolder | null; chats: ChatSummary[] }[] = [];
-  for (const c of list) {
-    // by path: a folder's id is the agent's, and chats from before it carry another
-    const key = c.folder ? c.folder.path : "";
-    let g = out.find((x) => (x.folder ? x.folder.path : "") === key);
-    if (!g) { g = { folder: c.folder, chats: [] }; out.push(g); }
-    g.chats.push(c);
-  }
-  return [...out.filter((g) => g.folder), ...out.filter((g) => !g.folder)];
+/** Chats by when they last changed: today, yesterday, earlier (newest first within each, as the agent lists them). */
+export function dayGroups(list: ChatSummary[], now = new Date()): { label: string; chats: ChatSummary[] }[] {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterday = today - 86_400_000;
+  const out = [{ label: "Today", chats: [] as ChatSummary[] }, { label: "Yesterday", chats: [] as ChatSummary[] }, { label: "Earlier", chats: [] as ChatSummary[] }];
+  for (const c of list) out[c.updated >= today ? 0 : c.updated >= yesterday ? 1 : 2].chats.push(c);
+  return out.filter((g) => g.chats.length);
 }
 
 /** Set once the first reply ever has been shown with its speed. */
 const FIRST_REPLY = "basalt.firstReply";
 const firstReply = (): boolean => !localStorage.getItem(FIRST_REPLY);
+/** How edits and commands go, kept for every chat: Ask for edits until the user picks Auto. */
+const MODE = "basalt.mode";
 /** Prompts for the very first reply: long enough to show the speed, short to pick. */
 const READY = [
   "Write a 600-word short story about a lighthouse keeper who finds a radio",
   "Explain how a GPU runs a transformer, step by step",
-  "Plan three days in Kyoto for someone who loves food",
 ];
 
-export function chatView(): View {
-  const el = page("chat", `<aside class="chats"><div class="hd"><span class="lbl">Chats</span><span><button type="button" data-newin title="New chat in a folder">${ICON.folder}</button><button type="button" data-new title="New chat">${ICON.plus}</button></span></div><div class="pick" hidden></div><div class="list"></div></aside>`
-    + `<section class="conv"><div class="ch"></div><div class="body conv"></div></section><aside class="wp" hidden></aside>`);
-  const list = el.querySelector(".list") as HTMLElement, head = el.querySelector(".ch") as HTMLElement, pick = el.querySelector(".pick") as HTMLElement;
-  const panel = new WorkPanel(el.querySelector(".wp") as HTMLElement);
-  panel.onRules = () => convo.chrome();
-  let chats: ChatSummary[] = [];
-  let cur: Open = { title: "New chat", folder: null, turns: [] };
-  let picking = { path: "", error: "", busy: false };
+export interface Chat {
+  view: View;
+  convo: Convo;
+  list(): ChatSummary[];
+  cur(): Open;
+  /** The title bar's words: the chat's title, empty for a new chat. */
+  title(): string;
+  open(id: string): void;
+  fresh(): void;
+  remove(id: string): Promise<void>;
+  /** Give the chat its project folder, picked by path. */
+  setFolder(path: string): Promise<void>;
+  loadList(): Promise<void>;
+}
 
-  const convo = new Convo(el.querySelector(".body") as HTMLElement, {
+let one: Chat | null = null;
+
+/** The chat, made on first use. */
+export function chat(): Chat {
+  return one ?? (one = makeChat());
+}
+
+export const chatView = (): View => chat().view;
+
+function makeChat(): Chat {
+  const el = page("view chatv");
+  let chats: ChatSummary[] = [];
+  let cur: Open = { title: "", folder: null, turns: [] };
+
+  const convo = new Convo(el, {
     kind: () => (cur.folder ? "work" : "none"),
-    folderId: () => cur.folder?.id,
+    tools: true,
+    mode: () => (localStorage.getItem(MODE) === "auto" ? "auto" : "ask"),
+    setMode: (m: Mode) => localStorage.setItem(MODE, m),
     ensureChat: async () => {
       if (cur.id) return cur.id;
       const r = (await api.agent.request("POST", "/a/v1/chats", { folder: cur.folder })) as Open;
       cur.id = r.id; cur.folder = r.folder;
       return r.id as string;
     },
-    always: (command) => { const f = cur.folder; if (f) rules.set(f.id, { ...(rules.get(f.id) ?? { auto_edit: false, allow: [] }), allow: [...(rules.get(f.id)?.allow ?? []), command] }); },
-    titled: (title) => { cur.title = title; cur.named = true; drawHead(); void loadList(); },
-    placeholder: () => (loadedModel() ? `Message ${loadedModel()}` : modelComing() ? "Type now; it sends when the model is ready" : S.server.state === "running" ? "No model is loaded" : "Start the engine to chat"),
-    empty: () => {
-      const model = loadedModel();
-      if (model && cur.folder) return `<div class="empty"><h2>${esc(cur.folder.name)}</h2>${esc(model)} works in ${esc(cur.folder.path)}: it reads and searches freely, and asks before it edits a file or runs a command.</div>`;
-      if (model && firstReply()) {
-        return `<div class="firstp"><div class="eyebrow">${esc(model)} is loaded on ${esc(S.machine?.name ?? "this PC")}</div><h1>Ready. Pick something<br>to watch it <em>fly.</em></h1>`
-          + `<div class="prompts">${READY.map((p) => `<button type="button" data-prompt="${esc(p)}">${esc(p)}</button>`).join("")}</div><p class="note">Or type your own below.</p></div>`;
-      }
-      if (model) return `<div class="empty"><h2>${esc(model)}</h2>Running on ${esc(S.machine?.name ?? "")}. Ask anything; replies stream as they are written.</div>`;
-      const coming = modelComing();
-      if (coming) return `<div class="empty"><h2>${esc(coming.name || "The model")} is loading${coming.percent != null ? `, ${Math.round(coming.percent)}%` : ""}</h2>You can type your first message now; it goes as soon as the model is ready.</div>`;
-      if (S.server.state === "running") return `<div class="empty"><h2>No model is loaded</h2>The engine runs without a model. Load one from the model menu at the top.<button type="button" class="btn" data-engine>Open the Engine page</button></div>`;
-      return `<div class="empty"><h2>The engine is not running</h2>Start it here; you can type your first message while the model loads.<div class="act"><button type="button" class="btn" data-start>Start the engine</button><button type="button" class="btn q" data-engine>Open the Engine page</button></div></div>`;
-    },
-    changed: () => { drawHead(); if (!convo.streaming) void loadList(); void panel.refresh(); },
+    titled: (title) => { cur.title = title; cur.named = true; void loadList(); },
+    placeholder: () => (loadedModel() ? `Message ${shortName(loadedModel())}` : modelComing() ? "Type now; it sends when the model is ready" : "Message"),
+    empty,
+    changed: () => { shell.chrome(); if (!convo.streaming) void loadList(); void project.refresh(); },
     speed: () => firstReply() && !cur.folder,
     spoke: () => localStorage.setItem(FIRST_REPLY, "1"),
-    branch: (turns) => { void api.agent.request("POST", "/a/v1/chats", { folder: cur.folder, turns }).then((r) => { const b = r as Open; show(b); void loadList(); shell.toast("Branched into a new chat."); }); },
+    branch: (turns) => { void api.agent.request("POST", "/a/v1/chats", { folder: cur.folder, turns }).then((r) => { show(r as Open); void loadList(); shell.toast("Branched into a new chat.", true); }); },
+    uncommitted: () => project.uncommitted(),
+    review: () => shell.panel("changes"),
   });
   convo.turns = cur.turns;
+
+  function empty(): string {
+    const model = loadedModel();
+    const where = `${esc(shortName(model))} on ${esc(S.machine?.name ?? "this PC")}`;
+    if (model && firstReply() && !cur.folder) {
+      return `<div class="hello"><h2>Ready. Pick something to watch it fly.</h2><p>${where} · or type your own below</p>`
+        + `<div class="prompts">${READY.map((p) => `<button type="button" class="sq" data-prompt="${esc(p)}">${esc(p)}</button>`).join("")}</div></div>`;
+    }
+    if (model) return `<div class="hello"><h2>What are we working on?</h2><p>${cur.folder ? `${where} · in <code>${esc(cur.folder.name)}</code>` : `${where} · nothing leaves your network`}</p></div>`;
+    const coming = modelComing();
+    if (coming) return `<div class="hello"><h2>${esc(coming.name || "The model")} is loading${coming.percent != null ? `, ${Math.round(coming.percent)}%` : ""}</h2><p>Type your first message now; it goes as soon as the model is ready.</p></div>`;
+    if (S.server.state === "running") return `<div class="hello"><h2>No model is loaded</h2><p>The engine runs without a model. Pick one in Models.</p><button type="button" class="btn" data-go="models">Open Models</button></div>`;
+    return `<div class="hello"><h2>The engine is not running</h2><p>Start it here; you can type your first message while the model loads.</p><button type="button" class="btn primary" data-start>Start the engine</button></div>`;
+  }
 
   /** The loaded model's short title for a chat saved before titles were written; the agent saves it and says so. */
   function name(c: Open): void {
@@ -89,63 +111,29 @@ export function chatView(): View {
 
   async function loadList(): Promise<void> {
     chats = ((await api.agent.request("GET", "/a/v1/chats")) as { chats: ChatSummary[] }).chats;
-    drawList();
-  }
-
-  function drawList(): void {
-    const item = (c: ChatSummary) => `<button type="button" class="it${c.id === cur.id ? " on" : ""}" data-chat="${esc(c.id)}" title="${esc(c.title)}">${esc(c.title)}</button>`;
-    html(list, groups(chats).map((g) => g.folder
-      ? `<div class="fg"><span class="fi">${ICON.folder}</span><span class="fn">${esc(g.folder.name)}</span></div><div class="fc">${g.chats.map(item).join("")}</div>`
-      : `${chats.some((c) => c.folder) ? `<div class="fg"><span class="fn dim">Without a folder</span></div>` : ""}<div class="fc">${g.chats.map(item).join("")}</div>`).join("")
-      + (!cur.id ? `<div class="fc"><button type="button" class="it on">${esc(cur.folder ? `New chat in ${cur.folder.name}` : "New chat")}</button></div>` : ""));
-  }
-
-  function drawPick(): void {
-    pick.hidden = !picking.path && !picking.error && pick.dataset.on !== "1";
-    if (pick.hidden) return;
-    html(pick, `<div class="fld"><input data-path placeholder="the folder's full path" value="${esc(picking.path)}" spellcheck="false"></div>`
-      + `<div class="act"><button type="button" class="btn q" data-browse>Browse</button>`
-      + `<button type="button" class="btn" data-openf ${picking.busy ? "disabled" : ""}>Open</button>`
-      + `<button type="button" class="btn q" data-cancelf>Cancel</button></div>`
-      + (picking.error ? `<div class="err-line">${esc(picking.error)}</div>` : ""));
-  }
-
-  function drawHead(): void {
-    const model = loadedModel();
-    const ctx = num(S.frame?.engine?.max_context) ? (S.frame?.engine?.max_context as number) : 0;
-    const where = cur.folder ? `${cur.folder.path} · on this computer` : `${S.machine?.name ?? ""}${model ? ` · ${model}` : ""}`;
-    const title = cur.turns.length ? (cur.named ? cur.title : titleOf(cur.turns)) : cur.folder ? `New chat in ${cur.folder.name}` : "New chat";
-    html(head, `<b title="${esc(title)}">${esc(title)}</b><span class="dim mono" style="font-size:12px">${esc(where)}</span>`
-      + `<span class="r">${ctx ? `context ${ctx >= 1000 ? `${Math.round(ctx / 1000)}K` : ctx}` : ""}</span>`
-      + (cur.id ? `<button type="button" class="btn q" data-delchat>Delete</button>` : ""));
+    shell.chrome();
   }
 
   function show(o: Open): void {
     cur = o;
-    convo.load(o.id ?? null, cur.turns, !!o.streaming); drawHead(); drawList();
-    void panel.show(cur.folder);
+    convo.load(o.id ?? null, cur.turns, !!o.streaming);
+    void project.show(cur.folder);
+    shell.chrome();
     // a chat saved before titles were written gets one the first time it opens with a model loaded
     if (o.id && !o.named && loadedModel() && o.turns.some((t) => t.role === "assistant" && t.content)) name(o);
   }
 
-  /** Open the typed folder on this computer. */
-  async function openFolder(): Promise<void> {
-    const path = picking.path.trim();
-    if (!path) { picking.error = "Type the folder's full path."; drawPick(); return; }
-    picking.busy = true; picking.error = ""; drawPick();
-    try {
-      const f = (await api.agent.request("POST", "/a/v1/folders", { path })) as { id: string; path: string; name: string };
-      picking = { path: "", error: "", busy: false }; pick.dataset.on = ""; drawPick();
-      show({ title: "", folder: { id: f.id, name: f.name, path: f.path }, turns: [] });
-      convo.focus();
-    } catch (e) {
-      picking.busy = false; picking.error = errText(e); drawPick();
-    }
+  /** Before showing another chat: a reply still streaming stops (the agent keeps what it wrote). */
+  async function leave(): Promise<void> {
+    if (!convo.streaming) return;
+    convo.stop();
+    await convo.idle();
   }
 
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
-    if (t.closest("[data-engine]")) { shell.go("engine"); return; }
+    const goEl = t.closest<HTMLElement>("[data-go]");
+    if (goEl) { shell.go(goEl.dataset.go as "models"); return; }
     const prompt = t.closest<HTMLElement>("[data-prompt]");
     if (prompt) {
       // the first reply writes its answer straight away, without a thought first, so the speed shows in the text
@@ -157,60 +145,48 @@ export function chatView(): View {
     const start = t.closest<HTMLButtonElement>("[data-start]");
     if (start) {
       start.disabled = true; start.textContent = "Starting";
-      void req("POST", "/m/v1/server/start").catch((e) => shell.toast(errText(e))).then(() => shell.refreshServer());
-      return;
+      void req("POST", "/m/v1/server/start").catch((x) => shell.toast(errText(x))).then(() => shell.refreshServer());
     }
-    if (t.closest("[data-new]")) { void leave().then(() => { show({ title: "", folder: null, turns: [] }); convo.focus(); }); return; }
-    if (t.closest("[data-newin]")) { pick.dataset.on = "1"; drawPick(); (pick.querySelector("input") as HTMLInputElement | null)?.focus(); return; }
-    if (t.closest("[data-cancelf]")) { picking = { path: "", error: "", busy: false }; pick.dataset.on = ""; drawPick(); return; }
-    if (t.closest("[data-browse]")) { void api.pickFolder().then((p) => { if (p) { picking.path = p; void openFolder(); } }); return; }
-    const del = t.closest<HTMLElement>("[data-delchat]");
-    if (del && cur.id && !convo.streaming) {
-      // one row: the button asks, a second click deletes
-      if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = "Delete this chat?"; return; }
-      void api.agent.request("DELETE", `/a/v1/chats/${cur.id}`).then(async () => { show({ title: "", folder: cur.folder, turns: [] }); await loadList(); }, (x) => shell.toast(errText(x)));
-      return;
-    }
-    if (t.closest("[data-openf]")) { void openFolder(); return; }
-    const c = t.closest<HTMLElement>("[data-chat]");
-    if (c?.dataset.chat) openChat(c.dataset.chat);
   });
 
-  /** Before showing another chat: a reply still streaming stops (the agent keeps what it wrote). */
-  async function leave(): Promise<void> {
-    if (!convo.streaming) return;
-    convo.stop();
-    await convo.idle();
-  }
-
-  function openChat(id: string): void {
-    if (id === cur.id) return;
-    void leave().then(() => api.agent.request("GET", `/a/v1/chats/${id}`)).then((r) => show(r as Open), (x) => shell.toast(errText(x)));
-  }
-  el.addEventListener("input", (e) => { const t = e.target as HTMLInputElement; if (t.dataset.path !== undefined) picking.path = t.value; });
-  el.addEventListener("keydown", (e) => { if ((e.target as HTMLElement).dataset.path !== undefined && e.key === "Enter") void openFolder(); });
-
-  drawHead();
-  void loadList();
-  return {
-    el,
-    mount: (arg) => {
-      const a = arg as { open?: string; fresh?: boolean } | undefined;
-      if (a?.open) openChat(a.open);
-      else if (a?.fresh) void leave().then(() => show({ title: "", folder: null, turns: [] }));
-      convo.focus();
+  const self: Chat = {
+    view: {
+      el,
+      mount: () => convo.focus(),
+      update(why) {
+        if (why === "state" || why === "server") { convo.chrome(); if (!convo.turns.length) convo.draw(); }
+      },
     },
-    update(why) {
-      if (why === "state" || why === "server") { convo.chrome(); drawHead(); if (!convo.turns.length) convo.draw(); }
+    convo,
+    list: () => chats,
+    cur: () => cur,
+    title: () => (cur.turns.length ? (cur.named || cur.title ? cur.title || titleOf(cur.turns) : titleOf(cur.turns)) : ""),
+    open(id) {
+      if (id === cur.id) return;
+      void leave().then(() => api.agent.request("GET", `/a/v1/chats/${id}`)).then((r) => show(r as Open), (x) => shell.toast(errText(x)));
     },
-    unmount: () => convo.stop(),
-    foot: () => {
-      const live = S.frame?.live || {}, slots = S.frame?.slots || [];
-      const busy = Array.isArray(slots) ? slots.filter((s: { is_processing?: boolean }) => s.is_processing).length : 0;
-      const total = live.slots?.total ?? (Array.isArray(slots) ? slots.length : 0);
-      const rate = num(live.tok_s) && live.tok_s > 0 ? `${live.tok_s.toFixed(1)} tok/s` : "";
-      return `<span>${new Date().toTimeString().slice(0, 8)}</span><span>${esc(S.machine?.name ?? "")}</span><span>${esc(live.state || S.server.state)}</span><span>${esc(rate)}</span>`
-        + `<span class="r">${total ? `${busy} of ${total} slot${total === 1 ? "" : "s"} busy · ${live.queued ?? 0} queued` : ""}</span>`;
+    fresh() {
+      void leave().then(() => { show({ title: "", folder: null, turns: [] }); convo.focus(); });
     },
+    async remove(id) {
+      await api.agent.request("DELETE", `/a/v1/chats/${id}`);
+      if (id === cur.id) show({ title: "", folder: null, turns: [] });
+      await loadList();
+    },
+    async setFolder(path) {
+      const f = (await api.agent.request("POST", "/a/v1/folders", { path })) as ChatFolder;
+      cur.folder = { id: f.id, name: f.name, path: f.path };
+      if (cur.id) await api.agent.request("PATCH", `/a/v1/chats/${cur.id}`, { folder: { path: f.path } });
+      await project.show(cur.folder);
+      convo.chrome(); if (!convo.turns.length) convo.draw();
+      shell.chrome();
+    },
+    loadList,
   };
+  return self;
+}
+
+/** A model's name as the composer says it: "Qwen4" for "Qwen4 35B A3B" or "qwen4-35b-a3b". */
+export function shortName(model: string): string {
+  return model.split(/[\s_-]/)[0] || model;
 }

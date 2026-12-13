@@ -1,7 +1,7 @@
 // What the renderer can do, without Electron: paired machines, one connection per machine (through an SSH tunnel when
 // needed) and the shared event stream.
 import os from "node:os";
-import type { InstallProgress, MachineInfo, ModelEndpoint, StreamMessage, StreamStatus } from "../shared/api";
+import type { InstallProgress, MachineInfo, MachinePeek, ModelEndpoint, StreamMessage, StreamStatus } from "../shared/api";
 import { ManagerClient, type StreamHandle } from "./client";
 import { managerPath } from "./binaries";
 import { LocalManager } from "./local";
@@ -22,6 +22,8 @@ interface Connection {
   client: ManagerClient;
   tunnel?: Tunnel;
 }
+
+const PEEK_MS = 4000;
 
 /** `user@host` or a bare ssh alias to the host part. */
 const hostOf = (target: string): string => target.slice(target.lastIndexOf("@") + 1);
@@ -56,6 +58,20 @@ export class Service {
     this.drop(id);
     this.store.remove(id);
     this.restartStream();
+  }
+
+  /** What another paired machine is doing, for the server menu: its engine state and loaded model. A machine that
+   * does not answer within a few seconds is offline. */
+  async peek(id: string): Promise<MachinePeek> {
+    const ask = async (): Promise<MachinePeek> => {
+      const { client } = await this.connection(id);
+      const st = (await client.request("GET", "/m/v1/server")) as { state: MachinePeek["state"] };
+      if (st.state !== "running") return { state: st.state, model: "" };
+      const f = (await client.request("GET", "/m/v1/state").catch(() => null)) as { models?: { id: string; status?: { value?: string } }[]; engine?: { model?: string } } | null;
+      return { state: st.state, model: f?.models?.find((m) => m.status?.value === "loaded")?.id ?? f?.engine?.model ?? "" };
+    };
+    const offline = new Promise<MachinePeek>((r) => setTimeout(() => r({ state: "offline", model: "" }), PEEK_MS));
+    return Promise.race([ask().catch((): MachinePeek => ({ state: "offline", model: "" })), offline]);
   }
 
   selectMachine(id: string): void {

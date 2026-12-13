@@ -60,7 +60,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/a/v1/hello", get(hello))
         .route("/a/v1/events", get(events))
         .route("/a/v1/chats", get(list).post(create))
-        .route("/a/v1/chats/{id}", get(open).delete(remove))
+        .route("/a/v1/chats/{id}", get(open).delete(remove).patch(change))
         .route("/a/v1/chats/{id}/send", post(send))
         .route("/a/v1/chats/{id}/stop", post(stop))
         .route("/a/v1/chats/{id}/decide", post(decide))
@@ -166,6 +166,22 @@ async fn open(State(app): S, Path(id): Path<String>) -> R {
     Ok(Json(view(&app, &s)))
 }
 
+#[derive(Deserialize)]
+struct Change {
+    /// The chat's project folder, opened by path; null leaves the chat without one.
+    folder: Value,
+}
+
+/// Give a chat its project folder (a chat that had none opens one from the files panel).
+async fn change(State(app): S, Path(id): Path<String>, Json(b): Json<Change>) -> R {
+    let s = session(&app, &id)?;
+    *s.folder.lock().unwrap() = folder_of(&app, &b.folder)?;
+    if !s.ephemeral && !s.turns.snapshot().is_empty() {
+        app.save(&s)?;
+    }
+    Ok(Json(view_head(&app, &s)))
+}
+
 async fn remove(State(app): S, Path(id): Path<String>) -> R {
     if let Some(s) = app.sessions.lock().unwrap().remove(&id) {
         if let Some(c) = s.running.lock().unwrap().as_ref() {
@@ -199,6 +215,9 @@ struct Send {
     max_context: u64,
     #[serde(default)]
     tz_min: i32,
+    /// "auto": edits and commands run without asking; anything else, they wait for the user.
+    #[serde(default)]
+    mode: String,
 }
 
 fn status(app: &App, s: &Sess, streaming: bool, stopped: bool) {
@@ -243,7 +262,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     let agent: Option<Agent> = match (b.agent.as_str(), folder) {
         ("salty", _) => Some(agents::salty()),
         ("work", Some(f)) if !f.is_null() => {
-            Some(agents::work(&app.work.folder(f["id"].as_str().unwrap_or(""))?, &app.name))
+            Some(agents::work(&app.work.folder(f["id"].as_str().unwrap_or(""))?, &app.name, b.mode == "auto"))
         }
         _ => None,
     };
@@ -254,13 +273,19 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
         big: b.big && b.agent != "work",
         max_context: b.max_context,
         tz_min: b.tz_min,
+        auto: b.mode == "auto",
     };
     let ctx = Ctx::new(app.clone(), model);
     *s.running.lock().unwrap() = Some(ctx.clone());
     status(&app, &s, true, false);
     let (a, s2) = (app.clone(), s.clone());
     tokio::spawn(async move {
+        let started = std::time::Instant::now();
         let out = run(&ctx, &s2.turns, agent.as_ref(), true).await;
+        // how long the question took, tool rounds included, on its last turn ("Worked for 9 s")
+        if let Some(last) = s2.turns.read(|t| t.len().checked_sub(1)) {
+            s2.turns.edit(last, |t| t["took"] = json!(started.elapsed().as_secs_f64()));
+        }
         s2.turns.flush();
         *s2.running.lock().unwrap() = None;
         let _ = a.save(&s2);
@@ -322,14 +347,12 @@ async fn stop(State(app): S, Path(id): Path<String>) -> R {
 struct Decide {
     id: String,
     approve: bool,
-    #[serde(default)]
-    always: bool,
 }
 
 async fn decide(State(app): S, Path(id): Path<String>, Json(b): Json<Decide>) -> R {
     let s = session(&app, &id)?;
     let c = s.running.lock().unwrap().clone();
-    let known = c.is_some_and(|c| c.decide(&b.id, Decision { yes: b.approve, always: b.always }));
+    let known = c.is_some_and(|c| c.decide(&b.id, Decision { yes: b.approve }));
     if !known {
         return Err(format!("no waiting action {}", b.id).into());
     }

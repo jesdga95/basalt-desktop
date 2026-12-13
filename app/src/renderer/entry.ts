@@ -62,3 +62,13 @@ export function engineSetting(text: string, key: string): { value: unknown; own:
   const own = c.models.filter((m) => key in m).map((m) => ({ alias: String(m.alias ?? m.model ?? ""), value: m[key] }));
   return { value: isObject(c.engine) ? c.engine[key] : undefined, own };
 }
+
+/** The aliases of the config's model entries, in order; none when the file does not parse. */
+export function aliases(text: string): string[] {
+  try { return parse(text).models.map((m) => String(m.alias ?? "")).filter(Boolean); } catch { return []; }
+}
+
+/** A key of the model entry with this alias, or undefined. */
+export function entryValue(text: string, alias: string, key: string): unknown {
+  try { return parse(text).models.find((m) => m.alias === alias)?.[key]; } catch { return undefined; }
+}

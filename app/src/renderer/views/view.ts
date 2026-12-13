@@ -10,18 +10,24 @@ export interface View {
   /** The store changed: `why` is the stream message type, "stream" or "config". */
   update(why: string): void;
   unmount?(): void;
-  /** The footer's markup, or null for the shared one. */
-  foot?(): string | null;
 }
+
+/** The right panel's three panes; one shows at a time. */
+export type Panel = "files" | "changes" | "salty";
 
 export interface Shell {
   go(p: Page, arg?: unknown): void;
-  toast(message: string): void;
+  /** Say something went wrong, or with `ok`, that something was done. */
+  toast(message: string, ok?: boolean): void;
   selectMachine(id: string): Promise<void>;
   loadMachines(): Promise<void>;
   refreshServer(): Promise<void>;
-  /** Open the Salty drawer and return its conversation. */
+  /** Open Salty's panel and return his conversation. */
   salty(): Convo;
+  /** Open a pane of the right panel, or close the panel. */
+  panel(p: Panel | null): void;
+  /** Redraw the sidebar's chats and the title bar. */
+  chrome(): void;
 }
 
 export let shell: Shell;

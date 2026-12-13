@@ -258,7 +258,8 @@ async fn settings_get(State(app): S) -> R {
 #[derive(Deserialize)]
 struct SettingsPatch {
     engine_keep: Option<usize>,
-    /// A folder that already holds packs, added read-only so its packs are used where they are.
+    /// The folder to load models from besides the data folder: one that already holds packs, read-only, so its packs
+    /// are used where they are. It replaces the folder picked before.
     model_dir: Option<PathBuf>,
 }
 
@@ -273,6 +274,7 @@ async fn settings_patch(State(app): S, Json(b): Json<SettingsPatch>) -> R {
                 return Err(bad(format!("{} is not a folder on this machine", d.display())));
             }
             if !s.model_dirs.iter().any(|m| m.path == d) {
+                s.model_dirs.retain(|m| m.writable);
                 s.model_dirs.push(crate::settings::ModelDir { path: d, writable: false });
             }
         }

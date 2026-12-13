@@ -99,6 +99,37 @@ pub async fn short_title(clients: &Clients, ep: &Endpoint, model: &str, turns: &
     (!t.is_empty()).then_some(t)
 }
 
+/// The first line of a model's commit message answer, without quotes, fences or a "Commit message:" lead.
+pub fn clean_message(raw: &str) -> String {
+    let t = without_think(raw);
+    let line = t.trim().lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```")).unwrap_or("");
+    let low = line.to_lowercase();
+    let line = ["commit message:", "message:"]
+        .iter()
+        .find_map(|p| low.starts_with(p).then(|| &line[p.len()..]))
+        .unwrap_or(line);
+    let q = |c: char| matches!(c, '"' | '\'' | '*' | '`');
+    line.trim().trim_start_matches(q).trim_end_matches(q).trim_end_matches('.').trim().chars().take(100).collect()
+}
+
+/// A one-line commit message for `diff` (and the new files the diff does not show); None when the model gives none.
+pub async fn commit_message(clients: &Clients, ep: &Endpoint, model: &str, diff: &str, new: &[&str]) -> Option<String> {
+    let mut change: String = diff.chars().take(12000).collect();
+    if !new.is_empty() {
+        change.push_str(&format!("\n\nNew files: {}", new.join(", ")));
+    }
+    let b = json!({
+        "model": model, "max_tokens": 40, "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": false},
+        "messages": [
+            {"role": "system", "content": "Write a one-line git commit message for this change: what it does, in the imperative, under 72 characters. Answer with the message alone."},
+            {"role": "user", "content": change},
+        ],
+    });
+    let r = request(clients, ep, reqwest::Method::POST, "/v1/chat/completions", Some(&b)).await.ok()?;
+    let m = clean_message(r["choices"][0]["message"]["content"].as_str().unwrap_or(""));
+    (!m.is_empty()).then_some(m)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,5 +144,12 @@ mod tests {
             "Fix greet.py test for vLLM and GPU-bound tasks"
         );
         assert_eq!(clean_title(&"word ".repeat(30)).chars().count(), 60);
+    }
+
+    #[test]
+    fn commit_messages_are_one_clean_line() {
+        assert_eq!(clean_message("```\nRead the port from config.toml.\n```"), "Read the port from config.toml");
+        assert_eq!(clean_message("Commit message: \"Add a --port flag\"\n\nMore"), "Add a --port flag");
+        assert_eq!(clean_message("<think>x</think>Fix the greeting"), "Fix the greeting");
     }
 }

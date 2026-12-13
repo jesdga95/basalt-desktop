@@ -27,6 +27,7 @@ const api: BasaltApi = {
     list: () => call("machines:list") as ReturnType<BasaltApi["machines"]["list"]>,
     remove: (id) => call("machines:remove", id),
     select: (id) => call("machines:select", id),
+    peek: (id) => call("machines:peek", id) as ReturnType<BasaltApi["machines"]["peek"]>,
     current: () => call("machines:current") as ReturnType<BasaltApi["machines"]["current"]>,
     discover: () => call("machines:discover") as ReturnType<BasaltApi["machines"]["discover"]>,
   },
