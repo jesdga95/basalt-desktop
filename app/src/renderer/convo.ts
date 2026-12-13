@@ -173,8 +173,8 @@ export class Convo {
         const n = usage?.completion_tokens ?? chunks;
         const rate = first && end > first && n > 1 ? (n - 1) / ((end - first) / 1000) : 0;
         m.stats = [rate ? `${Math.round(rate)} tok/s` : "", first ? `${((first - t0) / 1000).toFixed(2)} s to first token` : "", n ? `${n} tokens` : ""].filter(Boolean).join(" · ");
-        if (ev.type === "done") resolve({ finish, calls: calls(acc) });
-        else if (this.stopping) { const e = new Error("stopped"); e.name = "AbortError"; reject(e); }
+        if (this.stopping) { const e = new Error("stopped"); e.name = "AbortError"; reject(e); }
+        else if (ev.type === "done") resolve({ finish, calls: calls(acc) });
         else reject(new Error(ev.error));
       };
       api.chat.start({ ...body, messages: sent }, onEvent).then((id) => { this.chatId = id; if (this.stopping) void api.chat.abort(id); }, reject);

@@ -21,7 +21,7 @@ export const fmt = (n: number): string => Math.round(n).toLocaleString("en-US");
 
 /** A rate or count in at most four characters of figures: 445, 32.7K, 1.05M. */
 export function short(n: number): string {
-  if (n < 1000) return n < 100 ? n.toFixed(n < 10 ? 1 : 0) : Math.round(n).toString();
+  if (n < 1000) return Number.isInteger(n) || n >= 100 ? Math.round(n).toString() : n.toFixed(n < 10 ? 1 : 0);
   if (n < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 2 : n < 1e5 ? 1 : 0)}K`;
   return `${(n / 1e6).toFixed(2)}M`;
 }

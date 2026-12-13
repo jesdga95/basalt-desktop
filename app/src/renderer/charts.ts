@@ -13,11 +13,11 @@ function fit(cv: HTMLCanvasElement): { g: CanvasRenderingContext2D; W: number; H
 export function area(cv: HTMLCanvasElement, values: (number | null)[], ember: boolean): void {
   const { g, W, H } = fit(cv);
   const v = values.map((x) => (typeof x === "number" && x > 0 ? x : 0));
-  const top = niceTop(Math.max(1, ...v));
+  const peak = Math.max(0, ...v), top = niceTop(Math.max(1, peak));
   const pad = 16, h = H - pad;
   g.font = "400 10.5px 'Geist Mono', monospace";
   g.fillStyle = "#7E8993"; g.textAlign = "right";
-  g.fillText(top >= 1000 ? `${top / 1000}K` : String(top), W, 10);
+  if (peak > 0) g.fillText(top >= 1000 ? `${top / 1000}K` : String(top), W, 10);
   g.strokeStyle = "#14191E"; g.lineWidth = 1;
   g.beginPath(); g.moveTo(0, H - 0.5); g.lineTo(W, H - 0.5); g.stroke();
   if (v.length < 2) return;

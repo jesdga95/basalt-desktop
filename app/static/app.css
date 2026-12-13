@@ -97,6 +97,7 @@ table.t { border-collapse: collapse; width: 100%; }
 table.t th { text-align: left; font: 400 12px/1 var(--sans); color: var(--fg-3); padding: 14px 0 10px; border-bottom: 1px solid var(--line); }
 table.t td { font: 400 14px/1 var(--mono); padding: 13px 0; border-bottom: 1px solid var(--line-soft); color: var(--fg); white-space: nowrap; }
 table.t .n { text-align: right; }
+table.t th + th, table.t td + td { padding-left: 14px; }
 .bar4 { height: 4px; border-radius: 2px; background: var(--b800); overflow: hidden; }
 .bar4 i { display: block; height: 100%; border-radius: 2px; background: var(--fg-2); }
 .bar4.e i { background: var(--accent); }

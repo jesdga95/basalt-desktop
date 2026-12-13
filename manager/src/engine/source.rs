@@ -205,7 +205,13 @@ pub async fn doctor(dir: &Path, config: Option<&Path>, m: &Machine) -> Result<Do
         let raw = lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
         return Ok(Doctor { source: "manager".into(), ok, lines, raw });
     }
-    Ok(Doctor { source: "engine".into(), ok: out.status.success(), lines: parse_doctor(&raw), raw })
+    let mut lines = parse_doctor(&raw);
+    // a doctor that ends badly without a line of its own format (a crash): one error line with its last words
+    if !out.status.success() && !lines.iter().any(|l| l.level == "error") {
+        let last = raw.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_string();
+        lines = vec![line("error", format!("basalt doctor failed ({})", out.status), &last)];
+    }
+    Ok(Doctor { source: "engine".into(), ok: out.status.success(), lines, raw })
 }
 
 fn line(level: &str, what: String, fix: &str) -> DoctorLine {
