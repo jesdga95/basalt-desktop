@@ -32,6 +32,8 @@ module.exports = async ({ js, click, until, wait, shot }) => {
   await js(typeAndSend(".chat .body", "Use the task tool twice in one turn: one helper finds the tax rate in billing/, the other finds the shipping fee for the south zone in shipping/. Then tell me what an order of 100 shipped south costs in total."));
   await until(`!document.querySelector(".chat .caret") && !document.querySelector(".chat .to.run") && !!document.querySelector(".chat .cm.a .st")`, "the answer", 600000);
   await wait(1000);
+  await click(".chat .worked");
+  await wait(300);
   await shot("helper-01-done");
   const rows = await js(`[...document.querySelectorAll(".chat .tch")].filter((r) => r.textContent.includes("Asked a helper")).length`);
   if (!rows) throw new Error("no helper row");

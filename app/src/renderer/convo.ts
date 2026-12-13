@@ -32,6 +32,8 @@ export class Convo {
   private chatIds = new Set<number>();
   private stopping = false;
   private openWork = new Set<number>();
+  // tool rows opened to show their result, by call id
+  private openRows = new Set<string>();
   private readonly msgs: HTMLElement;
   private readonly ta: HTMLTextAreaElement;
   private readonly sendBtn: HTMLButtonElement;
@@ -109,7 +111,9 @@ export class Convo {
       }
       if (t.closest("[data-entry]")) { const entry = modelEntry(t.closest(".cc")?.querySelector("pre")?.textContent || ""); if (entry) shell.go("settings", { entry }); return; }
       const w = t.closest<HTMLElement>("[data-work]");
-      if (w) { const i = Number(w.dataset.work); if (this.openWork.has(i)) this.openWork.delete(i); else this.openWork.add(i); this.draw(); }
+      if (w) { const i = Number(w.dataset.work); if (this.openWork.has(i)) this.openWork.delete(i); else this.openWork.add(i); this.draw(); return; }
+      const row = t.closest<HTMLElement>("[data-row]");
+      if (row && !t.closest("button, .appr")) { const id = row.dataset.row as string; if (this.openRows.has(id)) this.openRows.delete(id); else this.openRows.add(id); this.draw(); return; }
       const doc = t.closest<HTMLElement>("[data-doc]");
       if (doc) { void this.openDoc(doc.dataset.doc as string, doc.dataset.heading as string); return; }
       const act = t.closest<HTMLElement>("[data-act]");
@@ -132,13 +136,13 @@ export class Convo {
   /** Show another conversation: its turns, with this pane's per-conversation state reset. */
   load(turns: Turn[]): void {
     this.stop();
-    this.turns = turns; this.openWork.clear(); this.thinkOpen.clear(); this.editing = -1;
+    this.turns = turns; this.openWork.clear(); this.openRows.clear(); this.thinkOpen.clear(); this.editing = -1;
     this.draw(); this.chrome();
   }
 
   clear(): void {
     this.stop();
-    this.turns = []; this.openWork.clear(); this.thinkOpen.clear();
+    this.turns = []; this.openWork.clear(); this.openRows.clear(); this.thinkOpen.clear();
     this.draw(); this.chrome();
   }
 
@@ -369,7 +373,13 @@ export class Convo {
   private toolRow(c: ToolCall, res: Turn | undefined): string {
     const r = this.opts.agent()?.row(c) ?? { verb: c.function.name, arg: "", icon: ICON.pulse };
     const state = !res || (!res.content && !res.pending) ? "running" : res.pending ? "waiting for you" : res.content.startsWith("Error") ? "error" : res.decided === "denied" ? "denied" : [res.note, res.compacted ? "shortened" : ""].filter(Boolean).join(" · ");
-    let h = `<div class="tch"><span class="ti">${r.icon}</span><span>${esc(r.verb)}</span><span class="ta">${esc(r.arg)}</span><span class="to${state === "running" || state === "waiting for you" ? " run" : ""}">${esc(state)}</span></div>`;
+    const done = !!res?.content && !res.pending;
+    let h = `<div class="tch${done ? " can" : ""}"${done ? ` data-row="${esc(c.id)}"` : ""}><span class="ti">${r.icon}</span><span>${esc(r.verb)}</span><span class="ta">${esc(r.arg)}</span><span class="to${state === "running" || state === "waiting for you" ? " run" : ""}">${esc(state)}</span></div>`;
+    if (done && this.openRows.has(c.id)) {
+      const lines = (res?.content || "").split("\n");
+      const shown = lines.slice(0, 60).join("\n") + (lines.length > 60 ? `\n... ${lines.length - 60} more lines` : "");
+      h += `<pre class="tres">${esc(shown)}</pre>`;
+    }
     const p = res?.pending;
     if (p) {
       const what = p.kind === "edit"
@@ -424,7 +434,9 @@ export class Convo {
       const sp = split(answer.reasoning || "", answer.content || "");
       let h = "";
       if (work.length) {
-        const open = this.openWork.has(i) || live || !this.opts.book;
+        // open while it works or waits on the user; afterwards one line, until clicked
+        const waiting = this.turns.slice(i, j).some((x) => x.pending && !x.decided);
+        const open = this.openWork.has(i) !== (live || waiting);
         h += `<div class="worked" data-work="${i}"><span class="ti">${ICON.pulse}</span>Worked <em>${work.length} step${work.length === 1 ? "" : "s"}</em><span style="margin-left:auto">${open ? ICON.up : ICON.down}</span></div>`;
         if (open) h += `<div class="tth">${work.join("")}</div>`;
       }
