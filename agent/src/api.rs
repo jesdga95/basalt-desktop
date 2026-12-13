@@ -62,6 +62,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/a/v1/chats", get(list).post(create))
         .route("/a/v1/chats/{id}", get(open).delete(remove).patch(change))
         .route("/a/v1/chats/{id}/send", post(send))
+        .route("/a/v1/salty/suggest", post(suggest))
         .route("/a/v1/chats/{id}/stop", post(stop))
         .route("/a/v1/chats/{id}/answer_now", post(answer_now))
         .route("/a/v1/chats/{id}/decide", post(decide))
@@ -358,6 +359,20 @@ async fn title(State(app): S, Path(id): Path<String>, Json(b): Json<Titling>) ->
     let a = app.clone();
     tokio::spawn(async move { name_chat(&a, &s, &b.endpoint, &b.model).await });
     Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct Suggesting {
+    endpoint: Endpoint,
+}
+
+/// Salty's two greeting suggestions, picked from the same live state his answers read (no model call).
+async fn suggest(State(app): S, Json(b): Json<Suggesting>) -> R {
+    let (src, doctor) = tokio::join!(
+        crate::salty::gather(&app, &b.endpoint),
+        crate::model::request(&app.clients, &b.endpoint, reqwest::Method::GET, "/m/v1/engine/doctor", None)
+    );
+    Ok(Json(json!({"suggestions": crate::salty::suggest(&src, &doctor.unwrap_or(Value::Null))})))
 }
 
 async fn stop(State(app): S, Path(id): Path<String>) -> R {

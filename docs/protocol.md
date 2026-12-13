@@ -81,6 +81,7 @@ carries `Authorization: Bearer <token>`.
 | GET /a/v1/chats/{id}, DELETE | | the conversation: `{id, title, named, folder, turns[], streaming}` |
 | PATCH /a/v1/chats/{id} | `{folder?, title?}` | moves a chat to a folder, or renames it |
 | POST /a/v1/chats/{id}/send | `{text, files?, agent: work/salty/none, think?, from?, model, max_context, tz_min, mode, endpoint}` | starts the reply; `from` drops that turn and all after it first; `think` is `"off"`, `"on"` (a model that reports no tiers) or `{"effort": tier}`, a tier from the model row's `reasoning.supported_efforts` (absent until the user picks one, and for Salty: the template's default); `endpoint` is the machine that runs the model `{host, port, fingerprint, token}`, for Salty too |
+| POST /a/v1/salty/suggest | `{endpoint}` | `{suggestions: [two]}`: Salty's greeting suggestions, picked by code from the live state his answers read (a failed model or check, the engine stopped, a pack not in the config, unused cards, a short context, then two that always fit) |
 | POST /a/v1/chats/{id}/stop | | stops every stream and denies every held action |
 | POST /a/v1/chats/{id}/answer_now | | ends the running reply's thinking (the engine's `POST /v1/answer_now`, by the request id the agent sent) |
 | POST /a/v1/chats/{id}/decide | `{id, approve, prefix?, reason?}` | answers a held edit or command; `prefix` allows commands that start with it in the folder from now on, `reason` goes to the model with a denial |

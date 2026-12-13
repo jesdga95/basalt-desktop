@@ -238,7 +238,14 @@ document.addEventListener("keydown", (e) => {
 
 /* ---- Salty ---- */
 let salty: Convo | null = null;
-const SUGGEST = ["Why is my second turn slow?", "Can I use both GPUs?"];
+/** Salty's two greeting suggestions, picked by the agent from the live state each time his panel opens fresh. */
+let suggested: string[] = [];
+function suggest(): void {
+  void api.agent.request("POST", "/a/v1/salty/suggest", {}, true).then((r) => {
+    suggested = (r as { suggestions: string[] }).suggestions;
+    if (salty && !salty.turns.length) salty.draw();
+  }, () => undefined);
+}
 /** Whether the paired server has an engine to start, read when Salty's panel opens without a model; null until known. */
 let engineInstalled: boolean | null = null;
 let saltyModel = "";
@@ -251,7 +258,7 @@ function saltyEmpty(): string {
   }
   return `<div class="hi"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><h3>Ask me about Basalt.</h3>`
     + `<p>I read the live state of ${esc(S.machine?.name ?? "this server")} and Basalt's docs, and suggest config changes for you to save.</p>`
-    + SUGGEST.map((q) => `<button type="button" class="sq" data-ask>${esc(q)}</button>`).join("") + `</div>`;
+    + suggested.map((q) => `<button type="button" class="sq" data-ask>${esc(q)}</button>`).join("") + `</div>`;
 }
 function openSalty(): void {
   const d = $("#drawer");
@@ -270,6 +277,7 @@ function openSalty(): void {
       if ((e.target as HTMLElement).closest("[data-snew]")) resetSalty();
     });
   }
+  if (!salty.turns.length) suggest();
   salty.chrome(); salty.draw(); salty.focus(); saltyNew();
   if (S.machine && !loadedModel()) void req<{ active: string | null }>("GET", "/m/v1/engine").then((r) => { engineInstalled = !!r.active; if (!salty?.turns.length) salty?.draw(); }, () => undefined);
 }
@@ -283,6 +291,7 @@ function resetSalty(): void {
   if (salty.streaming) salty.stop();
   if (old) void api.agent.request("DELETE", `/a/v1/chats/${old}`).catch((x: Error) => toast(x.message));
   salty.load(null, []);
+  suggest();
   saltyNew(); salty.focus();
 }
 
@@ -350,6 +359,8 @@ onChange((why) => {
     // the greeting names the server Salty reads, and says when there is no model to answer
     const m = loadedModel(), changed = m !== saltyModel;
     saltyModel = m;
+    // a model that comes or goes changes what is worth asking: fresh suggestions for an empty conversation
+    if (changed && !salty.turns.length) suggest();
     if (!salty.turns.length && (why !== "state" || changed)) salty.draw();
   }
   if (why === "state" || why === "server" || why === "stream") drawMachine();

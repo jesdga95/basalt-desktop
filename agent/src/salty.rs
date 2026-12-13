@@ -294,6 +294,105 @@ fn model_lines(src: &Sources, l: &mut Vec<String>) {
     }
 }
 
+/// Salty's two greeting suggestions, picked by code from the live state (no model call), in priority order with one of
+/// each kind: a failing check or a model that failed to load; the engine stopped with a model configured; a pack on
+/// disk the config does not name; more cards than the loaded model uses; a context below the model's longest; then
+/// two that always fit. `doctor` is the Manager's /m/v1/engine/doctor answer, or null.
+pub fn suggest(src: &Sources, doctor: &Value) -> Vec<String> {
+    let list = entries(src).unwrap_or_default();
+    let loaded = loaded_name(&src.frame);
+    let alias = if !loaded.is_empty() {
+        loaded.clone()
+    } else {
+        list.iter().map(|e| txt(&e["alias"])).find(|a| !a.is_empty()).unwrap_or_else(|| "the model".into())
+    };
+    let models = src.models.as_ref().ok();
+    let catalog: Vec<&Value> =
+        models.and_then(|m| m["catalog"]["models"].as_array()).map(|a| a.iter().collect()).unwrap_or_default();
+    let local: Vec<&Value> = models.and_then(|m| m["local"].as_array()).map(|a| a.iter().collect()).unwrap_or_default();
+    let server = src.server.as_ref().ok().map(|s| txt(&s["state"])).unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+
+    // 1: a model that failed to load, else a failing check
+    let failed = src.frame["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| m["status"]["value"] == "failed")
+        .map(|m| txt(&m["id"]))
+        .or_else(|| (server == "failed").then(|| alias.clone()));
+    let check = doctor["lines"].as_array().into_iter().flatten().find(|l| l["level"] == "error").map(|l| {
+        if txt(&l["label"]).is_empty() {
+            txt(&l["what"])
+        } else {
+            txt(&l["label"])
+        }
+    });
+    if let Some(m) = failed {
+        out.push(format!("Why did {m} fail to load?"));
+    } else if let Some(c) = check {
+        out.push(format!("Why is {c} failing?"));
+    }
+    // 2: the engine stopped while the config names a model
+    if !list.is_empty() && (server == "stopped" || (server.is_empty() && !src.frame.is_object())) {
+        out.push("Why isn't the engine running?".into());
+    }
+    // 3: a pack on disk the config does not name
+    let named: Vec<String> = list.iter().map(|e| txt(&e["model"])).collect();
+    if let Some(p) = local.iter().find(|p| {
+        let (path, file) = (txt(&p["path"]), txt(&p["file"]));
+        !named.iter().any(|x| !x.is_empty() && (*x == path || x.ends_with(&format!("/{file}")) || *x == file))
+    }) {
+        let id = txt(&p["model"]);
+        let name = catalog
+            .iter()
+            .find(|m| !id.is_empty() && txt(&m["id"]) == id)
+            .map(|m| txt(&m["name"]))
+            .unwrap_or_else(|| txt(&p["file"]).trim_end_matches(".basalt").to_string());
+        out.push(format!("Set up {name}"));
+    }
+    // 4: more cards on the box than the loaded model uses
+    if !loaded.is_empty() {
+        let gpus: Vec<&Value> = src
+            .hardware
+            .as_ref()
+            .ok()
+            .and_then(|h| h["gpus"].as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+        let used = gpus.iter().filter(|g| !g["engine_mib"].is_null()).count();
+        if used >= 1 && used < gpus.len() {
+            out.push(if gpus.len() == 2 {
+                format!("Can {loaded} use both GPUs?")
+            } else {
+                format!("Can {loaded} use all {} GPUs?", gpus.len())
+            });
+        }
+    }
+    // 5: a context below the model's longest
+    if !loaded.is_empty() {
+        let entry = list.iter().find(|e| txt(&e["alias"]) == loaded);
+        let pack = entry.map(|e| txt(&e["model"])).unwrap_or_default();
+        let id = local
+            .iter()
+            .find(|p| !pack.is_empty() && (txt(&p["path"]) == pack || pack.ends_with(&format!("/{}", txt(&p["file"])))))
+            .map(|p| txt(&p["model"]))
+            .unwrap_or_default();
+        let max = catalog.iter().find(|m| !id.is_empty() && txt(&m["id"]) == id).and_then(|m| ok(&m["maxContext"]));
+        let now = ok(&src.frame["engine"]["max_context"]).or_else(|| entry.and_then(|e| ok(&e["max-context"])));
+        if let (Some(max), Some(now)) = (max, now) {
+            if now < max {
+                out.push(format!("Can I give {loaded} a longer context?"));
+            }
+        }
+    }
+    // 6: always
+    out.push(format!("How fast is {alias} on my box?"));
+    out.push(format!("What can I tune for {alias}?"));
+    out.truncate(2);
+    out
+}
+
 /// The live-state text the model reads: the console's snapshot of the state frame, every card the machine has, and
 /// every model the config names or the models folder holds.
 pub fn snapshot(src: &Sources, chat: &str, time: &str) -> String {
@@ -544,6 +643,61 @@ mod tests {
         ] {
             assert!(t.contains(want), "{want}\n{t}");
         }
+    }
+
+    fn box_with(frame: Value, gpus: Value, config: &str, local: Value, server: &str) -> Sources {
+        Sources {
+            frame,
+            hardware: Ok(json!({ "gpus": gpus })),
+            config: Ok(json!({ "text": config })),
+            models: Ok(json!({"local": local, "catalog": {"models": [
+                {"id": "Qwen4-35B-A3B", "name": "Qwen4 35B A3B", "maxContext": 1048576},
+                {"id": "Qwen3.8-27B", "name": "Qwen3.8 27B", "maxContext": 262144}]}})),
+            server: Ok(json!({ "state": server })),
+        }
+    }
+
+    #[test]
+    fn salty_suggests_from_the_live_state_in_priority_order() {
+        let cfg =
+            r#"{"models": [{"alias": "qwen4", "model": "/m/Qwen4-35B-A3B-NVFP4.basalt", "max-context": 131072}]}"#;
+        let q4 = json!({"file": "Qwen4-35B-A3B-NVFP4.basalt", "path": "/m/Qwen4-35B-A3B-NVFP4.basalt", "model": "Qwen4-35B-A3B"});
+        let q27 =
+            json!({"file": "Qwen3.8-27B-NVFP4.basalt", "path": "/m/Qwen3.8-27B-NVFP4.basalt", "model": "Qwen3.8-27B"});
+        let loaded =
+            json!({"engine": {"max_context": 131072}, "models": [{"id": "qwen4", "status": {"value": "loaded"}}]});
+        let two = json!([{"index": 0, "engine_mib": 20000}, {"index": 1, "engine_mib": null}]);
+        // a model that failed comes first, then the pack the config does not name
+        let failed = json!({"models": [{"id": "qwen4", "status": {"value": "failed", "error": "oom"}}]});
+        assert_eq!(
+            suggest(&box_with(failed, two.clone(), cfg, json!([q4.clone(), q27.clone()]), "running"), &Value::Null),
+            ["Why did qwen4 fail to load?", "Set up Qwen3.8 27B"]
+        );
+        // a failing check, and the engine stopped with a model configured
+        let doctor = json!({"lines": [{"level": "ok", "label": "Driver"}, {"level": "error", "label": "cuBLAS", "what": "cuBLAS is not fetched yet"}]});
+        assert_eq!(
+            suggest(&box_with(Value::Null, json!([]), cfg, json!([q4.clone()]), "stopped"), &doctor),
+            ["Why is cuBLAS failing?", "Why isn't the engine running?"]
+        );
+        // loaded on one of two cards with a shorter context than the model's
+        assert_eq!(
+            suggest(&box_with(loaded.clone(), two, cfg, json!([q4.clone()]), "running"), &Value::Null),
+            ["Can qwen4 use both GPUs?", "Can I give qwen4 a longer context?"]
+        );
+        // three cards, all used, at the model's longest: one of the specific kind, then a fallback
+        let full = r#"{"models": [{"alias": "qwen4", "model": "/m/Qwen4-35B-A3B-NVFP4.basalt"}]}"#;
+        let three = json!([{"engine_mib": 1}, {"engine_mib": 1}, {"engine_mib": null}]);
+        let long =
+            json!({"engine": {"max_context": 1048576}, "models": [{"id": "qwen4", "status": {"value": "loaded"}}]});
+        assert_eq!(
+            suggest(&box_with(long.clone(), three, full, json!([q4.clone()]), "running"), &Value::Null),
+            ["Can qwen4 use all 3 GPUs?", "How fast is qwen4 on my box?"]
+        );
+        // nothing to point at: the two that always fit
+        assert_eq!(
+            suggest(&box_with(long, json!([{"engine_mib": 1}]), full, json!([q4]), "running"), &Value::Null),
+            ["How fast is qwen4 on my box?", "What can I tune for qwen4?"]
+        );
     }
 
     #[test]

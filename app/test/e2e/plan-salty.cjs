@@ -18,6 +18,9 @@ module.exports = async (h) => {
   await shot("salty-01-no-model");
   await click("#drawer [data-sstart]");
   await until(`document.querySelectorAll("#drawer .sq").length === 2`, "Salty's greeting once the model runs", 90000);
+  // the two suggestions come from the live state (the agent picks them): on this box the stand-in doctor fails, and
+  // a pack sits in the models folder that the config does not name
+  await until(`[...document.querySelectorAll("#drawer .sq")].map((b) => b.textContent).join("|") === "Why is Basalt doctor failing?|Set up Qwen4-35B-A3B-NVFP4"`, "suggestions from the live state", 20000);
   await shot("salty-02-greeting");
   await js(`(() => { const t = document.querySelector("#drawer textarea"); t.value = "What is Basalt?"; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
   await until(`document.querySelector("#drawer .msg.u")`, "the question in Salty's panel", 10000);

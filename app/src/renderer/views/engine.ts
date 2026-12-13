@@ -88,7 +88,7 @@ export function engineView(): View {
     let third: string;
     if (map?.kind === "weights" || !t) {
       const gpu = pos(eng.gpu_weight_bytes) ? eng.gpu_weight_bytes : 0, host = pos(eng.host_weight_bytes) ? eng.host_weight_bytes : 0;
-      third = stat("Weights in VRAM", gpu ? gib(gpu) : "", "GiB", host ? `${gib(host)} GiB in RAM` : gpu ? "None in RAM" : "", gpu ? bar(gpu / (gpu + host)) : "");
+      third = stat("Weights in VRAM", gpu ? gib(gpu) : "", "GiB", host ? `${gib(host)} GiB in RAM` : gpu ? "None in RAM" : "Not reported yet", gpu ? bar(gpu / (gpu + host)) : "");
     } else {
       const rest = [t.peer ? `${t.peer.toFixed(1)}% on the second card` : "", t.cpu ? `${t.cpu.toFixed(1)}% in RAM` : "", t.ssd ? `${t.ssd.toFixed(1)}% on disk` : ""].filter(Boolean).join(" · ");
       third = stat("Experts in VRAM", t.vram.toFixed(t.vram >= 99.95 ? 0 : 1), "%", rest || "None in RAM", bar(t.vram / 100));
