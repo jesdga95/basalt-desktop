@@ -308,6 +308,9 @@ body.wc-on .top { padding-right: 137px; }
 .box .left [data-think][aria-pressed=true] { color: var(--fg2); background: none; }
 .box .left [data-think][aria-pressed=true]:hover { background: var(--card2); }
 .box .left .icon .ic { width: 16px; height: 16px; }
+.plusw { position: relative; }
+.plusw .pm { width: 270px; }
+.lrest { display: flex; align-items: center; gap: 2px; }
 .proj { display: flex; align-items: center; gap: 6px; color: var(--fg2); height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
 .proj:hover { background: var(--card2); color: var(--fg); }
 .proj .ic { width: 16px; height: 16px; }

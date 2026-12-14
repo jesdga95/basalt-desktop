@@ -39,11 +39,12 @@ module.exports = async (h) => {
   await until(`[...document.querySelectorAll("${C} .msg.u")].pop()?.querySelector(".fcard")?.textContent.includes("notes.txt")`, "the file on the question");
   await idle(C, "the file reply to end");
 
-  // the attach button opens our picker on this computer: two files picked with Ctrl-click go as two chips
+  // + then Attach files opens our picker on this computer: two files picked with Ctrl-click go as two chips
   fs.writeFileSync(path.join(work, "attach-a.txt"), "first file\n"); fs.writeFileSync(path.join(work, "attach-b.txt"), "second file\n");
-  await click(`${C} [data-clip]`);
+  await click(`${C} [data-plus]`);
+  await click(`${C} [data-pm="attach"]`);
   await until(`document.querySelector(".dlg-back .fp .fp-side [data-go]")`, "the attach picker", 20000);
-  if ((await js(`document.querySelector(".dlg-back .fp [data-ok]").textContent`)) !== "Attach") throw new Error("the attach button is not Attach");
+  if ((await js(`document.querySelector(".dlg-back .fp [data-ok]").textContent`)) !== "Attach") throw new Error("the attach picker button is not Attach");
   await goTo(work);
   await until(`[...document.querySelectorAll(".dlg-back .fp .fr")].some((r) => r.textContent.includes("attach-b.txt"))`, "the files in the picker");
   const row = (n) => `[...document.querySelectorAll(".dlg-back .fp .fr")].find((r) => r.textContent.includes("${n}"))`;

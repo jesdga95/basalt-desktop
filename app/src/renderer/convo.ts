@@ -15,6 +15,8 @@ import { usedTokens, type Attachment, type Turn } from "./turns";
 import { foldLabel, groupItems, grouped, itemsOf, nowItem, runLabel, runOpen, stepCount, thoughtLabel, type Grouped, type Item } from "./grouping";
 import { api, loadedModel, modelComing, S } from "./store";
 import { pickMany } from "./picker";
+import { PopMenu, type PMEntry } from "./popmenu";
+import { plusEntries, type ServerModel } from "./plusmenu";
 import { modelEntry } from "./entry";
 import { shell } from "./views/view";
 import { appliedFiles, mayOpenFiles } from "./autoopen";
@@ -26,7 +28,7 @@ export interface ConvoOptions {
   folder?: () => string;
   /** Show a file of the chat's folder in the Files panel (a step that wrote an image opens it there). */
   openFile?: (path: string) => void;
-  /** The composer's attach button, mode picker and thinking switch (the chat has them; Salty does not). */
+  /** The composer's + menu, mode picker and thinking switch (the chat has them; Salty does not). */
   tools?: boolean;
   /** How edits and commands go in this chat, and a change to it from the picker. */
   mode?: () => Mode;
@@ -35,7 +37,8 @@ export interface ConvoOptions {
   ensureChat: () => Promise<string>;
   /** Answers from its own model on this computer (Salty), so a question never waits for the server's model. */
   own?: boolean;
-  placeholder: () => string;
+  /** The composer's placeholder; `model` is the model the next question goes to ("" while none is loaded). */
+  placeholder: (model: string) => string;
   /** Markup shown while the conversation is empty. */
   empty: () => string;
   /** Why nothing can be sent yet (the composer is off with it as its placeholder), or null. */
@@ -103,18 +106,21 @@ export class Convo {
   // a question typed while a reply streams, sent when it ends
   private queued: { text: string; files: Attachment[] } | null = null;
   private modeOpen = false;
+  /** The model the user picked in the + menu for this conversation; the loaded one while none is picked. */
+  private picked = "";
+  private plus: PopMenu | null = null;
   private gateEl: HTMLElement;
 
   constructor(readonly root: HTMLElement, private readonly opts: ConvoOptions) {
     root.innerHTML = `<div class="${opts.tools ? "scroll" : "pbody"}"><div class="thread"></div></div>`
       + `<div class="comp"><div class="gate" hidden></div><div class="dock" hidden></div><div class="box"><div class="queued" hidden></div><div class="atts"></div><textarea rows="1" aria-label="Message"></textarea>`
-      + `<div class="row"><div class="left"></div><span class="cnote"></span><button type="button" class="send" aria-label="Send"></button></div></div>`
+      + `<div class="row"><div class="left">${opts.tools ? `<div class="plusw"><button type="button" class="icon" data-plus aria-label="Add" title="Add">${ic("plus")}</button><div class="pm plusm"></div></div><div class="lrest"></div>` : ""}</div><span class="cnote"></span><button type="button" class="send" aria-label="Send"></button></div></div>`
       + `</div>`;
     this.scroller = root.firstElementChild as HTMLElement;
     this.thread = root.querySelector(".thread") as HTMLElement;
     this.ta = root.querySelector("textarea") as HTMLTextAreaElement;
     this.sendBtn = root.querySelector(".send") as HTMLButtonElement;
-    this.left = root.querySelector(".left") as HTMLElement;
+    this.left = (root.querySelector(".lrest") ?? root.querySelector(".left")) as HTMLElement;
     this.note = root.querySelector(".cnote") as HTMLElement;
     this.queuedEl = root.querySelector(".queued") as HTMLElement;
     this.att = root.querySelector(".atts") as HTMLElement;
@@ -171,7 +177,6 @@ export class Convo {
     this.sendBtn.addEventListener("click", () => (this.streaming ? this.stop() : void this.send()));
     this.left.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
-      if (t.closest("[data-clip]")) { void this.pickFiles(); return; }
       if (t.closest("[data-think]")) { this.thinkOpenMenu = !this.thinkOpenMenu; this.modeOpen = false; this.chrome(); return; }
       const lv = t.closest<HTMLElement>("[data-lv]");
       if (lv) { this.thinkOpenMenu = false; this.level = lv.dataset.lv as string; rememberLevel(this.chatId, this.level); this.chrome(); return; }
@@ -182,6 +187,9 @@ export class Convo {
     document.addEventListener("click", (e) => {
       if ((this.modeOpen || this.thinkOpenMenu) && !(e.target as HTMLElement).closest(".modew")) { this.modeOpen = false; this.thinkOpenMenu = false; this.chrome(); }
     });
+    if (opts.tools) {
+      this.plus = new PopMenu({ menu: root.querySelector(".plusm") as HTMLElement, trigger: root.querySelector("[data-plus]") as HTMLElement, label: "Add to the chat", entries: () => this.plusEntries(), pick: (id) => this.plusPick(id) });
+    }
     this.thread.addEventListener("click", (e) => this.click(e));
     api.agent.onEvent((ev) => this.onEvent(ev));
     this.chrome();
@@ -284,9 +292,24 @@ export class Convo {
 
   focus(): void { this.ta.focus(); }
 
+  /** The model the next question goes to: the one picked in the + menu while the server still lists it, else the loaded one. */
+  model(): string {
+    const list = Array.isArray(S.frame?.models) ? (S.frame?.models as { id?: string }[]) : [];
+    return this.picked && list.some((m) => m.id === this.picked) ? this.picked : loadedModel();
+  }
+
+  private plusEntries(): PMEntry[] {
+    return plusEntries(Array.isArray(S.frame?.models) ? (S.frame?.models as ServerModel[]) : [], this.model());
+  }
+
+  private plusPick(id: string): void {
+    if (id.startsWith("model:")) { this.picked = id.slice(6); this.chrome(); }
+    else if (id === "attach") void this.pickFiles();
+  }
+
   /** Show a conversation of the agent: its turns, with this pane's per-conversation state reset. */
   load(id: string | null, turns: Turn[], streaming = false): void {
-    this.chatId = id; this.level = chatLevel(id);
+    this.chatId = id; this.level = chatLevel(id); this.picked = "";
     this.turns = turns; this.streaming = streaming; this.editing = null; this.opened.clear(); this.foldWork.clear(); this.denying.clear(); this.thinkClock.clear(); this.openRows.clear(); this.thinkOpen.clear(); this.openRuns.clear();
     this.draw(); this.chrome();
   }
@@ -307,7 +330,7 @@ export class Convo {
   }
 
   private sendState(): void {
-    const model = loadedModel();
+    const model = this.model();
     // a message typed while the model loads waits for it, like one typed during a reply
     const can = !!model || !!this.opts.own || !!modelComing();
     this.sendBtn.disabled = !this.streaming && (!can || !this.dock.hidden || !!this.opts.blocked?.() || (!this.ta.value.trim() && !this.attached.length));
@@ -317,7 +340,7 @@ export class Convo {
   /** The thinking picker: the picked level's name ("Thinking" while the template's default holds), and a menu of the
    * engine's levels for the model with a line each. None without a model. */
   private thinkPicker(): string {
-    const model = loadedModel(), ls = levels(model, S.frame);
+    const model = this.model(), ls = levels(model, S.frame);
     if (!ls) return "";
     const cur = fit(model, S.frame, this.level), l = ls.find((x) => x.id === cur);
     const word = !l ? "Thinking" : l.id === "off" ? "No thinking" : l.id === "on" ? "Thinking on" : l.name;
@@ -326,10 +349,10 @@ export class Convo {
   }
 
   chrome(): void {
-    const model = loadedModel();
+    const model = this.model();
     const held = !this.dock.hidden, blocked = held ? null : this.opts.blocked?.() ?? null;
     this.ta.disabled = held || !!blocked;
-    this.ta.placeholder = held ? "Answer the request above first" : blocked ?? this.opts.placeholder();
+    this.ta.placeholder = held ? "Answer the request above first" : blocked ?? this.opts.placeholder(this.model());
     const gate = this.turns.length ? this.opts.gate?.() ?? "" : "";
     if (this.gateEl.innerHTML !== gate) this.gateEl.innerHTML = gate;
     this.gateEl.hidden = !gate;
@@ -347,11 +370,11 @@ export class Convo {
     if (this.queued) this.queuedEl.textContent = `${this.streaming ? "Sends when this reply ends" : "Sends when the model is ready"}: ${this.queued.text}`;
     if (this.opts.tools) {
       const cur = this.opts.mode?.() ?? "ask";
-      this.left.innerHTML = `<button type="button" class="icon" data-clip aria-label="Attach" title="Attach">${ic("clip")}</button>`
-        + `<div class="modew"><button type="button" class="proj" data-mode aria-haspopup="true" aria-expanded="${this.modeOpen}">${ic(MODES[cur].icon)}${esc(MODES[cur].name)}</button>`
+      this.left.innerHTML = `<div class="modew"><button type="button" class="proj" data-mode aria-haspopup="true" aria-expanded="${this.modeOpen}">${ic(MODES[cur].icon)}${esc(MODES[cur].name)}</button>`
         + `<div class="pop"${this.modeOpen ? "" : " hidden"}>${(Object.keys(MODES) as Mode[]).map((k) => `<button type="button" data-m="${k}"${k === cur ? ' aria-current="true"' : ""}>${ic(MODES[k].icon)}<span><b>${esc(MODES[k].name)}</b>${esc(MODES[k].says)}</span></button>`).join("")}</div></div>`
         + this.thinkPicker();
     }
+    this.plus?.redraw();
     const ctx = num(S.frame?.engine?.max_context) ? S.frame?.engine?.max_context : 0;
     const counted = usedTokens(this.turns);
     const used = counted || Math.ceil(this.turns.reduce((n, t) => n + (t.content || "").length + (t.reasoning || "").length, 0) / 4);
@@ -537,7 +560,7 @@ export class Convo {
   async send(text = this.ta.value.trim(), files: Attachment[] = this.attached, from?: number): Promise<void> {
     if (!text && !files.length) return;
     if (this.opts.blocked?.()) return;
-    if (this.streaming || (!loadedModel() && !this.opts.own && modelComing())) {
+    if (this.streaming || (!this.model() && !this.opts.own && modelComing())) {
       // typing never waits on the model: the question goes as soon as this reply ends, or the model is in
       this.queued = { text, files };
       this.ta.value = ""; this.resize();
@@ -545,7 +568,7 @@ export class Convo {
       this.chrome();
       return;
     }
-    const model = loadedModel();
+    const model = this.model();
     if (!model && !this.opts.own) return;
     this.ta.value = ""; this.resize();
     if (files === this.attached) { this.attached = []; this.drawAttached(); }

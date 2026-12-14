@@ -75,7 +75,7 @@ function makeChat(): Chat {
       return r.id as string;
     },
     titled: (title) => { cur.title = title; cur.named = true; void loadList(); },
-    placeholder: () => (loadedModel() ? `Message ${shortName(loadedModel())}` : modelComing() ? "Type now; it sends when the model is ready" : "Message"),
+    placeholder: (model) => (model ? `Message ${shortName(model)}` : modelComing() ? "Type now; it sends when the model is ready" : "Message"),
     empty,
     blocked: () => (cur.folder ? null : "Pick a folder to start"),
     gate: () => (cur.folder ? "" : `<div class="pick in">${picker()}</div>`),
