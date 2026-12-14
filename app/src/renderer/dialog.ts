@@ -35,6 +35,9 @@ export interface Form extends Ask {
   /** The values' problem in a sentence, or "" when they are fine; it shows as the values change, and the primary
    * waits while there is one. */
   check?: (v: Record<string, string>) => string;
+  /** A panel beside the fields, filled again as the values change; a button in it with `data-setv="<field>"` and
+   * `data-v` sets that field. */
+  live?: (v: Record<string, string>, box: HTMLElement) => void;
 }
 
 /** A card the caller builds: `build` fills it and calls `done` with the answer. */
@@ -111,15 +114,19 @@ function next(): void {
     a.build(card, (v) => { if (shown?.q === q) close(v); });
     return;
   }
-  el.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-t"><div class="dlg-h"><b id="dlg-t">${esc(a.title)}</b><span class="dlg-n"></span></div>`
+  const fields = "fields" in a ? a.fields.map(fieldHtml).join("") + `<p class="err dlg-err" hidden></p>` : "";
+  const live = "live" in a && !!a.live;
+  el.innerHTML = `<div class="dlg${live ? " live" : ""}" role="dialog" aria-modal="true" aria-labelledby="dlg-t"><div class="dlg-h"><b id="dlg-t">${esc(a.title)}</b><span class="dlg-n"></span></div>`
     + `<p>${esc(a.text)}</p>${a.preview ? `<div class="dlg-pre">${a.preview}</div>` : ""}`
-    + ("fields" in a ? a.fields.map(fieldHtml).join("") + `<p class="err dlg-err" hidden></p>` : "")
+    + (live ? `<div class="dlg-cols"><div>${fields}</div><div class="dlg-live" aria-live="polite"></div></div>` : fields)
     + `<div class="dlg-acts"><button type="button" class="btn" data-dno>${esc(a.no ?? "Cancel")}</button><button type="button" class="btn ${a.danger ? "danger" : "primary"}" data-dyes>${esc(a.yes)}</button></div></div>`;
   document.body.appendChild(el);
   shown = { q, el, back: document.activeElement };
   count();
   const first = el.querySelector<HTMLInputElement | HTMLTextAreaElement>("input:not([type=hidden]), textarea");
   if (first) { first.focus(); first.select(); } else (el.querySelector("[data-dyes]") as HTMLElement).focus({ focusVisible: false } as FocusOptions);
+  const box = el.querySelector<HTMLElement>(".dlg-live");
+  if (box && "live" in a && a.live) a.live(values(), box);
   el.addEventListener("input", () => recheck());
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
@@ -127,6 +134,8 @@ function next(): void {
     if (opt) { pick(opt); recheck(); return; }
     const q = t.closest<HTMLElement>("[data-quick]");
     if (q) { const i = el.querySelector<HTMLInputElement>(`input[name="${CSS.escape(q.dataset.quick as string)}"]`); if (i) { i.value = q.dataset.v as string; i.focus(); } recheck(); return; }
+    const sv = t.closest<HTMLElement>("[data-setv]");
+    if (sv) { setField(el, sv.dataset.setv as string, sv.dataset.v as string); recheck(); return; }
     if (t.closest("[data-dyes]")) yes();
     else if (t.closest("[data-dno]")) close(false);
   });
@@ -179,6 +188,20 @@ function pick(b: HTMLElement): void {
   input.value = every ? "all" : on.map((x) => x.dataset.opt).join(",");
 }
 
+/** A field set from outside its control: a choice or cards presses the matching segments, an input takes the value. */
+function setField(root: HTMLElement, name: string, value: string): void {
+  const input = root.querySelector<HTMLInputElement>(`[name="${CSS.escape(name)}"]`);
+  if (!input) return;
+  input.value = value;
+  const seg = input.parentElement?.querySelector<HTMLElement>(".seg");
+  if (!seg) return;
+  const on = new Set(value.split(","));
+  const btns = [...seg.querySelectorAll<HTMLElement>("[data-opt]")];
+  const every = seg.classList.contains("multi") && btns.filter((b) => b.dataset.opt !== "all").every((b) => on.has(b.dataset.opt as string));
+  btns.forEach((b) => b.setAttribute("aria-pressed", String(every || on.has(b.dataset.opt as string))));
+  input.parentElement?.querySelectorAll<HTMLElement>("[data-note]").forEach((n) => { n.hidden = n.dataset.note !== value; });
+}
+
 function values(): Record<string, string> {
   const v: Record<string, string> = {};
   shown?.el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[name]").forEach((i) => { v[i.name] = i.value.trim(); });
@@ -188,7 +211,10 @@ function values(): Record<string, string> {
 /** The form's problem as the values change: said under the fields, and the primary waits. */
 function recheck(): string {
   if (!shown || !("fields" in shown.q.ask)) return "";
-  const problem = shown.q.ask.check?.(values()) ?? "";
+  const v = values();
+  const problem = shown.q.ask.check?.(v) ?? "";
+  const box = shown.el.querySelector<HTMLElement>(".dlg-live");
+  if (box && shown.q.ask.live) shown.q.ask.live(v, box);
   const err = shown.el.querySelector(".dlg-err") as HTMLElement;
   err.textContent = problem; err.hidden = !problem;
   (shown.el.querySelector("[data-dyes]") as HTMLButtonElement).disabled = !!problem;

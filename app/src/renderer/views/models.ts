@@ -2,10 +2,13 @@
 // A row says what the model reads, its context and its size, the speed to expect, and its actions as icons: Get, then
 // Pause and Cancel while it downloads (Resume and Cancel once paused), Use once it is here (a config entry to review and
 // save). The loaded model shows its live speed and has the benchmark. A model on the server also has its
-// settings (its entry in basalt_config.json: context length, KV cache, cards), edited in the dialog.
+// settings (its entry in basalt_config.json: context length, KV cache, cards), edited in the dialog beside the split of
+// the draft. Every row shows what fits (fit.ts): the engine's verdict, a bar per card and the longest context; a row
+// opens to the full split and every KV format's longest context.
 import { benchmark } from "../bench";
 import { confirmDialog, formDialog, type Field } from "../dialog";
 import { esc, ic, size } from "../dom";
+import { ctxWord, fixes, kvTable, longest, mark, miniBars, split, verdict, type FitAnswer } from "../fit";
 import { addPack, aliases, applyEntry, entryFor } from "../entry";
 import { pick, slugAlias } from "../picker";
 import { kvChoices, modelRow } from "../kv";
@@ -15,7 +18,6 @@ import { act, page, shell, type View } from "./view";
 
 interface Speed { model: string; quant: string; tps: number; runs: number }
 
-const ctxWord = (n: number): string => (n >= 1048576 ? `${Math.round(n / 1048576)}M` : `${Math.round(n / 1024)}K`);
 
 export function modelsView(): View {
   const el = page("scroll", `<div class="page"><h1>Models</h1><p class="sub"></p><div class="fld msearch" style="margin-bottom:12px">${ic("search")}<input placeholder="Search models" spellcheck="false" aria-label="Search models"><button type="button" class="icon" data-addfile aria-label="Add a model file" title="Add a model file">${ic("fplus")}</button></div><div class="list"></div></div>`);
@@ -23,6 +25,10 @@ export function modelsView(): View {
   const files = new Map<string, RemoteFile[]>();
   const seen = new Set<string>();
   let entryAlias = new Map<string, string>();
+  // the engine's plan of each model's recommended start, and the models whose split is open
+  const fits = new Map<string, FitAnswer>();
+  const open = new Set<string>();
+  let planning = false, cfgText = "";
   const input = el.querySelector("input") as HTMLInputElement;
 
   async function load(): Promise<void> {
@@ -30,9 +36,25 @@ export function modelsView(): View {
       req<{ speeds: Speed[] }>("GET", "/m/v1/speeds").then((r) => r.speeds, () => [])]);
     // a pack added from a file is loaded by the alias its config entry gives it
     const extra = data.local.filter((l) => !l.model);
-    const cfg = extra.length ? await req<{ text: string }>("GET", "/m/v1/config").catch(() => null) : null;
+    const cfg = await req<{ text: string }>("GET", "/m/v1/config").catch(() => null);
+    cfgText = cfg?.text ?? "";
     entryAlias = new Map(extra.map((l) => [l.path, (cfg && entryFor(cfg.text, l.path)?.alias) || ""]));
     draw();
+    void planAll();
+  }
+  /** The plans, one model at a time (each opens a context on the cards), in the order the rows show. */
+  async function planAll(): Promise<void> {
+    if (planning || !data) return;
+    planning = true;
+    try {
+      for (const m of order()) {
+        if (fits.has(m.id) || (!m.repo && !locals(m).length)) continue;
+        // a model here is planned with its entry in the config, any other with the recommended setup
+        const l = locals(m)[0], entry = l && cfgText ? entryFor(cfgText, l.path) : null;
+        fits.set(m.id, await req<FitAnswer>("POST", "/m/v1/models/fit", entry ? { model: m.id, entry } : { model: m.id }).catch((e: Error) => ({ error: e.message })));
+        draw();
+      }
+    } finally { planning = false; }
   }
   async function filesOf(m: CatalogModel): Promise<RemoteFile[]> {
     if (!m.repo) return [];
@@ -45,11 +67,8 @@ export function modelsView(): View {
   // the engine names a loaded model by its config alias, which this page writes as alias(id)
   const isLoaded = (m: CatalogModel): boolean => locals(m).length > 0 && loadedModel().toLowerCase() === alias(m.id);
   const setupOf = (m: CatalogModel): Setup | undefined => setups.find((x) => x.model === m.id);
-  /** The community speed on this server's main card: the NVFP4 pack's (the one Get downloads), else the best measured. */
-  const speedOf = (m: CatalogModel): number | undefined => {
-    const all = speeds.filter((x) => x.model === m.id.toLowerCase());
-    return (all.find((x) => /nvfp4/i.test(x.quant)) ?? all.sort((a, b) => b.runs - a.runs)[0])?.tps;
-  };
+  /** The community speed on this server's main card for the NVFP4 pack, the one Get downloads; none without such runs. */
+  const speedOf = (m: CatalogModel): number | undefined => speeds.find((x) => x.model === m.id.toLowerCase() && /nvfp4/i.test(x.quant))?.tps;
   const pausedOf = (m: CatalogModel) => data?.paused.find((p) => p.file.toLowerCase().startsWith(m.id.toLowerCase()));
 
   function row(m: CatalogModel): string {
@@ -60,7 +79,7 @@ export function modelsView(): View {
     const best = loaded ? S.frame?.best?.decode?.tok_s : null;
     let spd: string;
     if (t) spd = `${t.state === "verifying" ? "Checking" : `${Math.floor((t.done / t.total) * 100)}%`}${t.rate && t.state === "running" ? ` · ${Math.round(t.rate / 1e6)} MB/s` : ""}`;
-    else if (s?.fit === "no") spd = "Does not fit";
+    else if (fits.get(m.id)?.memory?.verdict === "no") spd = "";
     else if (best) spd = `<b>${Math.round(best)}</b> tok/s`;
     else if (speedOf(m)) spd = `up to <b>${speedOf(m)}</b> tok/s`;
     else spd = "";
@@ -76,14 +95,39 @@ export function modelsView(): View {
         : l ? `<button type="button" class="btn" data-use="${esc(m.id)}">Use</button>${gear}`
           : paused ? `${btn(`data-get="${esc(m.id)}"`, "play", "Resume")}${btn(`data-cancel="${esc(paused.file)}"`, "x", "Cancel the download")}`
             : m.repo ? btn(`data-get="${esc(m.id)}"`, "down", `Get ${m.name}`) : `<span class="tag dim">Not published</span>`;
-    return `<div class="mrow${loaded ? " cur" : ""}" data-model="${esc(m.id)}"><div><b>${esc(m.name)}</b><span>${esc(what)}</span></div><div class="spd">${spd}</div><span class="macts">${action}</span></div>`;
+    const isOpen = open.has(m.id) && !!fits.get(m.id)?.memory;
+    return `<div class="mrow fit${loaded ? " cur" : ""}${isOpen ? " open" : ""}" data-model="${esc(m.id)}" aria-expanded="${isOpen}"><div><b>${esc(m.name)}</b><span>${esc(what)}</span></div>${fitCell(m)}<div class="spd">${spd}</div><span class="macts">${action}</span></div>${isOpen ? opened(m) : ""}`;
+  }
+  /** The row's fit: the verdict's mark, a bar per card, and the longest context that starts. */
+  function fitCell(m: CatalogModel): string {
+    const a = fits.get(m.id);
+    if (!a && !m.repo && !locals(m).length) return `<div class="mfit"></div>`;
+    const v = verdict(a), mm = a?.memory;
+    const text = !mm ? v.word : mm.verdict === "no" ? "Does not fit" : `${ctxWord(longest(mm))} context`;
+    return `<div class="mfit" title="${esc(v.detail ? `${v.word}: ${v.detail}` : v.word)}">${mark(a)}${a ? miniBars(a) : ""}<span>${esc(text)}</span></div>`;
+  }
+  /** An open row: the verdict, the full split of the recommended start, and every KV format's longest context. */
+  function opened(m: CatalogModel): string {
+    const a = fits.get(m.id) as FitAnswer, mm = a.memory;
+    if (!mm) return "";
+    const v = verdict(a), e = a.entry ?? {};
+    const l = locals(m)[0], own = !!l && !!cfgText && !!entryFor(cfgText, l.path);
+    const how = [own ? "its entry in the config" : "the recommended setup", e.kv ? `${e.kv} KV` : "", `${ctxWord(mm.context)} context`, a.from === "stub" ? "planned from the pack's header before it is downloaded" : ""].filter(Boolean).join(", ");
+    return `<div class="mopen"><div class="fit-verdict">${mark(a)}<span>${esc(v.word)}</span></div>${mm.why ? `<p class="fit-note">${esc(mm.why)}</p>` : ""}`
+      + `${split(a)}${kvTable(mm)}<p class="fit-note">The engine's own plan of this start (${esc(how)}): the placement it does at load, with nothing allocated.</p></div>`;
+  }
+
+  /** The catalog as the rows show it: the loaded model, then the ones here, then by speed; what does not fit last. */
+  function order(): CatalogModel[] {
+    if (!data) return [];
+    const speed = (m: CatalogModel) => (isLoaded(m) ? 1e9 : 0) + (locals(m).length ? 1e8 : 0) + (fits.get(m.id)?.memory?.verdict === "no" ? -1e8 : 0) + (speedOf(m) ?? 0);
+    return data.catalog.models.filter((m) => !q || `${m.name} ${m.id} ${m.input.join(" ")}`.toLowerCase().includes(q)).sort((a, b) => speed(b) - speed(a));
   }
 
   function draw(): void {
     if (!data) return;
     (el.querySelector(".sub") as HTMLElement).textContent = `What runs on ${S.machine?.name ?? "this server"}, fastest first.`;
-    const speed = (m: CatalogModel) => (isLoaded(m) ? 1e9 : 0) + (locals(m).length ? 1e8 : 0) + (setupOf(m)?.fit === "no" ? -1e8 : 0) + (speedOf(m) ?? 0);
-    const shown = data.catalog.models.filter((m) => !q || `${m.name} ${m.id} ${m.input.join(" ")}`.toLowerCase().includes(q)).sort((a, b) => speed(b) - speed(a));
+    const shown = order();
     // packs added from a file that no catalog model claims, by the name in their header
     const added = data.local.filter((l) => !l.model && l.name && (!q || `${l.name} ${l.file}`.toLowerCase().includes(q))).map((l) => {
       const on = !!loadedModel() && entryAlias.get(l.path)?.toLowerCase() === loadedModel().toLowerCase();
@@ -125,6 +169,13 @@ export function modelsView(): View {
     if (p) { void act(() => req("DELETE", `/m/v1/models/download/${encodeURIComponent(p.dataset.pause as string)}`)).then(load); return; }
     const ms = t.closest<HTMLElement>("[data-msettings]");
     if (ms) { const m = data?.catalog.models.find((x) => x.id === ms.dataset.msettings); if (m) void modelSettings(m); return; }
+    const rowEl = t.closest<HTMLElement>(".mrow[data-model]");
+    if (rowEl && !t.closest("button") && fits.get(rowEl.dataset.model as string)?.memory) {
+      const id = rowEl.dataset.model as string;
+      if (open.has(id)) open.delete(id); else open.add(id);
+      draw();
+      return;
+    }
     const use = t.closest<HTMLElement>("[data-use]");
     if (use) {
       const m = data?.catalog.models.find((x) => x.id === use.dataset.use);
@@ -152,7 +203,9 @@ export function modelsView(): View {
     const target = l?.model ? el.querySelector(`[data-model="${CSS.escape(l.model)}"]`) : el.querySelector(`[data-pack="${CSS.escape(p.path)}"]`);
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
   }
-  /** A model's own settings, its entry in the config, in the dialog; saving restarts a running engine to use them. */
+  /** A model's own settings, its entry in the config, in the dialog, beside the engine's plan of the draft: the split
+   * changes as the values do, and a draft that does not fit offers the changes that make it fit. Saving restarts a
+   * running engine to use them. */
   async function modelSettings(m: CatalogModel): Promise<void> {
     const l = locals(m)[0];
     if (!l) return;
@@ -162,9 +215,12 @@ export function modelsView(): View {
     const running = S.server.state === "running";
     const hw = await req<Hardware>("GET", "/m/v1/hardware").catch(() => null);
     const gpus = hw?.gpus ?? [];
-    // the KV formats come from the model's row in the engine's /v1/models, after Default
+    const plan = (entry: Record<string, unknown>) => req<FitAnswer>("POST", "/m/v1/models/fit", { model: m.id, entry }).catch((x: Error) => ({ error: x.message }) as FitAnswer);
+    const first = await plan(e);
+    // the KV formats come from the model's row in the engine's /v1/models, else from the engine's plan, after Default
     const curKv = e.kv == null ? "" : String(e.kv);
-    const kv = kvChoices(modelRow(S.frame, e.alias), curKv);
+    const row = modelRow(S.frame, e.alias);
+    const kv = kvChoices(row?.kv ? row : first.kv ? { kv: first.kv } : row, curKv);
     const max = m.maxContext;
     const quick = [32768, 65536, 131072, 262144, 524288, 1048576].filter((n) => n < max).slice(-3).map((n) => ({ value: String(n), label: ctxWord(n) }))
       .concat(max ? [{ value: String(max), label: `${ctxWord(max)}, the most` }] : []);
@@ -174,6 +230,28 @@ export function modelsView(): View {
     ];
     if (!kv.hidden) fields.push({ name: "kv", label: "KV cache", type: "choice", value: curKv, options: kv.options });
     if (gpus.length > 1) fields.push({ name: "gpu", label: "Cards", type: "cards", value: gpuNow, options: gpus.map((g) => ({ value: String(g.index), label: `${g.index} · ${g.name.replace(/^NVIDIA (GeForce )?/, "")}` })) });
+    // a model with an n-gram table reads it from the SSD or from RAM
+    const pleNow = e["ple-io"] == null ? "" : String(e["ple-io"]);
+    if (first.memory?.host.ple_mode) fields.push({ name: "ple", label: "N-gram table", type: "choice", value: pleNow, options: [{ value: "", label: "Default (from the SSD)" }, { value: "ram", label: "In RAM", note: "Faster reads; takes its size in RAM" }] });
+    /** The entry the values make; two cards or more run as peers unless the entry names another mode. */
+    const draft = (v: Record<string, string>): Record<string, unknown> => {
+      const gpu = v.gpu == null ? gpuNow : v.gpu === "all" && !gpuNow ? "" : v.gpu === "all" ? gpus.map((g) => g.index).join(",") : v.gpu;
+      const many = gpu.split(",").filter(Boolean).length > 1;
+      return {
+        "max-context": v.ctx ? Math.round(Number(v.ctx)) : null, kv: v.kv === undefined ? e.kv ?? null : v.kv || null, gpu: gpu || null,
+        "gpu-mode": many ? e["gpu-mode"] ?? "peer" : null, "ple-io": v.ple === undefined ? e["ple-io"] ?? null : v.ple || null,
+      };
+    };
+    const offered = { kv: kv.hidden ? [] : kv.options.map((o) => o.value), gpus: gpus.map((g) => ({ value: String(g.index), label: g.name.replace(/^NVIDIA (GeForce )?/, ""), total: g.vram_mib })) };
+    let seq = 0, timer: ReturnType<typeof setTimeout> | undefined;
+    const show = (a: FitAnswer, v: Record<string, string>, box: HTMLElement) => {
+      const mm = a.memory, d = draft(v), many = String(d.gpu ?? "").includes(",");
+      const fx = fixes(a, { ctx: Number(d["max-context"] ?? mm?.context ?? 0), kv: String(d.kv ?? ""), gpu: String(d.gpu ?? "") }, offered);
+      const mode = many ? `<p class="fit-note">${d["gpu-mode"] === "peer" ? "Experts that do not fit on the main card go to the next card first, then to RAM (peer)." : `The cards run as ${esc(d["gpu-mode"])}.`}</p>` : "";
+      box.innerHTML = `<div class="fit-verdict">${mark(a)}<span>${esc(verdict(a).word)}</span></div>${mm?.why ? `<p class="fit-note">${esc(mm.why)}</p>` : ""}`
+        + (fx.length ? `<div class="fit-fix">${fx.map((f) => `<button type="button" class="btn" data-setv="${esc(f.field)}" data-v="${esc(f.value)}">${esc(f.label)}</button>`).join("")}</div>` : "")
+        + `${split(a)}${mode}${mm ? `<p class="fit-note">${mm.verdict === "no" ? "" : `Up to ${ctxWord(longest(mm))} context starts with ${esc(mm.kv)} KV. `}From the engine's own plan of these settings: the placement it does at load, with nothing allocated.</p>` : ""}`;
+    };
     const v = await formDialog({
       title: `${m.name} settings`,
       text: `Its entry in basalt_config.json on ${S.machine?.name ?? "the server"}.${running ? " The engine restarts to use them." : ""}`,
@@ -186,14 +264,27 @@ export function modelsView(): View {
         if (max && n > max) return `${m.name} reads at most ${max.toLocaleString("en-US")} tokens.`;
         return "";
       },
+      live: (x, box) => {
+        const n = Number(x.ctx);
+        if (x.ctx && (!Number.isInteger(n) || n < 1024 || (max && n > max))) return;
+        const mine = ++seq;
+        if (!box.firstChild) show(first, x, box);
+        box.style.opacity = mine === 1 ? "1" : ".6";
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          void plan({ ...e, ...draft(x) }).then((a) => { if (mine === seq && box.isConnected) { show(a, x, box); box.style.opacity = "1"; } });
+        }, mine === 1 ? 0 : 250);
+      },
     });
     if (!v) return;
     await act(async () => {
-      const text = applyEntry(cfg.text, { alias: e.alias, model: l.path, "max-context": v.ctx ? Math.round(Number(v.ctx)) : null, kv: v.kv === undefined ? e.kv ?? null : v.kv || null, gpu: v.gpu == null ? e.gpu ?? null : v.gpu === "all" && !gpuNow ? null : v.gpu || null });
+      const text = applyEntry(cfg.text, { alias: e.alias, model: l.path, ...draft(v) });
       await req("PUT", "/m/v1/config", { text });
       if (running) { await req("POST", "/m/v1/server/stop"); await req("POST", "/m/v1/server/start"); await shell.refreshServer(); }
       shell.toast(`Saved ${m.name}'s settings${running ? "; the engine is starting again" : ""}.`, true);
     });
+    fits.delete(m.id);
+    await load();
   }
 
   input.addEventListener("input", () => { q = input.value.trim().toLowerCase(); draw(); });

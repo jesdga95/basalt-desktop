@@ -1,0 +1,294 @@
+{
+ "ram": {
+  "memory": {
+   "kv": "int8",
+   "context": 262144,
+   "verdict": "ram",
+   "why": "",
+   "experts": {
+    "total": 10240,
+    "bytes": 18119557120
+   },
+   "cards": [
+    {
+     "device": 0,
+     "visible": 1,
+     "role": "main",
+     "free": 16516710400,
+     "total": 16660430848,
+     "reserve": 570425344,
+     "weights": 2732589056,
+     "kv": {
+      "bytes": 123153408,
+      "per_token": 12100,
+      "full": 3245534208
+     },
+     "workspace": 235979936,
+     "runtime": 494385984,
+     "vision": 0,
+     "experts": {
+      "count": 6984,
+      "full": 5219,
+      "bytes": 12359780352,
+      "share": 0.682
+     },
+     "used": 15945888736
+    }
+   ],
+   "host": {
+    "experts": 5021,
+    "expert_bytes": 18119557120,
+    "ple_mode": "direct",
+    "ple": 0,
+    "pinned": 1264386048,
+    "total": 19383943168,
+    "available": 122217201664
+   },
+   "largest_context": {
+    "fp16": {
+     "starts": 537600,
+     "fits": 0
+    },
+    "int8": {
+     "starts": 977920,
+     "fits": 0
+    },
+    "nvfp4": {
+     "starts": 1048576,
+     "fits": 0
+    },
+    "k8v4": {
+     "starts": 1048576,
+     "fits": 0
+    },
+    "k8v5": {
+     "starts": 1048576,
+     "fits": 0
+    }
+   }
+  },
+  "reason": null,
+  "cards": [
+   {
+    "visible": 1,
+    "token": "1",
+    "smi": 1,
+    "name": "RTX 5060 Ti"
+   }
+  ],
+  "error": "",
+  "kv": {
+   "supported": [
+    "fp16",
+    "int8",
+    "nvfp4",
+    "k8v4",
+    "k8v5"
+   ],
+   "default": "fp16",
+   "experimental": [
+    "k8v5"
+   ]
+  },
+  "max_context": 262144
+ },
+ "peer": {
+  "memory": {
+   "kv": "int8",
+   "context": 262144,
+   "verdict": "fits",
+   "why": "",
+   "experts": {
+    "total": 10240,
+    "bytes": 18119557120
+   },
+   "cards": [
+    {
+     "device": 0,
+     "visible": 0,
+     "role": "main",
+     "free": 33159708672,
+     "total": 33708376064,
+     "reserve": 570425344,
+     "weights": 2732589056,
+     "kv": {
+      "bytes": 123153408,
+      "per_token": 12100,
+      "full": 3245534208
+     },
+     "workspace": 235979936,
+     "runtime": 494385984,
+     "vision": 0,
+     "experts": {
+      "count": 10240,
+      "full": 10240,
+      "bytes": 18122014720,
+      "share": 1.0
+     },
+     "used": 21708123104
+    },
+    {
+     "device": 1,
+     "visible": 1,
+     "role": "peer",
+     "free": 16516710400,
+     "total": 16660430848,
+     "reserve": 629145600,
+     "weights": 0,
+     "kv": {
+      "bytes": 0,
+      "per_token": 0,
+      "full": 0
+     },
+     "workspace": 0,
+     "runtime": 3522584,
+     "vision": 0,
+     "experts": {
+      "count": 8975,
+      "full": 8975,
+      "bytes": 15883308800,
+      "share": 0.8765
+     },
+     "used": 15886831384
+    }
+   ],
+   "host": {
+    "experts": 0,
+    "expert_bytes": 18119557120,
+    "ple_mode": "direct",
+    "ple": 0,
+    "pinned": 1264386048,
+    "total": 19383943168,
+    "available": 122190266368
+   },
+   "largest_context": {
+    "fp16": {
+     "starts": 1048576,
+     "fits": 1048576
+    },
+    "int8": {
+     "starts": 1048576,
+     "fits": 1048576
+    },
+    "nvfp4": {
+     "starts": 1048576,
+     "fits": 1048576
+    },
+    "k8v4": {
+     "starts": 1048576,
+     "fits": 1048576
+    },
+    "k8v5": {
+     "starts": 1048576,
+     "fits": 1048576
+    }
+   }
+  },
+  "reason": null,
+  "cards": [
+   {
+    "visible": 0,
+    "token": "0",
+    "smi": 0,
+    "name": "RTX 5090"
+   },
+   {
+    "visible": 1,
+    "token": "1",
+    "smi": 1,
+    "name": "RTX 5060 Ti"
+   }
+  ],
+  "error": "",
+  "kv": {
+   "supported": [
+    "fp16",
+    "int8",
+    "nvfp4",
+    "k8v4",
+    "k8v5"
+   ],
+   "default": "fp16",
+   "experimental": [
+    "k8v5"
+   ]
+  },
+  "max_context": 262144
+ },
+ "no": {
+  "memory": {
+   "kv": "fp8",
+   "context": 32768,
+   "verdict": "no",
+   "why": "gemma4: out of device memory for 21572 MiB of weights, 15751 MiB are free",
+   "experts": {
+    "total": 0,
+    "bytes": 0
+   },
+   "cards": [
+    {
+     "device": 0,
+     "visible": 1,
+     "role": "main",
+     "free": 16516710400,
+     "total": 16660430848,
+     "reserve": 1073741824,
+     "weights": 22619947008,
+     "kv": {
+      "bytes": 0,
+      "per_token": 20480,
+      "full": 1962934272
+     },
+     "workspace": 1554022992,
+     "runtime": 0,
+     "vision": 0,
+     "experts": {
+      "count": 0,
+      "full": 0,
+      "bytes": 0,
+      "share": 0.0
+     },
+     "used": 24173970000
+    }
+   ],
+   "host": {
+    "experts": 0,
+    "expert_bytes": 0,
+    "ple_mode": "",
+    "ple": 0,
+    "pinned": 2818572288,
+    "total": 2818572288,
+    "available": 122158039040
+   },
+   "largest_context": {
+    "fp16": {
+     "starts": 0,
+     "fits": 0
+    },
+    "fp8": {
+     "starts": 0,
+     "fits": 0
+    }
+   }
+  },
+  "reason": null,
+  "cards": [
+   {
+    "visible": 1,
+    "token": "1",
+    "smi": 1,
+    "name": "RTX 5060 Ti"
+   }
+  ],
+  "error": "",
+  "kv": {
+   "supported": [
+    "fp16",
+    "fp8"
+   ],
+   "default": "fp16",
+   "experimental": []
+  },
+  "max_context": 32768
+ }
+}
