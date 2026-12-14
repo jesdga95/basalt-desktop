@@ -219,7 +219,11 @@ pub fn places() -> String {
     let list: Vec<Value> = serde_json::from_str(PLACES).expect("places.json is a list");
     list.iter()
         .map(|p| {
-            let kind = if p["kind"] == "panel" { "panel" } else { "page" };
+            let kind = match p["kind"].as_str() {
+                Some("panel") => "panel",
+                Some("dialog") => "dialog",
+                _ => "page",
+            };
             format!(
                 "- The {} {kind} ({}): {}.",
                 p["name"].as_str().unwrap_or(""),

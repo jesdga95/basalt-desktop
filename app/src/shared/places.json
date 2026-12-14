@@ -3,5 +3,6 @@
   { "id": "engine", "kind": "page", "name": "Engine", "reach": "the sidebar, under New chat", "says": "writing and reading speeds, recent requests, slots, the cards and CPU, the doctor, stop, sleep and unload, engine versions, the log" },
   { "id": "settings", "kind": "page", "name": "Settings", "reach": "the cog on the server row", "says": "the models folder, the engine version, the config file editor with its earlier saves, the conversation cache limits" },
   { "id": "files", "kind": "panel", "name": "Files", "reach": "the folder icon at the top right", "says": "the chat's project folder, to open one and add its files to the chat" },
-  { "id": "changes", "kind": "panel", "name": "Changes", "reach": "the branch icon at the top right", "says": "the project's git: staged and unstaged changes as diffs (stage, unstage, discard), Commit, the history, branches, and fetch, pull and push" }
+  { "id": "changes", "kind": "panel", "name": "Changes", "reach": "the branch icon at the top right", "says": "the project's git: staged and unstaged changes as diffs (stage, unstage, discard), Commit, the history, branches, and fetch, pull and push" },
+  { "id": "agent", "kind": "dialog", "name": "Agent settings", "reach": "the + button in the composer", "says": "how the agent works in a chat's folder: tool rounds, the command timeout and output size, subagents (and whether they can edit), the system prompt, reading AGENTS.md, and the commands allowed always in each folder" }
 ]

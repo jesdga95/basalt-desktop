@@ -55,7 +55,10 @@ export interface Panel {
 type Answer = unknown;
 interface Queued { ask: Ask | Form | Panel; done: (v: Answer) => void }
 const queue: Queued[] = [];
-let shown: { q: Queued; el: HTMLElement; back: Element | null } | null = null;
+type Shown = { q: Queued; el: HTMLElement; back: Element | null };
+let shown: Shown | null = null;
+/** Dialogs that a form asked over them (formOver) wait here, still on screen beneath it. */
+const under: Shown[] = [];
 
 /** Ask, and hear true for the primary, false for the secondary, or null when the ask was withdrawn. */
 export function confirmDialog(ask: Ask): Promise<boolean | null> {
@@ -65,6 +68,16 @@ export function confirmDialog(ask: Ask): Promise<boolean | null> {
 /** Ask for values: the fields' values for the primary, null for the secondary. */
 export async function formDialog(form: Form): Promise<Record<string, string> | null> {
   const v = await open(form);
+  return v && typeof v === "object" ? (v as Record<string, string>) : null;
+}
+
+/** A form asked from inside the dialog on screen (a panel): it shows over it at once, and the panel is back when it is answered. */
+export async function formOver(form: Form): Promise<Record<string, string> | null> {
+  const v = await new Promise<Answer>((done) => {
+    if (shown) { under.push(shown); shown = null; }
+    queue.unshift({ ask: form, done });
+    next();
+  });
   return v && typeof v === "object" ? (v as Record<string, string>) : null;
 }
 
@@ -287,8 +300,10 @@ function close(v: Answer): void {
   shown = null;
   el.remove();
   q.done(v);
-  if (queue.length) next();
-  else if (back instanceof HTMLElement && back.isConnected) back.focus();
+  const prev = under.pop();
+  if (prev) shown = prev;
+  else if (queue.length) { next(); return; }
+  if (back instanceof HTMLElement && back.isConnected) back.focus();
 }
 
 // keys while a dialog is up: Escape is the secondary, Enter the primary (or the focused button), Tab stays inside
@@ -297,6 +312,7 @@ function onKey(e: KeyboardEvent): void {
   const btns = [...shown.el.querySelectorAll<HTMLElement>("input, textarea, button")].filter((b) => !(b as HTMLButtonElement).disabled && b.offsetParent !== null);
   const panel = "build" in shown.q.ask;
   if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); const a = shown.q.ask; if (!("build" in a && a.escape?.())) close(false); }
+  else if (panel && e.key !== "Tab" && !e.ctrlKey && !e.metaKey && shown.el.querySelector(":scope > .dlg")?.contains(e.target as Node)) return; // a panel in the dialog shell: its own controls take their keys
   else if (e.key === "Enter" && panel) e.stopImmediatePropagation();
   else if (e.key === "Enter" && !(e.shiftKey && (e.target as HTMLElement).matches("textarea"))) { e.preventDefault(); e.stopImmediatePropagation(); if (document.activeElement?.hasAttribute("data-dno")) close(false); else yes(); }
   else if (e.key === "Tab") {

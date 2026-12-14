@@ -6,13 +6,13 @@ const ids = (l: ReturnType<typeof plusEntries>) => l.map((e) => ("id" in e ? e.i
 describe("the composer's + menu", () => {
   it("lists the models with a check on the chat's one when the server has several", () => {
     const l = plusEntries([{ id: "a", status: { value: "loaded" } }, { id: "b" }, { id: "c", status: { value: "loading" } }], "b");
-    expect(ids(l)).toEqual(["Model", "model:a", "model:b", "model:c", "-", "attach"]);
+    expect(ids(l)).toEqual(["Model", "model:a", "model:b", "model:c", "-", "attach", "agent"]);
     expect(l.filter((e) => "check" in e && e.check).map((e) => (e as { id: string }).id)).toEqual(["model:b"]);
     expect(JSON.stringify(l)).toContain("hs ready");
     expect(JSON.stringify(l)).toContain("hs starting");
   });
   it("leaves the Model section out for one model or none", () => {
-    expect(ids(plusEntries([{ id: "a" }], "a"))).toEqual(["attach"]);
-    expect(ids(plusEntries([], ""))).toEqual(["attach"]);
+    expect(ids(plusEntries([{ id: "a" }], "a"))).toEqual(["attach", "agent"]);
+    expect(ids(plusEntries([], ""))).toEqual(["attach", "agent"]);
   });
 });

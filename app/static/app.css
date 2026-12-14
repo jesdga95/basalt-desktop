@@ -889,3 +889,17 @@ button.mfit:hover > span:last-child { color: var(--fg); }
 
 /* a subagent's steps under its "Asked a subagent" row */
 .subs { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 6px 12px; }
+
+/* Agent settings (agentsettings.ts): the dialog shell, wider, with its own scroll under a fixed title */
+.dlg.wide { width: min(640px, 92vw); max-height: 84vh; gap: 0; padding: 22px 24px; }
+.dlg.wide .dlg-h { align-items: center; margin-bottom: 4px; }
+.dlg.wide .dlg-h .icon { margin: -6px -8px -6px 0; }
+.dlg.wide .dlg-body { overflow-y: auto; min-height: 0; margin: 4px -24px 0; padding: 0 24px 2px; }
+.dlg.wide .h2 { margin: 18px 0 6px; }
+.dlg.wide .list { display: flex; flex-direction: column; gap: 4px; }
+.dlg.wide .mrow { min-height: 60px; padding: 12px 16px; background: var(--card2); }
+.dlg.wide .mrow b { font-size: 14.5px; }
+.dlg.wide .mrow > div > span { white-space: normal; }
+.dlg.wide .fld.num, .dlg.wide .ms-fld { background: var(--hover); }
+.dlg.wide .btn { min-height: 30px; padding: 0 12px; font-size: 13px; }
+.dlg.wide .btn.bare { color: var(--fg2); }

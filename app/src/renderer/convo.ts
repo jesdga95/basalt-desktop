@@ -17,6 +17,7 @@ import { api, loadedModel, modelComing, S } from "./store";
 import { pickMany } from "./picker";
 import { PopMenu, type PMEntry } from "./popmenu";
 import { plusEntries, type ServerModel } from "./plusmenu";
+import { openAgentSettings } from "./agentsettings";
 import { modelEntry } from "./entry";
 import { shell } from "./views/view";
 import { appliedFiles, mayOpenFiles } from "./autoopen";
@@ -305,6 +306,7 @@ export class Convo {
   private plusPick(id: string): void {
     if (id.startsWith("model:")) { this.picked = id.slice(6); this.chrome(); }
     else if (id === "attach") void this.pickFiles();
+    else if (id === "agent") void openAgentSettings();
   }
 
   /** Show a conversation of the agent: its turns, with this pane's per-conversation state reset. */

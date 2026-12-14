@@ -17,7 +17,7 @@ export interface View {
 export type Panel = "files" | "changes" | "salty";
 
 /** The places a person can go, by the names the app shows; Salty's prompt is written from the same list. */
-export interface Place { id: Page | Panel; kind: "page" | "panel"; name: string; reach: string; says: string }
+export interface Place { id: Page | Panel; kind: "page" | "panel" | "dialog"; name: string; reach: string; says: string }
 export const PLACES = places as Place[];
 
 export interface Shell {
