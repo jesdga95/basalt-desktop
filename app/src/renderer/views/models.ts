@@ -3,12 +3,13 @@
 // Pause and Cancel while it downloads (Resume and Cancel once paused), Use once it is here (a config entry to review and
 // save). The loaded model shows its live speed and has the benchmark. A model on the server also has its
 // settings (its entry in basalt_config.json: context length, KV cache, cards), edited in the dialog beside the split of
-// the draft. Every row shows what fits (fit.ts): the engine's verdict, a bar per card and the longest context; a row
-// opens to the full split and every KV format's longest context.
+// the draft. Every row shows what fits (fit.ts) in a few words beside the verdict's mark; a row opens to the full split
+// (a bar per card) and every KV format's longest context.
 import { benchmark } from "../bench";
 import { confirmDialog, formDialog, type Field } from "../dialog";
 import { esc, ic, size } from "../dom";
-import { ctxWord, fixes, kvTable, longest, mark, miniBars, split, verdict, whyLine, type FitAnswer } from "../fit";
+import { alternatives, ctxWord, fixes, kvTable, longest, mark, pickedCards, rowFit, runsMode, split, verdict, whyLine, type Draft, type FitAnswer, type Offered } from "../fit";
+import { hs } from "../dom";
 import { addPack, aliases, applyEntry, entryFor } from "../entry";
 import { pick, slugAlias } from "../picker";
 import { kvChoices, modelRow } from "../kv";
@@ -98,13 +99,12 @@ export function modelsView(): View {
     const isOpen = open.has(m.id) && !!fits.get(m.id)?.memory;
     return `<div class="mrow fit${loaded ? " cur" : ""}${isOpen ? " open" : ""}" data-model="${esc(m.id)}" aria-expanded="${isOpen}"><div><b>${esc(m.name)}</b><span>${esc(what)}</span></div>${fitCell(m)}<div class="spd">${spd}</div><span class="macts">${action}</span></div>${isOpen ? opened(m) : ""}`;
   }
-  /** The row's fit: the verdict's mark, a bar per card, and the longest context that starts. */
+  /** The row's fit: the verdict's mark and a few words ("Fits · 1M context"); the bars are in the opened row. */
   function fitCell(m: CatalogModel): string {
     const a = fits.get(m.id);
     if (!a && !m.repo && !locals(m).length) return `<div class="mfit"></div>`;
-    const v = verdict(a), mm = a?.memory;
-    const text = !mm ? v.word : mm.verdict === "no" ? "Does not fit" : `${ctxWord(longest(mm))} context`;
-    return `<div class="mfit" title="${esc(v.detail ? `${v.word}: ${v.detail}` : v.word)}">${mark(a)}${a ? miniBars(a) : ""}<span>${esc(text)}</span></div>`;
+    const f = rowFit(a);
+    return `<div class="mfit" title="${esc(f.title)}">${hs(f.st, f.title)}<span>${esc(f.text)}</span></div>`;
   }
   /** An open row: the verdict, the full split of the recommended start, and every KV format's longest context. */
   function opened(m: CatalogModel): string {
@@ -224,33 +224,56 @@ export function modelsView(): View {
     const max = m.maxContext;
     const quick = [32768, 65536, 131072, 262144, 524288, 1048576].filter((n) => n < max).slice(-3).map((n) => ({ value: String(n), label: ctxWord(n) }))
       .concat(max ? [{ value: String(max), label: `${ctxWord(max)}, the most` }] : []);
-    const gpuNow = e.gpu == null ? "" : String(e.gpu);
     const fields: Field[] = [
       { name: "ctx", label: "Context length, in tokens", type: "number", value: e["max-context"] == null ? "" : String(e["max-context"]), placeholder: "Engine default", suffix: max ? `Up to ${max.toLocaleString("en-US")}` : undefined, quick },
     ];
     if (!kv.hidden) fields.push({ name: "kv", label: "KV cache", type: "choice", value: curKv, options: kv.options });
-    if (gpus.length > 1) fields.push({ name: "gpu", label: "Cards", type: "cards", value: gpuNow, options: gpus.map((g) => ({ value: String(g.index), label: `${g.index} · ${g.name.replace(/^NVIDIA (GeForce )?/, "")}` })) });
+    // the gpu-modes this model runs, from the engine: a mode it does not run is refused by name
+    const gpuNow = e.gpu == null ? "" : String(e.gpu);
+    const modes: string[] = [];
+    if (gpus.length > 1) {
+      for (const k of ["peer", "split"]) {
+        const a = await plan({ ...e, gpu: gpus.slice(0, 2).map((g) => g.index).join(","), "gpu-mode": k });
+        if (runsMode(a)) modes.push(k);
+      }
+      fields.push({ name: "gpu", label: "Cards", type: "cards", value: gpuNow, options: gpus.map((g) => ({ value: String(g.index), label: `${g.index} · ${g.name.replace(/^NVIDIA (GeForce )?/, "")}` })) });
+    }
+    const many = (gpu: string) => (gpu === "all" || (!gpu && !gpuNow) ? gpus.length : (gpu || gpuNow).split(",").filter(Boolean).length) > 1;
+    const modeNow = e["gpu-mode"] != null && modes.includes(String(e["gpu-mode"])) ? String(e["gpu-mode"]) : modes[0] ?? "";
+    if (modes.length) {
+      fields.push({ name: "mode", label: "How the cards work together", type: "choice", value: modeNow, when: (v) => many(v.gpu ?? gpuNow),
+        options: modes.map((k) => (k === "peer" ? { value: k, label: "Peer", note: "The main card runs every layer; the others hold experts and help read prompts" } : { value: k, label: "Split", note: "The layers are divided between the cards" })) });
+    }
     // a model with an n-gram table reads it from the SSD or from RAM
     const pleNow = e["ple-io"] == null ? "" : String(e["ple-io"]);
     if (first.memory?.host.ple_mode) fields.push({ name: "ple", label: "N-gram table", type: "choice", value: pleNow, options: [{ value: "", label: "Default (from the SSD)" }, { value: "ram", label: "In RAM", note: "Faster reads; takes its size in RAM" }] });
-    /** The entry the values make; two cards or more run as peers unless the entry names another mode. */
+    /** The entry the values make; with two cards or more, the gpu-mode picked. */
     const draft = (v: Record<string, string>): Record<string, unknown> => {
       const gpu = v.gpu == null ? gpuNow : v.gpu === "all" && !gpuNow ? "" : v.gpu === "all" ? gpus.map((g) => g.index).join(",") : v.gpu;
-      const many = gpu.split(",").filter(Boolean).length > 1;
       return {
         "max-context": v.ctx ? Math.round(Number(v.ctx)) : null, kv: v.kv === undefined ? e.kv ?? null : v.kv || null, gpu: gpu || null,
-        "gpu-mode": many ? e["gpu-mode"] ?? "peer" : null, "ple-io": v.ple === undefined ? e["ple-io"] ?? null : v.ple || null,
+        "gpu-mode": many(gpu) ? v.mode || modeNow || null : null, "ple-io": v.ple === undefined ? e["ple-io"] ?? null : v.ple || null,
       };
     };
-    const offered = { kv: kv.hidden ? [] : kv.options.map((o) => o.value), gpus: gpus.map((g) => ({ value: String(g.index), label: g.name.replace(/^NVIDIA (GeForce )?/, ""), total: g.vram_mib })) };
+    const offered: Offered = { kv: kv.hidden ? [] : kv.options.map((o) => o.value), gpus: gpus.map((g) => ({ value: String(g.index), label: g.name.replace(/^NVIDIA (GeForce )?/, ""), total: g.vram_mib })), modes };
+    const asDraft = (d: Record<string, unknown>, mm: FitAnswer["memory"]): Draft => ({ ctx: Number(d["max-context"] ?? mm?.context ?? 0), kv: String(d.kv ?? ""), gpu: String(d.gpu ?? ""), mode: String(d["gpu-mode"] ?? "") });
+    /** The entry a fix makes of the values. */
+    const fixed = (v: Record<string, string>, set: Record<string, string>) => draft({ ...v, ...set });
     let seq = 0, timer: ReturnType<typeof setTimeout> | undefined;
-    const show = (a: FitAnswer, v: Record<string, string>, box: HTMLElement) => {
-      const mm = a.memory, d = draft(v), many = String(d.gpu ?? "").includes(",");
-      const fx = fixes(a, { ctx: Number(d["max-context"] ?? mm?.context ?? 0), kv: String(d.kv ?? ""), gpu: String(d.gpu ?? "") }, offered);
-      const mode = many ? `<p class="fit-note">${d["gpu-mode"] === "peer" ? "Experts that do not fit on the main card go to the next card first, then to RAM (peer)." : `The cards run as ${esc(d["gpu-mode"])}.`}</p>` : "";
+    const show = (a: FitAnswer, v: Record<string, string>, box: HTMLElement, tried?: Map<string, FitAnswer>) => {
+      const mm = a.memory, d = draft(v), cards = pickedCards(asDraft(d, mm), offered).length;
+      const fx = fixes(a, asDraft(d, mm), offered, tried);
+      const mode = cards > 1 && mm && mm.cards.length <= 2 ? `<p class="fit-note">${d["gpu-mode"] === "split" ? "The layers are divided between the cards, each layer's KV cache on its card (split)." : "Experts that do not fit on the main card go to the next card first, then to RAM (peer)."}</p>` : "";
       box.innerHTML = `<div class="fit-verdict">${mark(a)}<span>${esc(verdict(a).word)}</span></div>${mm?.verdict === "no" ? `<p class="fit-note" title="${esc(mm.why)}">${esc(whyLine(a))}</p>` : ""}`
-        + (fx.length ? `<div class="fit-fix">${fx.map((f) => `<button type="button" class="btn" data-setv="${esc(f.field)}" data-v="${esc(f.value)}">${esc(f.label)}</button>`).join("")}</div>` : "")
+        + (fx.length ? `<div class="fit-fix">${fx.map((f) => `<button type="button" class="btn" data-set="${esc(JSON.stringify(f.set))}">${esc(f.label)}</button>`).join("")}</div>` : "")
         + `${split(a)}${mode}${mm ? `<p class="fit-note">${mm.verdict === "no" ? "" : `Up to ${ctxWord(longest(mm))} context starts with ${esc(mm.kv)} KV. `}From the engine's own plan of these settings: the placement it does at load, with nothing allocated.</p>` : ""}`;
+    };
+    /** The plan of the values, then of the card changes that might make a start that does not fit fit. */
+    const planAndFixes = async (x: Record<string, string>): Promise<{ a: FitAnswer; tried: Map<string, FitAnswer> }> => {
+      const a = await plan({ ...e, ...draft(x) });
+      const tried = new Map<string, FitAnswer>();
+      for (const f of alternatives(a, asDraft(draft(x), a.memory), offered)) tried.set(f.label, await plan({ ...e, ...fixed(x, f.set) }));
+      return { a, tried };
     };
     const v = await formDialog({
       title: `${m.name} settings`,
@@ -272,7 +295,7 @@ export function modelsView(): View {
         box.style.opacity = mine === 1 ? "1" : ".6";
         clearTimeout(timer);
         timer = setTimeout(() => {
-          void plan({ ...e, ...draft(x) }).then((a) => { if (mine === seq && box.isConnected) { show(a, x, box); box.style.opacity = "1"; } });
+          void planAndFixes(x).then(({ a, tried }) => { if (mine === seq && box.isConnected) { show(a, x, box, tried); box.style.opacity = "1"; } });
         }, mine === 1 ? 0 : 250);
       },
     });

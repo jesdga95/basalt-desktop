@@ -1,6 +1,6 @@
 // What fits: the engine's own plan of a start (`basalt --gpu-plan`, its memory section) drawn as a verdict, a bar per
-// card and one for system RAM, the longest context per KV format, and the changes that make a start that does not fit
-// fit. The Manager runs the plan (POST /m/v1/models/fit); nothing here does memory math of its own beyond adding up
+// card (one to eight) and one for system RAM, the longest context per KV format, and the changes that make a start that
+// does not fit fit: a shorter context, another KV format, another card, one more card or the other gpu-mode. The Manager runs the plan (POST /m/v1/models/fit); nothing here does memory math of its own beyond adding up
 // the plan's parts for the bars.
 import { esc, hs, type Status } from "./dom";
 
@@ -42,7 +42,7 @@ export function verdict(a: FitAnswer | undefined): { st: Status; word: string; d
   if (a.update) return { st: "idle", word: a.update };
   const m = a.memory;
   if (!m) return { st: "idle", word: "No fit preview", detail: a.error || a.reason || "" };
-  if (m.verdict === "no") return { st: "offline", word: "Does not fit" };
+  if (m.verdict === "no") return { st: "offline", word: "Doesn't fit" };
   if (m.verdict === "ram") return { st: "starting", word: "Fits, some experts in RAM" };
   const peers = m.cards.filter((c) => c.role !== "main" && (c.experts.count > 0 || c.weights > 0));
   if (peers.length) return { st: "ready", word: "Fits across the cards" };
@@ -50,6 +50,22 @@ export function verdict(a: FitAnswer | undefined): { st: Status; word: string; d
 }
 
 export const mark = (a: FitAnswer | undefined): string => { const v = verdict(a); return hs(v.st, v.detail ? `${v.word}: ${v.detail}` : v.word); };
+
+/** A catalog row's fit in a few words: "Fits · 1M context", "Experts in RAM · 1M context", "Doesn't fit" or "No fit
+ * preview" (the reason in the title). */
+export function rowFit(a: FitAnswer | undefined): { st: Status; text: string; title: string } {
+  const v = verdict(a), m = a?.memory;
+  const title = v.detail ? `${v.word}: ${v.detail}` : v.word;
+  if (!a) return { st: v.st, text: v.word, title };
+  if (!m) return { st: "idle", text: "No fit preview", title: a.update || title };
+  if (m.verdict === "no") return { st: v.st, text: "Doesn't fit", title };
+  const ctx = `${ctxWord(longest(m))} context`;
+  return { st: v.st, text: m.verdict === "ram" ? `Experts in RAM · ${ctx}` : `Fits · ${ctx}`, title };
+}
+
+/** Whether the model runs the plan's gpu-mode: false only when the engine refused the mode itself ("gpu-mode split:
+ * GLM-5.2 does not run it; it runs peer"), not for a card count or a fit. */
+export const runsMode = (a: FitAnswer): boolean => !/^gpu-mode \w+: .* does not run it/.test(a.error ?? "");
 
 /** The longest context that starts with the plan's KV format, or 0. */
 export const longest = (m: Memory): number => m.largest_context[m.kv]?.starts ?? 0;
@@ -85,30 +101,39 @@ export function hostSegs(m: Memory): Seg[] {
 const bar = (segs: Seg[], cap: number, cls: string): string =>
   `<div class="${cls}">${segs.map((s) => `<i class="fs-${s.kind}" style="width:${Math.min(100, (s.bytes / cap) * 100).toFixed(2)}%" title="${esc(s.label)}"></i>`).join("")}</div>`;
 
-/** The row's compact view: one thin bar per card, with the verdict's colour on what the start places. */
-export function miniBars(a: FitAnswer): string {
-  const m = a.memory;
-  if (!m) return "";
-  return `<span class="fit-bars">${m.cards.map((c) => bar(cardSegs(c, m), c.total, "fit-bar")).join("")}${m.host.experts ? bar(hostSegs(m), Math.max(m.host.available, m.host.total), "fit-bar ram") : ""}</span>`;
-}
-
-/** The full split: per card its name, what it uses of its memory, the bar and its legend; then system RAM. */
+/** The full split: per card its name, what it uses of its memory and the bar, then system RAM. Up to two cards each bar
+ * has its legend; with more the bars are thinner and one legend of the parts they show follows them. */
 export function split(a: FitAnswer): string {
   const m = a.memory;
   if (!m) return "";
+  const many = m.cards.length > 2;
+  const role = (c: CardPlan) => (c.role === "peer" ? ", beside the main card" : "");
   const card = (c: CardPlan) => {
     const segs = cardSegs(c, m), left = c.free - c.used - c.reserve;
     const used = left < 0 ? `over by ${gbs(-left)}` : `${gbs(c.used)} of ${gbs(c.total)}`;
-    return row(`${esc(cardName(a, c))}${c.role === "peer" ? ", beside the main card" : ""}`, used, segs, c.total);
+    return row(`${esc(cardName(a, c))}${many ? "" : role(c)}`, used, segs, c.total, many);
   };
   const host = m.host;
-  const ram = host.total ? row("System RAM", `${gbs(host.total)} of ${gbs(host.available)} free`, hostSegs(m), Math.max(host.available, host.total)) : "";
-  return `<div class="fit-split">${m.cards.map(card).join("")}${ram}</div>`;
+  const ram = host.total ? row("System RAM", `${gbs(host.total)} of ${gbs(host.available)} free`, hostSegs(m), Math.max(host.available, host.total), many) : "";
+  const legend = many ? legendOnce(m) : "";
+  const mode = many ? `<p class="fit-note">${m.cards.length} cards, ${m.cards.some((c) => c.role === "split") ? "the layers divided between them (split)" : "the main card and its peers"}.</p>` : "";
+  return `<div class="fit-split${many ? " many" : ""}">${mode}${m.cards.map(card).join("")}${ram}${legend}</div>`;
 }
 
-function row(name: string, used: string, segs: Seg[], cap: number): string {
-  return `<div class="fit-card"><div class="fit-head"><span>${name}</span><span>${esc(used)}</span></div>${bar(segs, cap, "fit-big")}`
-    + `<div class="fit-legend">${segs.map((s) => `<span><i class="fs-${s.kind}"></i>${esc(s.label)}</span>`).join("")}</div></div>`;
+const kindWord: Record<Seg["kind"], string> = { taken: "In use", weights: "Model", kv: "KV cache", work: "Workspace", experts: "Experts", reserve: "Kept free", ple: "N-gram table" };
+
+/** One legend for many bars: each part that shows on any of them, once. */
+function legendOnce(m: Memory): string {
+  const kinds = new Set<Seg["kind"]>();
+  for (const c of m.cards) for (const s of cardSegs(c, m)) kinds.add(s.kind);
+  for (const s of hostSegs(m)) kinds.add(s.kind);
+  const order = Object.keys(kindWord) as Seg["kind"][];
+  return `<div class="fit-legend">${order.filter((k) => kinds.has(k)).map((k) => `<span><i class="fs-${k}"></i>${kindWord[k]}</span>`).join("")}</div>`;
+}
+
+function row(name: string, used: string, segs: Seg[], cap: number, many: boolean): string {
+  return `<div class="fit-card"><div class="fit-head"><span>${name}</span><span>${esc(used)}</span></div>${bar(segs, cap, many ? "fit-mid" : "fit-big")}`
+    + (many ? "" : `<div class="fit-legend">${segs.map((s) => `<span><i class="fs-${s.kind}"></i>${esc(s.label)}</span>`).join("")}</div>`) + "</div>";
 }
 
 /** Each KV format's longest context: the longest that starts, and the longest with every expert on the cards. */
@@ -122,7 +147,10 @@ export function kvTable(m: Memory): string {
 export function whyLine(a: FitAnswer): string {
   const m = a.memory;
   if (!m || m.verdict !== "no") return "";
-  const c = m.cards[0], name = cardName(a, c), room = c.free - c.reserve;
+  if (!m.cards.length) return "The model and its KV cache do not fit on these cards, however its layers are divided.";
+  // the main card, or with a split the card with the least room left
+  const c = m.cards.some((x) => x.role === "split") ? [...m.cards].sort((x, y) => (x.free - x.reserve - x.used) - (y.free - y.reserve - y.used))[0] : m.cards[0];
+  const name = cardName(a, c), room = c.free - c.reserve;
   const beside = c.weights + c.workspace + c.runtime + c.vision;
   if (beside > room) return `The model's weights take ${gbs(c.weights)}, more than the ${name} has free (${gbs(room)}).`;
   if (m.host.total > m.host.available) return `The experts left in RAM need ${gbs(m.host.total)}, more than the ${gbs(m.host.available)} of RAM free.`;
@@ -131,22 +159,48 @@ export function whyLine(a: FitAnswer): string {
   return `${asked} leaves the ${name} too little room for the experts it must hold.`;
 }
 
-export interface Fix { label: string; field: string; value: string }
+export interface Fix { label: string; set: Record<string, string> }
 
-/** For a start that does not fit: the longest context that does with this KV format, the other formats offered that
- * start at this context, and the card with the most memory when it is not picked. At most three. */
-export function fixes(a: FitAnswer, draft: { ctx: number; kv: string; gpu: string }, offered: { kv: string[]; gpus: { value: string; label: string; total: number }[] }): Fix[] {
+/** The settings a fix may change: the context, the KV format, the cards ("0,2" or "all") and the gpu-mode. */
+export interface Draft { ctx: number; kv: string; gpu: string; mode: string }
+export interface Offered { kv: string[]; gpus: { value: string; label: string; total: number }[]; modes: string[] }
+
+const modeWord = (m: string): string => (m === "peer" ? "Run them as peers" : `Run them as ${m}`);
+
+/** The cards a draft picks, as values. */
+export const pickedCards = (d: Draft, o: Offered): string[] => (d.gpu && d.gpu !== "all" ? d.gpu.split(",").filter(Boolean) : o.gpus.map((g) => g.value));
+
+/** For a start that does not fit (or whose cards the mode refuses), the card changes worth planning: the card with the
+ * most memory alone when one card is picked, one more card (the biggest left), and the other gpu-mode the model runs.
+ * The caller plans each; `fixes` keeps those that fit. */
+export function alternatives(a: FitAnswer, d: Draft, o: Offered): Fix[] {
   const m = a.memory;
-  if (!m || m.verdict !== "no") return [];
+  if (m ? m.verdict !== "no" : !/^gpu-mode /.test(a.error ?? "")) return [];
   const out: Fix[] = [];
-  const most = [...offered.gpus].sort((x, y) => y.total - x.total)[0];
-  const picked = draft.gpu && draft.gpu !== "all" ? draft.gpu.split(",") : offered.gpus.map((g) => g.value);
-  if (most && !picked.includes(most.value)) out.push({ label: `Use the ${most.label}`, field: "gpu", value: most.value });
+  const picked = pickedCards(d, o);
+  const big = [...o.gpus].sort((x, y) => y.total - x.total);
+  if (picked.length === 1 && big[0] && big[0].value !== picked[0]) out.push({ label: `Use the ${big[0].label}`, set: { gpu: big[0].value } });
+  const more = big.find((g) => !picked.includes(g.value));
+  if (more && o.modes.length) {
+    const cards = [...picked, more.value].sort((x, y) => Number(x) - Number(y));
+    const mode = o.modes.includes(d.mode) ? d.mode : o.modes[0];
+    out.push({ label: `Add the ${more.label}`, set: { gpu: cards.length === o.gpus.length ? "all" : cards.join(","), mode } });
+  }
+  if (picked.length > 1) for (const k of o.modes) if (k !== d.mode) out.push({ label: modeWord(k), set: { mode: k } });
+  return out;
+}
+
+/** For a start that does not fit: the card changes that do (planned by the caller, `tried` by label), the longest
+ * context that starts with this KV format, and the other formats offered that start at this context. At most three. */
+export function fixes(a: FitAnswer, d: Draft, o: Offered, tried: Map<string, FitAnswer> = new Map()): Fix[] {
+  const m = a.memory;
+  const out = alternatives(a, d, o).filter((f) => { const t = tried.get(f.label)?.memory; return !!t && t.verdict !== "no"; });
+  if (!m || m.verdict !== "no") return out.slice(0, 3);
   const steps = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
-  const best = steps.filter((n) => n <= longest(m) && n < draft.ctx).pop();
-  if (best) out.push({ label: `Use ${ctxWord(best)} context`, field: "ctx", value: String(best) });
-  for (const k of offered.kv) {
-    if (k && k !== m.kv && (m.largest_context[k]?.starts ?? 0) >= draft.ctx && out.length < 3) out.push({ label: `Switch KV to ${k}`, field: "kv", value: k });
+  const best = steps.filter((n) => n <= longest(m) && n < d.ctx).pop();
+  if (best) out.push({ label: `Use ${ctxWord(best)} context`, set: { ctx: String(best) } });
+  for (const k of o.kv) {
+    if (k && k !== m.kv && (m.largest_context[k]?.starts ?? 0) >= d.ctx) out.push({ label: `Switch KV to ${k}`, set: { kv: k } });
   }
   return out.slice(0, 3);
 }

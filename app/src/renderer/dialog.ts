@@ -28,6 +28,8 @@ export interface Option { value: string; label: string; /** said quietly under a
 export interface Field {
   name: string; label: string; value?: string; placeholder?: string; mono?: boolean; type?: "text" | "number" | "choice" | "cards";
   suffix?: string; multiline?: boolean; options?: Option[]; quick?: Option[];
+  /** Shown only while the values make this true (a gpu-mode choice while two cards or more are picked). */
+  when?: (v: Record<string, string>) => boolean;
 }
 
 export interface Form extends Ask {
@@ -35,8 +37,8 @@ export interface Form extends Ask {
   /** The values' problem in a sentence, or "" when they are fine; it shows as the values change, and the primary
    * waits while there is one. */
   check?: (v: Record<string, string>) => string;
-  /** A panel beside the fields, filled again as the values change; a button in it with `data-setv="<field>"` and
-   * `data-v` sets that field. */
+  /** A panel beside the fields, filled again as the values change; a button in it with `data-set` (JSON of field
+   * names to values) sets those fields. */
   live?: (v: Record<string, string>, box: HTMLElement) => void;
 }
 
@@ -126,6 +128,7 @@ function next(): void {
   const first = el.querySelector<HTMLInputElement | HTMLTextAreaElement>("input:not([type=hidden]), textarea");
   if (first) { first.focus(); first.select(); } else (el.querySelector("[data-dyes]") as HTMLElement).focus({ focusVisible: false } as FocusOptions);
   const box = el.querySelector<HTMLElement>(".dlg-live");
+  shows();
   if (box && "live" in a && a.live) a.live(values(), box);
   el.addEventListener("input", () => recheck());
   el.addEventListener("click", (e) => {
@@ -134,14 +137,18 @@ function next(): void {
     if (opt) { pick(opt); recheck(); return; }
     const q = t.closest<HTMLElement>("[data-quick]");
     if (q) { const i = el.querySelector<HTMLInputElement>(`input[name="${CSS.escape(q.dataset.quick as string)}"]`); if (i) { i.value = q.dataset.v as string; i.focus(); } recheck(); return; }
-    const sv = t.closest<HTMLElement>("[data-setv]");
-    if (sv) { setField(el, sv.dataset.setv as string, sv.dataset.v as string); recheck(); return; }
+    const sv = t.closest<HTMLElement>("[data-set]");
+    if (sv) { for (const [k, v] of Object.entries(JSON.parse(sv.dataset.set as string) as Record<string, string>)) setField(el, k, v); recheck(); return; }
     if (t.closest("[data-dyes]")) yes();
     else if (t.closest("[data-dno]")) close(false);
   });
 }
 
 function fieldHtml(f: Field): string {
+  return fieldBody(f).replace('class="dlg-f"', `class="dlg-f" data-field="${esc(f.name)}"`);
+}
+
+function fieldBody(f: Field): string {
   const label = `<span>${esc(f.label)}</span>`, hidden = `<input type="hidden" name="${esc(f.name)}" value="${esc(f.value ?? "")}">`;
   if (f.multiline) return `<label class="dlg-f">${label}<textarea name="${esc(f.name)}" rows="5" spellcheck="false">${esc(f.value ?? "")}</textarea></label>`;
   if (f.type === "choice") {
@@ -202,6 +209,16 @@ function setField(root: HTMLElement, name: string, value: string): void {
   input.parentElement?.querySelectorAll<HTMLElement>("[data-note]").forEach((n) => { n.hidden = n.dataset.note !== value; });
 }
 
+/** The fields with a `when` shown or hidden by the values. */
+function shows(): void {
+  if (!shown || !("fields" in shown.q.ask)) return;
+  const v = values();
+  for (const f of shown.q.ask.fields) {
+    const box = f.when && shown.el.querySelector<HTMLElement>(`[data-field="${CSS.escape(f.name)}"]`);
+    if (box && f.when) box.hidden = !f.when(v);
+  }
+}
+
 function values(): Record<string, string> {
   const v: Record<string, string> = {};
   shown?.el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[name]").forEach((i) => { v[i.name] = i.value.trim(); });
@@ -211,6 +228,7 @@ function values(): Record<string, string> {
 /** The form's problem as the values change: said under the fields, and the primary waits. */
 function recheck(): string {
   if (!shown || !("fields" in shown.q.ask)) return "";
+  shows();
   const v = values();
   const problem = shown.q.ask.check?.(v) ?? "";
   const box = shown.el.querySelector<HTMLElement>(".dlg-live");

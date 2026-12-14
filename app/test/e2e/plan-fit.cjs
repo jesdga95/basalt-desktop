@@ -1,7 +1,7 @@
 // The fit preview on the stand-in engine, which answers --gpu-plan with a memory section (tools/fake-engine): every model
-// row gets the engine's verdict and a bar per card, a row opens to the full split and the KV formats' longest context,
-// and a model's settings show the split of the draft, which changes with it; a draft that does not fit offers the
-// changes that make it fit, and one of them, pressed, makes it fit.
+// row gets the engine's verdict in a few words (no bars), a row opens to the full split and the KV formats' longest
+// context, and a model's settings show the split of the draft, which changes with it; a draft that does not fit offers
+// the changes that make it fit (the engine plans each card change first), and one of them, pressed, makes it fit.
 // Needs the same variables as plan-agent.cjs, on a box made with E2E_BOX_GPU=fake-gpu-two (two cards). Every pack here
 // is in the box's models folder, so nothing is fetched from the internet.
 const fs = require("node:fs");
@@ -22,11 +22,11 @@ module.exports = async (h) => {
 
   await require("./onb.cjs").pairBox(h);
   await require("./onb.cjs").nav(h, "models");
-  // each row: the verdict's mark, a bar per card, the longest context
+  // each row: the verdict's mark and a few words, no bars
   for (const id of ids) await until(`document.querySelector('.mrow[data-model="${id}"] .mfit .hs:not(.idle)')`, `the fit of ${id}`, 30000);
-  const text = await js(`document.querySelector('${Q} .mfit').textContent`);
-  if (!/\dK context|1M context/.test(text)) throw new Error(`the row says no context: ${text}`);
-  if (await js(`document.querySelectorAll('${Q} .mfit .fit-bar').length`) < 1) throw new Error("the row has no card bar");
+  const text = await js(`document.querySelector('${Q} .mfit > span:last-child').textContent`);
+  if (!/^(Fits|Experts in RAM) · (\d+K|1M) context$/.test(text)) throw new Error(`the row says: ${text}`);
+  if (await js(`document.querySelectorAll('.mfit .fit-mid, .mfit .fit-big').length`) > 0) throw new Error("a row has bars");
   await shot("fit-catalog");
   await shot("fit-row", `${Q} .mfit`, 8);
 
@@ -43,18 +43,19 @@ module.exports = async (h) => {
   await until(`document.querySelector(".dlg.live .dlg-live .fit-verdict .hs.ready")`, "the settings' split");
   await js(`(() => { const i = document.querySelector('.dlg input[name="ctx"]'); i.value = "1048576"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await click(`.dlg [data-opt="fp16"]`);
-  await click(`.dlg [data-opt="1"]`); // both cards (All), then from All the 5060 Ti alone
-  await click(`.dlg [data-opt="1"]`);
-  await until(`document.querySelector(".dlg-live .hs.offline")`, "the draft not to fit", 15000);
-  const fixes = await js(`[...document.querySelectorAll(".dlg-live .fit-fix [data-setv]")].map((b) => b.textContent)`);
-  for (const want of ["Use the RTX 5090", "Use 256K context", "Switch KV to nvfp4"]) if (!fixes.includes(want)) throw new Error(`no fix "${want}": ${fixes}`);
+  await click(`.dlg [data-opt="1"]`); // both cards (All): the gpu-mode shows, the modes the model runs
+  await until(`!document.querySelector('.dlg [data-field="mode"]').hidden && document.querySelector('.dlg [data-opt="split"]')`, "the gpu-mode choice");
+  await click(`.dlg [data-opt="1"]`); // from All, the 5060 Ti alone: no gpu-mode
+  await until(`document.querySelector('.dlg [data-field="mode"]').hidden && document.querySelector(".dlg-live .hs.offline") && document.querySelectorAll(".dlg-live .fit-fix button").length === 3`, "the draft not to fit", 15000);
+  const fixes = await js(`[...document.querySelectorAll(".dlg-live .fit-fix button")].map((b) => b.textContent)`);
+  for (const want of ["Use the RTX 5090", "Add the RTX 5090", "Use 256K context"]) if (!fixes.includes(want)) throw new Error(`no fix "${want}": ${fixes}`);
   await shot("fit-settings-no");
-  await click(`.dlg-live [data-setv="kv"]`);
-  await until(`document.querySelector(".dlg-live .hs.starting, .dlg-live .hs.ready") && document.querySelector('.dlg [data-opt="nvfp4"][aria-pressed="true"]')`, "the fix to make it fit", 15000);
+  await js(`[...document.querySelectorAll(".dlg-live .fit-fix button")].find((b) => b.textContent === "Add the RTX 5090").click()`);
+  await until(`document.querySelector(".dlg-live .hs.starting, .dlg-live .hs.ready") && document.querySelector('.dlg [data-opt="all"][aria-pressed="true"]') && !document.querySelector('.dlg [data-field="mode"]').hidden`, "the fix to make it fit", 15000);
   await shot("fit-settings-fixed");
   await click(".dlg [data-dyes]");
   await until(`!document.querySelector(".dlg")`, "the dialog to close");
   await wait(300);
   const cfg = JSON.parse(fs.readFileSync(path.join(data, "basalt_config.json"), "utf8")).models[0];
-  if (cfg.kv !== "nvfp4" || cfg["max-context"] !== 1048576 || cfg.gpu !== "1" || cfg["gpu-mode"] !== undefined) throw new Error(`the saved entry: ${JSON.stringify(cfg)}`);
+  if (cfg.kv !== "fp16" || cfg["max-context"] !== 1048576 || cfg.gpu !== "0,1" || cfg["gpu-mode"] !== "peer") throw new Error(`the saved entry: ${JSON.stringify(cfg)}`);
 };
