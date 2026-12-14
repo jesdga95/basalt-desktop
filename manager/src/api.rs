@@ -92,12 +92,7 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     h.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ")
 }
 
-/// Set by the guard on every request: the caller proved the owner secret (a process on this machine that can read the
-/// data folder), not just a paired device's token.
-#[derive(Clone, Copy)]
-struct Owner(bool);
-
-async fn guard(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
+async fn guard(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
     let lan = app.settings.read().unwrap().lan;
     if !source_allowed(peer.ip(), lan) {
         return ApiError(StatusCode::FORBIDDEN, "this address may not use the Manager".into()).into_response();
@@ -106,9 +101,7 @@ async fn guard(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut re
     let open = matches!(path, "/m/v1/hello" | "/m/v1/pair/start" | "/m/v1/pair/finish");
     let token = bearer(req.headers()).unwrap_or("");
     let owner_only = path == "/m/v1/pair/direct";
-    let owner = app.devices.is_owner(token);
-    let ok = open || owner || (!owner_only && app.devices.check(token));
-    req.extensions_mut().insert(Owner(owner));
+    let ok = open || app.devices.is_owner(token) || (!owner_only && app.devices.check(token));
     if !ok {
         return ApiError(StatusCode::UNAUTHORIZED, "missing or unknown device token: pair this device first".into())
             .into_response();
@@ -316,25 +309,22 @@ async fn settings_patch(State(app): S, Json(b): Json<SettingsPatch>) -> R {
 }
 
 /// The API-sharing page of Settings: the switch, port and key mode, the addresses to reach the engine at, the model
-/// names clients put in their model field, and the key itself for the owner only.
-async fn share_get(State(app): S, axum::Extension(Owner(owner)): axum::Extension<Owner>) -> R {
-    Ok(Json(share_view(&app, owner).await?))
+/// names clients put in their model field, and the engine key.
+async fn share_get(State(app): S) -> R {
+    Ok(Json(share_view(&app).await?))
 }
 
-async fn share_view(app: &App, owner: bool) -> Result<Value, ApiError> {
+async fn share_view(app: &App) -> Result<Value, ApiError> {
     let (s, key_file) = {
         let s = app.settings.read().unwrap();
         (s.clone(), app.paths.engine_key())
     };
     let addresses = tokio::task::spawn_blocking(crate::share::addresses).await.map_err(|e| fail(e.to_string()))?;
-    let mut v = json!({
+    let key = crate::share::read_or_create_key(&key_file).map_err(fail)?;
+    Ok(json!({
         "share_api": s.share_api, "share_port": s.share_port, "share_key": s.share_key,
-        "addresses": addresses, "models": model_aliases(app),
-    });
-    if owner {
-        v["key"] = json!(crate::share::read_or_create_key(&key_file).map_err(fail)?);
-    }
-    Ok(v)
+        "addresses": addresses, "models": model_aliases(app), "key": key,
+    }))
 }
 
 /// The aliases of the config's models: what a client puts in its model field.
@@ -370,11 +360,7 @@ async fn restart_engine(app: &App, wanted: bool) -> Result<(), String> {
     Ok(())
 }
 
-async fn share_patch(
-    State(app): S,
-    axum::Extension(Owner(owner)): axum::Extension<Owner>,
-    Json(b): Json<SharePatch>,
-) -> R {
+async fn share_patch(State(app): S, Json(b): Json<SharePatch>) -> R {
     let (before, after) = {
         let mut s = app.settings.write().unwrap();
         let before = s.clone();
@@ -404,18 +390,15 @@ async fn share_patch(
         }
         app.hub.log("manager", &format!("API sharing: {}", if after.share_api { "on" } else { "off" }));
     }
-    Ok(Json(share_view(&app, owner).await?))
+    Ok(Json(share_view(&app).await?))
 }
 
 /// Write a new engine key and restart the engine with it.
-async fn share_regenerate(State(app): S, axum::Extension(Owner(owner)): axum::Extension<Owner>) -> R {
-    if !owner {
-        return Err(ApiError(StatusCode::FORBIDDEN, "only this machine's own app can replace the key".into()));
-    }
+async fn share_regenerate(State(app): S) -> R {
     crate::share::new_key(&app.paths.engine_key()).map_err(fail)?;
     let was_up = engine_up(&app);
     restart_engine(&app, was_up).await.map_err(bad)?;
-    Ok(Json(share_view(&app, owner).await?))
+    Ok(Json(share_view(&app).await?))
 }
 
 fn active_dir(app: &App) -> Option<PathBuf> {
@@ -931,5 +914,70 @@ mod tests {
         for a in ["8.8.8.8", "100.200.1.1", "2001:db8::1", "::ffff:8.8.8.8"] {
             assert!(!source_allowed(ip(a), true), "{a}");
         }
+    }
+
+    /// A Manager on a loopback port with one paired device; returns its URL, the owner token and the device token.
+    async fn serve_for_test(dir: &std::path::Path) -> (String, String, String) {
+        basalt_common::fetch::install_tls_provider();
+        let paths = Paths::new(dir.to_path_buf());
+        let devices = Devices::load(&paths, "owner-secret".into()).unwrap();
+        let (device, _) = devices.add("laptop").unwrap();
+        let hub = Arc::new(Hub::default());
+        let app = Arc::new(App {
+            paths: paths.clone(),
+            fingerprint: String::new(),
+            settings: RwLock::new(Settings::default()),
+            devices,
+            pairing: Pairing::default(),
+            hub: hub.clone(),
+            sup: Supervisor::new(0, hub),
+            downloads: Arc::new(Downloads::default()),
+            http: basalt_common::fetch::client(),
+            switching: Default::default(),
+            releases: Default::default(),
+            setup: Default::default(),
+            speeds: Default::default(),
+            hardware: Default::default(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let router = router(app).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (url, "owner-secret".into(), device)
+    }
+
+    #[tokio::test]
+    async fn a_paired_device_reads_and_replaces_the_api_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, owner, device) = serve_for_test(dir.path()).await;
+        let c = basalt_common::fetch::client();
+        let get = |token: &str| c.get(format!("{url}/m/v1/share")).bearer_auth(token.to_string()).send();
+
+        let from_owner: Value = get(&owner).await.unwrap().json().await.unwrap();
+        let from_device: Value = get(&device).await.unwrap().json().await.unwrap();
+        let key = from_device["key"].as_str().unwrap().to_string();
+        assert!(!key.is_empty());
+        assert_eq!(from_owner["key"], from_device["key"]);
+
+        let r = c.post(format!("{url}/m/v1/share/key")).bearer_auth(&device).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let new: Value = r.json().await.unwrap();
+        assert_ne!(new["key"].as_str().unwrap(), key);
+        let again: Value = get(&device).await.unwrap().json().await.unwrap();
+        assert_eq!(again["key"], new["key"]);
+
+        assert_eq!(get("not-a-token").await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn pairing_directly_stays_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, owner, device) = serve_for_test(dir.path()).await;
+        let c = basalt_common::fetch::client();
+        let direct = |token: &str| {
+            c.post(format!("{url}/m/v1/pair/direct")).bearer_auth(token.to_string()).json(&json!({"name": "x"})).send()
+        };
+        assert_eq!(direct(&device).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(direct(&owner).await.unwrap().status(), StatusCode::OK);
     }
 }

@@ -338,15 +338,15 @@ export function settingsView(): View {
       rows.push(`<div class="mrow two wrap"><div><b>Model names</b><span>Put one in the client's model field.</span></div><div class="chips">${sh.models.map((m) => { copies.push(m); return `<button type="button" class="chip mono" data-cp="${copies.length - 1}" title="Copy">${esc(m)}</button>`; }).join("")}</div></div>`);
     }
     if (needKey) {
-      rows.push(`<div class="mrow wrap"><div><b>API key</b><span>${key ? "Clients send it as their API key." : "Only the owner of this server can see the key."}</span></div>`
-        + (key ? `<code class="keyv">${esc(keyShown ? key : mask(key))}</code>` : "<span></span>")
+      rows.push(`<div class="mrow wrap"><div><b>API key</b><span>Clients send it as their API key.</span></div>`
+        + `<code class="keyv">${esc(keyShown ? sh.key : mask(sh.key))}</code>`
         + `<div class="acts2">`
-        + (key ? `<button type="button" class="btn" data-keyshow>${keyShown ? "Hide" : "Show"}</button><button type="button" class="btn" data-cp="${(copies.push(key), copies.length - 1)}">Copy</button>` : "")
+        + `<button type="button" class="btn" data-keyshow>${keyShown ? "Hide" : "Show"}</button><button type="button" class="btn" data-cp="${(copies.push(sh.key), copies.length - 1)}">Copy</button>`
         + askBtn("regen", "Regenerate", { title: "Regenerate the key?", text: "Apps using the old key stop working until you paste the new one.", yes: "Regenerate", danger: true })
         + `</div></div>`);
     }
     rows.push(`<div class="mrow two wrap"><div><b>Require a key</b><span>${needKey ? "Apps send the key above." : "Apps connect without a key."}</span></div>${onOff("sharekey", needKey)}</div>`);
-    const sn = first ? snippets(first.address, sh.share_port, needKey ? (key ?? "<your key>") : undefined, sh.models[0] ?? "model").map((s) => `<div class="snip"><div><b>${esc(s.name)}</b>${copy(s.text)}</div><pre class="mono">${esc(maskedSnippet(s.text, key))}</pre></div>`).join("") : "";
+    const sn = first ? snippets(first.address, sh.share_port, key, sh.models[0] ?? "model").map((s) => `<div class="snip"><div><b>${esc(s.name)}</b>${copy(s.text)}</div><pre class="mono">${esc(maskedSnippet(s.text, key))}</pre></div>`).join("") : "";
     const more = others.length
       ? `<details class="more" data-more${othersOpen ? " open" : ""}><summary>Other addresses</summary><div class="list">${others.map((a) => {
         const u = urls(a.address, sh.share_port).openai;

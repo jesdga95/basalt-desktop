@@ -5,8 +5,8 @@ export interface ShareAddress { address: string; kind: "lan" | "tailscale"; inte
 export interface Share {
   share_api: boolean; share_port: number; share_key: boolean;
   addresses: ShareAddress[]; models: string[];
-  /** Only the owner's own app is told the key. */
-  key?: string;
+  /** The engine's API key. */
+  key: string;
 }
 
 export const MIN_PORT = 1024, MAX_PORT = 65535;
