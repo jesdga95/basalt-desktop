@@ -84,13 +84,16 @@ export interface Seg { kind: "taken" | "weights" | "kv" | "work" | "experts" | "
  * the workspace, the experts, and what is kept free. */
 export function cardSegs(c: CardPlan, m: Memory): Seg[] {
   const all = m.experts.total || 1;
+  // a peer beside a main card that holds every expert holds copies of them
+  const main = m.cards.find((x) => x.role === "main");
+  const copies = c.role === "peer" && !!main && main.experts.count >= m.experts.total;
   const segs: Seg[] = [
     { kind: "taken", bytes: Math.max(0, c.total - c.free), label: `In use ${gbs(Math.max(0, c.total - c.free))}` },
     { kind: "weights", bytes: c.weights, label: `Model ${gbs(c.weights)}` },
-    { kind: "kv", bytes: c.kv.bytes, label: c.kv.full > c.kv.bytes ? `KV ${gbs(c.kv.bytes)} now, ${gbs(c.kv.full)} full` : `KV ${gbs(c.kv.bytes)}` },
+    { kind: "kv", bytes: c.kv.bytes, label: `KV ${gbs(c.kv.bytes)}` },
     { kind: "work", bytes: c.workspace + c.runtime + c.vision, label: `Workspace ${gbs(c.workspace + c.runtime + c.vision)}` },
     // experts that would read 0% keep their sliver of the bar and stay out of the legend
-    { kind: "experts", bytes: c.experts.bytes, label: `Experts ${pct(c.experts.count, all)}`, quiet: Math.round((c.experts.count / all) * 100) === 0 },
+    { kind: "experts", bytes: c.experts.bytes, label: `${copies ? "Expert copies" : "Experts"} ${pct(c.experts.count, all)}`, quiet: Math.round((c.experts.count / all) * 100) === 0 },
     { kind: "reserve", bytes: c.reserve, label: `Kept free ${gbs(c.reserve)}` },
   ];
   // a workspace that would read 0.0 GB (an expert tier keeps its prompt buffers in its reserve) is left out
@@ -101,7 +104,8 @@ export function cardSegs(c: CardPlan, m: Memory): Seg[] {
 export function hostSegs(m: Memory): Seg[] {
   const h = m.host;
   const segs: Seg[] = [
-    { kind: "experts", bytes: h.expert_bytes, label: `Experts ${gbs(h.expert_bytes)}` },
+    // routed experts no card holds are read from RAM; with none, what RAM holds is the copy the start keeps of them
+    { kind: "experts", bytes: h.expert_bytes, label: `${h.experts > 0 ? "Experts" : "Expert copy"} ${gbs(h.expert_bytes)}` },
     { kind: "ple", bytes: h.ple, label: `N-gram table ${gbs(h.ple)}` },
     { kind: "work", bytes: h.pinned, label: `Buffers ${gbs(h.pinned)}` },
   ];

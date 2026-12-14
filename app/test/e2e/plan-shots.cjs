@@ -254,35 +254,6 @@ module.exports = async (h) => {
   await shot("settings-checks-error", ".cfgbar", 40);
   await shot("sidebar-footer", "#machine", 40);
   await js(`(() => { const t = document.querySelector(".code textarea"); t.value = window.__cfg; t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
-  await nav("models");
-  await until(`document.querySelector("[data-msettings]")`, "a model's settings cog", 20000);
-  await click("[data-msettings]");
-  await until(`document.querySelector(".dlg input[name=ctx]")`, "the model's settings");
-  // KV from the engine with Default first, the cards with All (one always stays on), the context with quick values
-  // up to the model's most, checked as it is typed
-  const kv = await js(`[...document.querySelectorAll(".dlg [name=kv] ~ *, .dlg .seg:not(.multi) button")].map((b) => b.textContent)`);
-  if (kv.join("|") !== "Default (fp16)|fp16|int8|nvfp4") throw new Error(`the KV choices: ${kv}`);
-  // the experimental note shows under the control only while that format is picked
-  const note = () => js(`(() => { const n = document.querySelector(".dlg [data-note]"); return n && !n.hidden ? n.textContent : ""; })()`);
-  if (await note()) throw new Error("the experimental note shows with int8 picked");
-  await click('.dlg .seg:not(.multi) [data-opt="nvfp4"]');
-  if ((await note()) !== "Experimental") throw new Error("no experimental note for nvfp4");
-  await shot("model-settings-kv-experimental", ".dlg", 16);
-  await click('.dlg .seg:not(.multi) [data-opt="int8"]');
-  await until(`document.querySelector('.dlg .seg.multi [data-opt="all"]')?.getAttribute("aria-pressed") === "true"`, "the cards, all on", 5000);
-  await click('.dlg .seg.multi [data-opt="1"]');
-  await click('.dlg .seg.multi [data-opt="1"]');
-  if ((await js(`document.querySelector(".dlg input[name=gpu]").value`)) !== "1") throw new Error("the last card on turned off");
-  await click('.dlg .seg.multi [data-opt="0"]');
-  await js(`(() => { const i = document.querySelector(".dlg input[name=ctx]"); i.value = "99999999"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
-  await until(`!document.querySelector(".dlg .dlg-err").hidden && document.querySelector(".dlg [data-dyes]").disabled`, "too long a context refused in the modal", 5000);
-  await shot("model-settings-invalid", ".dlg", 16);
-  await click(".dlg [data-quick]:last-of-type");
-  await until(`document.querySelector(".dlg .dlg-err").hidden && !document.querySelector(".dlg [data-dyes]").disabled`, "the most, accepted", 5000);
-  await shot("app-model-settings");
-  await shot("model-settings", ".dlg", 16);
-  await click(".dlg [data-dno]");
-
   // the loaded row: its live speed, the benchmark and the cog, no "Loaded"; a paused download: Resume and Cancel
   const models = path.join(data, "models"), part = path.join(models, "Qwen3.8-Flash-Next-NVFP4.basalt");
   fs.writeFileSync(`${part}.part`, Buffer.alloc(1 << 20));

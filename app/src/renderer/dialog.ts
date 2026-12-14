@@ -135,7 +135,7 @@ function next(): void {
   el.addEventListener("input", () => recheck());
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
-    const opt = t.closest<HTMLElement>("[data-opt]");
+    const opt = t.closest<HTMLElement>("[data-opt], [role=switch]");
     if (opt) { pick(opt); recheck(); return; }
     const q = t.closest<HTMLElement>("[data-quick]");
     if (q) { const i = el.querySelector<HTMLInputElement>(`input[name="${CSS.escape(q.dataset.quick as string)}"]`); if (i) { i.value = q.dataset.v as string; i.focus(); } recheck(); return; }
@@ -153,15 +153,23 @@ function fieldHtml(f: Field): string {
 function fieldBody(f: Field): string {
   const label = `<span>${esc(f.label)}</span>`, hidden = `<input type="hidden" name="${esc(f.name)}" value="${esc(f.value ?? "")}">`;
   if (f.multiline) return `<label class="dlg-f">${label}<textarea name="${esc(f.name)}" rows="5" spellcheck="false">${esc(f.value ?? "")}</textarea></label>`;
+  const mark = (on: boolean) => `<svg class="hx" width="9" height="10" viewBox="0 0 10 11" aria-hidden="true"><path d="M5 0.3l4.5 2.6v5.2L5 10.7 0.5 8.1V2.9z" fill="${on ? "#ff7a3d" : "none"}" stroke="${on ? "#ff7a3d" : "#5f6268"}" stroke-width="1"/></svg>`;
+  const word = (value: string, text: string, on: boolean) => `<button type="button" class="word" data-opt="${esc(value)}" aria-pressed="${on}">${mark(on)}${esc(text)}</button>`;
   if (f.type === "choice") {
-    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="seg">${(f.options ?? []).map((o) => `<button type="button" data-opt="${esc(o.value)}" aria-pressed="${o.value === (f.value ?? "")}">${esc(o.label)}</button>`).join("")}</div>${notes(f)}${hidden}</div>`;
+    const opts = f.options ?? [];
+    // On and Off alone are a slide switch: the row is the button
+    if (opts.length === 2 && opts[0].label === "On" && opts[1].label === "Off") {
+      const on = (f.value ?? "") === opts[0].value;
+      return `<div class="dlg-f" data-onoff="${esc(opts[0].value)},${esc(opts[1].value)}"><button type="button" class="tog" role="switch" aria-checked="${on}" aria-label="${esc(f.label)}"><span><b>${esc(f.label)}</b></span><i class="sw"></i></button>${hidden}</div>`;
+    }
+    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="words">${opts.map((o) => word(o.value, o.label, o.value === (f.value ?? ""))).join("")}</div>${notes(f)}${hidden}</div>`;
   }
   if (f.type === "cards") {
     // every card named reads as All too; the value stays as written until a card is pressed
     const on = new Set((f.value ?? "").split(",").map((x) => x.trim()).filter(Boolean));
     const all = f.value === "all" || !f.value || (f.options ?? []).every((o) => on.has(o.value));
-    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="seg multi"><button type="button" data-opt="all" aria-pressed="${all}">All</button>`
-      + `${(f.options ?? []).map((o) => `<button type="button" data-opt="${esc(o.value)}" aria-pressed="${all || on.has(o.value)}">${esc(o.label)}</button>`).join("")}</div>${hidden}</div>`;
+    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="words multi">${word("all", "All", all)}`
+      + `${(f.options ?? []).map((o) => word(o.value, o.label, all || on.has(o.value))).join("")}</div>${hidden}</div>`;
   }
   return `<label class="dlg-f">${label}<span class="fld wide"><input name="${esc(f.name)}" type="${f.type ?? "text"}"${f.mono ? ' class="mono"' : ""} value="${esc(f.value ?? "")}" placeholder="${esc(f.placeholder ?? "")}" spellcheck="false">${f.suffix ? `<span class="tag dim">${esc(f.suffix)}</span>` : ""}</span>`
     + `${f.quick?.length ? `<span class="quick">${f.quick.map((q) => `<button type="button" data-quick="${esc(f.name)}" data-v="${esc(q.value)}">${esc(q.label)}</button>`).join("")}</span>` : ""}</label>`;
@@ -172,15 +180,33 @@ function notes(f: Field): string {
   return (f.options ?? []).filter((o) => o.note).map((o) => `<span class="dlg-note" data-note="${esc(o.value)}"${o.value === (f.value ?? "") ? "" : " hidden"}>${esc(o.note as string)}</span>`).join("");
 }
 
-/** A segment pressed: a choice of one moves to it; a card toggles (never the last one off), All turns every card on. */
+/** The hex marks follow the words' pressed state. */
+function marks(seg: HTMLElement): void {
+  seg.querySelectorAll<HTMLElement>("[data-opt]").forEach((b) => {
+    const on = b.getAttribute("aria-pressed") === "true", p = b.querySelector("path");
+    p?.setAttribute("fill", on ? "#ff7a3d" : "none");
+    p?.setAttribute("stroke", on ? "#ff7a3d" : "#5f6268");
+  });
+}
+
+/** A word or switch pressed: a choice of one moves to it; a card toggles (never the last one off), All turns every card on. */
 function pick(b: HTMLElement): void {
-  const seg = b.closest(".seg") as HTMLElement, input = seg.parentElement?.querySelector<HTMLInputElement>('input[type="hidden"]');
+  const sw = b.closest<HTMLElement>("[data-onoff]");
+  if (sw && b.getAttribute("role") === "switch") {
+    const [yes, no] = (sw.dataset.onoff as string).split(","), inp = sw.querySelector<HTMLInputElement>('input[type="hidden"]');
+    if (!inp) return;
+    inp.value = inp.value === yes ? no : yes;
+    b.setAttribute("aria-checked", String(inp.value === yes));
+    return;
+  }
+  const seg = b.closest(".words") as HTMLElement, input = seg.parentElement?.querySelector<HTMLInputElement>('input[type="hidden"]');
   if (!input) return;
   const btns = [...seg.querySelectorAll<HTMLElement>("[data-opt]")];
   if (!seg.classList.contains("multi")) {
     btns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     input.value = b.dataset.opt as string;
     seg.parentElement?.querySelectorAll<HTMLElement>("[data-note]").forEach((n) => { n.hidden = n.dataset.note !== input.value; });
+    marks(seg);
     return;
   }
   const cards = btns.filter((x) => x.dataset.opt !== "all"), allBtn = btns.find((x) => x.dataset.opt === "all") as HTMLElement;
@@ -195,6 +221,7 @@ function pick(b: HTMLElement): void {
   const every = on.length === cards.length;
   allBtn.setAttribute("aria-pressed", String(every));
   input.value = every ? "all" : on.map((x) => x.dataset.opt).join(",");
+  marks(seg);
 }
 
 /** A field set from outside its control: a choice or cards presses the matching segments, an input takes the value. */
@@ -202,12 +229,15 @@ function setField(root: HTMLElement, name: string, value: string): void {
   const input = root.querySelector<HTMLInputElement>(`[name="${CSS.escape(name)}"]`);
   if (!input) return;
   input.value = value;
-  const seg = input.parentElement?.querySelector<HTMLElement>(".seg");
+  const swb = input.parentElement?.querySelector<HTMLElement>('[role="switch"]');
+  if (swb) { swb.setAttribute("aria-checked", String(value === (input.parentElement?.dataset.onoff ?? "").split(",")[0])); return; }
+  const seg = input.parentElement?.querySelector<HTMLElement>(".words");
   if (!seg) return;
   const on = new Set(value.split(","));
   const btns = [...seg.querySelectorAll<HTMLElement>("[data-opt]")];
   const every = seg.classList.contains("multi") && btns.filter((b) => b.dataset.opt !== "all").every((b) => on.has(b.dataset.opt as string));
   btns.forEach((b) => b.setAttribute("aria-pressed", String(every || on.has(b.dataset.opt as string))));
+  marks(seg);
   input.parentElement?.querySelectorAll<HTMLElement>("[data-note]").forEach((n) => { n.hidden = n.dataset.note !== value; });
 }
 

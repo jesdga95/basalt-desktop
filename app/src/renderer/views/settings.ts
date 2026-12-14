@@ -310,13 +310,13 @@ export function settingsView(): View {
       copies.push(text);
       return `<button type="button" class="icon" data-cp="${copies.length - 1}" title="${esc(label)}" aria-label="${esc(label)}">${ic("copy")}</button>`;
     };
-    const onOff = (name: string, on: boolean): string => `<div class="seg" role="group">`
-      + `<button type="button" data-${name}="1" aria-pressed="${on}"${shareBusy ? " disabled" : ""}>On</button>`
-      + `<button type="button" data-${name}="0" aria-pressed="${!on}"${shareBusy ? " disabled" : ""}>Off</button></div>`;
+    /** A row that is its own on/off switch; pressing it sets the other value. */
+    const row = (name: string, title: string, line: string, on: boolean): string =>
+      `<button type="button" class="mrow two tog" role="switch" aria-checked="${on}" data-${name}="${on ? "0" : "1"}"${shareBusy ? " disabled" : ""}><div><b>${esc(title)}</b><span>${esc(line)}</span></div><i class="sw"></i></button>`;
     if (!share) { html(box("api"), ""); return; }
     const sh = share;
     const head = `<p class="h2 gap">API</p><div class="list">`
-      + `<div class="mrow two wrap"><div><b>Share the API on my network</b><span>Apps on other computers can use this server's models through the OpenAI and Anthropic APIs.</span></div>${onOff("shareapi", sh.share_api)}</div>`;
+      + row("shareapi", "Share the API on my network", "Apps on other computers can use this server's models through the OpenAI and Anthropic APIs.", sh.share_api);
     if (!sh.share_api) {
       html(box("api"), `${head}</div><p class="pnull">Only this computer's Basalt app can reach the engine.</p>`);
       return;
@@ -345,7 +345,7 @@ export function settingsView(): View {
         + askBtn("regen", "Regenerate", { title: "Regenerate the key?", text: "Apps using the old key stop working until you paste the new one.", yes: "Regenerate", danger: true })
         + `</div></div>`);
     }
-    rows.push(`<div class="mrow two wrap"><div><b>Require a key</b><span>${needKey ? "Apps send the key above." : "Apps connect without a key."}</span></div>${onOff("sharekey", needKey)}</div>`);
+    rows.push(row("sharekey", "Require a key", needKey ? "Apps send the key above." : "Apps connect without a key.", needKey));
     const sn = first ? snippets(first.address, sh.share_port, key, sh.models[0] ?? "model").map((s) => `<div class="snip"><div><b>${esc(s.name)}</b>${copy(s.text)}</div><pre class="mono">${esc(maskedSnippet(s.text, key))}</pre></div>`).join("") : "";
     const more = others.length
       ? `<details class="more" data-more${othersOpen ? " open" : ""}><summary>Other addresses</summary><div class="list">${others.map((a) => {

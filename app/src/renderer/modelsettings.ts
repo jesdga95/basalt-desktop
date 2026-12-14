@@ -28,6 +28,11 @@ export function pickerHtml(key: string, label: string, opts: Choice[], picked: s
     + (open ? `<div class="ms-menu${opts.length > 2 && key === "gpu" ? " tight" : ""}" role="listbox" aria-labelledby="ms-l-${esc(key)}"${key === "gpu" ? ' aria-multiselectable="true"' : ""}>${items}</div>` : "") + `</div></div>`;
 }
 
+/** A setting that is on or off: the whole row is the slide switch, its hint under the label's side. */
+export function switchHtml(key: string, label: string, hint: string, on: boolean): string {
+  return `<div class="ms-f" data-field="${esc(key)}"><button class="tog ms-tog" type="button" role="switch" aria-checked="${on}" data-sw="${esc(key)}"><span><b>${esc(label)}</b><small>${esc(hint)}</small></span><i class="sw"></i></button></div>`;
+}
+
 const GIB = 1024 ** 3;
 const one = (b: number) => (b / GIB).toFixed(1);
 const whole = (b: number) => Math.round(b / GIB);
@@ -54,8 +59,10 @@ export function verdictOf(m: Memory): { word: string; color: string; line: strin
     return { word: "Doesn't fit", color: "#e0786c", line: by > 0 ? `Short ${gbs(by)}` : "" };
   }
   if (m.verdict === "ram") {
-    const on = m.cards.reduce((n, c) => n + c.experts.count, 0);
-    return { word: "Experts in RAM", color: "#d9a35a", line: `${Math.round((on / (m.experts.total || 1)) * 100)}% in VRAM` };
+    // what no card holds is in RAM (the cards' own counts can add up past all of them: a peer holds copies)
+    // (host.experts is what no card holds once the whole context is in use; a card's `full` is its experts then)
+    const grows = m.cards.reduce((n, c) => n + c.experts.full, 0) < m.cards.reduce((n, c) => n + c.experts.count, 0);
+    return { word: "Experts in RAM", color: "#d9a35a", line: `${Math.round((1 - m.host.experts / (m.experts.total || 1)) * 100)}% in VRAM${grows ? " when full" : ""}` };
   }
   return { word: "Fits on the cards", color: "#7fbf8e", line: "All VRAM" };
 }
@@ -67,7 +74,10 @@ export function planHtml(p: PlanView): string {
   if (p.kind === "measuring") return `<div class="ms-plan" aria-busy="true"><div class="ms-empty"><svg class="ms-pulse" width="24" height="26" viewBox="0 0 10 11" aria-hidden="true"><path d="${HEX}" fill="currentColor"/></svg><h3>Measuring on your hardware</h3></div></div>`;
   if (p.kind === "update") return `<div class="ms-plan"><div class="ms-empty">${hex("none", 24)}<h3>Fit preview</h3><p>Needs ${FIT_ENGINE}</p><button class="btn" type="button" data-update>Update</button></div></div>`;
   const a = p.a, m = a.memory;
-  if (!m) return `<div class="ms-plan"><div class="ms-empty">${hex("none", 24)}<h3>No fit preview</h3><p>${esc(a.error || a.reason || "")}</p></div></div>`;
+  if (!m) {
+    if (a.error) { const r = refusalOf(a.error); return `<div class="ms-plan"><div class="ms-empty">${hex("none", 24)}<h3>Can't start like this</h3><p${r.known ? "" : ` title="${esc(a.error)}"`}>${esc(r.line)}</p></div></div>`; }
+    return `<div class="ms-plan"><div class="ms-empty">${hex("none", 24)}<h3>No fit preview</h3><p>${esc(a.reason || "")}</p></div></div>`;
+  }
   const v = verdictOf(m);
   const head = `<div class="ms-verdict"><div>${hex(v.color, 10)}${esc(v.word)}</div>${v.line ? `<p${p.why ? ` title="${esc(p.why)}"` : ""}>${esc(v.line)}</p>` : ""}</div>`
     + (p.fixes.length ? `<div class="fit-fix">${p.fixes.map((f) => `<button type="button" class="btn" data-set="${esc(JSON.stringify(f.set))}">${esc(f.label)}</button>`).join("")}</div>` : "");
@@ -107,3 +117,46 @@ export function cardsValue(names: string[], picked: string[], all: number): stri
 
 /** A peer refusal for its card count ("gpu-mode peer: X takes at most 4 cards (...)"): that most, else 0. */
 export const peerMost = (a: FitAnswer): number => Number(/^gpu-mode peer: .* takes at most (\d+) cards/.exec(a.error ?? "")?.[1] ?? 0);
+
+/** What the engine's refusal of a start says in the app's words: a few words, `known` when the engine's text is one the
+ * app maps (an unmapped one gets a generic line, and the engine's text goes in its hover). */
+export function refusalOf(error: string): { line: string; known: boolean } {
+  const say = (line: string) => ({ line, known: true });
+  const mode = /^gpu-mode (\w+)/.exec(error)?.[1];
+  const Mode = mode ? mode[0].toUpperCase() + mode.slice(1) : "Mode";
+  if (/^gpu-mode \w+: gpu names one card/.test(error)) return say("Mode needs two cards");
+  if (/^gpu-share: gpu names one card/.test(error)) return say("Shares need two cards");
+  const most = /^gpu-mode \w+: .* takes at most (\d+) cards/.exec(error)?.[1];
+  if (most) return say(`Max ${most} cards`);
+  if (/^gpu-mode \w+: .* does not run it/.test(error)) return say(`${Mode} not supported`);
+  if (/^gpu-mode \w+: .* (is|runs peer on) .*(cards|build)/.test(error) || /^gpu-mode \w+: .* is .*; (split and tensor|peer) /.test(error)) return say("Card not supported");
+  if (/^gpu \d+: .* is .*(main card must be|cards)/.test(error) || /^gpu \d+: [^:]* is (sm_|an? )/.test(error)) return say("Card not supported");
+  if (/^gpu \d+: (\d+ GPUs? (is|are) visible|no GPU is visible)/.test(error) || /no GPU is visible/.test(error)) return say("Card not found");
+  if (/^gpu "/.test(error) || /^gpu \d+: GPU \d+ is listed twice/.test(error)) return say("Cards not valid");
+  if (/^gpu-mode "/.test(error)) return say("Mode not valid");
+  if (/^gpu-share "/.test(error)) return say("Shares not valid");
+  if (/^gpu \S+ names \d+ cards: set gpu-mode/.test(error)) return say("Pick a card mode");
+  if (/not enough memory|out of memory|does not fit/i.test(error)) return say("Not enough memory");
+  return { line: "Engine said no", known: false };
+}
+
+/** What a card mode does for a kind of model: dense models decode on the main card (a peer only reads prompts), a mixture
+ * of experts spills the experts that do not fit to the other card; split divides the layers for both. Unknown kind: no claim. */
+export type Kind = "dense" | "moe" | null;
+export const MODE_HINT = (mode: string, kind: Kind): string =>
+  mode === "split" ? "Layers divided" : kind === "dense" ? "Prompt help" : kind === "moe" ? "Expert overflow" : "Peer card";
+
+/** The kind of a model: its catalog row's type when it has one, else its plan's (no routed experts means dense). A model
+ * whose plan keeps its experts inside the weights has a row that says so. */
+export function kindOf(a: FitAnswer | undefined, type: string | undefined): Kind {
+  if (type === "dense" || type === "moe") return type;
+  return a?.memory ? (a.memory.experts.total === 0 ? "dense" : "moe") : null;
+}
+
+/** The entry a draft of settings makes: the cards as a list whenever a mode goes with them (an unset gpu is the first
+ * card alone, so a mode beside it is refused), and the gpu-mode only with two cards or more. */
+export function draftEntry(x: { ctx: string; kv: string; gpu: string; mode: string; ple: string; pool: string }, cards: string[], gpuNow: string): Record<string, unknown> {
+  const on = x.gpu === "all" ? cards : x.gpu ? x.gpu.split(",").filter(Boolean) : cards.slice(0, 1);
+  const gpu = x.gpu === "all" ? (on.length > 1 || gpuNow ? cards.join(",") : "") : x.gpu;
+  return { "max-context": x.ctx ? Math.round(Number(x.ctx)) : null, kv: x.kv || null, gpu: gpu || null, "gpu-mode": on.length > 1 ? x.mode || null : null, "ple-io": x.ple || null, "kv-pool": x.pool || null };
+}

@@ -683,10 +683,25 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 /* the HTML preview: the page on its own white, the panel around it stays dark */
 .htmlv { display: block; width: 100%; flex: 1; min-height: 0; border: 0; border-radius: 8px; background: #fff; }
 /* the dialog's segmented choices and card toggles, and the quick values under a number */
-.seg { display: flex; flex-wrap: wrap; gap: 4px; background: var(--card2); border-radius: 9px; padding: 3px; align-self: flex-start; }
-.seg button { padding: 6px 12px; border-radius: 7px; color: var(--fg2); font-size: 13px; }
-.seg button:hover { color: var(--fg); }
-.seg button[aria-pressed=true] { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
+/* the slide switch: a whole row that is the button (on/off), and a row of hex words for a choice of several */
+.tog { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.mrow.tog > div > span { white-space: normal; }
+.mrow.tog { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.tog > span, .tog > div { flex: 1; min-width: 0; }
+.tog b { font-weight: 500; }
+.tog small { color: var(--fg3); font-size: 12.5px; margin-left: 10px; }
+.tog:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.tog:disabled { opacity: .5; cursor: default; }
+.sw { width: 34px; height: 20px; border-radius: 10px; background: #2c2e33; position: relative; flex: none; transition: background .15s; }
+.sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #9a9ca3; transition: transform .15s, background .15s; }
+[aria-checked=true] > .sw { background: var(--accent); }
+[aria-checked=true] > .sw::after { transform: translateX(14px); background: #fff; }
+@media (prefers-reduced-motion: reduce) { .sw, .sw::after { transition: none; } }
+.words { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.words .word { display: inline-flex; align-items: center; gap: 7px; height: 28px; font-size: 14px; color: var(--fg2); }
+.words .word:hover { color: var(--fg); }
+.words .word[aria-pressed=true] { color: var(--fg); font-weight: 500; }
+.words .word:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .dlg-note { color: var(--fg2); font-size: 12.5px; }
 .dlg-note[hidden] { display: none; }
 .quick { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -819,3 +834,5 @@ button.mfit:hover > span:last-child { color: var(--fg); }
 .ms-planbox { min-width: 0; transition: opacity .15s; }
 .ms-pulse { color: #d9a35a; animation: hsp 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .ms-pulse { animation: none; } }
+
+.ms-tog { padding: 2px 0; }

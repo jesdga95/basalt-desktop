@@ -88,9 +88,11 @@ async fn main() {
         println!(
             "{}",
             plan(
+                &arg("--model"),
                 &arg("--gpu"),
                 &arg("--gpu-mode"),
                 &arg("--kv"),
+                &arg("--kv-pool"),
                 arg("--max-context").parse().unwrap_or(8192),
                 &arg("--plan-reclaim-mib")
             )
@@ -157,10 +159,20 @@ fn smi_cards() -> Vec<(String, u64)> {
 /// out over the peers; split (up to 8) divides the 40 layers by the cards' free memory, each with its layers' weights, KV
 /// and experts. A mode past its card count is refused in the engine's words. Every other stand-in engine running holds
 /// 20 GiB of the first card, as the stand-in nvidia-smi lists it; `--plan-reclaim-mib` counts memory as free again.
-fn plan(gpu: &str, mode: &str, kv: &str, context: u64, reclaim: &str) -> String {
+fn plan(model: &str, gpu: &str, mode: &str, kv: &str, kv_pool: &str, context: u64, reclaim: &str) -> String {
     const GIB: u64 = 1 << 30;
     const LAYERS: u64 = 40;
-    let (weights, work, reserve, slot, all) = (3 * GIB, GIB, 544 << 20, 1_769_472u64, 10_240u64);
+    // the stand-in models: a dense 27B (no routed experts), a mixture of experts whose experts sit inside its weights (no
+    // expert section), and the default Qwen4 above; a KV pool backs almost nothing at start and grows with the context
+    // (BASALT_FAKE_KV_POOL makes any of them one); `--kv-pool full` holds the whole context from start
+    let dense = model.contains("27B");
+    let inside = model.contains("Qwen3.6");
+    let pool = (inside || std::env::var_os("BASALT_FAKE_KV_POOL").is_some()) && kv_pool != "full";
+    let (weights, work, reserve, slot, all) = match (dense, inside) {
+        (true, _) => (16 * GIB, GIB, 544 << 20, 1_769_472u64, 0),
+        (_, true) => (21 * GIB, 3 * GIB / 2, 544 << 20, 1_769_472u64, 0),
+        _ => (3 * GIB, GIB, 544 << 20, 1_769_472u64, 10_240u64),
+    };
     let per_token = |kv: &str| match kv {
         "int8" => 12_100u64,
         "nvfp4" => 6_400,
@@ -168,6 +180,7 @@ fn plan(gpu: &str, mode: &str, kv: &str, context: u64, reclaim: &str) -> String 
     };
     let kv = if kv.is_empty() { "fp16" } else { kv };
     let box_cards = smi_cards();
+    let named = gpu.split(',').filter(|g| !g.trim().is_empty()).count().max(1);
     let picked: Vec<usize> =
         gpu.split(',').filter_map(|g| g.trim().parse().ok()).filter(|&g| g < box_cards.len()).collect();
     let picked = if picked.is_empty() { vec![0] } else { picked };
@@ -177,6 +190,20 @@ fn plan(gpu: &str, mode: &str, kv: &str, context: u64, reclaim: &str) -> String 
         .collect::<Vec<_>>());
     let head = json!({"arch": "qwen4exp", "kv": {"supported": ["fp16", "int8", "nvfp4"], "default": "fp16", "experimental": ["nvfp4"]},
         "max_context": 262144, "cards": names, "mode": if picked.len() > 1 { mode } else { "" }});
+    // a mode with one card is refused, as the engine refuses it (an unset gpu is card 0)
+    if named == 1 && !mode.is_empty() {
+        let mut h = head;
+        h["mode"] = json!("");
+        let shown = if gpu.trim().is_empty() { "0" } else { gpu.trim() };
+        h["error"] = json!(format!("gpu-mode {mode}: gpu names one card (gpu \"{shown}\"); a mode needs two or more"));
+        return h.to_string();
+    }
+    // a model of one card runs no mode
+    if model.contains("Gemma-4") && !mode.is_empty() {
+        let mut h = head;
+        h["error"] = json!(format!("gpu-mode {mode}: Gemma-4 does not run it; it runs one card"));
+        return h.to_string();
+    }
     let most = if mode == "split" { 8 } else { 4 };
     if picked.len() > most {
         let mut h = head;
@@ -211,9 +238,12 @@ fn plan(gpu: &str, mode: &str, kv: &str, context: u64, reclaim: &str) -> String 
     let free = |d: usize| total(d) - (512 << 20) - held(d) + reclaimed(d);
     let split = picked.len() > 1 && mode == "split";
     let card = |i: usize, d: usize, role: &str, w: u64, k: u64, ws: u64, n: u64| {
+        // a pool backs a tenth of a GiB at start; its growth takes the experts' last slots
+        let now = if pool { k.min(GIB / 10) } else { k };
+        let give = (k - now).div_ceil(slot).min(n);
         json!({"device": i, "visible": d, "role": role, "free": free(d), "total": total(d), "reclaimed": reclaimed(d), "reserve": reserve, "weights": w,
-            "kv": {"bytes": k, "per_token": if k > 0 { k / context.max(1) } else { 0 }, "full": k}, "workspace": ws, "runtime": 0,
-            "vision": 0, "experts": {"count": n, "full": n, "bytes": n * slot, "share": n as f64 / all as f64}, "used": w + k + ws + n * slot})
+            "kv": {"bytes": now, "per_token": if k > 0 { k / context.max(1) } else { 0 }, "full": k}, "workspace": ws, "runtime": 0,
+            "vision": 0, "experts": {"count": n, "full": n - give, "bytes": n * slot, "share": n as f64 / all.max(1) as f64}, "used": w + now + ws + n * slot})
     };
     let mut left = all;
     let mut cards = Vec::new();

@@ -11,7 +11,7 @@ import { benchmark } from "../bench";
 import { confirmDialog, panelDialog } from "../dialog";
 import { esc, hexLoad, ic, size } from "../dom";
 import { alternatives, ctxWord, fixes, kvTable, mark, measuringCell, rowFit, runsMode, split, verdict, whyLine, type Draft, type FitAnswer, type Offered } from "../fit";
-import { cardsValue, KV_HINT, peerMost, pickerHtml, planHtml, quickHtml, type Choice, type PlanView } from "../modelsettings";
+import { cardsValue, draftEntry, kindOf, KV_HINT, MODE_HINT, peerMost, pickerHtml, planHtml, quickHtml, refusalOf, switchHtml, type Choice, type PlanView } from "../modelsettings";
 import { Latest, RowPlans } from "../rowplans";
 import { hs } from "../dom";
 import { addPack, aliases, applyEntry, entryFor } from "../entry";
@@ -274,21 +274,25 @@ export function modelsView(): View {
     const gpuNow = e.gpu == null ? "" : String(e.gpu);
     const v: Record<string, string> = {
       ctx: e["max-context"] == null ? "" : String(e["max-context"]), kv: curKv, gpu: gpuNow,
-      mode: e["gpu-mode"] === "split" ? "split" : "peer", ple: e["ple-io"] == null ? "" : String(e["ple-io"]),
+      pool: e["kv-pool"] === "full" ? "full" : "",
+      mode: e["gpu-mode"] === "split" || e["gpu-mode"] === "peer" ? String(e["gpu-mode"]) : kindOf(known, m.type) === "dense" ? "split" : "peer", ple: e["ple-io"] == null ? "" : String(e["ple-io"]),
     };
     // the gpu-modes the engine refuses for this model, and why; peer's most cards once a plan names it
     const why: Record<string, string> = {};
     let peerMax = 0, open: string | null = null, view: PlanView = known?.update ? { kind: "update" } : { kind: "measuring" };
-    const picked = (gpu = v.gpu): string[] => (gpu === "all" || !gpu ? gpus.map((g) => String(g.index)) : gpu.split(",").filter(Boolean));
-    const many = (gpu: string) => picked(gpu).length > 1;
+    // an unset gpu is the first card alone, as the engine reads it
+    const picked = (gpu = v.gpu): string[] => (gpu === "all" ? gpus.map((g) => String(g.index)) : gpu ? gpu.split(",").filter(Boolean) : gpus.slice(0, 1).map((g) => String(g.index)));
     /** The entry the values make; with two cards or more, the gpu-mode picked. */
     const draft = (x: Record<string, string>): Record<string, unknown> => {
-      const gpu = x.gpu === "all" && !gpuNow ? "" : x.gpu === "all" ? gpus.map((g) => g.index).join(",") : x.gpu;
-      return {
-        "max-context": x.ctx ? Math.round(Number(x.ctx)) : null, kv: x.kv || null, gpu: gpu || null,
-        "gpu-mode": many(x.gpu) ? x.mode || null : null, "ple-io": x.ple || null,
-      };
+      const d = draftEntry({ ctx: x.ctx, kv: x.kv, gpu: x.gpu, mode: x.mode, ple: x.ple, pool: x.pool }, gpus.map((g) => String(g.index)), gpuNow);
+      // off is the key absent (the engine's pool grows as used); a count the entry holds stays as it is
+      if (x.pool !== "full") d["kv-pool"] = e["kv-pool"] === "full" ? null : e["kv-pool"] ?? null;
+      return d;
     };
+    let lastPlan: FitAnswer | undefined = known;
+    const kind = () => kindOf(lastPlan, m.type);
+    // the plan does not say whether a model has a KV pool: one whose cards back less KV at start than the whole context has one
+    let poolSeen = !!v.pool || !!known?.memory?.cards.some((c) => c.kv.full > c.kv.bytes);
     const offered = (): Offered => ({ kv: kv.hidden ? [] : kv.options.map((o) => o.value), gpus: gpus.map((g) => ({ value: String(g.index), label: g.name.replace(/^NVIDIA (GeForce )?/, ""), total: g.vram_mib })), modes: ["peer", "split"].filter((k) => !modeWhy(k)) });
     const asDraft = (d: Record<string, unknown>, mm: FitAnswer["memory"]): Draft => ({ ctx: Number(d["max-context"] ?? mm?.context ?? 0), kv: String(d.kv ?? ""), gpu: String(d.gpu ?? ""), mode: String(d["gpu-mode"] ?? "") });
     const modeWhy = (k: string): string | undefined => why[k] ?? (k === "peer" && peerMax && picked().length > peerMax ? `Max ${peerMax} cards` : undefined);
@@ -307,13 +311,14 @@ export function modelsView(): View {
       const kvOpts: Choice[] = kv.options.map((o) => ({ value: o.value, label: o.value ? o.label : "Default", hint: o.value ? (o.note ?? KV_HINT[o.value] ?? "") : (/\((.+)\)/.exec(o.label)?.[1] ?? "Engine default") }));
       const kvCur = kvOpts.find((o) => o.value === v.kv) ?? kvOpts[0];
       let out = kv.hidden ? "" : pickerHtml("kv", "KV cache", kvOpts, [v.kv], open === "kv", kvCur.label, kvCur.hint);
+      if (poolSeen) out += switchHtml("pool", "Preallocate", v.pool === "full" ? "Full context held" : "Grows as used", v.pool === "full");
       if (gpus.length > 1) {
         const on = picked(), cardOpts: Choice[] = gpus.map((g) => ({ value: String(g.index), label: gpus.length > 2 ? `${g.index} · ${short(g.name).replace(/^RTX /, "")}` : short(g.name), hint: gb(g.vram_mib) }));
         const names = cardOpts.filter((c) => on.includes(c.value)).map((c) => c.label);
         const sum = gpus.filter((g) => on.includes(String(g.index))).reduce((n, g) => n + g.vram_mib, 0);
         out += pickerHtml("gpu", "Cards", cardOpts, on, open === "gpu", cardsValue(names, on, gpus.length), gb(sum));
         if (on.length > 1) {
-          const modes: Choice[] = [{ value: "peer", label: "Peer", hint: "Expert overflow", why: modeWhy("peer") }, { value: "split", label: "Split", hint: "Layers divided", why: modeWhy("split") }];
+          const modes: Choice[] = [{ value: "peer", label: "Peer", hint: MODE_HINT("peer", kind()), why: modeWhy("peer") }, { value: "split", label: "Split", hint: MODE_HINT("split", kind()), why: modeWhy("split") }];
           const cur = modes.find((x) => x.value === v.mode) ?? modes[0];
           out += pickerHtml("mode", "Card mode", modes, [v.mode], open === "mode", cur.label, cur.why ?? cur.hint);
         }
@@ -357,7 +362,7 @@ export function modelsView(): View {
       void (async () => {
         for (const k of ["peer", "split"]) {
           const p = await plan({ ...e, gpu: gpus.slice(0, 2).map((g) => g.index).join(","), "gpu-mode": k }).catch(() => null);
-          if (p && !runsMode(p)) why[k] = (p.error ?? "").replace(/^gpu-mode \w+: /, "");
+          if (p && !runsMode(p)) why[k] = refusalOf(p.error ?? "").line;
         }
         // peer on every card: the engine says how many cards it takes at most
         if (!why.peer && !peerMax && gpus.length > 2) {
@@ -394,6 +399,8 @@ export function modelsView(): View {
           clearTimeout(slow);
           tried = t;
           view = a.update ? { kind: "update" } : { kind: "plan", a, fixes: [] };
+          lastPlan = a.memory ? a : lastPlan;
+          if (a.memory?.cards.some((c) => c.kv.full > c.kv.bytes) && !poolSeen) { poolSeen = true; drawFields(); }
           drawPlan();
           learn(a);
           // a draft past peer's most cards runs split
@@ -429,11 +436,16 @@ export function modelsView(): View {
               const on = new Set(picked());
               if (on.has(val) && on.size > 1) on.delete(val); else on.add(val);
               const ids = gpus.map((g) => String(g.index)).filter((x) => on.has(x));
+              const before = picked().length;
               v.gpu = ids.length === gpus.length ? "all" : ids.join(",");
+              // a second card on a dense model is used for its memory: the layers divided; a mixture of experts overflows to it
+              if (before === 1 && ids.length > 1 && kind()) v.mode = kind() === "dense" ? "split" : "peer";
             } else { v[k] = val; open = null; }
             changed();
             return;
           }
+          const sw = t.closest<HTMLElement>("[data-sw]");
+          if (sw) { v.pool = v.pool === "full" ? "" : "full"; changed(); return; }
           const q = t.closest<HTMLElement>("[data-ctx]");
           if (q) { v.ctx = q.dataset.ctx as string; input.value = v.ctx; changed(); return; }
           const fix = t.closest<HTMLElement>("[data-set]");

@@ -25,8 +25,18 @@ const HEADER: u64 = 65536;
 const MAGIC: &[u8] = b"BASALTMF";
 const ENTRY: usize = 128;
 /// The entry keys that change a plan, as the engine's flags.
-const FLAGS: &[&str] =
-    &["gpu", "gpu-mode", "gpu-share", "kv", "max-context", "ple-io", "vram-reserve-mib", "expert-cache"];
+const FLAGS: &[&str] = &[
+    "gpu",
+    "gpu-mode",
+    "gpu-share",
+    "kv",
+    "kv-pool",
+    "max-context",
+    "max-running",
+    "ple-io",
+    "vram-reserve-mib",
+    "expert-cache",
+];
 /// What the app says when the installed engine has no memory section in its plan.
 pub const UPDATE: &str = "Update the engine to see the fit";
 
@@ -802,7 +812,20 @@ mod tests {
                        "max-context": 262144, "vision": 1, "ple-io": "ram", "kv-pool": "full", "gpu-share": ""});
         assert_eq!(
             flags(&e),
-            ["--gpu", "0,1", "--gpu-mode", "peer", "--kv", "int8", "--max-context", "262144", "--ple-io", "ram"]
+            [
+                "--gpu",
+                "0,1",
+                "--gpu-mode",
+                "peer",
+                "--kv",
+                "int8",
+                "--kv-pool",
+                "full",
+                "--max-context",
+                "262144",
+                "--ple-io",
+                "ram"
+            ]
         );
         assert!(flags(&json!({})).is_empty());
     }

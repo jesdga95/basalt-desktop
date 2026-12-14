@@ -38,11 +38,28 @@ describe("fit bars", () => {
     const segs = cardSegs(peer.memory!.cards[0], peer.memory!);
     expect(segs.map((s) => s.kind)).toEqual(["taken", "weights", "kv", "work", "experts", "reserve"]);
     expect(segs.find((s) => s.kind === "experts")?.label).toBe("Experts 100%");
-    expect(segs.find((s) => s.kind === "kv")?.label).toBe("KV 0.1 GB now, 3.0 GB full");
+    expect(segs.find((s) => s.kind === "kv")?.label).toBe("KV 0.1 GB");
     const side = cardSegs(peer.memory!.cards[1], peer.memory!);
     // the peer's 3 MB of runtime would read 0.0 GB: left out
     expect(side.map((s) => s.kind)).toEqual(["taken", "experts", "reserve"]);
-    expect(side.find((s) => s.kind === "experts")?.label).toBe("Experts 88%");
+    expect(side.find((s) => s.kind === "experts")?.label).toBe("Expert copies 88%");
+  });
+  it("draws one KV figure: what the plan backs, which a full pool makes the whole context", () => {
+    const m = structuredClone(peer.memory!);
+    m.cards[0].kv = { bytes: 0, per_token: 12100, full: 3 * 1024 ** 3 };
+    const none = cardSegs(m.cards[0], m).find((s) => s.kind === "kv");
+    expect(none).toBeUndefined();
+    m.cards[0].kv.bytes = 1024 ** 3;
+    const kv = cardSegs(m.cards[0], m).find((s) => s.kind === "kv")!;
+    expect(kv.label).toBe("KV 1.0 GB");
+    expect(kv.bytes).toBe(1024 ** 3);
+    m.cards[0].kv.bytes = m.cards[0].kv.full;
+    expect(cardSegs(m.cards[0], m).find((s) => s.kind === "kv")!.label).toBe("KV 3.0 GB");
+  });
+  it("call the RAM's experts a copy when no expert is only there", () => {
+    const m = structuredClone(ram.memory!);
+    m.host.experts = 0;
+    expect(hostSegs(m)[0].label).toMatch(/^Expert copy /);
   });
   it("show the experts read from RAM", () => {
     expect(hostSegs(ram.memory!)[0].label).toBe("Experts 17 GB");

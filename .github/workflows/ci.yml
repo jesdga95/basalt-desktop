@@ -249,6 +249,19 @@ jobs:
             E2E_MANAGER_DATA="$data/box/data" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18171 E2E_WORK_DIR="$data/work" \
             timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-fit4.cjs "$data/shots"
           kill "$(cat "$data/box/manager.pid")" || true
+      - name: The model settings by kind of model (card mode hints, refusals, the KV pool's Preallocate) on the stand-in engine
+        if: runner.os != 'macOS'
+        run: |
+          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
+          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
+          data="$RUNNER_TEMP/modes"
+          mkdir -p "$data"
+          E2E_BOX_GPU=fake-gpu-two sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
+          set -a; . "$data/box.env"; set +a
+          BASALT_E2E_USER_DATA="$data/app" \
+            E2E_MANAGER_DATA="$data/box/data" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18171 E2E_WORK_DIR="$data/work" \
+            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-modes.cjs "$data/shots"
+          kill "$(cat "$data/box/manager.pid")" || true
       # macOS has no engine to run here: the app must open with its bundled agent and show its pages
       - name: Open the app with the bundled agent (macOS)
         if: runner.os == 'macOS'

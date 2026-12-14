@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardsValue, peerMost, pickerHtml, planHtml, verdictOf } from "../src/renderer/modelsettings";
+import { cardsValue, draftEntry, switchHtml, kindOf, MODE_HINT, peerMost, pickerHtml, planHtml, refusalOf, verdictOf } from "../src/renderer/modelsettings";
 import type { FitAnswer } from "../src/renderer/fit";
 import plans from "./fit-plans.json";
 import fake from "./fit-plans-fake.json";
@@ -32,7 +32,7 @@ describe("a model's settings", () => {
   it("names the verdict and a short line under it", () => {
     expect(verdictOf(peer.memory!)).toMatchObject({ word: "Fits on the cards", line: "All VRAM" });
     expect(verdictOf(ram.memory!).word).toBe("Experts in RAM");
-    expect(verdictOf(ram.memory!).line).toMatch(/^\d+% in VRAM$/);
+    expect(verdictOf(ram.memory!).line).toBe("51% in VRAM when full");
     expect(verdictOf(no.memory!).word).toBe("Doesn't fit");
     expect(verdictOf(no.memory!).line).toMatch(/^Short \d/);
   });
@@ -65,5 +65,64 @@ describe("a model's settings", () => {
   it("reads the most cards peer takes from the engine's refusal", () => {
     expect(peerMost({ error: "gpu-mode peer: Qwen4-35B-A3B takes at most 4 cards (the main card and 3 peers); gpu names 8" } as FitAnswer)).toBe(4);
     expect(peerMost({ error: "something else" } as FitAnswer)).toBe(0);
+  });
+
+  const cards = ["0", "1"];
+  const x = { ctx: "", kv: "", gpu: "all", mode: "peer", ple: "", pool: "" };
+
+  it("names every card whenever a mode goes with them, even when the entry named none", () => {
+    // the bug: all cards picked on an entry with no gpu sent no gpu but gpu-mode peer, which the engine reads as one card
+    expect(draftEntry(x, cards, "")).toMatchObject({ gpu: "0,1", "gpu-mode": "peer" });
+    expect(draftEntry(x, cards, "0")).toMatchObject({ gpu: "0,1", "gpu-mode": "peer" });
+    expect(draftEntry({ ...x, gpu: "0,1", mode: "split" }, cards, "0")).toMatchObject({ gpu: "0,1", "gpu-mode": "split" });
+  });
+
+  it("sends no mode for one card, and an unset gpu is one card", () => {
+    expect(draftEntry({ ...x, gpu: "1" }, cards, "0")).toMatchObject({ gpu: "1", "gpu-mode": null });
+    expect(draftEntry({ ...x, gpu: "" }, cards, "")).toMatchObject({ gpu: null, "gpu-mode": null });
+    expect(draftEntry({ ...x, gpu: "all" }, ["0"], "")).toMatchObject({ gpu: null, "gpu-mode": null });
+  });
+
+  it("says what peer does by the kind of model, never guessing", () => {
+    expect(MODE_HINT("peer", "moe")).toBe("Expert overflow");
+    expect(MODE_HINT("peer", "dense")).toBe("Prompt help");
+    expect(MODE_HINT("split", "dense")).toBe("Layers divided");
+    expect(MODE_HINT("split", "moe")).toBe("Layers divided");
+    expect(MODE_HINT("peer", null)).toBe("Peer card");
+  });
+
+  it("takes the kind from the catalog row, else the plan's experts", () => {
+    expect(kindOf(undefined, "dense")).toBe("dense");
+    expect(kindOf(peer, "moe")).toBe("moe");
+    expect(kindOf(peer, undefined)).toBe("moe");
+    expect(kindOf({ memory: { ...peer.memory!, experts: { total: 0, bytes: 0 } } } as FitAnswer, undefined)).toBe("dense");
+    expect(kindOf({ memory: { ...peer.memory!, experts: { total: 0, bytes: 0 } } } as FitAnswer, "moe")).toBe("moe");
+    expect(kindOf(undefined, undefined)).toBeNull();
+  });
+
+  it("puts the engine's refusals in the app's words, and an unknown one behind a hover", () => {
+    expect(refusalOf('gpu-mode peer: gpu names one card (gpu "0"); a mode needs two or more').line).toBe("Mode needs two cards");
+    expect(refusalOf("gpu-mode peer: Qwen4-35B-A3B takes at most 4 cards (the main card and 3 peers); gpu names 8").line).toBe("Max 4 cards");
+    expect(refusalOf("gpu-mode split: GLM-5.2 does not run it; it runs peer").line).toBe("Split not supported");
+    expect(refusalOf("gpu 3: 2 GPUs are visible (0-1)").line).toBe("Card not found");
+    const odd = refusalOf("the sky fell");
+    expect(odd).toEqual({ line: "Engine said no", known: false });
+    const html = planHtml({ kind: "plan", a: { error: "the sky fell" } as FitAnswer, fixes: [] });
+    expect(html).toContain("<h3>Can't start like this</h3>");
+    expect(html).toContain('<p title="the sky fell">Engine said no</p>');
+    const known = planHtml({ kind: "plan", a: { error: 'gpu-mode peer: gpu names one card (gpu "0"); a mode needs two or more' } as FitAnswer, fixes: [] });
+    expect(known).toContain("<p>Mode needs two cards</p>");
+    expect(known).not.toContain("gpu names one card");
+  });
+
+  it("names the KV pool's switch by its state and says when experts leave as the KV grows", () => {
+    expect(switchHtml("pool", "Preallocate", "Grows as used", false)).toContain('role="switch" aria-checked="false"');
+    expect(switchHtml("pool", "Preallocate", "Full context held", true)).toContain('aria-checked="true"');
+    expect(draftEntry({ ...x, pool: "full" }, cards, "0")).toMatchObject({ "kv-pool": "full" });
+    expect(draftEntry(x, cards, "0")).toMatchObject({ "kv-pool": null });
+    const m = structuredClone(ram.memory!);
+    expect(verdictOf(m).line).toMatch(/^\d+% in VRAM when full$/);
+    m.cards[0].experts.full = m.cards[0].experts.count;
+    expect(verdictOf(m).line).toMatch(/^\d+% in VRAM$/);
   });
 });
