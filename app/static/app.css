@@ -92,6 +92,7 @@ body.mac:not(.fs) .win.side-off .top { padding-left: 92px; }
 .hs { width: 8px; height: 9px; min-width: 8px; min-height: 9px; max-width: 8px; max-height: 9px; flex: none; display: inline-block; shape-rendering: geometricPrecision; }
 .hs path { fill: currentColor; }
 .hs.ready { color: #7fbf8e; } .hs.starting { color: #d9a35a; animation: hsp 1.6s ease-in-out infinite; } .hs.offline { color: #e0786c; } .hs.idle { color: #5f6268; }
+.pm .hs { width: 10px; height: 11px; min-width: 10px; min-height: 11px; max-width: 10px; max-height: 11px; }
 @keyframes hsp { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .hs.starting { animation: none; } }
 /* the loader (dom.ts hexLoad): a light running around a grey hexagon outline */
@@ -111,7 +112,7 @@ body.mac:not(.fs) .win.side-off .top { padding-left: 92px; }
 .ctx button:hover { background: var(--hover); }
 .ctx button .ic { width: 16px; height: 16px; color: var(--fg3); }
 /* the app's popover (popmenu.ts): near-black surface, hairline, small corners, a deep tight shadow, opening upward */
-.pm { position: absolute; z-index: 6; background: #141517; border: 1px solid var(--hover); border-radius: 6px; box-shadow: 0 12px 28px rgba(0, 0, 0, .6); padding: 4px; display: flex; flex-direction: column; gap: 1px; bottom: calc(100% + 6px); left: 0; width: 300px; max-height: calc(100vh - 80px); overflow: auto; }
+.pm { position: absolute; z-index: 6; background: #141517; border: 1px solid var(--hover); border-radius: 6px; box-shadow: 0 12px 28px rgba(0, 0, 0, .6); padding: 4px; display: flex; flex-direction: column; gap: 2px; bottom: calc(100% + 6px); left: 0; width: 300px; max-height: calc(100vh - 80px); overflow: auto; }
 .pm[hidden] { display: none; }
 .pm .pl { font-size: 12px; color: var(--fg3); padding: 6px 8px 4px; }
 .pm .ps { height: 1px; background: var(--hover); margin: 4px 2px; flex: none; }

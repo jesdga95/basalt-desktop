@@ -10,6 +10,8 @@ describe("the composer's + menu", () => {
     expect(l.filter((e) => "check" in e && e.check).map((e) => (e as { id: string }).id)).toEqual(["model:b"]);
     expect(JSON.stringify(l)).toContain("hs ready");
     expect(JSON.stringify(l)).toContain("hs starting");
+    expect(JSON.stringify(l)).toContain("hs idle");
+    expect(JSON.stringify(plusEntries([{ id: "a", status: { value: "failed" } }, { id: "b", status: { value: "unloaded" } }], "a"))).toContain("hs offline");
   });
   it("leaves the Model section out for one model or none", () => {
     expect(ids(plusEntries([{ id: "a" }], "a"))).toEqual(["attach", "agent"]);
