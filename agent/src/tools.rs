@@ -81,12 +81,18 @@ pub fn describe(name: &str, r: &Value) -> (String, String) {
         "run" => {
             let exit = match r["exit"].as_i64() {
                 Some(c) => format!("exit {c}"),
+                None if r["stopped"] == true => "stopped by the user".into(),
                 None if r["timed_out"] == true => "stopped at the time limit".into(),
                 None => "ended by a signal".into(),
             };
             (
                 format!("{exit} after {:.1} s\n{}", n(r, "seconds"), text("output")),
-                crate::work::run::summary(&text("output"), r["exit"].as_i64(), r["timed_out"] == true),
+                crate::work::run::summary(
+                    &text("output"),
+                    r["exit"].as_i64(),
+                    r["timed_out"] == true,
+                    r["stopped"] == true,
+                ),
             )
         }
         _ => (r.to_string(), String::new()),
@@ -164,7 +170,7 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             x["output"] = json!(o);
         })
     };
-    let mut result = match ctx.app.work.tool(&folder.id, name, &args, ctx.model.auto, &out).await? {
+    let mut result = match ctx.app.work.tool(&folder.id, name, &args, ctx.model.auto, &ctx.cancel, &out).await? {
         Answer::Done(v) => v,
         Answer::Pending(p) => {
             let id = p["id"].as_str().unwrap_or("").to_string();
@@ -179,7 +185,7 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             // the held edit or command stays on the turn, so its card still shows what was applied or skipped
             turns.edit(t, |x| x["decided"] = json!(if d.yes { "approved" } else { "denied" }));
             turns.flush();
-            let r = ctx.app.work.decide(&folder.id, &id, d.yes, &out).await?;
+            let r = ctx.app.work.decide(&folder.id, &id, d.yes, &ctx.cancel, &out).await?;
             if !d.yes {
                 let what = if name == "run" { "command" } else { "edit" };
                 let why = d.reason.trim();

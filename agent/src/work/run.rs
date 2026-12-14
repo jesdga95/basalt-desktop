@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tokio_util::sync::CancellationToken;
 
 const OUTPUT_MAX: usize = 32 << 10;
 pub const TIMEOUT: Duration = Duration::from_secs(300);
@@ -10,11 +11,13 @@ pub const TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Serialize, Debug)]
 pub struct Ran {
     pub command: String,
-    /// The exit code; None when the command was stopped at the time limit or by a signal.
+    /// The exit code; None when the command was stopped (at the time limit or by the user) or ended by a signal.
     pub exit: Option<i32>,
     pub output: String,
     pub seconds: f64,
     pub timed_out: bool,
+    /// The user pressed stop while it ran.
+    pub stopped: bool,
 }
 
 /// The head and tail of `s` when it is longer than `max` bytes, with a line saying how much was left out.
@@ -33,11 +36,34 @@ pub fn clip(s: &str, max: usize) -> String {
     format!("{}\n[... {} bytes left out ...]\n{}", &s[..head], tail - head, &s[tail..])
 }
 
+/// How long the command's processes get to leave after the polite signal before they are killed.
+const GRACE: Duration = Duration::from_secs(2);
+
 /// Run `command` in `dir` with the user's shell. Output, stdout and stderr as they come, goes to `out` piece by piece
-/// while the command runs, so a screen can follow it; the result keeps it whole (clipped).
-pub async fn run(dir: &Path, command: &str, timeout: Duration, out: &(dyn Fn(&str) + Sync)) -> Result<Ran, String> {
+/// while the command runs, so a screen can follow it; the result keeps it whole (clipped). The command ends at the
+/// time limit or when `cancel` fires (the user pressed stop): its whole process tree is ended, and the result says
+/// which, with the output so far.
+pub async fn run(
+    dir: &Path,
+    command: &str,
+    timeout: Duration,
+    cancel: &CancellationToken,
+    out: &(dyn Fn(&str) + Sync),
+) -> Result<Ran, String> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
+    let start = Instant::now();
+    let ran = |text: String, exit: Option<i32>, timed_out: bool, stopped: bool| Ran {
+        command: command.to_string(),
+        exit,
+        output: clip(&text, OUTPUT_MAX),
+        seconds: start.elapsed().as_secs_f64(),
+        timed_out,
+        stopped,
+    };
+    if cancel.is_cancelled() {
+        return Ok(ran(STOPPED.into(), None, false, true));
+    }
     let mut cmd = if cfg!(windows) {
         let mut c = tokio::process::Command::new("cmd");
         c.args(["/C", command]);
@@ -48,7 +74,9 @@ pub async fn run(dir: &Path, command: &str, timeout: Duration, out: &(dyn Fn(&st
         c
     };
     cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let start = Instant::now();
+    // its own process group, so the whole tree can be signalled at once
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("{command}: {e}"))?;
     let (mut so, mut se) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
     let mut text = String::new();
@@ -56,43 +84,87 @@ pub async fn run(dir: &Path, command: &str, timeout: Duration, out: &(dyn Fn(&st
     let (mut so_open, mut se_open) = (true, true);
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
-    let mut timed_out = false;
+    let (mut timed_out, mut stopped) = (false, false);
     while so_open || se_open {
         let piece = tokio::select! {
             r = so.read(&mut a), if so_open => match r { Ok(0) | Err(_) => { so_open = false; continue } Ok(n) => String::from_utf8_lossy(&a[..n]).into_owned() },
             r = se.read(&mut b), if se_open => match r { Ok(0) | Err(_) => { se_open = false; continue } Ok(n) => String::from_utf8_lossy(&b[..n]).into_owned() },
             _ = &mut deadline => { timed_out = true; break }
+            _ = cancel.cancelled() => { stopped = true; break }
         };
         out(&piece);
         text.push_str(&piece);
     }
-    let exit = if timed_out {
-        let _ = child.kill().await;
-        text.push_str(&format!("\nstopped after {} s", timeout.as_secs()));
-        None
-    } else {
+    let mut exit = None;
+    if !timed_out && !stopped {
+        // the pipes are closed; the shell may still be finishing
         tokio::select! {
-            s = child.wait() => s.map_err(|e| format!("{command}: {e}"))?.code(),
-            _ = &mut deadline => { let _ = child.kill().await; timed_out = true; None }
+            s = child.wait() => exit = s.map_err(|e| format!("{command}: {e}"))?.code(),
+            _ = &mut deadline => timed_out = true,
+            _ = cancel.cancelled() => stopped = true,
         }
+    }
+    if timed_out || stopped {
+        end_tree(&mut child).await;
+        let note = if stopped { STOPPED.to_string() } else { format!("stopped after {} s", timeout.as_secs()) };
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&note);
+        out(&format!("\n{note}"));
+    }
+    Ok(ran(text, exit, timed_out, stopped))
+}
+
+pub const STOPPED: &str = "stopped by the user";
+
+/// End the command's whole tree: the polite signal first, a short grace, then the kill. Orphans of the shell
+/// (servers, sleeps, background jobs) go with it, so none keeps the output pipes open.
+#[cfg(unix)]
+async fn end_tree(child: &mut tokio::process::Child) {
+    let Some(pgid) = child.id().map(|p| p as libc::pid_t) else {
+        return; // already reaped
     };
-    Ok(Ran {
-        command: command.to_string(),
-        exit,
-        output: clip(&text, OUTPUT_MAX),
-        seconds: start.elapsed().as_secs_f64(),
-        timed_out,
-    })
+    // SAFETY: kill(2) on a process group this function created; no memory is touched.
+    let alive = |sig: libc::c_int| unsafe { libc::kill(-pgid, sig) == 0 };
+    alive(libc::SIGTERM);
+    let until = Instant::now() + GRACE;
+    while Instant::now() < until {
+        let _ = child.try_wait(); // reap the shell, so its group is not kept by a zombie
+        if !alive(0) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    alive(libc::SIGKILL);
+    let _ = child.wait().await;
+}
+
+/// `taskkill /T /F` ends the shell and everything it started. (A Job Object would also catch processes that leave
+/// the tree, but its Win32 calls cannot be built or tried from this box.)
+#[cfg(windows)]
+async fn end_tree(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        let _ = tokio::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.kill().await;
 }
 
 /// A short line for a finished command: the test count when its output reports one ("12 passed"), else its exit.
-pub fn summary(output: &str, exit: Option<i64>, timed_out: bool) -> String {
+pub fn summary(output: &str, exit: Option<i64>, timed_out: bool, stopped: bool) -> String {
     let passed = last_count(output, "passed");
     let failed = last_count(output, "failed").filter(|n| *n > 0);
     match (passed, failed, exit) {
         (_, Some(f), _) => format!("{f} failed"),
         (Some(p), None, Some(0)) => format!("{p} passed"),
         (_, _, Some(c)) => format!("exit {c}"),
+        _ if stopped => "stopped by you".into(),
         _ if timed_out => "stopped at the time limit".into(),
         _ => "ended by a signal".into(),
     }
@@ -127,21 +199,103 @@ mod tests {
         std::fs::write(d.path().join("here.txt"), "x").unwrap();
         let list = if cfg!(windows) { "dir /b" } else { "ls" };
         let seen = std::sync::Mutex::new(String::new());
-        let r = run(d.path(), list, TIMEOUT, &|p| seen.lock().unwrap().push_str(p)).await.unwrap();
+        let r = run(d.path(), list, TIMEOUT, &CancellationToken::new(), &|p| seen.lock().unwrap().push_str(p))
+            .await
+            .unwrap();
         assert_eq!(r.exit, Some(0));
         assert!(r.output.contains("here.txt"));
         assert!(seen.lock().unwrap().contains("here.txt"));
         let slow = if cfg!(windows) { "ping -n 5 127.0.0.1" } else { "sleep 5" };
-        let r = run(d.path(), slow, Duration::from_millis(200), &|_| {}).await.unwrap();
-        assert!(r.timed_out && r.exit.is_none());
+        let r = run(d.path(), slow, Duration::from_millis(200), &CancellationToken::new(), &|_| {}).await.unwrap();
+        assert!(r.timed_out && r.exit.is_none() && !r.stopped);
+        assert!(r.output.contains("stopped after 0 s"));
+    }
+
+    #[cfg(unix)]
+    mod stop {
+        use super::*;
+
+        /// Stop `command` after `after`; the result and how long the stop took.
+        async fn stopped(command: &str, after: Duration, timeout: Duration) -> (Ran, Duration) {
+            let d = tempfile::tempdir().unwrap();
+            let cancel = CancellationToken::new();
+            let c2 = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                c2.cancel();
+            });
+            let t = Instant::now();
+            let r = run(d.path(), command, timeout, &cancel, &|_| {}).await.unwrap();
+            (r, t.elapsed())
+        }
+
+        fn gone(pid: i32) -> bool {
+            // SAFETY: signal 0 only checks that the group exists.
+            unsafe { libc::kill(-pid, 0) != 0 }
+        }
+
+        /// Whether the group is empty within a moment (the kernel takes a beat to reap the killed).
+        async fn group_ends(pgid: i32) -> bool {
+            let until = Instant::now() + Duration::from_secs(3);
+            while !gone(pgid) && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            gone(pgid)
+        }
+
+        #[tokio::test]
+        async fn stop_ends_a_long_command_at_once_and_keeps_its_output() {
+            let (r, took) = stopped("echo before; sleep 1000", Duration::from_millis(300), TIMEOUT).await;
+            assert!(took < Duration::from_secs(5), "took {took:?}");
+            assert!(r.stopped && !r.timed_out && r.exit.is_none());
+            assert!(r.output.starts_with("before\n") && r.output.ends_with(STOPPED), "{}", r.output);
+        }
+
+        #[tokio::test]
+        async fn stop_before_the_start_runs_nothing() {
+            let d = tempfile::tempdir().unwrap();
+            let cancel = CancellationToken::new();
+            cancel.cancel();
+            let r = run(d.path(), "touch ran", TIMEOUT, &cancel, &|_| {}).await.unwrap();
+            assert!(r.stopped && !d.path().join("ran").exists());
+        }
+
+        #[tokio::test]
+        async fn stop_and_timeout_end_background_children_too() {
+            for stop in [true, false] {
+                // the shell prints its group id, starts a background sleep and waits on another
+                let cmd = "echo $$; sleep 1000 & sleep 1000";
+                let (after, timeout) = if stop {
+                    (Duration::from_millis(400), TIMEOUT)
+                } else {
+                    (Duration::from_secs(3600), Duration::from_millis(400))
+                };
+                let (r, took) = stopped(cmd, after, timeout).await;
+                assert!(took < Duration::from_secs(5), "took {took:?}");
+                assert_eq!((r.stopped, r.timed_out), (stop, !stop));
+                let pgid: i32 = r.output.lines().next().unwrap().parse().unwrap();
+                assert!(group_ends(pgid).await, "processes of group {pgid} survived (stop: {stop})");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_command_that_ignores_the_polite_signal_is_killed_after_the_grace() {
+            let (r, took) =
+                stopped("trap '' TERM; echo $$; while true; do sleep 1; done", Duration::from_millis(400), TIMEOUT)
+                    .await;
+            assert!(r.stopped);
+            assert!(took >= GRACE && took < GRACE + Duration::from_secs(3), "took {took:?}");
+            assert!(group_ends(r.output.lines().next().unwrap().parse().unwrap()).await);
+        }
     }
 
     #[test]
     fn a_test_run_is_summed_up_by_its_counts() {
-        assert_eq!(summary("test result: ok. 12 passed; 0 failed; finished", Some(0), false), "12 passed");
-        assert_eq!(summary("Tests:       2 failed, 7 passed, 9 total", Some(1), false), "2 failed");
-        assert_eq!(summary("all good", Some(0), false), "exit 0");
-        assert_eq!(summary("nothing passed here", Some(3), false), "exit 3");
-        assert_eq!(summary("", None, true), "stopped at the time limit");
+        assert_eq!(summary("test result: ok. 12 passed; 0 failed; finished", Some(0), false, false), "12 passed");
+        assert_eq!(summary("Tests:       2 failed, 7 passed, 9 total", Some(1), false, false), "2 failed");
+        assert_eq!(summary("all good", Some(0), false, false), "exit 0");
+        assert_eq!(summary("nothing passed here", Some(3), false, false), "exit 3");
+        assert_eq!(summary("", None, true, false), "stopped at the time limit");
+        assert_eq!(summary("", None, false, true), "stopped by you");
     }
 }

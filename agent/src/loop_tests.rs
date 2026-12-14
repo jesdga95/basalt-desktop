@@ -296,6 +296,28 @@ async fn auto_mode_runs_a_command_and_streams_its_output_into_the_step() {
     assert_eq!((t[2]["exit"].as_i64(), t[2]["note"].as_str()), (Some(0), Some("3 passed")));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_ends_a_running_command_and_the_step_shows_it_stopped() {
+    let call = call_reply(&[("r1", "run", r#"{"command":"echo started; sleep 1000"}"#)]);
+    let mut r = rig(vec![&call, &text_reply("never")]).await;
+    r.ctx = Ctx::new(r.app.clone(), Model { auto: true, ..r.ctx.model.clone() });
+    let agent = work_agent(&r);
+    let (ctx, turns) = (r.ctx.clone(), r.turns.clone());
+    let task = tokio::spawn(async move { run(&ctx, &turns, Some(&agent), true).await });
+    while !r.turns.snapshot().iter().any(|t| t["output"].as_str().is_some_and(|o| o.contains("started"))) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let t0 = std::time::Instant::now();
+    r.ctx.stop();
+    assert_eq!(task.await.unwrap(), Outcome::Stopped);
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    let t = r.turns.snapshot();
+    assert_eq!(t[2]["note"], "stopped by you");
+    assert!(t[2]["output"].as_str().unwrap().contains("started"));
+    assert!(t[2]["content"].as_str().unwrap().starts_with("stopped by the user"));
+}
+
 #[tokio::test]
 async fn stopping_denies_every_held_call_and_marks_the_turn_stopped() {
     let calls = call_reply(&[
@@ -420,6 +442,9 @@ fn results_read_as_the_model_and_the_row_expect() {
         ("a.ts:3: legend".into(), "1 match".into())
     );
     assert_eq!(describe("run", &json!({"exit": 0, "seconds": 4.21, "output": "ok"})).1, "exit 0");
+    assert!(describe("run", &json!({"exit": null, "stopped": true, "seconds": 3, "output": ""}))
+        .0
+        .starts_with("stopped by the user"));
     assert!(describe("run", &json!({"exit": null, "timed_out": true, "seconds": 300, "output": ""}))
         .0
         .starts_with("stopped at the time limit"));
