@@ -98,7 +98,7 @@ export function settingsView(): View {
       req<{ path: string; text: string; schema: boolean; problems: Problem[]; valid: boolean }>("GET", "/m/v1/config"),
       req<Saved[]>("GET", "/m/v1/config/history"),
     ]);
-    path = c.path; saved = c.text; schema = c.schema; history = h.slice().reverse();
+    path = c.path; saved = c.text; schema = c.schema; history = h.slice().sort((a, b) => b.time - a.time);
     if (!draft || draft === saved) draft = saved;
     const asked = pending.length > 0;
     for (const f of pending.splice(0)) {
@@ -202,7 +202,7 @@ export function settingsView(): View {
   }
 
   function historyHtml(): string {
-    return `<p class="h2 gap">Earlier saves</p><div class="list">${history.length ? history.slice(0, 12).map((h) => `<div class="mrow two${viewing?.id === h.id ? " cur" : ""}"><div><b>Save ${esc(h.id)}</b><span>${esc(ago(h.time))} · ${esc(size(h.size))}</span></div><button type="button" class="btn" data-ver="${esc(h.id)}">View</button></div>`).join("") : `<p class="pnull">No earlier saves yet. The running file is kept here before every save.</p>`}</div>`;
+    return `<p class="h2 gap">Earlier saves</p><div class="list">${history.length ? history.slice(0, 12).map((h) => `<div class="mrow two${viewing?.id === h.id ? " cur" : ""}"><div><b>${esc(ago(h.time).replace(/^./, (c) => c.toUpperCase()))}</b><span>${esc(size(h.size))}</span></div><button type="button" class="btn" data-ver="${esc(h.id)}">View</button></div>`).join("") : `<p class="pnull">No earlier saves yet. The running file is kept here before every save.</p>`}</div>`;
   }
 
   /** One line of checks under the editor: syntax (here, live), model files and schema (the Manager's); a problem jumps to its line. */
