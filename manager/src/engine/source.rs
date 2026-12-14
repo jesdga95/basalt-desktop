@@ -215,8 +215,11 @@ pub struct DoctorLine {
     pub detail: String,
 }
 
-/// The first letter in upper case.
+/// The first letter in upper case; an abbreviation the doctor writes in lower case ("ram") in capitals.
 pub fn sentence(s: &str) -> String {
+    if s == "ram" {
+        return "RAM".into();
+    }
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
@@ -513,6 +516,12 @@ pub fn config_schema(dir: &Path) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::hw::Gpu;
+
+    #[test]
+    fn the_ram_label_is_in_capitals() {
+        assert_eq!(sentence("ram"), "RAM");
+        assert_eq!(sentence("disk"), "Disk");
+    }
 
     fn machine() -> Machine {
         Machine {
