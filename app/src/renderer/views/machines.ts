@@ -62,14 +62,14 @@ export function machinesView(): View {
       if (el.querySelector("[data-sshscreen]")) { syncSsh(); return; }
       h = `<section class="screen" data-sshscreen><h1>Set up Basalt on a PC over SSH.</h1>`
         + `<p class="lede">Basalt signs in with your SSH keys, installs itself on the PC and pairs with this ${mac ? "Mac" : "PC"}. No code needed.</p>`
-        + `<div data-sshfields><div class="field"><label for="o-ssh">Host</label><input id="o-ssh" class="mono" data-sshhost placeholder="server.local" value="${esc(ssh.host)}" spellcheck="false" autocomplete="off"></div>`
-        + `<div class="field"><label for="o-user">User</label><input id="o-user" class="mono" data-sshuser placeholder="jay" value="${esc(ssh.user)}" spellcheck="false" autocomplete="off"></div>`
+        + `<div data-sshfields><div class="field"><label for="o-user">User</label><input id="o-user" class="mono" data-sshuser placeholder="admin" value="${esc(ssh.user)}" spellcheck="false" autocomplete="off"></div>`
+        + `<div class="field"><label for="o-ssh">Host</label><input id="o-ssh" class="mono" data-sshhost placeholder="server.local" value="${esc(ssh.host)}" spellcheck="false" autocomplete="off"></div>`
         + `<div class="field"><label for="o-opts">SSH options, if you need any</label><input id="o-opts" class="mono" data-sshargs placeholder="-p 2222 -i ~/.ssh/server" value="${esc(ssh.args)}" spellcheck="false" autocomplete="off"></div></div>`
         + `<ol class="steps" data-steps aria-live="polite" hidden></ol><p class="err" data-ssherr hidden></p>`
         + `<div class="actions"><button type="button" class="btn primary" data-install></button><button type="button" class="quiet" data-sshedit hidden>Change the address</button><button type="button" class="quiet" data-obback="list">Back</button></div></section>`;
     }
     html(el.querySelector(".obin") as HTMLElement, h);
-    const first = obStep === "pair" ? [...el.querySelectorAll<HTMLInputElement>("[data-code]")].find((b) => b.value.length < 3) : el.querySelector<HTMLInputElement>(obStep === "ssh" ? "[data-sshhost]" : "[data-host]");
+    const first = obStep === "pair" ? [...el.querySelectorAll<HTMLInputElement>("[data-code]")].find((b) => b.value.length < 3) : el.querySelector<HTMLInputElement>(obStep === "ssh" ? "[data-sshuser]" : "[data-host]");
     if (obStep === "ssh") {
       ssh.list = steps(el.querySelector<HTMLElement>("[data-steps]")!, FIRST_STEPS);
       ssh.reports.forEach((p) => ssh.list!.report(p));
@@ -146,7 +146,17 @@ export function machinesView(): View {
   });
   el.addEventListener("input", (e) => {
     const t = e.target as HTMLInputElement;
-    if (t.dataset.sshhost !== undefined) ssh.host = t.value;
+    if (t.dataset.sshhost !== undefined) {
+      // "admin@server.local" in the host field fills the user too, as ssh reads it
+      const at = t.value.lastIndexOf("@");
+      if (at > 0) {
+        ssh.user = t.value.slice(0, at);
+        ssh.host = t.value.slice(at + 1);
+        t.value = ssh.host;
+        const u = el.querySelector<HTMLInputElement>("[data-sshuser]");
+        if (u) u.value = ssh.user;
+      } else ssh.host = t.value;
+    }
     if (t.dataset.sshuser !== undefined) ssh.user = t.value;
     if (t.dataset.sshargs !== undefined) ssh.args = t.value;
     if (t.dataset.host !== undefined) lan.host = t.value;
