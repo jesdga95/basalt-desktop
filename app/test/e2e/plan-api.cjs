@@ -13,12 +13,12 @@ module.exports = async (h) => {
   if (!(await text()).includes("Only this computer's Basalt app can reach the engine.")) throw new Error("the off line is missing");
   await shot("api-01-off", ".page .s-api");
 
-  await click(".page .s-api [data-shareapi='1']");
+  await click(".page .s-api [data-shareapi]");
   await until(`${sec}.querySelector("[data-sport]")`, "the port field", 60000);
   await js(`(() => { const i = ${sec}.querySelector("[data-sport]"); i.value = "80"; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
-  await until(`${sec}.querySelector(".err")`, "the port error");
+  await until(`${sec}.querySelector(".inl-err:not([hidden])")`, "the port error");
   await js(`(() => { const i = ${sec}.querySelector("[data-sport]"); i.value = "${port}"; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
-  await until(`!${sec}.querySelector(".err") && ${sec}.textContent.includes(":${port}/v1")`, "the URLs on the new port", 60000);
+  await until(`!${sec}.querySelector(".inl-err:not([hidden])") && ${sec}.textContent.includes(":${port}/v1")`, "the URLs on the new port", 60000);
   const t = await text();
   if (!t.includes("OpenAI") || !t.includes("Anthropic") || !t.includes("Model names")) throw new Error(`the section is missing rows: ${t}`);
   await shot("api-02-on", ".page .s-api");
@@ -44,16 +44,16 @@ module.exports = async (h) => {
   await until(`document.querySelector(".dlg [data-dyes]")`, "the regenerate modal");
   await shot("api-05-regenerate");
   await click(".dlg [data-dyes]");
-  await until(`!${sec}.querySelector(".err") && !${sec}.querySelector(".keyv")?.textContent.includes("${before}") && ${sec}.querySelector("[data-keyshow]")`, "the new key", 60000);
+  await until(`!${sec}.querySelector(".inl-err:not([hidden])") && !${sec}.querySelector(".keyv")?.textContent.includes("${before}") && ${sec}.querySelector("[data-keyshow]")`, "the new key", 60000);
   await click(".page .s-api [data-keyshow]");
   await until(`/^[0-9a-f]{64}$/.test(${sec}.querySelector(".keyv")?.textContent ?? "")`, "the new key shown");
   if ((await keyText()) === before) throw new Error("the key did not change");
   await shot("api-05-new-key", ".page .s-api");
 
-  await click(".page .s-api [data-sharekey='0']");
+  await click(".page .s-api [data-sharekey]");
   await until(`${sec}.textContent.includes("Anyone on your network can use this server's models.")`, "the warning", 60000);
   await shot("api-06-no-key", ".page .s-api");
 
-  await click(".page .s-api [data-shareapi='0']");
+  await click(".page .s-api [data-shareapi]");
   await until(`${sec}.textContent.includes("Only this computer's Basalt app can reach the engine.")`, "off again", 60000);
 };

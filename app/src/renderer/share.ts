@@ -9,13 +9,8 @@ export interface Share {
   key: string;
 }
 
-export const MIN_PORT = 1024, MAX_PORT = 65535;
-
-/** The port as typed, or the reason it cannot be used. */
-export function portProblem(text: string): string {
-  const n = Number(text);
-  return text.trim() !== "" && Number.isInteger(n) && n >= MIN_PORT && n <= MAX_PORT ? "" : `A port from ${MIN_PORT} to ${MAX_PORT}.`;
-}
+/** The ports the share can use: the ones above the system's own. */
+export const PORT_SPEC = { min: 1024, max: 65535 };
 
 /** The two base URLs for `address`: the OpenAI one ends in /v1, the Anthropic one does not. */
 export function urls(address: string, port: number): { openai: string; anthropic: string } {

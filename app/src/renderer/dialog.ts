@@ -1,5 +1,5 @@
 // The one dialog of the app, for everything that would otherwise pop up inline. As a confirmation: deleting,
-// forgetting, stopping the engine (the agent's approvals in Ask mode are cards docked above the composer, convo.ts). As a form: a setting's new value, a folder path, a chat's name.
+// forgetting, stopping the engine (the agent's approvals in Ask mode are cards docked above the composer, convo.ts). As a form: a chat's name, a branch's name, a server's address. A setting that is one number, one choice or one switch is not asked here: it is edited in its own row (inline.ts).
 // A dim backdrop and a centred card: a title, one plain sentence, an optional preview (a diff or a command, in its own
 // scroll) or the fields, then the secondary and the primary button. Escape is the secondary, Enter the primary; focus
 // stays inside and goes back where it was. Several asks queue and show one at a time, "1 of 3" in the title row.

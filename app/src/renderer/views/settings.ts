@@ -8,9 +8,10 @@ import { checkJson, highlight, pointerLine, type SyntaxProblem } from "../jsonco
 import { addPack, applyEngine, applyEntry, engineSetting, type Entry } from "../entry";
 import { api, req, S } from "../store";
 import type { Machine } from "./first";
-import { confirmDialog, formDialog, type Ask } from "../dialog";
+import { confirmDialog, type Ask } from "../dialog";
+import { mount, numberRow, slot, switchRow, type InlineRow } from "../inline";
 import { pick } from "../picker";
-import { mask, maskedSnippet, portProblem, snippets, urls, type Share } from "../share";
+import { mask, maskedSnippet, PORT_SPEC, snippets, urls, type Share } from "../share";
 import { act, page, shell, type View } from "./view";
 
 interface Problem { at: string; message: string }
@@ -82,8 +83,22 @@ export function settingsView(): View {
   const asks = new Map<string, Ask>();
   let checkTimer = 0, hwTimer = 0;
   // the API section: what the Manager says, whether the key shows, the port's error, the disclosures, and the texts the copy buttons hold
-  let share: Share | null = null, keyShown = false, portError = "", shareBusy = false, othersOpen = false, snipOpen = false;
+  let share: Share | null = null, keyShown = false, shareBusy = false, othersOpen = false, snipOpen = false;
   let copies: string[] = [];
+  /** The inline rows, built once and kept so a field being typed in survives a redraw of its section. */
+  const kept = new Map<string, InlineRow<never>>();
+  /** Draw a section that holds inline rows: not while one of its rows has the focus (a field being typed in, a menu open),
+   * and only when its markup changed. The rows are mounted after, which also hands them the server's values. */
+  const marks = new Map<HTMLElement, string>();
+  const paintSlots = (b: HTMLElement, markup: string): void => {
+    if ((b.contains(document.activeElement) && document.activeElement?.closest(".inl")) || marks.get(b) === markup) return;
+    marks.set(b, markup); b.innerHTML = markup;
+  };
+  const row = <T,>(key: string, make: () => InlineRow<T>): InlineRow<T> => {
+    let r = kept.get(key) as InlineRow<T> | undefined;
+    if (!r) { r = make(); kept.set(key, r as InlineRow<never>); }
+    return r;
+  };
   /** Edits asked for on the way here (a pack to add, Salty's entry), applied to the draft once the file is loaded. */
   const pending: ((text: string) => string)[] = [];
 
@@ -245,20 +260,25 @@ export function settingsView(): View {
   function drawCache(): void {
     const use = cacheUse(S.frame?.conversation);
     const running = S.server.state === "running";
+    const cacheRows: [string, InlineRow<number>, number, string][] = [];
     const onDisk = (st?.conversations || []).reduce((a, d) => ({ bytes: a.bytes + d.bytes, files: a.files + d.files }), { bytes: 0, files: 0 });
     const lim = (key: string, label: string, says: string) => {
-      const s = engineSetting(saved, key);
-      const own = s.own.map((o) => `${o.alias} sets ${limitWords(o.value)}, which wins for it`).join("; ");
-      const v = Number(s.value ?? 0);
-      return `<div class="mrow"><div><b>${label}</b><span>${esc(own || says)}</span></div><div class="spd">${v ? `<b>${esc(v.toLocaleString("en-US"))}</b> MiB` : "Off"}</div><button type="button" class="btn" data-lim="${key}" data-limv="${v}" data-limn="${esc(label)}">Change</button></div>`;
+      const now = engineSetting(draft, key), was = engineSetting(saved, key);
+      const own = now.own.map((o) => `${o.alias} sets ${limitWords(o.value)}, which wins for it`).join("; ");
+      const v = Number(now.value ?? 0);
+      const r = row(key, () => numberRow({ title: label, hint: says, value: v, width: 76, spec: { min: 0, max: 10_000_000, message: "A number of MiB, or 0" },
+        attr: `data-lim="${key}"`, save: async (n) => { pending.push((text) => applyEngine(text, { [key]: n || null })); await loadConfig(); } }));
+      cacheRows.push([key, r, v, own || (Number(was.value ?? 0) !== v ? "Edited in the config file below; save it there to apply" : says)]);
+      return slot(key);
     };
     const dirs = st?.conversations.length ? folders(st.conversations).map(([dir, n]) => `${midCut(dir, 50)}${n > 1 ? ` (one folder for each of ${n} models)` : ""}`).join("; ") : "";
-    html(box("cache"), `<p class="h2 gap">Conversation cache</p><div class="list">`
+    paintSlots(box("cache"), `<p class="h2 gap">Conversation cache</p><div class="list">`
       + lim(RAM_KEY, "RAM limit", "Recent conversations stay in RAM, so a chat you come back to is not read again; 0 turns it off")
       + lim(DISK_KEY, "Disk limit", "Kept on disk too, if you allow it; 0 turns it off")
       + `<div class="mrow two"><div><b>In use</b><span>${esc(running ? use.ram || "Nothing parked yet" : "Shows while the engine runs; it empties when the engine stops")}</span></div><span class="tag dim">${onDisk.files ? `${esc(size(onDisk.bytes))} on disk` : "Nothing on disk"}</span></div>`
       + (dirs ? `<div class="mrow two"><div><b>Folders</b><span title="${esc((st?.conversations || []).map((d) => d.path).join("\n"))}">${esc(dirs)}</span></div></div>` : "")
       + `</div>` + (onDisk.files || running ? `<div class="pact">` + askBtn("clear", "Clear the conversation cache", { title: "Clear the conversation cache?", text: `This removes ${size(onDisk.bytes)} of saved conversations${running ? " and restarts the engine" : ""}. Chats are kept; their next answer starts cold.`, yes: "Clear", danger: true }, "btn bare") + `</div>` : ""));
+    for (const [k, r, v, h] of cacheRows) mount(box("cache"), k, r, v, h);
   }
 
   function drawFiles(): void {
@@ -310,15 +330,19 @@ export function settingsView(): View {
       copies.push(text);
       return `<button type="button" class="icon" data-cp="${copies.length - 1}" title="${esc(label)}" aria-label="${esc(label)}">${ic("copy")}</button>`;
     };
-    /** A row that is its own on/off switch; pressing it sets the other value. */
-    const row = (name: string, title: string, line: string, on: boolean): string =>
-      `<button type="button" class="mrow two tog" role="switch" aria-checked="${on}" data-${name}="${on ? "0" : "1"}"${shareBusy ? " disabled" : ""}><div><b>${esc(title)}</b><span>${esc(line)}</span></div><i class="sw"></i></button>`;
-    if (!share) { html(box("api"), ""); return; }
+    /** A row that is its own on/off switch, saved through the Manager's share route. */
+    const toggle = (name: "share_api" | "share_key", attr: string, title: string, line: string, on: boolean): string => {
+      mounts.push(() => mount(box("api"), attr, row(attr, () => switchRow({ title, hint: line, on, attr: `data-${attr}=""`, save: (v) => setShare({ [name]: v }) })), on, line));
+      return slot(attr);
+    };
+    const mounts: (() => void)[] = [];
+    if (!share) { paintSlots(box("api"), ""); return; }
     const sh = share;
     const head = `<p class="h2 gap">API</p><div class="list">`
-      + row("shareapi", "Share the API on my network", "Apps on other computers can use this server's models through the OpenAI and Anthropic APIs.", sh.share_api);
+      + toggle("share_api", "shareapi", "Share the API on my network", "Apps on other computers can use this server's models through the OpenAI and Anthropic APIs.", sh.share_api);
     if (!sh.share_api) {
-      html(box("api"), `${head}</div><p class="pnull">Only this computer's Basalt app can reach the engine.</p>`);
+      paintSlots(box("api"), `${head}</div><p class="pnull">Only this computer's Basalt app can reach the engine.</p>`);
+      mounts.forEach((m) => m());
       return;
     }
     const [first, ...others] = sh.addresses;
@@ -326,7 +350,9 @@ export function settingsView(): View {
     const key = needKey ? sh.key : undefined;
     const label = (a: { kind: string; interface: string }): string => (a.kind === "tailscale" ? "Tailscale" : a.interface);
     const rows: string[] = [];
-    rows.push(`<div class="mrow two"><div><b>Port</b><span>From 1024 to 65535</span></div><label class="fld"><input type="text" inputmode="numeric" data-sport value="${esc(sh.share_port)}" aria-label="Port"${shareBusy ? " disabled" : ""}></label></div>`);
+    mounts.push(() => mount(box("api"), "sport", row("sport", () => numberRow({ title: "Port", hint: "Where apps connect", value: sh.share_port, spec: PORT_SPEC, width: 72, attr: "data-sport",
+      save: (n) => setShare({ share_port: n }) })), sh.share_port));
+    rows.push(slot("sport"));
     if (first) {
       const u = urls(first.address, sh.share_port);
       rows.push(`<div class="mrow"><div><b>OpenAI</b><span>Base URL</span></div><code>${esc(u.openai)}</code>${copy(u.openai)}</div>`);
@@ -345,7 +371,7 @@ export function settingsView(): View {
         + askBtn("regen", "Regenerate", { title: "Regenerate the key?", text: "Apps using the old key stop working until you paste the new one.", yes: "Regenerate", danger: true })
         + `</div></div>`);
     }
-    rows.push(row("sharekey", "Require a key", needKey ? "Apps send the key above." : "Apps connect without a key.", needKey));
+    rows.push(toggle("share_key", "sharekey", "Require a key", needKey ? "Apps send the key above." : "Apps connect without a key.", needKey));
     const sn = first ? snippets(first.address, sh.share_port, key, sh.models[0] ?? "model").map((s) => `<div class="snip"><div><b>${esc(s.name)}</b>${copy(s.text)}</div><pre class="mono">${esc(maskedSnippet(s.text, key))}</pre></div>`).join("") : "";
     const more = others.length
       ? `<details class="more" data-more${othersOpen ? " open" : ""}><summary>Other addresses</summary><div class="list">${others.map((a) => {
@@ -353,23 +379,26 @@ export function settingsView(): View {
         return `<div class="mrow"><div><b>${esc(label(a))}</b><span>OpenAI base URL</span></div><code>${esc(u)}</code>${copy(u)}</div>`;
       }).join("")}</div></details>` : "";
     const use = first ? `<details class="more" data-snips${snipOpen ? " open" : ""}><summary>Use it from…</summary><div class="snips">${sn}</div></details>` : "";
-    html(box("api"), `${head}${rows.join("")}${more}${use}</div>`
-      + (portError ? `<p class="err">${esc(portError)}</p>` : "")
+    paintSlots(box("api"), `${head}${rows.join("")}${more}${use}</div>`
       + (!needKey ? `<p class="warnline">Anyone on your network can use this server's models.</p>` : "")
       + (machine?.os === "windows" ? `<p class="pnull">Windows may ask to allow Basalt through the firewall.</p>` : ""));
+    mounts.forEach((m) => m());
   }
 
-  /** Change the sharing settings; the engine restarts when it is running. */
-  async function setShare(patch: Record<string, unknown>): Promise<void> {
-    shareBusy = true; drawApi();
+  /** Change the sharing settings; the engine restarts when it is running. False when the Manager refused (a toast said why). */
+  async function setShare(patch: Record<string, unknown>): Promise<boolean> {
+    if (shareBusy) return false;
+    shareBusy = true;
     const r = await act(() => req<Share>("PATCH", "/m/v1/share", patch));
     shareBusy = false;
-    if (r) { share = r; portError = ""; void shell.refreshServer(); }
+    if (r) { share = r; void shell.refreshServer(); }
     drawApi();
+    return !!r;
   }
 
   async function regenerateKey(): Promise<void> {
-    shareBusy = true; drawApi();
+    if (shareBusy) return;
+    shareBusy = true;
     const r = await act(() => req<Share>("POST", "/m/v1/share/key"));
     shareBusy = false;
     if (r) { share = r; keyShown = false; shell.toast("Made a new key. Paste it into the apps that use this server.", true); void shell.refreshServer(); }
@@ -377,9 +406,12 @@ export function settingsView(): View {
   }
 
   function drawVersions(): void {
-    html(box("versions"), `<p class="h2 gap">Versions</p><div class="list">`
+    paintSlots(box("versions"), `<p class="h2 gap">Versions</p><div class="list">`
       + `<div class="mrow two"><div><b>App</b><span>Basalt for this computer</span></div><div class="spd"><b>0.1.0</b></div></div>`
-      + `<div class="mrow"><div><b>Engine versions kept</b><span>Besides the current one, so switching back needs no download</span></div><div class="spd"><b>${esc(settings?.engine_keep ?? 3)}</b></div><button type="button" class="btn" data-keep>Change</button></div></div>`);
+      + slot("keep") + `</div>`);
+    const keep = settings?.engine_keep ?? 3;
+    mount(box("versions"), "keep", row("keep", () => numberRow({ title: "Engine versions kept", hint: "Besides the current one, so switching back needs no download", value: keep, spec: { min: 0, max: 50 }, attr: "data-keep",
+      save: async (n) => { settings = await req<Settings>("PATCH", "/m/v1/settings", { engine_keep: n }); shell.toast(`Keeping ${settings.engine_keep} engine versions besides the current one.`, true); } })), keep);
   }
 
   function draw(): void { drawTop(); drawConfig(); drawCache(); drawFiles(); drawHw(); drawServers(); drawDevices(); drawApi(); drawVersions(); }
@@ -438,10 +470,6 @@ export function settingsView(): View {
     }
     const cp = t.closest<HTMLElement>("[data-cp]");
     if (cp) { void navigator.clipboard.writeText(copies[Number(cp.dataset.cp)]).then(() => shell.toast("Copied.", true)); return; }
-    const sa = t.closest<HTMLElement>("[data-shareapi]");
-    if (sa) { void setShare({ share_api: sa.dataset.shareapi === "1" }); return; }
-    const sk = t.closest<HTMLElement>("[data-sharekey]");
-    if (sk) { void setShare({ share_key: sk.dataset.sharekey === "1" }); return; }
     if (t.closest("[data-keyshow]")) { keyShown = !keyShown; drawApi(); return; }
     const dir = t.closest<HTMLElement>("[data-dir]");
     if (dir) {
@@ -451,7 +479,7 @@ export function settingsView(): View {
     }
     if (t.closest("[data-checkver]")) { shell.go("engine", { versions: true }); return; }
     if (t.closest("[data-save]")) { void save(); return; }
-    if (t.closest("[data-discard]")) { draft = saved; void runCheck().then(drawConfig); return; }
+    if (t.closest("[data-discard]")) { draft = saved; void runCheck().then(() => { drawConfig(); drawCache(); }); return; }
     const jl = t.closest<HTMLElement>("[data-line]");
     if (jl) { goLine(Number(jl.dataset.line)); return; }
     if (t.closest("[data-askcfg]")) { askSalty("Look over my config file"); return; }
@@ -461,35 +489,9 @@ export function settingsView(): View {
     if (t.closest("[data-unview]")) { viewing = null; drawConfig(); return; }
     const v = t.closest<HTMLElement>("[data-ver]");
     if (v) { void act(() => req<{ id: string; diff: string }>("GET", `/m/v1/config/history/${v.dataset.ver}`)).then((r) => { if (r) { viewing = r; drawConfig(); box("config").scrollIntoView({ block: "start" }); } }); return; }
-    const lim = t.closest<HTMLElement>("[data-lim]");
-    if (lim) {
-      const key = lim.dataset.lim as string;
-      void formDialog({ title: lim.dataset.limn as string, text: "In MiB; 0 turns it off. The change opens as a diff of the config to review.",
-        fields: [{ name: "n", label: "Limit", type: "number", value: lim.dataset.limv, suffix: "MiB" }], yes: "Review",
-        check: (v) => (Number(v.n) >= 0 && v.n !== "" ? "" : "A number of MiB, or 0.") }).then((v) => {
-        if (v) { const n = Math.max(0, Math.round(Number(v.n))); pending.push((text) => applyEngine(text, { [key]: n || null })); void act(loadConfig); }
-      });
-      return;
-    }
-    if (t.closest("[data-keep]")) {
-      void formDialog({ title: "Engine versions kept", text: "Besides the current one, so switching back needs no download.",
-        fields: [{ name: "n", label: "Versions", type: "number", value: String(settings?.engine_keep ?? 3) }], yes: "Save",
-        check: (v) => (Number(v.n) >= 0 && Number(v.n) <= 50 && v.n !== "" ? "" : "From 0 to 50.") }).then((v) => {
-        if (v) void act(async () => { settings = await req<Settings>("PATCH", "/m/v1/settings", { engine_keep: Math.round(Number(v.n)) }); shell.toast(`Keeping ${settings.engine_keep} engine versions besides the current one.`, true); drawVersions(); });
-      });
-      return;
-    }
     const use = t.closest<HTMLElement>("[data-use]");
     if (use) { void shell.selectMachine(use.dataset.use as string).catch((x) => shell.toast(errText(x))); return; }
     if (t.closest("[data-add]")) shell.go("machines", "add");
-  });
-  // the port is saved when its field is left or Enter is pressed
-  el.addEventListener("change", (e) => {
-    const f = e.target as HTMLInputElement;
-    if (!f.matches("[data-sport]")) return;
-    portError = portProblem(f.value);
-    if (portError) { drawApi(); return; }
-    if (Number(f.value) !== share?.share_port) void setShare({ share_port: Number(f.value) }); else drawApi();
   });
   el.addEventListener("toggle", (e) => {
     const d = e.target as HTMLElement;

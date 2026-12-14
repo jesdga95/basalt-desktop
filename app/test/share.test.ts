@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mask, maskedSnippet, portProblem, snippets, urls } from "../src/renderer/share";
+import { parseWhole } from "../src/renderer/inline";
+import { mask, maskedSnippet, PORT_SPEC, snippets, urls } from "../src/renderer/share";
 
 describe("sharing the API", () => {
   it("builds the OpenAI and Anthropic base URLs", () => {
@@ -7,10 +8,8 @@ describe("sharing the API", () => {
   });
 
   it("accepts ports from 1024 to 65535 only", () => {
-    expect(portProblem("8080")).toBe("");
-    expect(portProblem("1024")).toBe("");
-    expect(portProblem("65535")).toBe("");
-    for (const bad of ["", "1023", "65536", "80a", "8080.5", "-1"]) expect(portProblem(bad)).not.toBe("");
+    for (const good of ["8080", "1024", "65535"]) expect(parseWhole(good, PORT_SPEC).ok).toBe(true);
+    for (const bad of ["", "1023", "65536", "80a", "8080.5", "-1"]) expect(parseWhole(bad, PORT_SPEC)).toEqual({ ok: false, message: "From 1024 to 65535" });
   });
 
   it("masks a key by length without showing a character of it", () => {

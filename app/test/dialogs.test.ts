@@ -17,6 +17,12 @@ describe("confirmations", () => {
   it("never ask inline: no armed buttons, second clicks or yes/no rows", () => {
     for (const [f, text] of src) expect(text, f).not.toMatch(/data-arm\b|data-yes\b|data-armed|Are you sure|again to|data-switch-yes|data-decide/);
   });
+  it("edits a setting that is one number, choice or switch in its row, never in a dialog", () => {
+    const settings = src.find(([f]) => f.endsWith(`${path.sep}settings.ts`))?.[1] ?? "";
+    expect(settings).not.toMatch(/formDialog/);
+    expect(settings).toMatch(/numberRow\(/);
+    expect(settings).toMatch(/switchRow\(/);
+  });
   it("asks the agent's approvals in the docked card only, never in the dialog", () => {
     const convo = src.find(([f]) => f.endsWith(`${path.sep}convo.ts`))?.[1] ?? "";
     expect(convo).toMatch(/class="dock"/);
