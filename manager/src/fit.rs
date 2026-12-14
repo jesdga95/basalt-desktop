@@ -69,10 +69,10 @@ pub fn planned(s: &Section) -> bool {
     matches!(s.name.as_str(), "meta" | "dense.index" | "experts.layout") || s.name.starts_with("tokenizer/")
 }
 
-/// The GGUF sections whose tensor list the plan reads (a model's dense tensors, a drafter's weights): only their head is
+/// The GGUF files a pack carries (`<part>/gguf`, a drafter's weights) whose tensor list the plan reads: only their head is
 /// fetched, which their hash, of the whole section, cannot check.
 pub fn gguf_head(s: &Section) -> bool {
-    matches!(s.name.as_str(), "gguf" | "dspark" | "dspark/gguf" | "dfly")
+    s.name.ends_with("/gguf")
 }
 
 /// The length of a GGUF file's head (the header, its key-values and its tensor list) in `b`; None while `b` holds less.
@@ -503,7 +503,7 @@ mod tests {
     #[tokio::test]
     async fn a_stub_holds_a_drafters_gguf_head_and_not_its_weights() {
         let mut secs = secs();
-        secs.push(("dfly", 6 << 20, 1 << 20));
+        secs.push(("dspark/gguf", 6 << 20, 1 << 20));
         let mut body = pack(&secs, SIZE);
         let g = gguf(3);
         body[6 << 20..(6 << 20) + g.len()].copy_from_slice(&g);
