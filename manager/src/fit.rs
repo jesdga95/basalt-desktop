@@ -227,21 +227,22 @@ pub fn answer(plan: &Value) -> Value {
     })
 }
 
-/// An entry that names no context (a model with no recommended setup) is planned at the longest context that starts
-/// with its KV format, the one its row then shows, not at the engine's short default: the entry with that context, or
-/// None when it names one or nothing starts.
+/// An entry that names no context (a model with no recommended setup) is planned at the longest context that keeps the
+/// model on the cards with its KV format, or when none does at the longest that starts: the context its row then shows,
+/// not the engine's short default. The entry with that context, or None when it names one or nothing starts.
 pub fn at_longest(entry: &Value, answer: &Value) -> Option<Value> {
     if !entry["max-context"].is_null() {
         return None;
     }
     let m = &answer["memory"];
     let kv = m["kv"].as_str()?;
-    let starts = m["largest_context"][kv]["starts"].as_u64().filter(|&n| n > 0)?;
-    if m["context"].as_u64() == Some(starts) {
+    let longest = &m["largest_context"][kv];
+    let ctx = [&longest["fits"], &longest["starts"]].into_iter().find_map(|n| n.as_u64().filter(|&n| n > 0))?;
+    if m["context"].as_u64() == Some(ctx) {
         return None;
     }
     let mut e = if entry.is_object() { entry.clone() } else { json!({}) };
-    e["max-context"] = json!(starts);
+    e["max-context"] = json!(ctx);
     Some(e)
 }
 
@@ -519,18 +520,26 @@ mod tests {
 
     #[test]
     fn a_model_with_no_context_is_planned_at_the_one_its_row_shows() {
+        // nothing fits on the cards: the longest context that starts
         let short = json!({"memory": {"kv": "fp8", "context": 8192, "verdict": "ram",
                            "largest_context": {"fp8": {"starts": 1048576, "fits": 0}, "fp16": {"starts": 524288, "fits": 0}}}});
         let e = at_longest(&json!({"gpu": "0"}), &short).unwrap();
         assert_eq!(e, json!({"gpu": "0", "max-context": 1048576}), "the row's context, with the plan's KV");
         assert_eq!(flags(&e), ["--gpu", "0", "--max-context", "1048576"]);
         assert_eq!(at_longest(&json!({}), &short).unwrap()["max-context"], 1048576);
+        // a context that keeps the model on the cards: that one, not the longer one that puts experts in RAM
+        let fits = json!({"memory": {"kv": "fp16", "context": 8192, "verdict": "fits",
+                          "largest_context": {"fp16": {"starts": 722944, "fits": 325632}, "fp8": {"starts": 1048576, "fits": 589824}}}});
+        assert_eq!(at_longest(&json!({}), &fits).unwrap()["max-context"], 325632, "the plan's KV format's");
         // the plan at that context: the row's words and the planned context are one number
-        let at = json!({"memory": {"kv": "fp8", "context": 1048576, "largest_context": {"fp8": {"starts": 1048576}}}});
+        let at = json!({"memory": {"kv": "fp8", "context": 1048576, "largest_context": {"fp8": {"starts": 1048576, "fits": 0}}}});
         assert_eq!(at_longest(&e, &at), None, "a context named is kept");
         assert_eq!(at_longest(&json!({}), &at), None, "planned there already");
+        let at_fit = json!({"memory": {"kv": "fp16", "context": 325632, "largest_context": {"fp16": {"starts": 722944, "fits": 325632}}}});
+        assert_eq!(at_longest(&json!({}), &at_fit), None, "planned where it fits already");
         assert_eq!(at_longest(&json!({"max-context": 65536}), &short), None, "a recommended setup's context is kept");
-        let none = json!({"memory": {"kv": "fp8", "context": 8192, "largest_context": {"fp8": {"starts": 0}}}});
+        let none =
+            json!({"memory": {"kv": "fp8", "context": 8192, "largest_context": {"fp8": {"starts": 0, "fits": 0}}}});
         assert_eq!(at_longest(&json!({}), &none), None, "nothing starts: the plan says why");
         assert_eq!(at_longest(&json!({}), &json!({"update": UPDATE})), None);
     }

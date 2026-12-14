@@ -70,7 +70,7 @@ export const runsMode = (a: FitAnswer): boolean => !/^gpu-mode \w+: .* does not 
 /** The longest context that starts with the plan's KV format, or 0. */
 export const longest = (m: Memory): number => m.largest_context[m.kv]?.starts ?? 0;
 
-export interface Seg { kind: "taken" | "weights" | "kv" | "work" | "experts" | "reserve" | "ple"; bytes: number; label: string }
+export interface Seg { kind: "taken" | "weights" | "kv" | "work" | "experts" | "reserve" | "ple"; bytes: number; label: string; quiet?: boolean }
 
 /** A card's parts, in the order they are placed, as shares of its memory: what others hold, the weights, the KV cache,
  * the workspace, the experts, and what is kept free. */
@@ -81,10 +81,11 @@ export function cardSegs(c: CardPlan, m: Memory): Seg[] {
     { kind: "weights", bytes: c.weights, label: `Model ${gbs(c.weights)}` },
     { kind: "kv", bytes: c.kv.bytes, label: c.kv.full > c.kv.bytes ? `KV ${gbs(c.kv.bytes)} now, ${gbs(c.kv.full)} full` : `KV ${gbs(c.kv.bytes)}` },
     { kind: "work", bytes: c.workspace + c.runtime + c.vision, label: `Workspace ${gbs(c.workspace + c.runtime + c.vision)}` },
-    { kind: "experts", bytes: c.experts.bytes, label: `Experts ${pct(c.experts.count, all)}` },
+    // experts that would read 0% keep their sliver of the bar and stay out of the legend
+    { kind: "experts", bytes: c.experts.bytes, label: `Experts ${pct(c.experts.count, all)}`, quiet: Math.round((c.experts.count / all) * 100) === 0 },
     { kind: "reserve", bytes: c.reserve, label: `Kept free ${gbs(c.reserve)}` },
   ];
-  // an expert tier keeps its prompt workspace inside its reserve: a workspace that would read 0.0 GB is left out
+  // a workspace that would read 0.0 GB (an expert tier keeps its prompt buffers in its reserve) is left out
   return segs.filter((s) => s.bytes > 0 && !(s.kind === "work" && s.bytes < 0.05 * 1024 ** 3));
 }
 
@@ -126,7 +127,7 @@ const kindWord: Record<Seg["kind"], string> = { taken: "In use", weights: "Model
 /** One legend for many bars: each part that shows on any of them, once. */
 function legendOnce(m: Memory): string {
   const kinds = new Set<Seg["kind"]>();
-  for (const c of m.cards) for (const s of cardSegs(c, m)) kinds.add(s.kind);
+  for (const c of m.cards) for (const s of cardSegs(c, m)) if (!s.quiet) kinds.add(s.kind);
   for (const s of hostSegs(m)) kinds.add(s.kind);
   const order = Object.keys(kindWord) as Seg["kind"][];
   return `<div class="fit-legend">${order.filter((k) => kinds.has(k)).map((k) => `<span><i class="fs-${k}"></i>${kindWord[k]}</span>`).join("")}</div>`;
@@ -134,7 +135,7 @@ function legendOnce(m: Memory): string {
 
 function row(name: string, used: string, segs: Seg[], cap: number, many: boolean): string {
   return `<div class="fit-card"><div class="fit-head"><span>${name}</span><span>${esc(used)}</span></div>${bar(segs, cap, many ? "fit-mid" : "fit-big")}`
-    + (many ? "" : `<div class="fit-legend">${segs.map((s) => `<span><i class="fs-${s.kind}"></i>${esc(s.label)}</span>`).join("")}</div>`) + "</div>";
+    + (many ? "" : `<div class="fit-legend">${segs.filter((s) => !s.quiet).map((s) => `<span><i class="fs-${s.kind}"></i>${esc(s.label)}</span>`).join("")}</div>`) + "</div>";
 }
 
 /** Each KV format's longest context: the longest that starts, and the longest with every expert on the cards. */

@@ -124,6 +124,18 @@ describe("a catalog model's planned context", () => {
     expect(cardSegs(m.cards[0], m).map((s) => s.kind)).not.toContain("work");
     for (const x of [ram, peer, f4peer, f4split, f8split]) expect(rowFit(x).text).toContain(`${ctxWord(x.memory!.context)} context`);
   });
+  it("keeps experts that read 0% in the bar and out of the legend", () => {
+    const m = structuredClone(ram.memory!);
+    m.cards[0].experts = { ...m.cards[0].experts, count: Math.floor(m.experts.total / 300) || 1, bytes: 512 * 1024 ** 2 };
+    const segs = cardSegs(m.cards[0], m), e = segs.find((s) => s.kind === "experts");
+    expect(e?.quiet).toBe(true);
+    const html = split({ ...ram, memory: m });
+    expect(html).toContain('class="fs-experts" style=');
+    expect(html).not.toContain("</i>Experts 0%");
+    m.cards[0].experts.count = Math.ceil(m.experts.total / 50);
+    expect(cardSegs(m.cards[0], m).find((s) => s.kind === "experts")?.quiet).toBe(false);
+    expect(split({ ...ram, memory: m })).toContain("</i>Experts 2%");
+  });
 });
 
 describe("four and eight cards (fake plans)", () => {
