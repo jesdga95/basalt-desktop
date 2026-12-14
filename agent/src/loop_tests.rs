@@ -39,11 +39,44 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
         .route("/m/v1/config", get(|| async { Json(manager_fixture()["config"].clone()) }))
         .route("/m/v1/models", get(|| async { Json(manager_fixture()["models"].clone()) }))
         .route("/m/v1/server", get(|| async { Json(manager_fixture()["server"].clone()) }))
+        // a client whose token is "no-engine" reaches a Manager with no engine installed
+        .route(
+            "/m/v1/engine/docs",
+            get(|h: axum::http::HeaderMap| async move {
+                if h["authorization"] == "Bearer no-engine" {
+                    return (axum::http::StatusCode::NOT_FOUND, Json(json!({"error": "no engine installed"})))
+                        .into_response();
+                }
+                Json(docs_listing()).into_response()
+            }),
+        )
+        .route(
+            "/m/v1/engine/docs/{*path}",
+            get(|axum::extract::Path(p): axum::extract::Path<String>| async move {
+                let page = DOCS.iter().find(|d| d.0 == p).map(|d| d.1).unwrap_or("");
+                Json(json!({"path": p, "content": page}))
+            }),
+        )
         .with_state(script.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     (Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() }, script)
+}
+
+/// The installed engine's docs as the Manager serves them: the pages Salty reads in these tests, copied from the
+/// engine's docs/ in the lines that matter.
+const DOCS: [(&str, &str); 2] = [
+    (
+        "configuration/index.md",
+        "# Configuration\n\n## Vision\n\n| Setting | Where | Type, values | Default | What it does |\n| --- | --- | --- | --- | --- |\n| `vision` | entry | `off`, `dynamic`, `cpu`, GPU number | `off` | Image input. A GPU number runs a sidecar on that card (a slice of its expert cache). `cpu` is slow. Needs a model with a vision projector. |\n| `media-cache` | entry | switch | off | With `vision` `dynamic`: an image seen before is not encoded again. |\n\n## Slots\n\nSlots hold conversations.\n",
+    ),
+    ("running.md", "# Running\n\n## Vision: `--vision`\n\n`dynamic` runs the encoder inside the engine, on the main GPU, with no VRAM cost at rest.\n"),
+];
+
+fn docs_listing() -> Value {
+    let pages: Vec<Value> = DOCS.iter().map(|d| json!({"path": d.0, "size": d.1.len()})).collect();
+    json!({"tag": "v0.7.3", "stamp": "0123456789abcdef", "pages": pages})
 }
 
 /// A box with two cards where the loaded model uses one, two configured models and a pack the config does not name.
@@ -684,4 +717,53 @@ fn an_old_image_result_is_shortened_to_its_line_and_its_picture_is_not_sent_agai
     let after = turns.read(|t| messages(t, Some(&a)));
     assert!(after.iter().all(|m| !m["content"].is_array()), "the picture is gone from what is sent");
     assert_eq!(compact(&turns, 1000), 0);
+}
+
+/// The check set's "Can Qwen 4 use images?": the docs name the vision setting and its dynamic mode, and the live state
+/// shows the loaded model's entry without it, so Salty can say vision is off. A scripted model stands in for the real
+/// one; this proves everything Salty needs to answer correctly reaches it, not how a model words the answer.
+#[tokio::test]
+async fn can_qwen4_use_images_is_answerable_from_the_engine_docs_and_live_state() {
+    let r = rig(vec![
+        &call_reply(&[
+            ("s1", "search_docs", r#"{"query": "vision images"}"#),
+            ("s2", "read_doc", r#"{"path": "configuration/index.md", "section": "Vision"}"#),
+            ("s3", "live_state", "{}"),
+        ]),
+        &text_reply("Yes, with vision on."),
+    ])
+    .await;
+    r.turns.edit(0, |t| t["content"] = json!("Can Qwen 4 use images?"));
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agents::salty()), true).await, Outcome::Done);
+    let t = r.turns.snapshot();
+    let results: Vec<&str> = t.iter().filter(|x| x["role"] == "tool").map(|x| x["content"].as_str().unwrap()).collect();
+    assert_eq!(results.len(), 3);
+    assert!(results[0].contains("configuration/index.md#Vision"), "{}", results[0]);
+    // the docs name the setting, its modes and where it goes
+    assert!(results[1].contains("`vision` | entry | `off`, `dynamic`, `cpu`, GPU number"), "{}", results[1]);
+    // the live state shows qwen4's entry in the config with no vision key, so vision is off for it
+    let qwen4 = results[2].lines().find(|l| l.contains("\"alias\": \"qwen4\"")).unwrap();
+    assert!(!qwen4.contains("vision"), "{qwen4}");
+    assert!(results[2].contains("Loaded model: qwen4") || results[2].contains("qwen4: pack"), "{}", results[2]);
+    // and the prompt tells Salty to read the docs for it, and never to answer from memory
+    let sys = r.script.lock().unwrap().1[0]["messages"][0]["content"].as_str().unwrap().to_string();
+    assert!(sys.contains("do not answer those from memory"));
+}
+
+#[tokio::test]
+async fn a_failed_docs_tool_says_which_tool_and_why() {
+    let r = rig(vec![
+        &call_reply(&[("s1", "search_docs", r#"{"query": "vision"}"#)]),
+        &text_reply("The docs search failed: no engine installed."),
+    ])
+    .await;
+    let mut model = r.ctx.model.clone();
+    model.ep.token = "no-engine".into();
+    let ctx = Ctx::new(r.app.clone(), model);
+    assert_eq!(run(&ctx, &r.turns, Some(&agents::salty()), true).await, Outcome::Done);
+    let out = r.turns.snapshot()[2]["content"].as_str().unwrap().to_string();
+    assert_eq!(out, "Error: search_docs failed: no engine installed");
+    let p = agents::salty().prompt;
+    assert!(p.contains("Tell the user which tool failed and why"), "{p}");
+    assert!(p.contains("not finding something is not evidence it is absent"));
 }

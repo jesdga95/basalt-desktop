@@ -563,10 +563,9 @@ pub async fn exec(
             let src = gather(app, ep).await;
             Ok(live_state(&snapshot(&src, chat, &crate::app::clock(tz_min)), &src))
         }
-        "search_docs" => Ok(search_text(&app.docs_search(Some(ep), a["query"].as_str().unwrap_or(""), asked).await?)),
+        "search_docs" => Ok(search_text(&app.docs_search(ep, a["query"].as_str().unwrap_or(""), asked).await?)),
         "read_doc" => {
-            let v =
-                app.docs_read(Some(ep), a["path"].as_str().unwrap_or(""), a["section"].as_str().unwrap_or("")).await?;
+            let v = app.docs_read(ep, a["path"].as_str().unwrap_or(""), a["section"].as_str().unwrap_or("")).await?;
             Ok(v["content"].as_str().map(String::from).unwrap_or_else(|| v.to_string()))
         }
         other => Ok(format!("Error: no tool named {other}")),

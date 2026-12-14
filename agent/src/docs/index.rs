@@ -3,13 +3,12 @@
 //! most sections weighs little, a rare one a lot, a heading or file-name hit counts extra). Changelog sections follow
 //! the guides unless the question is about versions.
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use basalt_common::docs::{safe_page, SKIP};
 use serde_json::{json, Value};
 
-/// Folders that hold pages for the website only.
-pub const SKIP: [&str; 3] = ["community", "img", "assets"];
 /// Sections a search returns.
 const TOP: usize = 8;
 /// Folders of history, design notes and measurements: their sections come after every other hit.
@@ -293,16 +292,6 @@ pub fn search(base: &Path, query: &str, asked: &str) -> Result<Value, DocsError>
         })
         .collect();
     Ok(json!({ "results": results }))
-}
-
-/// A relative page path made only of plain names, ending in .md, outside the website-only folders.
-pub fn safe_page(path: &str) -> bool {
-    let p = Path::new(path);
-    !path.is_empty()
-        && path.ends_with(".md")
-        && !path.contains(['\\', '\0', ':'])
-        && p.components().all(|c| matches!(c, Component::Normal(_)))
-        && p.components().next().is_some_and(|c| !SKIP.contains(&c.as_os_str().to_string_lossy().as_ref()))
 }
 
 /// `{path, section, content, truncated}`: a page, or one section of it with its subsections.

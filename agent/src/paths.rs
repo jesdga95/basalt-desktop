@@ -18,7 +18,7 @@ impl Paths {
     pub fn chats(&self) -> PathBuf {
         self.chats.clone().unwrap_or_else(|| self.root.join("chats"))
     }
-    /// The docs Salty reads, fetched one folder per release commit.
+    /// The docs Salty reads: the installed engine's pages, one folder per engine version and install.
     pub fn docs(&self) -> PathBuf {
         self.root.join("docs")
     }

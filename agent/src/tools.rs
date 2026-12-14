@@ -121,7 +121,8 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
                 name,
                 &args,
             )
-            .await;
+            .await
+            .map_err(|e| format!("{name} failed: {e}"));
         }
         Kind::Work(f) => (f, false),
         Kind::Helper(f) => (f, true),

@@ -130,6 +130,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/engine/previous", post(engine_previous))
         .route("/m/v1/engine/fit", get(engine_fit))
         .route("/m/v1/engine/doctor", get(doctor))
+        .route("/m/v1/engine/docs", get(engine_docs))
+        .route("/m/v1/engine/docs/{*path}", get(engine_doc))
         .route("/m/v1/models", get(models_list))
         .route("/m/v1/models/files", get(model_files))
         .route("/m/v1/models/fit", post(crate::fit::route))
@@ -412,6 +414,46 @@ async fn engine(State(app): S) -> R {
                    "previous": versions::previous(&app.paths), "running": app.sup.status().engine,
                    "keep": s.engine_keep, "switching": app.switching.load(std::sync::atomic::Ordering::SeqCst),
                    "uv": install::find_uv(&app.paths), "repo": s.engine_repo, "cuda": cuda::ready(&app.paths).is_some()})))
+}
+
+/// The folder of the engine whose docs are read: the running one, else the active one.
+fn docs_folder(app: &App) -> Result<(String, std::path::PathBuf), ApiError> {
+    let tag = app.sup.status().engine.or_else(|| install::active(&app.paths).map(|(t, _)| t));
+    let tag = tag.ok_or(ApiError(StatusCode::NOT_FOUND, "no engine installed".into()))?;
+    let dir = app.paths.engines().join(&tag);
+    if !install::installed(&app.paths).iter().any(|i| i.tag == tag) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no engine installed".into()));
+    }
+    Ok((tag, dir.join("docs")))
+}
+
+/// `GET /m/v1/engine/docs`: the pages of the engine's installed `docs/`: `{tag, stamp, pages[{path, size}]}`. `stamp`
+/// changes whenever the pages do, so a reader's copy is current while it is the same.
+async fn engine_docs(State(app): S) -> R {
+    let (tag, dir) = docs_folder(&app)?;
+    let pages = tokio::task::spawn_blocking(move || basalt_common::docs::list(&dir))
+        .await
+        .map_err(|e| fail(e.to_string()))?
+        .map_err(fail)?;
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    for (p, size, mtime) in &pages {
+        h.update(format!("{p}\0{size}\0{mtime}\0"));
+    }
+    let stamp = hex::encode(h.finalize())[..16].to_string();
+    let pages: Vec<Value> = pages.iter().map(|(p, size, _)| json!({"path": p, "size": size})).collect();
+    Ok(Json(json!({"tag": tag, "stamp": stamp, "pages": pages})))
+}
+
+/// `GET /m/v1/engine/docs/{path}`: one page, `{path, content}`.
+async fn engine_doc(State(app): S, axum::extract::Path(path): axum::extract::Path<String>) -> R {
+    let (_, dir) = docs_folder(&app)?;
+    let p = path.clone();
+    let content = tokio::task::spawn_blocking(move || basalt_common::docs::read(&dir, &p))
+        .await
+        .map_err(|e| fail(e.to_string()))?
+        .map_err(|e| ApiError(StatusCode::NOT_FOUND, e))?;
+    Ok(Json(json!({"path": path, "content": content})))
 }
 
 const RELEASES_FRESH: std::time::Duration = std::time::Duration::from_secs(600);
@@ -944,6 +986,48 @@ mod tests {
         let router = router(app).into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (url, "owner-secret".into(), device)
+    }
+
+    #[tokio::test]
+    async fn the_engines_docs_are_listed_and_served_as_plain_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, owner, _) = serve_for_test(dir.path()).await;
+        let c = basalt_common::fetch::client();
+        let get = |path: &str| c.get(format!("{url}/m/v1/engine/docs{path}")).bearer_auth(&owner).send();
+        // no engine installed
+        assert_eq!(get("").await.unwrap().status(), 404);
+        // an installed engine with a docs folder, and a file outside it
+        let paths = Paths::new(dir.path().to_path_buf());
+        let eng = paths.engines().join("v0.7.4-dev");
+        let bin = crate::engine::source::engine_binary(&eng);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "x").unwrap();
+        crate::engine::install::activate(&paths, "v0.7.4-dev").unwrap();
+        std::fs::create_dir_all(eng.join("docs/configuration")).unwrap();
+        std::fs::write(eng.join("docs/configuration/kv.md"), "# KV\n\nint8\n").unwrap();
+        std::fs::write(eng.join("docs/schema.json"), "{}").unwrap();
+        std::fs::write(eng.join("secret.md"), "no").unwrap();
+
+        let list: Value = get("").await.unwrap().json().await.unwrap();
+        assert_eq!(list["tag"], "v0.7.4-dev");
+        assert_eq!(list["pages"], json!([{"path": "configuration/kv.md", "size": 11}]));
+        let stamp = list["stamp"].clone();
+        let page: Value = get("/configuration/kv.md").await.unwrap().json().await.unwrap();
+        assert_eq!(page, json!({"path": "configuration/kv.md", "content": "# KV\n\nint8\n"}));
+        for no in ["/..%2Fsecret.md", "/%2e%2e/secret.md", "/schema.json", "/missing.md", "/community/x.md"] {
+            assert!(get(no).await.unwrap().status().is_client_error(), "{no}");
+        }
+        // an edited page changes the stamp
+        std::fs::write(eng.join("docs/configuration/kv.md"), "# KV\n\nint8, fp8\n").unwrap();
+        let again: Value = get("").await.unwrap().json().await.unwrap();
+        assert_ne!(again["stamp"], stamp);
+        // a page over the cap fails the listing instead of being cut
+        std::fs::write(eng.join("docs/big.md"), vec![b'x'; basalt_common::docs::MAX_FILE as usize + 1]).unwrap();
+        assert_eq!(get("").await.unwrap().status(), 500);
+        assert!(get("/big.md").await.unwrap().status().is_client_error());
+        // docs need the same token as every other read
+        let r = c.get(format!("{url}/m/v1/engine/docs")).send().await.unwrap();
+        assert_eq!(r.status(), 401);
     }
 
     #[tokio::test]

@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
+use basalt_common::docs;
+use futures_util::StreamExt;
+
 use crate::chats::ChatStore;
 use crate::model::{request, Clients, Endpoint};
 use crate::paths::Paths;
 use crate::runloop::Ctx;
 use crate::turns::Turns;
 use crate::work::Work;
-
-/// The repository releases (and their docs) come from, until a machine's Manager names its own.
-pub const DEFAULT_REPO: &str = "jesdga95/basalt";
 
 /// One conversation the agent holds: its turns, and the question that is running in it, if any.
 pub struct Sess {
@@ -33,13 +33,12 @@ pub struct App {
     pub work: Work,
     pub chats: ChatStore,
     pub clients: Clients,
-    pub http: reqwest::Client,
     pub events: broadcast::Sender<Value>,
     pub sessions: Mutex<HashMap<String, Arc<Sess>>>,
     /// This computer's name, as the workspace prompt tells the model.
     pub name: String,
     pub token: String,
-    docs: Mutex<HashMap<String, PathBuf>>,
+    docs: tokio::sync::Mutex<()>,
 }
 
 impl App {
@@ -51,12 +50,11 @@ impl App {
             chats,
             paths,
             clients: Clients::default(),
-            http: basalt_common::fetch::client(),
             events: broadcast::channel(4096).0,
             sessions: Mutex::new(HashMap::new()),
             name,
             token,
-            docs: Mutex::new(HashMap::new()),
+            docs: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -68,45 +66,71 @@ impl App {
         let _ = self.events.send(v);
     }
 
-    /// The docs folder that matches the machine the user is connected to: its engine's version, else the newest
-    /// release. Fetched as data once per version and kept in the data folder.
-    pub async fn docs_dir(&self, ep: Option<&Endpoint>) -> Result<PathBuf, String> {
-        let (mut repo, mut tag) = (DEFAULT_REPO.to_string(), String::new());
-        if let Some(ep) = ep {
-            let e = request(&self.clients, ep, reqwest::Method::GET, "/m/v1/engine", None).await?;
-            if let Some(r) = e["repo"].as_str().filter(|r| !r.is_empty()) {
-                repo = r.to_string();
-            }
-            tag = e["active"].as_str().unwrap_or("").to_string();
+    /// The docs folder of the engine on the machine the user is connected to: its installed `docs/` pages, read from
+    /// the Manager and kept as `<tag>-<stamp>` in the data folder. The folder is current while the Manager's tag and
+    /// stamp are the same; a new engine or a reinstall makes a new folder and drops the old ones.
+    pub async fn docs_dir(&self, ep: &Endpoint) -> Result<PathBuf, String> {
+        let _one = self.docs.lock().await;
+        let list = match request(&self.clients, ep, reqwest::Method::GET, "/m/v1/engine/docs", None).await {
+            Ok(v) => v,
+            Err(e) if e.contains("no engine installed") => return Err("no engine installed".into()),
+            Err(e) => return Err(format!("could not read the engine's docs: {e}")),
+        };
+        let (tag, stamp) = (list["tag"].as_str().unwrap_or(""), list["stamp"].as_str().unwrap_or(""));
+        let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        if !plain(tag) || !plain(stamp) {
+            return Err("the Manager sent no docs version".into());
         }
-        if tag.is_empty() {
-            let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-            let r = self
-                .http
-                .get(&url)
-                .header("Accept", "application/vnd.github+json")
-                .send()
-                .await
-                .map_err(|e| format!("{url}: {e}"))?;
-            if !r.status().is_success() {
-                return Err(format!("{url}: HTTP {}", r.status()));
-            }
-            let v: Value = r.json().await.map_err(|e| e.to_string())?;
-            tag = v["tag_name"].as_str().ok_or("no Basalt release to read docs from")?.to_string();
-        }
-        let key = format!("{repo}@{tag}");
-        if let Some(d) = self.docs.lock().unwrap().get(&key).filter(|d| d.is_dir()) {
-            return Ok(d.clone());
-        }
+        let name = format!("{tag}-{stamp}");
         let root = self.paths.docs();
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let dir = crate::docs::book::book(&self.http, &crate::docs::book::GITHUB, &repo, &tag, &root).await?;
-        self.docs.lock().unwrap().insert(key, dir.clone());
+        let dir = root.join(&name);
+        if dir.is_dir() {
+            return Ok(dir);
+        }
+        let paths: Vec<String> = list["pages"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|p| p["path"].as_str()).map(String::from).collect())
+            .unwrap_or_default();
+        if paths.len() > docs::MAX_FILES {
+            return Err("the engine has too many docs pages".into());
+        }
+        let part = root.join(format!("{name}.part"));
+        let _ = std::fs::remove_dir_all(&part);
+        let fetches = paths.into_iter().map(|rel| {
+            let part = part.clone();
+            async move {
+                if !docs::safe_page(&rel) {
+                    return Err(format!("not a docs page: {rel}"));
+                }
+                let v =
+                    request(&self.clients, ep, reqwest::Method::GET, &format!("/m/v1/engine/docs/{rel}"), None).await?;
+                let text = v["content"].as_str().ok_or("a docs page came without content")?;
+                if text.len() as u64 > docs::MAX_FILE {
+                    return Err(format!("docs/{rel} is larger than {} bytes", docs::MAX_FILE));
+                }
+                let to = part.join(&rel);
+                std::fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
+                std::fs::write(&to, text).map_err(|e| e.to_string())
+            }
+        });
+        let results: Vec<Result<(), String>> = futures_util::stream::iter(fetches).buffer_unordered(8).collect().await;
+        if let Some(Err(e)) = results.into_iter().find(Result::is_err) {
+            let _ = std::fs::remove_dir_all(&part);
+            return Err(format!("could not read the engine's docs: {e}"));
+        }
+        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        std::fs::rename(&part, &dir).map_err(|e| e.to_string())?;
+        // an earlier engine's pages are no longer read
+        for e in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
+            if e.file_name().to_string_lossy() != name && e.path().is_dir() {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
         Ok(dir)
     }
 
     /// Search the docs on the model's query and the user's latest message (`asked`).
-    pub async fn docs_search(&self, ep: Option<&Endpoint>, q: &str, asked: &str) -> Result<Value, String> {
+    pub async fn docs_search(&self, ep: &Endpoint, q: &str, asked: &str) -> Result<Value, String> {
         let dir = self.docs_dir(ep).await?;
         let (q, asked) = (q.to_string(), asked.to_string());
         tokio::task::spawn_blocking(move || crate::docs::search(&dir, &q, &asked))
@@ -115,7 +139,7 @@ impl App {
             .map_err(|e| e.message)
     }
 
-    pub async fn docs_read(&self, ep: Option<&Endpoint>, path: &str, section: &str) -> Result<Value, String> {
+    pub async fn docs_read(&self, ep: &Endpoint, path: &str, section: &str) -> Result<Value, String> {
         let dir = self.docs_dir(ep).await?;
         let (p, s) = (path.to_string(), section.to_string());
         tokio::task::spawn_blocking(move || crate::docs::read(&dir, &p, &s))
@@ -155,4 +179,79 @@ pub fn clock(tz_min: i32) -> String {
         - i64::from(tz_min) * 60;
     let d = secs.rem_euclid(86400);
     format!("{:02}:{:02}:{:02}", d / 3600, d / 60 % 60, d % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::{Path as P, State};
+    use axum::routing::get;
+    use axum::Json;
+    use serde_json::json;
+
+    /// (tag, stamp, page text) as the Manager serves them, and how many page reads it has answered.
+    type Docs = Arc<Mutex<(String, String, String, usize)>>;
+
+    async fn manager(docs: Docs) -> Endpoint {
+        async fn list(State(d): State<Docs>) -> Json<Value> {
+            let d = d.lock().unwrap();
+            Json(json!({"tag": d.0, "stamp": d.1, "pages": [{"path": "a/b.md", "size": d.2.len()}]}))
+        }
+        async fn page(State(d): State<Docs>, P(p): P<String>) -> Json<Value> {
+            let mut d = d.lock().unwrap();
+            d.3 += 1;
+            Json(json!({"path": p, "content": d.2}))
+        }
+        let app = axum::Router::new()
+            .route("/m/v1/engine/docs", get(list))
+            .route("/m/v1/engine/docs/{*path}", get(page))
+            .with_state(docs);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() }
+    }
+
+    #[tokio::test]
+    async fn the_docs_are_cached_per_engine_version_and_install() {
+        let data = tempfile::tempdir().unwrap();
+        let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+        let docs: Docs = Arc::new(Mutex::new(("v1-dev".into(), "s1".into(), "# B\n\n## Vision\n\nold\n".into(), 0)));
+        let ep = manager(docs.clone()).await;
+        let a = app.docs_dir(&ep).await.unwrap();
+        assert_eq!(std::fs::read_to_string(a.join("a/b.md")).unwrap(), "# B\n\n## Vision\n\nold\n");
+        // the same engine and install: the copy is used, no page is read again
+        assert_eq!(app.docs_dir(&ep).await.unwrap(), a);
+        assert_eq!(docs.lock().unwrap().3, 1);
+        // a reinstall of the same version (a new stamp) is read again, and the old copy is dropped
+        *docs.lock().unwrap() = ("v1-dev".into(), "s2".into(), "# B\n\n## Vision\n\nnew\n".into(), 1);
+        let b = app.docs_dir(&ep).await.unwrap();
+        assert_ne!(a, b);
+        assert!(!a.exists());
+        assert!(std::fs::read_to_string(b.join("a/b.md")).unwrap().contains("new"));
+        // another engine version
+        docs.lock().unwrap().0 = "v2".into();
+        let c = app.docs_dir(&ep).await.unwrap();
+        assert_ne!(b, c);
+        assert!(!b.exists() && c.is_dir());
+        let found = app.docs_search(&ep, "vision", "").await.unwrap();
+        assert_eq!(found["results"][0]["path"], "a/b.md");
+    }
+
+    #[tokio::test]
+    async fn without_an_engine_the_docs_tools_say_so() {
+        let data = tempfile::tempdir().unwrap();
+        let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let router = axum::Router::new().route(
+            "/m/v1/engine/docs",
+            get(|| async { (axum::http::StatusCode::NOT_FOUND, Json(json!({"error": "no engine installed"}))) }),
+        );
+        tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+        let ep = Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() };
+        assert_eq!(app.docs_dir(&ep).await.unwrap_err(), "no engine installed");
+        assert_eq!(app.docs_read(&ep, "a.md", "").await.unwrap_err(), "no engine installed");
+        assert!(!app.paths.docs().exists());
+    }
 }
