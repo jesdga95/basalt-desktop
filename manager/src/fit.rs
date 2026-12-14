@@ -1,7 +1,7 @@
 //! What fits: the engine's own plan of a start (`basalt --gpu-plan`, its `memory` section) for a pack and a model entry.
 //! A pack that is not here is planned from a stub: its header, metadata and small sections fetched by HTTP Range into a
 //! sparse file of the pack's size in the Manager's cache folder, one per pack hash, each section checked against the
-//! hash the header gives it. A stub never lives in a models folder, so it is never taken for a model.
+//! hash the header gives it, and the head of each GGUF section the plan reads (its tensor list). A stub never lives in a models folder, so it is never taken for a model.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -69,6 +69,80 @@ pub fn planned(s: &Section) -> bool {
     matches!(s.name.as_str(), "meta" | "dense.index" | "experts.layout") || s.name.starts_with("tokenizer/")
 }
 
+/// The GGUF sections whose tensor list the plan reads (a model's dense tensors, a drafter's weights): only their head is
+/// fetched, which their hash, of the whole section, cannot check.
+pub fn gguf_head(s: &Section) -> bool {
+    matches!(s.name.as_str(), "gguf" | "dspark" | "dspark/gguf" | "dfly")
+}
+
+/// The length of a GGUF file's head (the header, its key-values and its tensor list) in `b`; None while `b` holds less.
+pub fn gguf_head_len(b: &[u8]) -> Option<usize> {
+    struct R<'a>(&'a [u8], usize);
+    impl R<'_> {
+        fn take(&mut self, n: usize) -> Option<&[u8]> {
+            let s = self.0.get(self.1..self.1.checked_add(n)?)?;
+            self.1 += n;
+            Some(s)
+        }
+        fn u32(&mut self) -> Option<u32> {
+            self.take(4).map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+        }
+        fn u64(&mut self) -> Option<u64> {
+            self.take(8).map(|s| u64::from_le_bytes(s.try_into().unwrap()))
+        }
+        fn string(&mut self) -> Option<()> {
+            let n = usize::try_from(self.u64()?).ok()?;
+            self.take(n).map(|_| ())
+        }
+        fn value(&mut self, t: u32) -> Option<()> {
+            match t {
+                0 | 1 | 7 => self.take(1).map(|_| ()),
+                2 | 3 => self.take(2).map(|_| ()),
+                4..=6 => self.take(4).map(|_| ()),
+                10..=12 => self.take(8).map(|_| ()),
+                8 => self.string(),
+                9 => {
+                    let (et, n) = (self.u32()?, self.u64()?);
+                    (0..n).try_for_each(|_| self.value(et))
+                }
+                _ => None,
+            }
+        }
+    }
+    let mut r = R(b, 0);
+    if r.take(4)? != b"GGUF" {
+        return None;
+    }
+    r.u32()?;
+    let (tensors, kvs) = (r.u64()?, r.u64()?);
+    for _ in 0..kvs {
+        r.string()?;
+        let t = r.u32()?;
+        r.value(t)?;
+    }
+    for _ in 0..tensors {
+        r.string()?;
+        let dims = usize::try_from(r.u32()?).ok()?;
+        r.take(dims.checked_mul(8)?.checked_add(12)?)?;
+    }
+    Some(r.1)
+}
+
+/// The head of a GGUF section, fetched in growing ranges until its tensor list ends.
+async fn fetch_gguf_head(http: &reqwest::Client, url: &str, s: &Section) -> Result<Vec<u8>, String> {
+    let mut n = (1u64 << 20).min(s.bytes);
+    loop {
+        let b = fetch::range(http, url, s.offset, n).await?;
+        if let Some(len) = gguf_head_len(&b) {
+            return Ok(b[..len].to_vec());
+        }
+        if n == s.bytes || n >= fetch::RANGE_MAX {
+            return Err(format!("section {}: no GGUF tensor list in its first {n} bytes", s.name));
+        }
+        n = (n * 4).min(s.bytes).min(fetch::RANGE_MAX);
+    }
+}
+
 /// The stub of `remote` in `cache`: made once per pack hash, each section's bytes checked before they are kept.
 pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache: &Path) -> Result<PathBuf, String> {
     let hash = remote.sha256.to_ascii_lowercase();
@@ -76,7 +150,7 @@ pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache:
         return Err(format!("{}: no sha256 to name its stub by", remote.file));
     }
     let path = cache.join(format!("{hash}.basalt"));
-    let done = cache.join(format!("{hash}.ready"));
+    let done = cache.join(format!("{hash}.ready2")); // 2: the stubs that hold the GGUF sections' heads
     if done.exists() && std::fs::metadata(&path).is_ok_and(|m| m.len() == remote.size) {
         return Ok(path);
     }
@@ -92,6 +166,15 @@ pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache:
             return Err(format!("{}: section {} does not match its hash", remote.file, s.name));
         }
         parts.push((s.offset, bytes));
+    }
+    for s in sections(&head)?.into_iter().filter(gguf_head) {
+        if s.offset.checked_add(s.bytes).is_none_or(|end| end > remote.size) {
+            return Err(format!("{}: section {} lies past the end of the pack", remote.file, s.name));
+        }
+        if s.bytes > 0 {
+            let bytes = fetch_gguf_head(http, url, &s).await.map_err(|e| format!("{}: {e}", remote.file))?;
+            parts.push((s.offset, bytes));
+        }
     }
     let tmp = cache.join(format!("{hash}.basalt.tmp"));
     write_sparse(&tmp, remote.size, &parts)?;
@@ -382,6 +465,55 @@ mod tests {
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         let e = fetch::range(&fetch::client(), &format!("http://{addr}/p"), 0, 16).await.unwrap_err();
         assert!(e.contains("HTTP 200 OK for a range"), "{e}");
+    }
+
+    /// A GGUF head: one string key-value and one tensor of `dims` dimensions.
+    fn gguf(dims: u32) -> Vec<u8> {
+        let mut g = b"GGUF".to_vec();
+        g.extend(3u32.to_le_bytes());
+        g.extend(1u64.to_le_bytes());
+        g.extend(1u64.to_le_bytes());
+        g.extend(1u64.to_le_bytes());
+        g.push(b'a');
+        g.extend(8u32.to_le_bytes());
+        g.extend(2u64.to_le_bytes());
+        g.extend(b"bc");
+        g.extend(1u64.to_le_bytes());
+        g.push(b't');
+        g.extend(dims.to_le_bytes());
+        for _ in 0..dims {
+            g.extend(4u64.to_le_bytes());
+        }
+        g.extend(0u32.to_le_bytes());
+        g.extend(0u64.to_le_bytes());
+        g
+    }
+
+    #[test]
+    fn measures_a_gguf_head_and_waits_for_all_of_it() {
+        let g = gguf(2);
+        assert_eq!(gguf_head_len(&g), Some(g.len()));
+        let mut more = g.clone();
+        more.extend([7u8; 100]);
+        assert_eq!(gguf_head_len(&more), Some(g.len()), "the tensor data is not the head");
+        assert_eq!(gguf_head_len(&g[..g.len() - 1]), None, "a cut tensor list");
+        assert_eq!(gguf_head_len(b"GGUX"), None);
+    }
+
+    #[tokio::test]
+    async fn a_stub_holds_a_drafters_gguf_head_and_not_its_weights() {
+        let mut secs = secs();
+        secs.push(("dfly", 6 << 20, 1 << 20));
+        let mut body = pack(&secs, SIZE);
+        let g = gguf(3);
+        body[6 << 20..(6 << 20) + g.len()].copy_from_slice(&g);
+        let url = serve(body.clone(), Arc::new(Mutex::new(Vec::new())), None).await;
+        let cache = tempfile::tempdir().unwrap();
+        let path = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap();
+        let got = std::fs::read(&path).unwrap();
+        let at = 6usize << 20;
+        assert_eq!(got[at..at + g.len()], g[..], "the head is the pack's bytes");
+        assert!(got[at + g.len()..at + (1 << 20)].iter().all(|&x| x == 0), "the weights are a hole");
     }
 
     #[test]
