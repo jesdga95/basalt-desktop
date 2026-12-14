@@ -1,7 +1,7 @@
 // The fit preview on the stand-in engine, which answers --gpu-plan with a memory section (tools/fake-engine): every model
-// row gets the engine's verdict in a few words (no bars), a row opens to the full split and the KV formats' longest
-// context, and a model's settings show the split of the draft, which changes with it; a draft that does not fit offers
-// the changes that make it fit (the engine plans each card change first), and one of them, pressed, makes it fit.
+// row gets the engine's verdict in a few words (no bars), a row opens a dialog with the full split and the KV formats'
+// longest context, and a model's settings show the split of the draft, which changes with it; a draft that does not fit
+// offers the changes that make it fit (the engine plans each card change first), and one of them, pressed, makes it fit.
 // Needs the same variables as plan-agent.cjs, on a box made with E2E_BOX_GPU=fake-gpu-two (two cards). Every pack here
 // is in the box's models folder, so nothing is fetched from the internet.
 const fs = require("node:fs");
@@ -30,13 +30,13 @@ module.exports = async (h) => {
   await shot("fit-catalog");
   await shot("fit-row", `${Q} .mfit`, 8);
 
-  // a row opens to the split and the KV formats
-  await click(`${Q} > div`);
-  await until(`document.querySelector(".mopen .fit-split .fit-big") && document.querySelectorAll(".mopen .fit-kv tbody tr").length === 3`, "the open split");
-  if (!(await js(`document.querySelector(".mopen .fit-head").textContent`)).includes("RTX 5090")) throw new Error("the split names no card");
-  await shot("fit-open");
-  await click(`${Q} > div`);
-  await until(`!document.querySelector(".mopen")`, "the split to close");
+  // the row's fit opens a dialog with the split and the KV formats; the list never expands
+  await click(`${Q} [data-fit]`);
+  await until(`document.querySelector(".fit-dlg .fit-split .fit-big") && document.querySelectorAll(".fit-dlg .fit-kv tbody tr").length === 3`, "the open split");
+  if (!(await js(`document.querySelector(".fit-dlg .fit-head").textContent`)).includes("RTX 5090")) throw new Error("the split names no card");
+  await shot("fit-dialog");
+  await click(`.fit-dlg [data-x]`);
+  await until(`!document.querySelector(".fit-dlg")`, "the fit dialog to close");
 
   // the settings' live split: one card, 1M context and fp16 KV do not fit on the 5060 Ti
   await click(`[data-msettings="Qwen4-35B-A3B"]`);

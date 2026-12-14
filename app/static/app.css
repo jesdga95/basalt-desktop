@@ -700,9 +700,11 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 .fit-mid i, .fit-big i { display: block; height: 100%; flex: none; }
 .fs-taken { background: #3a3c42; } .fs-weights { background: #8b8f99; } .fs-kv { background: #5b8def; } .fs-work { background: #55585f; }
 .fs-experts { background: #e07a3f; } .fs-reserve { background: #2b2d32; } .fs-ple { background: #a58bd6; }
-.mopen { background: var(--card); border-radius: 0 0 10px 10px; margin-top: -10px; padding: 6px 18px 18px; display: flex; flex-direction: column; gap: 16px; }
-.mrow.open { border-radius: 10px 10px 0 0; }
-.mrow[data-model] { cursor: pointer; }
+.mrow.plan { cursor: pointer; }
+button.mfit { background: none; border: 0; padding: 0; font: inherit; text-align: left; cursor: pointer; }
+button.mfit:hover > span:last-child { color: var(--fg); }
+.dlg.fit-dlg { width: min(720px, 94vw); max-height: 90vh; overflow: auto; gap: 16px; }
+.fit-dlg .dlg-h { align-items: center; }
 .fit-split { display: flex; flex-direction: column; gap: 16px; }
 .fit-card { display: flex; flex-direction: column; gap: 7px; }
 .fit-split.many { gap: 10px; }

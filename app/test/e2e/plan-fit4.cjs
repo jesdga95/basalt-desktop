@@ -1,5 +1,5 @@
 // The fit preview on a stand-in box of four cards (two RTX 5090s, two RTX 5060 Tis) and the stand-in engine
-// (tools/fake-engine), whose plans run peer up to 4 cards and split up to 8: the opened row of a 4-card split shows a
+// (tools/fake-engine), whose plans run peer up to 4 cards and split up to 8: the fit dialog of a 4-card split shows a
 // thin bar per card and one legend; in the settings a card alone that does not fit offers the bigger card and one more
 // card, the fix adds it with the gpu-mode, All runs every card as split, and peer is one press away. The shots are of
 // fake plans.
@@ -30,14 +30,15 @@ module.exports = async (h) => {
   if (text !== "Fits · 1M context") throw new Error(`the row says: ${text}`);
   await shot("fake4-catalog");
 
-  // the opened 4-card split: a thin bar per card (and RAM's when it holds experts), one legend
+  // the fit dialog of the 4-card split: a thin bar per card (and RAM's when it holds experts), one legend
   await click(`${Q} > div`);
-  await until(`document.querySelector(".mopen .fit-split.many")`, "the open split");
-  if ((await bars(".mopen")) < 4 || (await js(`document.querySelectorAll(".mopen .fit-legend").length`)) !== 1) throw new Error("the split is not a bar per card and one legend");
-  if (!(await js(`document.querySelector(".mopen .fit-split").textContent`)).includes("4 cards, the layers divided between them (split)")) throw new Error("the split does not say how the cards run");
-  await shot("fake4-open");
-  await click(`${Q} > div`);
-  await until(`!document.querySelector(".mopen")`, "the split to close");
+  await until(`document.querySelector(".fit-dlg .fit-split.many")`, "the open split");
+  if ((await bars(".fit-dlg")) < 4 || (await js(`document.querySelectorAll(".fit-dlg .fit-legend").length`)) !== 1) throw new Error("the split is not a bar per card and one legend");
+  if (!(await js(`document.querySelector(".fit-dlg .fit-split").textContent`)).includes("4 cards, the layers divided between them (split)")) throw new Error("the split does not say how the cards run");
+  if (await js(`document.querySelectorAll(".list .fit-mid, .list .fit-big, .list .fit-split").length`)) throw new Error("the list shows bars");
+  await shot("fake4-fit-dialog");
+  await click(`.fit-dlg [data-x]`);
+  await until(`!document.querySelector(".fit-dlg")`, "the fit dialog to close");
 
   // settings: every card, split picked; the gpu-mode offers what the model runs
   await click(`[data-msettings="Qwen4-35B-A3B"]`);

@@ -3,10 +3,10 @@
 // Pause and Cancel while it downloads (Resume and Cancel once paused), Use once it is here (a config entry to review and
 // save). The loaded model shows its live speed and has the benchmark. A model on the server also has its
 // settings (its entry in basalt_config.json: context length, KV cache, cards), edited in the dialog beside the split of
-// the draft. Every row shows what fits (fit.ts) in a few words beside the verdict's mark; a row opens to the full split
-// (a bar per card) and every KV format's longest context.
+// the draft. Every row shows what fits (fit.ts) in a few words beside the verdict's mark; a row opens a dialog with the
+// full split (a bar per card, then system RAM) and every KV format's longest context.
 import { benchmark } from "../bench";
-import { confirmDialog, formDialog, type Field } from "../dialog";
+import { confirmDialog, formDialog, panelDialog, type Field } from "../dialog";
 import { esc, ic, size } from "../dom";
 import { alternatives, ctxWord, fixes, kvTable, longest, mark, pickedCards, rowFit, runsMode, split, verdict, whyLine, type Draft, type FitAnswer, type Offered } from "../fit";
 import { hs } from "../dom";
@@ -26,9 +26,8 @@ export function modelsView(): View {
   const files = new Map<string, RemoteFile[]>();
   const seen = new Set<string>();
   let entryAlias = new Map<string, string>();
-  // the engine's plan of each model's recommended start, and the models whose split is open
+  // the engine's plan of each model's recommended start (or of its entry in the config)
   const fits = new Map<string, FitAnswer>();
-  const open = new Set<string>();
   let planning = false, cfgText = "";
   const input = el.querySelector("input") as HTMLInputElement;
 
@@ -96,25 +95,33 @@ export function modelsView(): View {
         : l ? `<button type="button" class="btn" data-use="${esc(m.id)}">Use</button>${gear}`
           : paused ? `${btn(`data-get="${esc(m.id)}"`, "play", "Resume")}${btn(`data-cancel="${esc(paused.file)}"`, "x", "Cancel the download")}`
             : m.repo ? btn(`data-get="${esc(m.id)}"`, "down", `Get ${m.name}`) : `<span class="tag dim">Not published</span>`;
-    const isOpen = open.has(m.id) && !!fits.get(m.id)?.memory;
-    return `<div class="mrow fit${loaded ? " cur" : ""}${isOpen ? " open" : ""}" data-model="${esc(m.id)}" aria-expanded="${isOpen}"><div><b>${esc(m.name)}</b><span>${esc(what)}</span></div>${fitCell(m)}<div class="spd">${spd}</div><span class="macts">${action}</span></div>${isOpen ? opened(m) : ""}`;
+    const can = !!fits.get(m.id)?.memory;
+    return `<div class="mrow fit${loaded ? " cur" : ""}${can ? " plan" : ""}" data-model="${esc(m.id)}"><div><b>${esc(m.name)}</b><span>${esc(what)}</span></div>${fitCell(m)}<div class="spd">${spd}</div><span class="macts">${action}</span></div>`;
   }
-  /** The row's fit: the verdict's mark and a few words ("Fits · 1M context"); the bars are in the opened row. */
+  /** The row's fit: the verdict's mark and a few words ("Fits · 1M context"); with a plan it is the button that opens
+   * the full split. */
   function fitCell(m: CatalogModel): string {
     const a = fits.get(m.id);
     if (!a && !m.repo && !locals(m).length) return `<div class="mfit"></div>`;
-    const f = rowFit(a);
-    return `<div class="mfit" title="${esc(f.title)}">${hs(f.st, f.title)}<span>${esc(f.text)}</span></div>`;
+    const f = rowFit(a), inner = `${hs(f.st, f.title)}<span>${esc(f.text)}</span>`;
+    return a?.memory ? `<button type="button" class="mfit" data-fit="${esc(m.id)}" title="${esc(f.title)}" aria-label="What fits: ${esc(f.text)}">${inner}</button>` : `<div class="mfit" title="${esc(f.title)}">${inner}</div>`;
   }
-  /** An open row: the verdict, the full split of the recommended start, and every KV format's longest context. */
-  function opened(m: CatalogModel): string {
-    const a = fits.get(m.id) as FitAnswer, mm = a.memory;
-    if (!mm) return "";
+  /** The fit dialog: the verdict, the full split of the start the row plans, and every KV format's longest context. */
+  function fitDialog(m: CatalogModel): void {
+    const a = fits.get(m.id), mm = a?.memory;
+    if (!a || !mm) return;
     const v = verdict(a), e = a.entry ?? {};
     const l = locals(m)[0], own = !!l && !!cfgText && !!entryFor(cfgText, l.path);
     const how = [own ? "its entry in the config" : "the recommended setup", e.kv ? `${e.kv} KV` : "", `${ctxWord(mm.context)} context`, a.from === "stub" ? "planned from the pack's header before it is downloaded" : ""].filter(Boolean).join(", ");
-    return `<div class="mopen"><div class="fit-verdict">${mark(a)}<span>${esc(v.word)}</span></div>${mm.verdict === "no" ? `<p class="fit-note" title="${esc(mm.why)}">${esc(whyLine(a))}</p>` : ""}`
-      + `${split(a)}${kvTable(mm)}<p class="fit-note">The engine's own plan of this start (${esc(how)}): the placement it does at load, with nothing allocated.</p></div>`;
+    void panelDialog({
+      label: `What fits: ${m.name}`, cls: "dlg fit-dlg", key: "fit",
+      build(card, done) {
+        card.innerHTML = `<div class="dlg-h"><b>${esc(m.name)}</b><button type="button" class="icon x" data-x aria-label="Close">${ic("x")}</button></div>`
+          + `<div class="fit-verdict">${mark(a)}<span>${esc(v.word)}</span></div>${mm.verdict === "no" ? `<p class="fit-note" title="${esc(mm.why)}">${esc(whyLine(a))}</p>` : ""}`
+          + `${split(a)}${kvTable(mm)}<p class="fit-note">The engine's own plan of this start (${esc(how)}): the placement it does at load, with nothing allocated.</p>`;
+        card.querySelector("[data-x]")?.addEventListener("click", () => done(null));
+      },
+    });
   }
 
   /** The catalog as the rows show it: the loaded model, then the ones here, then by speed; what does not fit last. */
@@ -169,12 +176,11 @@ export function modelsView(): View {
     if (p) { void act(() => req("DELETE", `/m/v1/models/download/${encodeURIComponent(p.dataset.pause as string)}`)).then(load); return; }
     const ms = t.closest<HTMLElement>("[data-msettings]");
     if (ms) { const m = data?.catalog.models.find((x) => x.id === ms.dataset.msettings); if (m) void modelSettings(m); return; }
+    // the fit control, or the row itself outside its buttons, opens the fit dialog
     const rowEl = t.closest<HTMLElement>(".mrow[data-model]");
-    if (rowEl && !t.closest("button") && fits.get(rowEl.dataset.model as string)?.memory) {
-      const id = rowEl.dataset.model as string;
-      if (open.has(id)) open.delete(id); else open.add(id);
-      draw();
-      return;
+    if (rowEl && (t.closest("[data-fit]") || !t.closest("button"))) {
+      const m = data?.catalog.models.find((x) => x.id === rowEl.dataset.model);
+      if (m && fits.get(m.id)?.memory) { fitDialog(m); return; }
     }
     const use = t.closest<HTMLElement>("[data-use]");
     if (use) {
