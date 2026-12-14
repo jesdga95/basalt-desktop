@@ -81,7 +81,7 @@ export function freeAt(m: Machine, path: string): number | null {
   return d ? d.free_mib * 1048576 : null;
 }
 
-const shortCard = (name: string): string => name.replace(/^NVIDIA (GeForce )?/, "");
+const shortCard = (name: string): string => name.replace(/^NVIDIA (GeForce )?/, "").replace(/ (Workstation Edition|Blackwell)\b/g, "");
 /** "Text, images and video". */
 export const inputs = (input: string[]): string => {
   const w = input.map((i) => (i === "text" ? "Text" : i === "image" ? "images" : i === "video" ? "video" : i === "audio" ? "audio" : i));
@@ -118,7 +118,9 @@ export function firstView(): View {
 
   const setup = (): Setup | undefined => setups[pick];
   const catOf = (id: string): CatalogModel | undefined => models?.catalog.models.find((m) => m.id === id);
-  const where = (): string => (S.machine && S.machine.kind !== "local" ? S.machine.name : "this PC");
+  const remote = (): boolean => !!S.machine && S.machine.kind !== "local";
+  /** The machine in a sentence, whatever its name is: "this PC", or the name in quotes so a hostname such as server reads as one. */
+  const where = (): string => (remote() ? `\u201c${S.machine!.name}\u201d` : "this PC");
   const cat = (): CatalogModel | undefined => catOf(setup()?.model || "");
   const local = (): LocalPack | undefined => models?.local.find((l) => l.model === setup()?.model);
   const file = (): RemoteFile | undefined => pickFile(files, setup()?.model || "");
@@ -166,7 +168,7 @@ export function firstView(): View {
     const bl = m.blockers || [];
     const recheck = `<button type="button" class="quiet" data-recheck>Check again</button>`;
     if (!m.gpus.length) {
-      return { title: `${where() === "this PC" ? "This PC has" : `${where()} has`} no NVIDIA GPU.`, text: "Basalt runs on NVIDIA GPUs. Connect to a PC that has one.",
+      return { title: `${remote() ? `${where()} has` : "This PC has"} no NVIDIA GPU.`, text: "Basalt runs on NVIDIA GPUs. Connect to a PC that has one.",
         primary: `<button type="button" class="btn primary" data-remote>Connect to another PC</button>`, quiet: "" };
     }
     const driver = bl.find((b) => b.startsWith("Driver"));
@@ -174,7 +176,7 @@ export function firstView(): View {
       const loops = driver.includes("loops");
       const need = loops ? "615.71.09 or newer" : m.os === "linux" ? "580.95.05 or newer" : m.arch === "arm64" ? "R616 branch or newer" : "R580 branch or newer";
       return { title: loops ? "This NVIDIA driver makes every reply loop." : "The NVIDIA driver is too old.",
-        text: `${where() === "this PC" ? "This PC has" : `${where()} has`} driver ${m.driver || "none"} and Basalt needs ${need}. Update it and this page checks again by itself.`,
+        text: `${remote() ? `${where()} has` : "This PC has"} driver ${m.driver || "none"} and Basalt needs ${need}. Update it and this page checks again by itself.`,
         primary: `<button type="button" class="btn primary" data-open-url="https://www.nvidia.com/en-us/drivers/">Get the driver from nvidia.com</button>`, quiet: recheck };
     }
     if (bl.length) return { title: `Basalt cannot run on ${where()} yet.`, text: `${bl.join(". ")}.`, primary: `<button type="button" class="btn primary" data-recheck>Check again</button>`, quiet: "" };
@@ -200,16 +202,16 @@ export function firstView(): View {
     const short = alias(s.model) === "qwen4" ? "Qwen4" : name;
     const bytes = toFetch();
     const ctx = Number(s.entry["max-context"] || c?.maxContext || 0);
-    const fit = s.fit === "ram" ? "experts that don't fit the GPU stay in RAM" : `fits on the ${card()}`;
-    const facts = [inputs(c?.input || []), ctx ? `${Math.round(ctx / 1024)}K context` : "", fit].filter(Boolean).join(" · ");
+    // the headline and the lede already say it fits the card; the card only adds what is unusual
+    const facts = [inputs(c?.input || []), ctx ? `${Math.round(ctx / 1024)}K context` : "", s.fit === "ram" ? "experts in RAM" : ""].filter(Boolean).join(" · ");
     const there = local()
-      ? `${short} is already on ${where()}, so one click gets the engine and NVIDIA's libraries, each file checked.`
-      : `The fastest model that fits ${where()}. One click gets the engine, NVIDIA's libraries and the model, each file checked.`;
+      ? `${short} is already downloaded, so one click gets the engine and NVIDIA's libraries, each file checked.`
+      : `The fastest model that fits your ${card()}. One click gets the engine, NVIDIA's libraries and the model, each file checked.`;
     const have = loaded && !bytes;
-    const dl = !loaded ? "..." : bytes ? (bytes / 1e9).toFixed(1) + " GB" : `Already on ${where()}`;
+    const dl = !loaded ? "..." : bytes ? (bytes / 1e9).toFixed(1) + " GB" : "Already downloaded";
     return `<section class="screen"><h1>Your ${esc(card())} can run ${esc(short)}${s.speed_tps ? ` at up to ${s.speed_tps} tok/s` : ""}.</h1>`
       + `<p class="lede">${esc(there)}</p>`
-      + `<div class="pick"><h2>${esc(name)}</h2><div class="size"><b>${esc(dl)}</b>${have ? "" : "to download"}</div><p>${esc(facts)}</p></div>`
+      + `<div class="mcard"><div class="mtext"><h2>${esc(name)}</h2><p>${esc(facts)}</p></div><div class="size"><b>${esc(dl)}</b>${have ? "" : "to download"}</div></div>`
       + `<div class="actions"><button type="button" class="btn primary" data-primary data-setup ${loaded && !starting ? "" : "disabled"}>${starting ? `${hexLoad(13)}Starting` : `Get ${esc(short)} and start`}</button>`
       + `<button type="button" class="quiet" data-models>Choose another model</button></div></section>`;
   }
@@ -229,21 +231,50 @@ export function firstView(): View {
       + `<div class="links"><button type="button" class="quiet" data-back>Back</button><button type="button" class="quiet" data-allpacks>All packs and quants</button></div></section>`;
   }
 
-  function progress(st: SetupState): string {
-    const parts = st.lanes.map((l) => {
+  interface PartView { id: string; label: string; right: string; done: boolean; pct: number; wait: boolean; busy: boolean }
+  const partsOf = (st: SetupState): PartView[] => {
+    const parts: PartView[] = st.lanes.map((l) => {
       const label = /^CUDA/.test(l.label) ? `NVIDIA ${l.label}` : l.label;
       const right = l.state === "done" ? "Done" : l.step === "unpack" ? "Unpacking" : l.step === "python" ? "Setting up Python" : partText(l.done, l.total);
-      return { label, right, done: l.state === "done", pct: l.state === "done" ? 100 : l.total ? Math.min(100, (l.done / l.total) * 100) : 0, wait: false, busy: false };
+      return { id: l.id, label, right, done: l.state === "done", pct: l.state === "done" ? 100 : l.total ? Math.min(100, (l.done / l.total) * 100) : 0, wait: false, busy: false };
     });
     const loading = st.step === "load" || st.step === "start" || st.step === "config";
     const doneAll = st.state === "done";
-    parts.push({ label: `Load into the ${card()}`, right: doneAll ? "Done" : loading ? "Loading" : "Next", done: doneAll, pct: doneAll ? 100 : 0, wait: !loading && !doneAll, busy: loading && !doneAll });
-    const rows = parts.map((p) => `<div class="part${p.done ? " done" : ""}${p.wait ? " wait" : ""}"><span>${esc(p.label)}</span><em>${p.busy ? hexLoad(13) : ""}${esc(p.right)}</em><div class="track"><i style="width:${p.pct}%"></i></div></div>`).join("");
+    parts.push({ id: "load", label: `Load into the ${card()}`, right: doneAll ? "Done" : loading ? "Loading" : "Next", done: doneAll, pct: doneAll ? 100 : 0, wait: !loading && !doneAll, busy: loading && !doneAll });
+    return parts;
+  };
+  const partClass = (p: PartView): string => `part${p.done ? " done" : ""}${p.wait ? " wait" : ""}`;
+  /** What follows the parts: Continue when done, the error and Try again when the setup stopped. */
+  const progressFoot = (st: SetupState): string =>
+    (st.state === "done" ? `<div class="actions"><button type="button" class="btn primary" data-primary data-continue>Continue</button></div>` : "")
+    + (st.state === "failed" ? `<p class="err">${esc(st.error || "The setup stopped.")}</p><div class="actions"><button type="button" class="btn primary" data-primary data-setup>Try again</button><span class="note">Finished parts are kept, and downloads resume where they stopped.</span></div>` : "");
+
+  /** The setup progress, made once: every part has its own row, and later progress only patches the rows (patchProgress). */
+  function progress(st: SetupState): string {
+    const rows = partsOf(st).map((p) => `<div class="${partClass(p)}" data-part="${esc(p.id)}"><span class="pl">${esc(p.label)}</span><em><span class="hx">${p.busy ? hexLoad(13) : ""}</span><span class="rt">${esc(p.right)}</span></em><div class="track"><i style="width:${p.pct}%"></i></div></div>`).join("");
     const lede = S.machine?.kind === "local" ? "If you close Basalt, downloads pick up where they stopped next time." : `You can close this window. Setup keeps going on ${where()}.`;
-    return `<section class="screen"><h1>Setting up ${esc(where())}.</h1><p class="lede">${esc(lede)}</p><div class="parts">${rows}</div>`
-      + (doneAll ? `<div class="actions"><button type="button" class="btn primary" data-primary data-continue>Continue</button></div>` : "")
-      + (st.state === "failed" ? `<p class="err">${esc(st.error || "The setup stopped.")}</p><div class="actions"><button type="button" class="btn primary" data-primary data-setup>Try again</button><span class="note">Finished parts are kept, and downloads resume where they stopped.</span></div>` : "")
-      + `</section>`;
+    return `<section class="screen" data-progress><h1>Setting up ${esc(where())}.</h1><p class="lede">${esc(lede)}</p><div class="parts">${rows}</div><div class="foot">${progressFoot(st)}</div></section>`;
+  }
+
+  /** Move each part's bar, figure and state in its own row. False when the screen is not the progress, or its parts differ. */
+  function patchProgress(st: SetupState): boolean {
+    const parts = partsOf(st);
+    const rows = [...el.querySelectorAll<HTMLElement>("[data-progress] [data-part]")];
+    if (!rows.length || rows.length !== parts.length || rows.some((r, i) => r.dataset.part !== parts[i].id)) return false;
+    parts.forEach((p, i) => {
+      const r = rows[i];
+      if (r.className !== partClass(p)) r.className = partClass(p);
+      const set = (sel: string, text: string): void => { const n = r.querySelector(sel)!; if (n.textContent !== text) n.textContent = text; };
+      set(".pl", p.label); set(".rt", p.right);
+      // the loader is swapped only when it starts or stops, so its animation keeps running
+      const hx = r.querySelector<HTMLElement>(".hx")!;
+      if ((hx.firstChild !== null) !== p.busy) hx.innerHTML = p.busy ? hexLoad(13) : "";
+      r.querySelector<HTMLElement>(".track i")!.style.width = `${p.pct}%`;
+    });
+    const foot = el.querySelector<HTMLElement>("[data-progress] .foot")!;
+    const markup = progressFoot(st);
+    if (foot.innerHTML !== markup) foot.innerHTML = markup;
+    return true;
   }
 
   function ready(): string {
@@ -253,6 +284,14 @@ export function firstView(): View {
       + `<div class="actions"><button type="button" class="btn primary" data-primary data-chat>Start chatting</button><button type="button" class="quiet" data-again ${demoOn ? "disabled" : ""}>Run it again</button></div></section>`;
   }
 
+  /** The Ready screen's speed, answer and Run again button, set in place while the answer streams. */
+  function paint(): void {
+    const r = el.querySelector("#rate"), o = el.querySelector("#out"), again = el.querySelector<HTMLButtonElement>("[data-again]");
+    if (r) { r.textContent = String(Math.round(demoRate)); r.setAttribute("data-rate", String(Math.round(demoRate))); }
+    if (o) o.textContent = demoErr || demoText;
+    if (again) again.disabled = demoOn;
+  }
+
   /** Send the fixed prompt to the real model through the agent and show the speed it measured on the stream. */
   function demo(): void {
     if (demoOn) return;
@@ -260,11 +299,6 @@ export function firstView(): View {
     const model = loadedModel();
     const turns: { role: string; content?: string; stats?: string; error?: string }[] = [];
     let id = "", firstAt: number | null = null;
-    const paint = (): void => {
-      const r = el.querySelector("#rate"), o = el.querySelector("#out");
-      if (r) { r.textContent = String(Math.round(demoRate)); r.setAttribute("data-rate", String(Math.round(demoRate))); }
-      if (o) o.textContent = demoErr || demoText;
-    };
     const finish = (): void => {
       demoOn = false;
       unsub?.(); unsub = null;
@@ -274,7 +308,7 @@ export function firstView(): View {
       if (exact) demoRate = exact;
       if (last?.error && !demoText) demoErr = last.error;
       if (id) void api.agent.request("DELETE", `/a/v1/chats/${id}`).catch(() => undefined);
-      draw();
+      paint();
     };
     unsub = api.agent.onEvent((ev) => {
       if (ev.type === "folders" || ev.chat !== id) return;
@@ -310,7 +344,8 @@ export function firstView(): View {
     if (!machine) { html(el, `<div class="screen"><p class="lede">${hexLoad(14)} Reading the machine.</p></div>`); return; }
     const st = S.setup;
     const busy = !!st && (st.state === "running" || st.state === "failed" || (st.state === "done" && stage !== "ready"));
-    html(el, busy ? progress(st!) : stage === "ready" ? ready() : stage === "models" ? modelList() : welcome());
+    if (busy) { if (!patchProgress(st!)) html(el, progress(st!)); return; }
+    html(el, stage === "ready" ? ready() : stage === "models" ? modelList() : welcome());
   }
 
   async function begin(): Promise<void> {
@@ -338,7 +373,7 @@ export function firstView(): View {
     }
     if (t.closest("[data-setup]")) void begin();
     if (t.closest("[data-recheck]")) void act(load);
-    if (t.closest("[data-again]")) { (document.activeElement as HTMLElement | null)?.blur(); demo(); draw(); }
+    if (t.closest("[data-again]")) { (document.activeElement as HTMLElement | null)?.blur(); demo(); paint(); }
     if (t.closest("[data-continue]")) {
       stage = "ready";
       readyName = catOf(S.setup?.model || "")?.name || cat()?.name || S.setup?.model || "The model";
