@@ -13,6 +13,9 @@ mod model;
 mod paths;
 mod runloop;
 mod salty;
+mod settings;
+#[cfg(test)]
+mod settings_tests;
 mod title;
 mod tools;
 mod turns;

@@ -5,8 +5,12 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-const OUTPUT_MAX: usize = 32 << 10;
-pub const TIMEOUT: Duration = Duration::from_secs(300);
+/// What a command may use: the time it runs (None is no limit; Stop still ends it) and the output the result keeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    pub timeout: Option<Duration>,
+    pub output_max: usize,
+}
 
 #[derive(Serialize, Debug)]
 pub struct Ran {
@@ -41,12 +45,12 @@ const GRACE: Duration = Duration::from_secs(2);
 
 /// Run `command` in `dir` with the user's shell. Output, stdout and stderr as they come, goes to `out` piece by piece
 /// while the command runs, so a screen can follow it; the result keeps it whole (clipped). The command ends at the
-/// time limit or when `cancel` fires (the user pressed stop): its whole process tree is ended, and the result says
+/// time limit (when it has one) or when `cancel` fires (the user pressed stop): its whole process tree is ended, and the result says
 /// which, with the output so far.
 pub async fn run(
     dir: &Path,
     command: &str,
-    timeout: Duration,
+    limits: &Limits,
     cancel: &CancellationToken,
     out: &(dyn Fn(&str) + Sync),
 ) -> Result<Ran, String> {
@@ -56,7 +60,7 @@ pub async fn run(
     let ran = |text: String, exit: Option<i32>, timed_out: bool, stopped: bool| Ran {
         command: command.to_string(),
         exit,
-        output: clip(&text, OUTPUT_MAX),
+        output: clip(&text, limits.output_max),
         seconds: start.elapsed().as_secs_f64(),
         timed_out,
         stopped,
@@ -82,14 +86,16 @@ pub async fn run(
     let mut text = String::new();
     let (mut a, mut b) = ([0u8; 8192], [0u8; 8192]);
     let (mut so_open, mut se_open) = (true, true);
-    let deadline = tokio::time::sleep(timeout);
+    // without a time limit the deadline is far away and its branches are off
+    let limited = limits.timeout.is_some();
+    let deadline = tokio::time::sleep(limits.timeout.unwrap_or(Duration::from_secs(365 * 86_400)));
     tokio::pin!(deadline);
     let (mut timed_out, mut stopped) = (false, false);
     while so_open || se_open {
         let piece = tokio::select! {
             r = so.read(&mut a), if so_open => match r { Ok(0) | Err(_) => { so_open = false; continue } Ok(n) => String::from_utf8_lossy(&a[..n]).into_owned() },
             r = se.read(&mut b), if se_open => match r { Ok(0) | Err(_) => { se_open = false; continue } Ok(n) => String::from_utf8_lossy(&b[..n]).into_owned() },
-            _ = &mut deadline => { timed_out = true; break }
+            _ = &mut deadline, if limited => { timed_out = true; break }
             _ = cancel.cancelled() => { stopped = true; break }
         };
         out(&piece);
@@ -100,13 +106,17 @@ pub async fn run(
         // the pipes are closed; the shell may still be finishing
         tokio::select! {
             s = child.wait() => exit = s.map_err(|e| format!("{command}: {e}"))?.code(),
-            _ = &mut deadline => timed_out = true,
+            _ = &mut deadline, if limited => timed_out = true,
             _ = cancel.cancelled() => stopped = true,
         }
     }
     if timed_out || stopped {
         end_tree(&mut child).await;
-        let note = if stopped { STOPPED.to_string() } else { format!("stopped after {} s", timeout.as_secs()) };
+        let note = if stopped {
+            STOPPED.to_string()
+        } else {
+            format!("stopped after {} s", limits.timeout.map_or(0, |t| t.as_secs()))
+        };
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
@@ -184,6 +194,9 @@ fn last_count(text: &str, word: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// The limits the tests run with: ten minutes, 16 KB.
+    pub(crate) const LIMITS: Limits = Limits { timeout: Some(Duration::from_secs(600)), output_max: 16 << 10 };
+
     #[test]
     fn long_output_keeps_head_and_tail() {
         let s = "a".repeat(100) + &"b".repeat(100);
@@ -199,16 +212,39 @@ mod tests {
         std::fs::write(d.path().join("here.txt"), "x").unwrap();
         let list = if cfg!(windows) { "dir /b" } else { "ls" };
         let seen = std::sync::Mutex::new(String::new());
-        let r = run(d.path(), list, TIMEOUT, &CancellationToken::new(), &|p| seen.lock().unwrap().push_str(p))
+        let r = run(d.path(), list, &LIMITS, &CancellationToken::new(), &|p| seen.lock().unwrap().push_str(p))
             .await
             .unwrap();
         assert_eq!(r.exit, Some(0));
         assert!(r.output.contains("here.txt"));
         assert!(seen.lock().unwrap().contains("here.txt"));
         let slow = if cfg!(windows) { "ping -n 5 127.0.0.1" } else { "sleep 5" };
-        let r = run(d.path(), slow, Duration::from_millis(200), &CancellationToken::new(), &|_| {}).await.unwrap();
+        let r = run(
+            d.path(),
+            slow,
+            &Limits { timeout: Some(Duration::from_millis(200)), ..LIMITS },
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .await
+        .unwrap();
         assert!(r.timed_out && r.exit.is_none() && !r.stopped);
         assert!(r.output.contains("stopped after 0 s"));
+    }
+
+    #[tokio::test]
+    async fn output_is_clipped_to_the_limit_and_no_time_limit_means_no_deadline() {
+        let d = tempfile::tempdir().unwrap();
+        let big = if cfg!(windows) { "for /L %i in (1,1,200) do @echo line %i of output" } else { "seq 1 2000" };
+        let r = run(d.path(), big, &Limits { output_max: 200, ..LIMITS }, &CancellationToken::new(), &|_| {})
+            .await
+            .unwrap();
+        assert!(r.output.contains("bytes left out") && r.output.len() < 300, "{}", r.output.len());
+        // with no limit a command outlasting what would have been a deadline finishes by itself
+        let slow = if cfg!(windows) { "ping -n 2 127.0.0.1" } else { "sleep 1" };
+        let free = Limits { timeout: None, ..LIMITS };
+        let r = run(d.path(), slow, &free, &CancellationToken::new(), &|_| {}).await.unwrap();
+        assert_eq!((r.exit, r.timed_out, r.stopped), (Some(0), false, false));
     }
 
     #[cfg(unix)]
@@ -216,7 +252,7 @@ mod tests {
         use super::*;
 
         /// Stop `command` after `after`; the result and how long the stop took.
-        async fn stopped(command: &str, after: Duration, timeout: Duration) -> (Ran, Duration) {
+        async fn stopped(command: &str, after: Duration, limits: Limits) -> (Ran, Duration) {
             let d = tempfile::tempdir().unwrap();
             let cancel = CancellationToken::new();
             let c2 = cancel.clone();
@@ -225,7 +261,7 @@ mod tests {
                 c2.cancel();
             });
             let t = Instant::now();
-            let r = run(d.path(), command, timeout, &cancel, &|_| {}).await.unwrap();
+            let r = run(d.path(), command, &limits, &cancel, &|_| {}).await.unwrap();
             (r, t.elapsed())
         }
 
@@ -245,10 +281,18 @@ mod tests {
 
         #[tokio::test]
         async fn stop_ends_a_long_command_at_once_and_keeps_its_output() {
-            let (r, took) = stopped("echo before; sleep 1000", Duration::from_millis(300), TIMEOUT).await;
+            let (r, took) = stopped("echo before; sleep 1000", Duration::from_millis(300), LIMITS).await;
             assert!(took < Duration::from_secs(5), "took {took:?}");
             assert!(r.stopped && !r.timed_out && r.exit.is_none());
             assert!(r.output.starts_with("before\n") && r.output.ends_with(STOPPED), "{}", r.output);
+        }
+
+        #[tokio::test]
+        async fn stop_still_ends_a_command_that_has_no_time_limit() {
+            let (r, took) =
+                stopped("echo before; sleep 1000", Duration::from_millis(300), Limits { timeout: None, ..LIMITS })
+                    .await;
+            assert!(took < Duration::from_secs(5) && r.stopped && !r.timed_out, "{took:?}");
         }
 
         #[tokio::test]
@@ -256,7 +300,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let cancel = CancellationToken::new();
             cancel.cancel();
-            let r = run(d.path(), "touch ran", TIMEOUT, &cancel, &|_| {}).await.unwrap();
+            let r = run(d.path(), "touch ran", &LIMITS, &cancel, &|_| {}).await.unwrap();
             assert!(r.stopped && !d.path().join("ran").exists());
         }
 
@@ -265,12 +309,12 @@ mod tests {
             for stop in [true, false] {
                 // the shell prints its group id, starts a background sleep and waits on another
                 let cmd = "echo $$; sleep 1000 & sleep 1000";
-                let (after, timeout) = if stop {
-                    (Duration::from_millis(400), TIMEOUT)
+                let (after, limits) = if stop {
+                    (Duration::from_millis(400), LIMITS)
                 } else {
-                    (Duration::from_secs(3600), Duration::from_millis(400))
+                    (Duration::from_secs(3600), Limits { timeout: Some(Duration::from_millis(400)), ..LIMITS })
                 };
-                let (r, took) = stopped(cmd, after, timeout).await;
+                let (r, took) = stopped(cmd, after, limits).await;
                 assert!(took < Duration::from_secs(5), "took {took:?}");
                 assert_eq!((r.stopped, r.timed_out), (stop, !stop));
                 let pgid: i32 = r.output.lines().next().unwrap().parse().unwrap();
@@ -281,7 +325,7 @@ mod tests {
         #[tokio::test]
         async fn a_command_that_ignores_the_polite_signal_is_killed_after_the_grace() {
             let (r, took) =
-                stopped("trap '' TERM; echo $$; while true; do sleep 1; done", Duration::from_millis(400), TIMEOUT)
+                stopped("trap '' TERM; echo $$; while true; do sleep 1; done", Duration::from_millis(400), LIMITS)
                     .await;
             assert!(r.stopped);
             assert!(took >= GRACE && took < GRACE + Duration::from_secs(3), "took {took:?}");

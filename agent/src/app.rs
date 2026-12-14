@@ -13,6 +13,7 @@ use crate::chats::ChatStore;
 use crate::model::{request, Clients, Endpoint};
 use crate::paths::Paths;
 use crate::runloop::Ctx;
+use crate::settings::SettingsStore;
 use crate::turns::Turns;
 use crate::work::Work;
 
@@ -31,6 +32,7 @@ pub struct Sess {
 pub struct App {
     pub paths: Paths,
     pub work: Work,
+    pub settings: SettingsStore,
     pub chats: ChatStore,
     pub clients: Clients,
     pub events: broadcast::Sender<Value>,
@@ -44,9 +46,11 @@ pub struct App {
 impl App {
     pub fn new(paths: Paths, name: String, token: String) -> Result<Arc<Self>, String> {
         let work = Work::load(&paths)?;
+        let settings = SettingsStore::load(paths.settings())?;
         let chats = ChatStore::new(paths.chats())?;
         Ok(Arc::new(App {
             work,
+            settings,
             chats,
             paths,
             clients: Clients::default(),

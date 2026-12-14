@@ -104,7 +104,7 @@ Other plans:
 - `plan-live.cjs` needs a GPU. It installs and starts the recommended setup, then chats, asks Salty and stops the engine.
 - `plan-salty-entry.cjs` needs a GPU and a configured model. It asks Salty for a config change and opens it as a diff.
 - `plan-switch.cjs`: switches between fake engine builds, one of which fails and must roll back. CI runs it on Linux.
-- `plan-helper.cjs` needs a GPU. It asks a folder chat a question that suits two helpers working in parallel.
+- `plan-helper.cjs` needs a GPU. It asks a folder chat a question that suits two subagents working in parallel.
 - A plan can call `record(dir)` to capture frames for a screen recording, then join them with
   `ffmpeg -f concat -i <dir>/list.txt`.
 

@@ -1,6 +1,6 @@
 // The agent end to end without a GPU, on a stand-in engine (tools/fake-engine) that follows markers in the question:
 // streaming and thinking, the title in the sidebar, regenerate, edit and resend, branch, stop and the queued question, a
-// cut-off reply, Ctrl+K, parallel reads and a helper as live steps, and the chat again after a reload. Edits, commands,
+// cut-off reply, Ctrl+K, parallel reads and a subagent as live steps, and the chat again after a reload. Edits, commands,
 // the modes and git are plan-coding's; Salty on his own model is plan-salty's.
 // Needs: E2E_MANAGER_DATA (the Manager's data folder), E2E_FAKE_ENGINE (the built fake engine), E2E_ENGINE_PORT, E2E_WORK_DIR.
 module.exports = async (h) => {
@@ -132,7 +132,7 @@ module.exports = async (h) => {
   await until(`document.querySelectorAll(".ksw .kr").length >= 2`, "the search hit");
   await js(`document.querySelector(".ksw input").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
 
-  // in a folder: reads run together and a helper reports back, as live steps folded into "Worked for"
+  // in a folder: reads run together and a subagent reports back, as live steps folded into "Worked for"
   await click('[data-p="files"]');
   await until(`document.querySelector("#p-files .trow")`, "the folder's files", 20000);
   await click('#tools [data-p="files"]');
@@ -140,12 +140,12 @@ module.exports = async (h) => {
   await until(`${lastAnswer(C)}.includes("All done.")`, "the reads");
   await idle(C, "the reads turn to end");
   await ask(C, "[task] find");
-  await until(`${lastAnswer(C)}.includes("All done.")`, "the helper's turn");
-  await idle(C, "the helper turn to end");
+  await until(`${lastAnswer(C)}.includes("All done.")`, "the subagent's turn");
+  await idle(C, "the subagent turn to end");
   const last = `[...document.querySelectorAll("${C} .msg.a")].pop()`;
   await until(`${last}.querySelector(".ghead")?.textContent.startsWith("Worked for")`, "the Worked row");
   if (await js(`!${last}.querySelector(".steps.open")`)) await js(`${last}.querySelector(".ghead").click()`);
-  await until(`[...${last}.querySelectorAll(".srow")].some((r) => r.textContent.includes("Asked a helper"))`, "the helper's row");
+  await until(`[...${last}.querySelectorAll(".srow")].some((r) => r.textContent.includes("Asked a subagent"))`, "the subagent's row");
   await shot("agent-03-helper");
 
   // one fold per turn: a thought, a read, a note with a listing, a thought and the answer; while it works the fold's

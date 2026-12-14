@@ -83,7 +83,7 @@ about 230 MB); the Linux AppImage and deb come to roughly 99 MB each. The app co
 - `app` on Ubuntu, Windows and macOS: lays every platform's binaries into `app/resources/bin/`, then `npm ci`, lint,
   tests, build, electron-builder, artifact upload.
 - `smoke` on Ubuntu, Windows and macOS (no GPU): the built app with the real agent and Manager. `plan-agent.cjs` runs the
-  chat, approvals, stop, helpers and Salty against the stand-in engine; on Linux and Windows `plan-nogpu.cjs` walks every
+  chat, approvals, stop, subagents and Salty against the stand-in engine; on Linux and Windows `plan-nogpu.cjs` walks every
   page, and on Linux the older-driver, engine-switch, file-picker and SSH-install plans run too.
 
 Cargo and npm downloads are cached.

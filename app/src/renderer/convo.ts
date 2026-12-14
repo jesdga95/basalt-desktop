@@ -8,10 +8,10 @@ import { render, split } from "./markdown";
 import { rowFor, type AgentKind, type Mode } from "./rows";
 import { HTML, IMAGE } from "./views/project";
 
-/** The tools whose results are prose (docs, a helper's answer), shown as markdown rather than as output. */
+/** The tools whose results are prose (docs, a subagent's answer), shown as markdown rather than as output. */
 const PROSE = new Set(["read_doc", "search_docs", "task"]);
 import { agentCompactAt, ring } from "./ctxring";
-import { usedTokens, type Attachment, type Turn } from "./turns";
+import { heldOf, usedTokens, type Attachment, type Turn } from "./turns";
 import { foldLabel, groupItems, grouped, itemsOf, nowItem, runLabel, runOpen, stepCount, thoughtLabel, type Grouped, type Item } from "./grouping";
 import { api, loadedModel, modelComing, S } from "./store";
 import { pickMany } from "./picker";
@@ -441,9 +441,7 @@ export class Convo {
   }
 
   /** The held edits and commands, oldest first. */
-  private held(): NonNullable<Turn["pending"]>[] {
-    return this.turns.filter((t) => t.role === "tool" && t.pending && !t.decided).map((t) => t.pending as NonNullable<Turn["pending"]>);
-  }
+  private held(): NonNullable<Turn["pending"]>[] { return heldOf(this.turns); }
 
   /** Held edits and commands dock above the composer as cards, the first one active, the rest queued behind it as
    * one line each. The field waits until they are answered. Redrawn only when the cards change, so a typed reason or
@@ -612,9 +610,12 @@ export class Convo {
     const verb = waits || failed ? r.ask ?? r.verb : running ? r.doing : denied ? `Denied: ${(r.ask ?? r.verb).toLowerCase()}` : r.verb;
     const meta = waits ? "Waiting for you" : running || denied ? "" : failed ? "error" : res?.edit ? counts(res.edit.added, res.edit.removed)
       : esc([res?.note, res?.compacted ? "shortened" : ""].filter(Boolean).join(" · "));
-    const detail = res?.image && !failed ? `<div class="thumb"><img src="${esc(res.image)}" alt="${esc(r.arg)}"></div>` : res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
+    const steps = res?.steps ?? [];
+    const nested = steps.map((s) => this.stepRow({ ...s.call, id: `${c.id}/${s.call.id}` }, s.res ?? undefined)).join("");
+    const detail = c.function.name === "task" && (nested || (res?.content && !failed)) ? `${nested ? `<div class="subs">${nested}</div>` : ""}${res?.content && !failed ? `<div class="tdoc">${render(clip(res.content))}</div>` : ""}`
+      : res?.image && !failed ? `<div class="thumb"><img src="${esc(res.image)}" alt="${esc(r.arg)}"></div>` : res?.edit?.diff ? `<div class="diff">${diffRows(res.edit.diff)}</div>`
       : c.function.name === "run" && res?.output != null ? `<div class="term">${esc(`$ ${res.command ?? r.arg}\n${res.output}`.trimEnd())}</div>`
-        // documentation and a helper's answer are prose: markdown in the text face; everything else is output, in mono
+        // documentation and a subagent's answer are prose: markdown in the text face; everything else is output, in mono
         : res?.content && PROSE.has(c.function.name) && !failed ? `<div class="tdoc">${render(clip(res.content))}</div>`
           : res?.content ? `<div class="term">${esc(clip(res.content))}</div>` : "";
     // a written or edited image or page opens in the Files panel's viewer
@@ -623,9 +624,10 @@ export class Convo {
       return `<div class="st"><button type="button" class="srow" data-img="${esc(image)}" title="Open in Files">${ic(r.icon)}`
         + `<span>${esc(verb)} <code>${esc(r.arg)}</code></span><em>${meta}</em>${ic(HTML.test(image) ? "eye" : "image", "chev")}</button></div>`;
     }
-    const can = !running && !!detail;
-    // a command shows its output while it runs
-    const open = (running && c.function.name === "run" && !!res?.output) || (can && this.openRows.has(c.id));
+    const live = running && c.function.name === "task" && steps.length > 0;
+    const can = (!running || live) && !!detail;
+    // a command shows its output while it runs, and a subagent its steps
+    const open = (running && c.function.name === "run" && !!res?.output) || live || (can && this.openRows.has(c.id));
     return `<div class="st"><button type="button" class="srow${open ? " open" : ""}${denied ? " denied" : ""}" data-row="${esc(c.id)}"${can ? "" : " disabled"}>${running ? hexLoad(14) : ic(r.icon)}`
       + `<span>${esc(verb)}${r.arg ? ` <code>${esc(r.arg)}</code>` : ""}</span><em${failed ? ' class="bad"' : waits ? ' class="wait"' : ""}>${meta}</em>${ic("chev", `chev${can ? "" : " ghost"}`)}</button>`
       + (open ? `<div class="sdet">${detail}</div>` : "") + `</div>`;

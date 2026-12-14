@@ -886,3 +886,6 @@ button.mfit:hover > span:last-child { color: var(--fg); }
 .mrow.tog.inl:disabled { opacity: 1; }
 [aria-checked=true] > .inl-side > .sw { background: var(--accent); }
 [aria-checked=true] > .inl-side > .sw::after { transform: translateX(14px); background: #fff; }
+
+/* a subagent's steps under its "Asked a subagent" row */
+.subs { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 6px 12px; }

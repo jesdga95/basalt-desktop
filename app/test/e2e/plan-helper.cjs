@@ -1,5 +1,5 @@
-// With the GPU and a configured model: open a small folder as a chat folder and ask a question that suits two helpers.
-// Passes when the reply has at least one "Asked a helper" row and an answer. E2E_WORK_DIR is created fresh.
+// With the GPU and a configured model: open a small folder as a chat folder and ask a question that suits two subagents.
+// Passes when the reply has at least one "Asked a subagent" row and an answer. E2E_WORK_DIR is created fresh.
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -29,12 +29,12 @@ module.exports = async ({ js, click, until, wait, shot }) => {
   await js(`(() => { const i = document.querySelector(".chat [data-path]"); i.value = ${JSON.stringify(dir)}; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await click(".chat [data-openf]");
   await until(`document.querySelector(".chat .wp:not([hidden]) .tree .fr")`, "the folder's files", 20000);
-  await js(typeAndSend(".chat .body", "Use the task tool twice in one turn: one helper finds the tax rate in billing/, the other finds the shipping fee for the south zone in shipping/. Then tell me what an order of 100 shipped south costs in total."));
+  await js(typeAndSend(".chat .body", "Use the task tool twice in one turn: one subagent finds the tax rate in billing/, the other finds the shipping fee for the south zone in shipping/. Then tell me what an order of 100 shipped south costs in total."));
   await until(`!document.querySelector(".chat .caret") && !document.querySelector(".chat .to.run") && !!document.querySelector(".chat .cm.a .st")`, "the answer", 600000);
   await wait(1000);
   await click(".chat .worked");
   await wait(300);
   await shot("helper-01-done");
-  const rows = await js(`[...document.querySelectorAll(".chat .tch")].filter((r) => r.textContent.includes("Asked a helper")).length`);
-  if (!rows) throw new Error("no helper row");
+  const rows = await js(`[...document.querySelectorAll(".chat .tch")].filter((r) => r.textContent.includes("Asked a subagent")).length`);
+  if (!rows) throw new Error("no subagent row");
 };

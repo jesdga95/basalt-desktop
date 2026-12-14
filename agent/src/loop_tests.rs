@@ -13,9 +13,10 @@ use crate::app::App;
 use crate::model::{Endpoint, CUT_OFF};
 use crate::paths::Paths;
 use crate::runloop::{compact, messages, run, think_fields, Ctx, Decision, Model, Outcome, Think};
+use crate::settings::Settings;
 use crate::turns::Turns;
 
-type Script = Arc<Mutex<(Vec<String>, Vec<Value>)>>;
+pub(crate) type Script = Arc<Mutex<(Vec<String>, Vec<Value>)>>;
 
 /// A model that answers each request with the next scripted body (raw SSE text) and records the requests.
 async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
@@ -107,11 +108,11 @@ fn manager_fixture() -> Value {
     })
 }
 
-fn frame(v: Value) -> String {
+pub(crate) fn frame(v: Value) -> String {
     format!("data: {v}\n\n")
 }
 
-fn text_reply(text: &str) -> String {
+pub(crate) fn text_reply(text: &str) -> String {
     frame(json!({"choices": [{"delta": {"reasoning": "hm "}}]}))
         + &frame(json!({"choices": [{"delta": {"content": text}}]}))
         + &frame(
@@ -121,7 +122,7 @@ fn text_reply(text: &str) -> String {
 }
 
 /// A reply that calls `name` with `args` for each of `calls`, the arguments split into fragments as OpenAI streams them.
-fn call_reply(calls: &[(&str, &str, &str)]) -> String {
+pub(crate) fn call_reply(calls: &[(&str, &str, &str)]) -> String {
     let mut out = frame(json!({"choices": [{"delta": {"reasoning_content": "thinking"}}]}));
     for (i, (id, name, args)) in calls.iter().enumerate() {
         let mid = args.len() / 2;
@@ -140,30 +141,30 @@ fn call_reply(calls: &[(&str, &str, &str)]) -> String {
     ) + "data: [DONE]\n\n"
 }
 
-struct Rig {
-    app: Arc<App>,
-    ctx: Arc<Ctx>,
-    turns: Arc<Turns>,
-    dir: tempfile::TempDir,
-    script: Script,
+pub(crate) struct Rig {
+    pub(crate) app: Arc<App>,
+    pub(crate) ctx: Arc<Ctx>,
+    pub(crate) turns: Arc<Turns>,
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) script: Script,
     _data: tempfile::TempDir,
 }
 
-async fn rig(replies: Vec<&str>) -> Rig {
+pub(crate) async fn rig(replies: Vec<&str>) -> Rig {
     let (ep, script) = fake_model(replies).await;
     let data = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
     let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
     let model = Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0, auto: false };
-    let ctx = Ctx::new(app.clone(), model);
+    let ctx = Ctx::new(app.clone(), model, Settings::default());
     let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
     Rig { app, ctx, turns, dir, script, _data: data }
 }
 
 fn work_agent(r: &Rig) -> agents::Agent {
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
-    agents::work(&f, "box", r.ctx.model.auto, false)
+    agents::work(&f, "box", r.ctx.model.auto, false, &Settings::default())
 }
 
 #[tokio::test]
@@ -200,7 +201,7 @@ async fn a_tool_round_then_an_answer() {
 #[tokio::test]
 async fn thinking_off_is_asked_for_in_both_fields() {
     let mut r = rig(vec![&text_reply("hi")]).await;
-    r.ctx = Ctx::new(r.app.clone(), Model { think: Some(Think::Off), ..r.ctx.model.clone() });
+    r.ctx = Ctx::new(r.app.clone(), Model { think: Some(Think::Off), ..r.ctx.model.clone() }, Settings::default());
     run(&r.ctx, &r.turns, None, true).await;
     let b = r.script.lock().unwrap().1[0].clone();
     assert_eq!((&b["enable_thinking"], &b["chat_template_kwargs"]["enable_thinking"]), (&json!(false), &json!(false)));
@@ -286,7 +287,7 @@ async fn auto_mode_runs_a_command_and_streams_its_output_into_the_step() {
     let cmd = if cfg!(windows) { "echo 3 passed" } else { "echo 'test result: ok. 3 passed; 0 failed'" };
     let call = call_reply(&[("r1", "run", &json!({"command": cmd}).to_string())]);
     let mut r = rig(vec![&call, &text_reply("ok")]).await;
-    r.ctx = Ctx::new(r.app.clone(), Model { auto: true, ..r.ctx.model.clone() });
+    r.ctx = Ctx::new(r.app.clone(), Model { auto: true, ..r.ctx.model.clone() }, Settings::default());
     let agent = work_agent(&r);
     assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
     let t = r.turns.snapshot();
@@ -301,7 +302,7 @@ async fn auto_mode_runs_a_command_and_streams_its_output_into_the_step() {
 async fn stopping_ends_a_running_command_and_the_step_shows_it_stopped() {
     let call = call_reply(&[("r1", "run", r#"{"command":"echo started; sleep 1000"}"#)]);
     let mut r = rig(vec![&call, &text_reply("never")]).await;
-    r.ctx = Ctx::new(r.app.clone(), Model { auto: true, ..r.ctx.model.clone() });
+    r.ctx = Ctx::new(r.app.clone(), Model { auto: true, ..r.ctx.model.clone() }, Settings::default());
     let agent = work_agent(&r);
     let (ctx, turns) = (r.ctx.clone(), r.turns.clone());
     let task = tokio::spawn(async move { run(&ctx, &turns, Some(&agent), true).await });
@@ -367,7 +368,7 @@ async fn the_budget_ends_with_a_last_round_without_tools() {
 }
 
 #[tokio::test]
-async fn a_helper_runs_on_its_own_turns_and_answers_the_task() {
+async fn a_subagent_runs_on_its_own_turns_and_answers_the_task() {
     let ask = call_reply(&[("t1", "task", r#"{"task":"find old"}"#)]);
     let help = call_reply(&[("h1", "search", r#"{"query":"old"}"#)]);
     let r = rig(vec![&ask, &help, &text_reply("found in a.txt"), &text_reply("final")]).await;
@@ -378,9 +379,12 @@ async fn a_helper_runs_on_its_own_turns_and_answers_the_task() {
     assert_eq!(t[2]["note"], "1 step");
     assert_eq!(t.len(), 4);
     let sent = r.script.lock().unwrap().1.clone();
-    // the helper sees read-only tools and its own prompt
+    // the subagent sees read-only tools and its own prompt
     assert_eq!(sent[1]["tools"].as_array().unwrap().len(), 3);
-    assert!(sent[1]["messages"][0]["content"].as_str().unwrap().starts_with("You help a coding assistant"));
+    assert!(sent[1]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("You are a subagent of a coding assistant"));
 }
 
 #[test]
@@ -623,7 +627,11 @@ async fn stop_closes_the_engine_request_whether_it_answered_yet_or_not() {
         let data = tempfile::tempdir().unwrap();
         let a = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
         let ep = Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() };
-        let ctx = Ctx::new(a, Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0, auto: false });
+        let ctx = Ctx::new(
+            a,
+            Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0, auto: false },
+            Settings::default(),
+        );
         let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
         let (c, t) = (ctx.clone(), turns.clone());
         let task = tokio::spawn(async move { run(&c, &t, None, true).await });
@@ -657,12 +665,14 @@ fn tool_names(a: &agents::Agent) -> Vec<String> {
 async fn view_image_is_offered_only_to_a_model_that_takes_images() {
     let r = rig(vec![]).await;
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
-    assert!(!tool_names(&agents::work(&f, "box", false, false)).contains(&"view_image".to_string()));
-    let with = agents::work(&f, "box", false, true);
+    assert!(
+        !tool_names(&agents::work(&f, "box", false, false, &Settings::default())).contains(&"view_image".to_string())
+    );
+    let with = agents::work(&f, "box", false, true, &Settings::default());
     assert!(tool_names(&with).contains(&"view_image".to_string()));
     assert!(with.prompt.contains("view_image"));
-    assert!(!agents::work(&f, "box", false, false).prompt.contains("view_image"));
-    assert!(!tool_names(&agents::helper(&f)).contains(&"view_image".to_string()));
+    assert!(!agents::work(&f, "box", false, false, &Settings::default()).prompt.contains("view_image"));
+    assert!(!tool_names(&agents::subagent(&f, &Settings::default(), false)).contains(&"view_image".to_string()));
     assert!(!tool_names(&agents::salty()).contains(&"view_image".to_string()));
 }
 
@@ -670,7 +680,7 @@ async fn view_image_is_offered_only_to_a_model_that_takes_images() {
 async fn the_coding_agent_has_write_and_edit_as_two_tools() {
     let r = rig(vec![]).await;
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
-    let a = agents::work(&f, "box", false, false);
+    let a = agents::work(&f, "box", false, false, &Settings::default());
     let names = tool_names(&a);
     assert!(names.contains(&"write".to_string()) && names.contains(&"edit".to_string()));
     let req = |n: &str| {
@@ -678,7 +688,7 @@ async fn the_coding_agent_has_write_and_edit_as_two_tools() {
     };
     assert_eq!(req("write"), json!(["path", "content"]));
     assert_eq!(req("edit"), json!(["path", "old", "new"]));
-    assert!(!tool_names(&agents::helper(&f)).contains(&"write".to_string()));
+    assert!(!tool_names(&agents::subagent(&f, &Settings::default(), false)).contains(&"write".to_string()));
 }
 
 #[tokio::test]
@@ -699,7 +709,7 @@ async fn a_viewed_image_goes_to_the_model_as_a_user_part_after_the_tool_results(
     let r = rig(vec![&call, &text_reply("I see blue")]).await;
     png_file(r.dir.path(), "big.png", 3000, 1000);
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
-    let agent = agents::work(&f, "box", false, true);
+    let agent = agents::work(&f, "box", false, true, &Settings::default());
     assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
     let t = r.turns.snapshot();
     assert_eq!(t[2]["content"], "Image attached below: big.png (1568\u{d7}523, scaled down from 3000\u{d7}1000)");
@@ -731,7 +741,7 @@ fn an_old_image_result_is_shortened_to_its_line_and_its_picture_is_not_sent_agai
         None,
     );
     let f = crate::work::Folder { id: "f".into(), path: ".".into(), name: "x".into(), allow: vec![], used: 0 };
-    let a = agents::work(&f, "box", false, true);
+    let a = agents::work(&f, "box", false, true, &Settings::default());
     let before = turns.read(|t| messages(t, Some(&a)));
     assert_eq!(before.iter().filter(|m| m["role"] == "user" && m["content"].is_array()).count(), 1);
     assert_eq!(compact(&turns, 1000), 1);
@@ -784,7 +794,7 @@ async fn a_failed_docs_tool_says_which_tool_and_why() {
     .await;
     let mut model = r.ctx.model.clone();
     model.ep.token = "no-engine".into();
-    let ctx = Ctx::new(r.app.clone(), model);
+    let ctx = Ctx::new(r.app.clone(), model, Settings::default());
     assert_eq!(run(&ctx, &r.turns, Some(&agents::salty()), true).await, Outcome::Done);
     let out = r.turns.snapshot()[2]["content"].as_str().unwrap().to_string();
     assert_eq!(out, "Error: search_docs failed: no engine installed");

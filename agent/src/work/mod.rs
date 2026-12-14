@@ -58,6 +58,13 @@ pub struct Work {
     pending: Mutex<HashMap<String, (String, Action)>>,
 }
 
+/// How a tool call may run: edits and commands without asking (Auto mode), and what a command may use.
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    pub auto: bool,
+    pub limits: run::Limits,
+}
+
 /// What a tool call answers: its result now, or an action waiting for approval.
 pub enum Answer {
     Done(Value),
@@ -129,16 +136,18 @@ impl Work {
     }
 
     /// One tool call in a folder. read, search and list answer now. write, edit and run wait for approval, unless `auto`
-    /// (the chat's Auto mode) lets them through. A command's output goes to `out` while it runs, and `cancel` ends it.
+    /// (the chat's Auto mode) lets them through. A command's output goes to `out` while it runs, and `cancel` ends it; `limits`
+    /// are its time and the output the result keeps.
     pub async fn tool(
         &self,
         folder: &str,
         name: &str,
         args: &Value,
-        auto: bool,
+        rules: &Rules,
         cancel: &CancellationToken,
         out: &(dyn Fn(&str) + Sync),
     ) -> Result<Answer, String> {
+        let (auto, limits) = (rules.auto, &rules.limits);
         let f = self.folder(folder)?;
         let s = |k: &str| args.get(k).and_then(Value::as_str);
         let n = |k: &str| args.get(k).and_then(Value::as_u64).map(|v| v as usize);
@@ -166,7 +175,7 @@ impl Work {
             "run" => {
                 let command = need("command")?.trim().to_string();
                 if auto || allowed(&f.allow, &command) {
-                    return Ok(Answer::Done(json!(run::run(&f.path, &command, run::TIMEOUT, cancel, out).await?)));
+                    return Ok(Answer::Done(json!(run::run(&f.path, &command, limits, cancel, out).await?)));
                 }
                 Ok(Answer::Pending(self.hold(folder, Action::Run(command))))
             }
@@ -183,6 +192,18 @@ impl Work {
             return Ok(());
         }
         f.allow.push(p);
+        self.save(&list)
+    }
+
+    /// Take a prefix off the folder's allowed commands: they ask again.
+    pub fn unallow(&self, folder: &str, prefix: &str) -> Result<(), String> {
+        let mut list = self.folders.lock().unwrap();
+        let f = list.iter_mut().find(|f| f.id == folder).ok_or_else(|| format!("no folder {folder}"))?;
+        let before = f.allow.len();
+        f.allow.retain(|p| p != prefix);
+        if f.allow.len() == before {
+            return Err(format!("\"{prefix}\" is not allowed in this folder"));
+        }
         self.save(&list)
     }
 
@@ -217,6 +238,7 @@ impl Work {
         folder: &str,
         id: &str,
         approve: bool,
+        limits: &run::Limits,
         cancel: &CancellationToken,
         out: &(dyn Fn(&str) + Sync),
     ) -> Result<Value, String> {
@@ -236,7 +258,7 @@ impl Work {
                 fs::apply_edit(&e)?;
                 Ok(edited(&e))
             }
-            Action::Run(c) => Ok(json!(run::run(&self.folder(folder)?.path, &c, run::TIMEOUT, cancel, out).await?)),
+            Action::Run(c) => Ok(json!(run::run(&self.folder(folder)?.path, &c, limits, cancel, out).await?)),
         }
     }
 }
@@ -270,6 +292,12 @@ fn edited(e: &fs::Edit) -> Value {
 mod tests {
     use super::*;
 
+    fn rules(auto: bool) -> Rules {
+        Rules { auto, limits: LIM }
+    }
+
+    const LIM: run::Limits = run::Limits { timeout: Some(std::time::Duration::from_secs(600)), output_max: 16 << 10 };
+
     #[test]
     fn folders_list_the_last_picked_first() {
         let data = tempfile::tempdir().unwrap();
@@ -287,6 +315,22 @@ mod tests {
         assert_eq!(again.folders()[0].path, a.path().canonicalize().unwrap());
     }
 
+    #[test]
+    fn an_allowed_command_can_be_taken_back() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let w = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
+        let f = w.add(dir.path().to_str().unwrap()).unwrap();
+        w.allow(&f.id, "git  status").unwrap();
+        w.allow(&f.id, "cargo test").unwrap();
+        assert_eq!(w.folder(&f.id).unwrap().allow, ["git status", "cargo test"]);
+        w.unallow(&f.id, "git status").unwrap();
+        assert_eq!(w.folder(&f.id).unwrap().allow, ["cargo test"]);
+        assert!(w.unallow(&f.id, "git status").is_err());
+        let again = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
+        assert_eq!(again.folder(&f.id).unwrap().allow, ["cargo test"]);
+    }
+
     #[tokio::test]
     async fn writes_wait_for_approval_and_are_decided_once() {
         let data = tempfile::tempdir().unwrap();
@@ -302,7 +346,7 @@ mod tests {
                 &f.id,
                 "edit",
                 &json!({"path": "a.txt", "old": "old", "new": "new"}),
-                false,
+                &rules(false),
                 &CancellationToken::new(),
                 &|_| {},
             )
@@ -313,34 +357,44 @@ mod tests {
         };
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "old\n");
         let id = p["id"].as_str().unwrap();
-        assert!(w.decide("f_other", id, true, &CancellationToken::new(), &|_| {}).await.is_err());
-        let r = w.decide(&f.id, id, true, &CancellationToken::new(), &|_| {}).await.unwrap();
+        assert!(w.decide("f_other", id, true, &LIM, &CancellationToken::new(), &|_| {}).await.is_err());
+        let r = w.decide(&f.id, id, true, &LIM, &CancellationToken::new(), &|_| {}).await.unwrap();
         assert!(r["diff"].as_str().unwrap().contains("+new"));
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "new\n");
-        assert!(w.decide(&f.id, id, true, &CancellationToken::new(), &|_| {}).await.is_err());
+        assert!(w.decide(&f.id, id, true, &LIM, &CancellationToken::new(), &|_| {}).await.is_err());
 
         let Answer::Pending(r) = w
-            .tool(&f.id, "run", &json!({"command": "echo hi > ran.txt"}), false, &CancellationToken::new(), &|_| {})
+            .tool(
+                &f.id,
+                "run",
+                &json!({"command": "echo hi > ran.txt"}),
+                &rules(false),
+                &CancellationToken::new(),
+                &|_| {},
+            )
             .await
             .unwrap()
         else {
             panic!("a command must wait")
         };
         assert_eq!(
-            w.decide(&f.id, r["id"].as_str().unwrap(), false, &CancellationToken::new(), &|_| {}).await.unwrap()
+            w.decide(&f.id, r["id"].as_str().unwrap(), false, &LIM, &CancellationToken::new(), &|_| {}).await.unwrap()
                 ["denied"],
             true
         );
         assert!(!dir.path().join("ran.txt").exists());
 
-        let Answer::Done(v) =
-            w.tool(&f.id, "read", &json!({"path": "a.txt"}), false, &CancellationToken::new(), &|_| {}).await.unwrap()
+        let Answer::Done(v) = w
+            .tool(&f.id, "read", &json!({"path": "a.txt"}), &rules(false), &CancellationToken::new(), &|_| {})
+            .await
+            .unwrap()
         else {
             panic!()
         };
         assert_eq!(v["text"], "1\tnew");
-        assert!(w.tool(&f.id, "delete", &json!({}), false, &CancellationToken::new(), &|_| {}).await.is_err());
-        assert_eq!(Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap().folders(), vec![f]);
+        assert!(w.tool(&f.id, "delete", &json!({}), &rules(false), &CancellationToken::new(), &|_| {}).await.is_err());
+        let kept = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap().folders();
+        assert_eq!(kept.iter().map(|k| k.id.clone()).collect::<Vec<_>>(), vec![f.id]);
     }
 
     #[tokio::test]
@@ -351,16 +405,17 @@ mod tests {
         let f = w.add(dir.path().to_str().unwrap()).unwrap();
         let args = json!({"path": "sub/new.txt", "content": "hi\n"});
         let Answer::Pending(p) =
-            w.tool(&f.id, "write", &args, false, &CancellationToken::new(), &|_| {}).await.unwrap()
+            w.tool(&f.id, "write", &args, &rules(false), &CancellationToken::new(), &|_| {}).await.unwrap()
         else {
             panic!("a write must wait")
         };
         assert_eq!(p["create"], true);
         assert!(!dir.path().join("sub/new.txt").exists());
-        w.decide(&f.id, p["id"].as_str().unwrap(), true, &CancellationToken::new(), &|_| {}).await.unwrap();
+        w.decide(&f.id, p["id"].as_str().unwrap(), true, &LIM, &CancellationToken::new(), &|_| {}).await.unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("sub/new.txt")).unwrap(), "hi\n");
         let again = json!({"path": "sub/new.txt", "content": "yo\n"});
-        let Answer::Done(v) = w.tool(&f.id, "write", &again, true, &CancellationToken::new(), &|_| {}).await.unwrap()
+        let Answer::Done(v) =
+            w.tool(&f.id, "write", &again, &rules(true), &CancellationToken::new(), &|_| {}).await.unwrap()
         else {
             panic!("Auto applies writes without asking")
         };
@@ -368,12 +423,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("sub/new.txt")).unwrap(), "yo\n");
         // edit needs old, and never creates
         assert!(w
-            .tool(&f.id, "edit", &json!({"path": "sub/new.txt", "new": "x"}), true, &CancellationToken::new(), &|_| {})
+            .tool(
+                &f.id,
+                "edit",
+                &json!({"path": "sub/new.txt", "new": "x"}),
+                &rules(true),
+                &CancellationToken::new(),
+                &|_| {}
+            )
             .await
             .is_err());
         let gone = json!({"path": "nope.txt", "old": "a", "new": "b"});
         assert!(w
-            .tool(&f.id, "edit", &gone, true, &CancellationToken::new(), &|_| {})
+            .tool(&f.id, "edit", &gone, &rules(true), &CancellationToken::new(), &|_| {})
             .await
             .err()
             .unwrap()
@@ -391,7 +453,7 @@ mod tests {
             let id = f.id.clone();
             async move {
                 matches!(
-                    w.tool(&id, "run", &json!({"command": c}), false, &CancellationToken::new(), &|_| {})
+                    w.tool(&id, "run", &json!({"command": c}), &rules(false), &CancellationToken::new(), &|_| {})
                         .await
                         .unwrap(),
                     Answer::Pending(_)
@@ -399,7 +461,14 @@ mod tests {
             }
         };
         let Answer::Pending(p) = w
-            .tool(&f.id, "run", &json!({"command": "echo  hi there"}), false, &CancellationToken::new(), &|_| {})
+            .tool(
+                &f.id,
+                "run",
+                &json!({"command": "echo  hi there"}),
+                &rules(false),
+                &CancellationToken::new(),
+                &|_| {},
+            )
             .await
             .unwrap()
         else {
@@ -419,7 +488,7 @@ mod tests {
         let again = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
         assert_eq!(again.folders()[0].allow, vec!["echo hi".to_string()]);
         let Answer::Pending(p) = w
-            .tool(&f.id, "run", &json!({"command": "echo a | cat"}), false, &CancellationToken::new(), &|_| {})
+            .tool(&f.id, "run", &json!({"command": "echo a | cat"}), &rules(false), &CancellationToken::new(), &|_| {})
             .await
             .unwrap()
         else {
@@ -441,7 +510,7 @@ mod tests {
                 &f.id,
                 "edit",
                 &json!({"path": "a.txt", "old": "old", "new": "new"}),
-                true,
+                &rules(true),
                 &CancellationToken::new(),
                 &|_| {},
             )
@@ -454,7 +523,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "new\n");
         let seen = std::sync::Mutex::new(String::new());
         let Answer::Done(v) = w
-            .tool(&f.id, "run", &json!({"command": "echo hi"}), true, &CancellationToken::new(), &|p| {
+            .tool(&f.id, "run", &json!({"command": "echo hi"}), &rules(true), &CancellationToken::new(), &|p| {
                 seen.lock().unwrap().push_str(p)
             })
             .await

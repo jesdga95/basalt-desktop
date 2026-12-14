@@ -14,6 +14,10 @@ impl Paths {
     pub fn folders(&self) -> PathBuf {
         self.root.join("folders.json")
     }
+    /// How the agent works (rounds, command limits, subagents, instructions), set in the app.
+    pub fn settings(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
     /// One JSON file per chat; the app may point this at the folder its earlier versions kept chats in.
     pub fn chats(&self) -> PathBuf {
         self.chats.clone().unwrap_or_else(|| self.root.join("chats"))

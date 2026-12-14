@@ -1,6 +1,6 @@
 // A conversation's turns as the page draws them. The agent (a Rust binary) owns the loop and sends these as patches;
 // this file only names their shape.
-import type { ChatMessage } from "../shared/api";
+import type { ChatMessage, ToolCall } from "../shared/api";
 
 /** A turn as the drawer keeps it: assistant turns carry their reasoning, tool calls and stats beside the OpenAI fields. */
 export interface Turn extends ChatMessage {
@@ -30,6 +30,8 @@ export interface Turn extends ChatMessage {
   image?: string;
   /** A tool result shortened by compaction. */
   compacted?: boolean;
+  /** A task step's subagent: its tool calls with their results (null while one runs), as they happen. */
+  steps?: { call: ToolCall; res: Turn | null }[];
   /** Files the user attached to a question: a text file's contents, or an image as a data URL. */
   files?: Attachment[];
 }
@@ -43,4 +45,10 @@ export function usedTokens(turns: Turn[]): number {
     if (u) return u.prompt + u.completion;
   }
   return 0;
+}
+
+/** The edits and commands waiting for the user, oldest first: the chat's own, and a subagent's among them. */
+export function heldOf(turns: Turn[]): NonNullable<Turn["pending"]>[] {
+  const mine = (t: Turn): NonNullable<Turn["pending"]>[] => (t.role === "tool" && t.pending && !t.decided ? [t.pending] : []);
+  return turns.flatMap((t) => [...mine(t), ...(t.steps ?? []).flatMap((s) => (s.res ? mine(s.res) : []))]);
 }

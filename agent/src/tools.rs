@@ -1,4 +1,4 @@
-//! Running one tool call: the workspace tools through `work` (edits and commands wait for the user), helpers through
+//! Running one tool call: the workspace tools through `work` (edits and commands wait for the user), subagents through
 //! the loop, Salty's through its own tools.
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 use crate::agents::{self, Agent, Kind};
 use crate::runloop::{run, Ctx, Decision};
 use crate::turns::Turns;
-use crate::work::Answer;
+use crate::work::{Answer, Rules};
 
 /// How much of a running command's output a step keeps while it streams: the tail.
 const LIVE_MAX: usize = 32 << 10;
@@ -108,7 +108,7 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
         return Ok("Error: the arguments are not valid JSON.".into());
     };
     let args = if args.is_object() { args } else { json!({}) };
-    let (folder, helper) = match &agent.kind {
+    let folder = match &agent.kind {
         Kind::Salty => {
             return crate::salty::exec(
                 &ctx.app,
@@ -130,24 +130,25 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             .await
             .map_err(|e| format!("{name} failed: {e}"));
         }
-        Kind::Work(f) => (f, false),
-        Kind::Helper(f) => (f, true),
+        Kind::Work(f) | Kind::Sub(f) => f,
     };
     if name == agents::VIEW_TOOL && !agent.tools.iter().any(|t| t["function"]["name"] == name) {
         return Ok("Error: this model takes no images, so view_image is not available".into());
     }
-    if helper && !matches!(name, "read" | "search" | "list") {
-        return Ok("Error: the helper can only list, search and read".into());
+    if !agent.tools.iter().any(|t| t["function"]["name"] == name) {
+        return Ok(format!("Error: {} has no tool {name}", agent.name.to_lowercase()));
     }
     if name == "task" {
-        let sub = Turns::new(vec![json!({"role": "user", "content": args["task"].as_str().unwrap_or("")})], None);
-        let h = agents::helper(folder);
+        // the subagent's steps show on this turn; what it holds for approval is answered in the chat like any other
+        let sub =
+            Turns::following(vec![json!({"role": "user", "content": args["task"].as_str().unwrap_or("")})], turns, t);
+        let h = agents::subagent(folder, &ctx.settings, ctx.model.auto);
         run(ctx, &sub, Some(&h), false).await;
         let (answer, steps) = sub.read(|v| {
             let last = v.iter().rev().find(|x| x["role"] == "assistant");
             let a = last
                 .and_then(|x| x["content"].as_str().filter(|s| !s.is_empty()).or_else(|| x["error"].as_str()))
-                .unwrap_or("The helper gave no answer.");
+                .unwrap_or("The subagent gave no answer.");
             (a.to_string(), v.iter().filter(|x| x["role"] == "tool").count())
         });
         turns.edit(t, |x| x["note"] = json!(plural(steps, "step", "steps")));
@@ -170,7 +171,19 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             x["output"] = json!(o);
         })
     };
-    let mut result = match ctx.app.work.tool(&folder.id, name, &args, ctx.model.auto, &ctx.cancel, &out).await? {
+    let mut result = match ctx
+        .app
+        .work
+        .tool(
+            &folder.id,
+            name,
+            &args,
+            &Rules { auto: ctx.model.auto, limits: ctx.settings.limits() },
+            &ctx.cancel,
+            &out,
+        )
+        .await?
+    {
         Answer::Done(v) => v,
         Answer::Pending(p) => {
             let id = p["id"].as_str().unwrap_or("").to_string();
@@ -185,7 +198,7 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             // the held edit or command stays on the turn, so its card still shows what was applied or skipped
             turns.edit(t, |x| x["decided"] = json!(if d.yes { "approved" } else { "denied" }));
             turns.flush();
-            let r = ctx.app.work.decide(&folder.id, &id, d.yes, &ctx.cancel, &out).await?;
+            let r = ctx.app.work.decide(&folder.id, &id, d.yes, &ctx.settings.limits(), &ctx.cancel, &out).await?;
             if !d.yes {
                 let what = if name == "run" { "command" } else { "edit" };
                 let why = d.reason.trim();

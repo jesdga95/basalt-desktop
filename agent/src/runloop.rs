@@ -1,5 +1,5 @@
 //! The tool loop every agent shares: the conversation as the model gets it, streamed tool-call deltas, and rounds of
-//! calls and results until the model answers. The workspace agent, its helpers and Salty run through it.
+//! calls and results until the model answers. The workspace agent, its subagents and Salty run through it.
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agents::Agent;
 use crate::app::App;
 use crate::model::{error_text, Endpoint, Sse, CUT_OFF};
+use crate::settings::Settings;
 use crate::turns::Turns;
 
 pub const COMPACT_AT: f64 = 0.7;
@@ -80,6 +81,8 @@ impl Decision {
 pub struct Ctx {
     pub app: Arc<App>,
     pub model: Model,
+    /// How the agent works, as set in the app when the question was asked.
+    pub settings: Settings,
     pub cancel: CancellationToken,
     pub waiting: std::sync::Mutex<std::collections::HashMap<String, oneshot::Sender<Decision>>>,
     /// The engine request streaming now, by the `x-client-request-id` it was sent with: what Answer now names.
@@ -87,10 +90,11 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn new(app: Arc<App>, model: Model) -> Arc<Self> {
+    pub fn new(app: Arc<App>, model: Model, settings: Settings) -> Arc<Self> {
         Arc::new(Ctx {
             app,
             model,
+            settings,
             cancel: CancellationToken::new(),
             waiting: Default::default(),
             request: Default::default(),
@@ -106,7 +110,7 @@ impl Ctx {
     }
 
     /// Stop: every held action is denied (so the model gets a result for every call id) and every stream in flight
-    /// ends. Helpers share this context, so theirs end too.
+    /// ends. Subagents share this context, so theirs end too.
     pub fn stop(&self) {
         // cancelled first: an action held after this point sees it and denies itself
         self.cancel.cancel();
@@ -289,7 +293,7 @@ pub fn compact(turns: &Arc<Turns>, max_context: u64) -> usize {
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The tool loop: stream a round; while it ends in tool calls, run them and ask again, at most the agent's rounds.
-/// `main` is the chat itself (it compacts and measures speed); a helper's turns are its own.
+/// `main` is the chat itself (it compacts and measures speed); a subagent's turns are its own.
 pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent>, main: bool) -> Boxed<'a, Outcome> {
     Box::pin(async move {
         // Salty reads the live state at the start of each question; the block is rebuilt per question, never stacked
@@ -305,7 +309,7 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
             }
             let m = turns.push(json!({"role": "assistant", "content": "", "reasoning": ""}));
             turns.flush();
-            let last = agent.is_some_and(|a| round >= a.max_rounds);
+            let last = agent.is_some_and(|a| a.max_rounds > 0 && round >= a.max_rounds);
             let mut sent = turns.read(|t| messages(&t[..m], agent));
             if let (Some(st), Some(sys)) = (&state, sent.first_mut()) {
                 sys["content"] = json!(format!("{}\n\n{st}", s(sys, "content")));

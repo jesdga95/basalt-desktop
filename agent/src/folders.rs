@@ -34,6 +34,7 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/a/v1/folders", get(list).post(add))
         .route("/a/v1/folders/{id}", delete(remove))
+        .route("/a/v1/folders/{id}/allow", delete(unallow))
         .route("/a/v1/folders/{id}/tree", get(tree))
         .route("/a/v1/folders/{id}/file", get(file))
         .route("/a/v1/folders/{id}/git", get(git_status))
@@ -71,6 +72,17 @@ async fn add(State(app): S, Json(b): Json<AddBody>) -> R {
 
 async fn remove(State(app): S, UrlPath(id): UrlPath<String>) -> R {
     app.work.remove(&id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct Allowed {
+    prefix: String,
+}
+
+/// Take a command off the folder's allowed list: it asks again.
+async fn unallow(State(app): S, UrlPath(id): UrlPath<String>, Json(b): Json<Allowed>) -> R {
+    app.work.unallow(&id, &b.prefix)?;
     Ok(Json(json!({"ok": true})))
 }
 

@@ -1,22 +1,26 @@
 //! The agents: their prompts, tool definitions and round budgets. The workspace agent works in a folder on this
-//! computer; its helper only reads; Salty answers about Basalt from its docs and the machine's live state.
+//! computer; its subagent reads (and, when the settings say so, edits and runs commands); Salty answers about Basalt from
+//! its docs and the machine's live state.
 use serde_json::{json, Value};
 
+use crate::settings::Settings;
 use crate::work::Folder;
 
-pub const WORK_MAX_ROUNDS: usize = 24;
-pub const HELPER_ROUNDS: usize = 12;
+/// Salty's rounds are fixed; the workspace agent's and its subagents' come from the settings (0 is no limit).
 pub const SALTY_MAX_ROUNDS: usize = 6;
+/// How much of a folder's AGENTS.md goes into the prompt.
+pub const AGENTS_MD_MAX: usize = 16 << 10;
 const WORK_LAST_ROUND: &str = "Tool budget used up. Tell the user what you did, what is left, and stop calling tools.";
 const SALTY_LAST_ROUND: &str = "Tool budget used up. Answer the question now from the tool results above, without calling any tools. If something is still unknown, say so.";
 const READ_TOOLS: [&str; 3] = ["read", "search", "list"];
+const EDIT_TOOLS: [&str; 3] = ["write", "edit", "run"];
 /// What the tools list leaves out for a model that takes no images.
 pub const VIEW_TOOL: &str = "view_image";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Work(Folder),
-    Helper(Folder),
+    Sub(Folder),
     Salty,
 }
 
@@ -25,18 +29,21 @@ pub struct Agent {
     pub name: &'static str,
     pub prompt: String,
     pub tools: Vec<Value>,
+    /// Tool rounds before the last-round message; 0 is no limit.
     pub max_rounds: usize,
+    /// Tasks handed to subagents run one at a time (a subagent that edits must not race another).
+    pub serial_tasks: bool,
     /// Sent as the last round's system message, when the budget is used up.
     pub last_round: &'static str,
     pub kind: Kind,
 }
 
 impl Agent {
-    /// Whether a call may run at the same time as its neighbours: reads and helpers, never edits or commands.
+    /// Whether a call may run at the same time as its neighbours: reads and read-only subagents, never edits or commands.
     pub fn parallel(&self, c: &Value) -> bool {
         let n = c["function"]["name"].as_str().unwrap_or("");
-        matches!(self.kind, Kind::Work(_) | Kind::Helper(_))
-            && (READ_TOOLS.contains(&n) || n == "task" || n == VIEW_TOOL)
+        matches!(self.kind, Kind::Work(_) | Kind::Sub(_))
+            && (READ_TOOLS.contains(&n) || (n == "task" && !self.serial_tasks) || n == VIEW_TOOL)
     }
 }
 
@@ -62,34 +69,81 @@ fn work_tools() -> Vec<Value> {
             json!({"path": {"type": "string", "description": "Path relative to the folder"}, "content": {"type": "string", "description": "The full file contents"}}), &["path", "content"]),
         tool("edit", "Replace one exact piece of text in an existing file. old must match byte for byte, whitespace included, and occur exactly once. The user sees the diff and approves it first. Prefer over write for a partial change.",
             json!({"path": {"type": "string", "description": "Path relative to the folder"}, "old": {"type": "string", "description": "The exact text to replace, with enough lines around it to occur once"}, "new": {"type": "string", "description": "What to put in its place. Empty deletes the text."}}), &["path", "old", "new"]),
-        tool("task", "Hand a self-contained question to a helper that can list, search and read the folder (not change it) and get its findings back. Use it for wide searches, so your own context stays small.",
-            json!({"task": {"type": "string", "description": "What to find out, with everything the helper needs to know"}}), &["task"]),
+        tool("task", "Hand a self-contained task to a subagent and wait for its result. Use it for wide searches, so your own context stays small.",
+            json!({"task": {"type": "string", "description": "What to do or find out, with everything the subagent needs to know"}}), &["task"]),
         tool("run", "Run a shell command in the folder, such as a build or the tests. The user approves it first. Output is cut to the start and the end when long.",
             json!({"command": {"type": "string"}}), &["command"]),
     ]
 }
 
+/// The user's own instructions and the folder's AGENTS.md as prompt paragraphs, as the settings ask for them.
+fn instructions(f: &Folder, st: &Settings, agents_md: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if !st.system_prompt.trim().is_empty() {
+        out.push(format!("The user's own instructions, which apply to every chat:\n{}", st.system_prompt.trim()));
+    }
+    if agents_md && st.read_agents_md {
+        if let Some(t) = agents_md_of(f) {
+            out.push(format!("The folder's AGENTS.md, written for agents working in it:\n{t}"));
+        }
+    }
+    out
+}
+
+/// The text of `AGENTS.md` at the top of the folder (a link out of the folder is not followed), cut at
+/// `AGENTS_MD_MAX` bytes with a line that says so; None when there is no such file.
+pub fn agents_md_of(f: &Folder) -> Option<String> {
+    use std::io::Read;
+    let path = crate::work::fs::resolve(&f.path, "AGENTS.md").ok()?;
+    let file = std::fs::File::open(&path).ok()?;
+    let size = file.metadata().ok().filter(|m| m.is_file())?.len() as usize;
+    let mut buf = Vec::new();
+    file.take(AGENTS_MD_MAX as u64).read_to_end(&mut buf).ok()?;
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    if size > AGENTS_MD_MAX {
+        // the cut may split a character
+        while text.ends_with('\u{fffd}') {
+            text.pop();
+        }
+        text.push_str(&format!(
+            "\n[AGENTS.md is {} KB; only its first {} KB are shown]",
+            size.div_ceil(1024),
+            AGENTS_MD_MAX >> 10
+        ));
+    }
+    Some(text)
+}
+
 /// The workspace agent in folder `f`; with `auto`, its edits and commands run without waiting for the user; with
-/// `vision` (the model takes images), it can look at the folder's images.
-pub fn work(f: &Folder, machine: &str, auto: bool, vision: bool) -> Agent {
+/// `vision` (the model takes images), it can look at the folder's images. The settings set its rounds, whether it has
+/// subagents and the instructions added to its prompt.
+pub fn work(f: &Folder, machine: &str, auto: bool, vision: bool, st: &Settings) -> Agent {
     let prompt = [
-        "You are a coding assistant working in a folder on the user's computer, inside Basalt Desktop.".to_string(),
-        format!("The folder is {} on {machine}. Every path you give is relative to it.", f.path.display()),
-        "Look before you change: list, search and read the files you need. Make small, exact changes: edit for a change to a file, write for a new file or a whole new text. Run the build or tests when they exist to check your change.".into(),
-        "Reads, searches and helper tasks you call together run at the same time. For a wide question, hand separate parts to several helpers with task in one turn.".into(),
-        if auto {
-            "Edits and commands run as you make them, and git keeps every change for the user to review.".into()
-        } else {
-            "Edits and commands wait for the user's approval. If the user denies one, do not retry it the same way; ask what they want instead.".into()
-        },
-        "The app shows the folder's files in its Files panel, images included: a file you write or edit opens there as you save it. Point the user to it; never tell them to open a file in a browser or an image viewer.".into(),
-        if vision {
-            "You can look at images in the folder with view_image, including ones you just wrote, to check your work.".into()
-        } else {
-            String::new()
-        },
-        "When you are done, say briefly what you changed and why.".into(),
+        vec![
+            "You are a coding assistant working in a folder on the user's computer, inside Basalt Desktop.".to_string(),
+            format!("The folder is {} on {machine}. Every path you give is relative to it.", f.path.display()),
+            "Look before you change: list, search and read the files you need. Make small, exact changes: edit for a change to a file, write for a new file or a whole new text. Run the build or tests when they exist to check your change.".into(),
+            if st.subagents {
+                "Reads, searches and subagent tasks you call together run at the same time. For a wide question, hand separate parts to several subagents with task in one turn.".into()
+            } else {
+                "Reads and searches you call together run at the same time.".into()
+            },
+            if auto {
+                "Edits and commands run as you make them, and git keeps every change for the user to review.".into()
+            } else {
+                "Edits and commands wait for the user's approval. If the user denies one, do not retry it the same way; ask what they want instead.".into()
+            },
+            "The app shows the folder's files in its Files panel, images included: a file you write or edit opens there as you save it. Point the user to it; never tell them to open a file in a browser or an image viewer.".into(),
+            if vision {
+                "You can look at images in the folder with view_image, including ones you just wrote, to check your work.".into()
+            } else {
+                String::new()
+            },
+            "When you are done, say briefly what you changed and why.".into(),
+        ],
+        instructions(f, st, true),
     ]
+    .concat()
     .into_iter()
     .filter(|l| !l.is_empty())
     .collect::<Vec<_>>()
@@ -97,31 +151,62 @@ pub fn work(f: &Folder, machine: &str, auto: bool, vision: bool) -> Agent {
     Agent {
         name: "The assistant",
         prompt,
-        tools: work_tools().into_iter().filter(|t| vision || t["function"]["name"] != VIEW_TOOL).collect(),
-        max_rounds: WORK_MAX_ROUNDS,
+        tools: work_tools()
+            .into_iter()
+            .filter(|t| {
+                let n = t["function"]["name"].as_str().unwrap_or("");
+                (vision || n != VIEW_TOOL) && (st.subagents || n != "task")
+            })
+            .collect(),
+        max_rounds: st.tool_rounds as usize,
+        serial_tasks: st.subagents_edit,
         last_round: WORK_LAST_ROUND,
         kind: Kind::Work(f.clone()),
     }
 }
 
-/// The helper the task tool starts: the folder's read-only tools and a prompt to report findings.
-pub fn helper(f: &Folder) -> Agent {
+/// The subagent the task tool starts: the folder's read tools and a prompt to report back; with the settings' "Subagents
+/// can edit" it also has write, edit and run, which ask the user like the assistant's do.
+pub fn subagent(f: &Folder, st: &Settings, auto: bool) -> Agent {
+    let edits = st.subagents_edit;
     let prompt = [
-        format!("You help a coding assistant by looking things up in the folder {}. Every path is relative to it.", f.path.display()),
-        "You can list, search and read files, not change them. Answer with what you found: the files and lines that matter, and short quotes. Be brief.".into(),
+        vec![
+            format!("You are a subagent of a coding assistant, working on one task in the folder {}. Every path is relative to it.", f.path.display()),
+            if edits {
+                "You can list, search and read files, write and edit them, and run commands. Do the task, then answer with what you did or found: the files and lines that matter. Be brief.".to_string()
+            } else {
+                "You can list, search and read files, not change them. Answer with what you found: the files and lines that matter, and short quotes. Be brief.".to_string()
+            },
+            if !edits {
+                String::new()
+            } else if auto {
+                "Edits and commands run as you make them, and git keeps every change for the user to review.".into()
+            } else {
+                "Edits and commands wait for the user's approval. If the user denies one, do not retry it the same way; say so in your answer.".into()
+            },
+        ],
+        instructions(f, st, edits),
     ]
+    .concat()
+    .into_iter()
+    .filter(|l| !l.is_empty())
+    .collect::<Vec<_>>()
     .join("\n\n");
     let tools = work_tools()
         .into_iter()
-        .filter(|t| READ_TOOLS.contains(&t["function"]["name"].as_str().unwrap_or("")))
+        .filter(|t| {
+            let n = t["function"]["name"].as_str().unwrap_or("");
+            READ_TOOLS.contains(&n) || (edits && EDIT_TOOLS.contains(&n))
+        })
         .collect();
     Agent {
-        name: "The helper",
+        name: "The subagent",
         prompt,
         tools,
-        max_rounds: HELPER_ROUNDS,
+        max_rounds: st.subagent_rounds as usize,
+        serial_tasks: false,
         last_round: WORK_LAST_ROUND,
-        kind: Kind::Helper(f.clone()),
+        kind: Kind::Sub(f.clone()),
     }
 }
 
@@ -170,6 +255,7 @@ pub fn salty() -> Agent {
         prompt,
         tools,
         max_rounds: SALTY_MAX_ROUNDS,
+        serial_tasks: false,
         last_round: SALTY_LAST_ROUND,
         kind: Kind::Salty,
     }

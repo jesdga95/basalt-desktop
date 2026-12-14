@@ -16,13 +16,81 @@ pub struct Turns {
     v: Mutex<Vec<Value>>,
     dirty: Mutex<Option<usize>>,
     scheduled: AtomicBool,
-    /// Where patches go, and the chat they belong to; helpers' turns have none.
+    /// Where patches go, and the chat they belong to; a subagent's turns have none.
     emit: Option<(broadcast::Sender<Value>, String)>,
+    /// A subagent's turns show their tool steps on the task turn of the chat they belong to: (that chat's turns, the turn).
+    follow: Option<(Arc<Turns>, usize)>,
+}
+
+/// How much of a step's result a task turn keeps for the screen: the full text stays with the subagent.
+const STEP_TEXT: usize = 1500;
+const STEP_OUTPUT: usize = 4000;
+
+fn tail(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut cut = s.len() - max;
+    while !s.is_char_boundary(cut) {
+        cut += 1;
+    }
+    s[cut..].to_string()
+}
+
+fn head(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+/// The tool steps of a subagent's turns: each call with its result turn (null while it has none), as the chat draws steps.
+pub fn steps_of(v: &[Value]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for t in v.iter().filter(|t| t["role"] == "assistant") {
+        for c in t["tool_calls"].as_array().into_iter().flatten() {
+            let res = v.iter().find(|r| r["role"] == "tool" && r["tool_call_id"] == c["id"]).map(|r| {
+                let mut s = json!({"role": "tool", "tool_call_id": r["tool_call_id"], "content": head(r["content"].as_str().unwrap_or(""), STEP_TEXT)});
+                for k in ["note", "pending", "decided", "edit", "command", "exit"] {
+                    if !r[k].is_null() {
+                        s[k] = r[k].clone();
+                    }
+                }
+                if let Some(o) = r["output"].as_str() {
+                    s["output"] = json!(tail(o, STEP_OUTPUT));
+                }
+                s
+            });
+            out.push(json!({"call": {"id": c["id"], "type": "function", "function": c["function"]}, "res": res}));
+        }
+    }
+    out
 }
 
 impl Turns {
     pub fn new(initial: Vec<Value>, emit: Option<(broadcast::Sender<Value>, String)>) -> Arc<Self> {
-        Arc::new(Turns { v: Mutex::new(initial), dirty: Mutex::new(None), scheduled: AtomicBool::new(false), emit })
+        Arc::new(Turns {
+            v: Mutex::new(initial),
+            dirty: Mutex::new(None),
+            scheduled: AtomicBool::new(false),
+            emit,
+            follow: None,
+        })
+    }
+
+    /// A subagent's turns: their tool steps appear on turn `at` of `parent`, as they happen.
+    pub fn following(initial: Vec<Value>, parent: &Arc<Turns>, at: usize) -> Arc<Self> {
+        Arc::new(Turns {
+            v: Mutex::new(initial),
+            dirty: Mutex::new(None),
+            scheduled: AtomicBool::new(false),
+            emit: None,
+            follow: Some((parent.clone(), at)),
+        })
     }
 
     pub fn snapshot(&self) -> Vec<Value> {
@@ -76,6 +144,14 @@ impl Turns {
     }
 
     fn touch(self: &Arc<Self>, i: usize) {
+        if let Some((parent, at)) = &self.follow {
+            let steps = json!(steps_of(&self.v.lock().unwrap()));
+            parent.edit(*at, |t| {
+                if t["steps"] != steps {
+                    t["steps"] = steps;
+                }
+            });
+        }
         if self.emit.is_none() {
             return;
         }

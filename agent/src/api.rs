@@ -67,10 +67,20 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/a/v1/chats/{id}/answer_now", post(answer_now))
         .route("/a/v1/chats/{id}/decide", post(decide))
         .route("/a/v1/chats/{id}/title", post(title))
+        .route("/a/v1/settings", get(settings).patch(change_settings))
         .merge(crate::folders::routes())
         .merge(crate::browse::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
+}
+
+async fn settings(State(app): S) -> R {
+    Ok(Json(json!(app.settings.get())))
+}
+
+/// Change some of the agent's settings (a JSON object with the fields to change); answers all of them.
+async fn change_settings(State(app): S, Json(b): Json<Value>) -> R {
+    Ok(Json(json!(app.settings.patch(&b)?)))
 }
 
 async fn hello() -> Json<Value> {
@@ -286,14 +296,19 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     s.turns.flush();
     app.save(&s)?;
     let salty = b.agent == "salty";
+    let settings = app.settings.get();
     // Salty answers with the server's model too, through the same endpoint as the chat, with his own prompt and tools
     let ep = b.endpoint.clone().ok_or_else(|| "no machine to ask: pair one first".to_string())?;
     let folder = if b.agent == "work" { Some(folder_of(&app, &s.folder.lock().unwrap().clone())?) } else { None };
     let agent: Option<Agent> = match (b.agent.as_str(), folder) {
         ("salty", _) => Some(agents::salty()),
-        ("work", Some(f)) if !f.is_null() => {
-            Some(agents::work(&app.work.folder(f["id"].as_str().unwrap_or(""))?, &app.name, b.mode == "auto", b.vision))
-        }
+        ("work", Some(f)) if !f.is_null() => Some(agents::work(
+            &app.work.folder(f["id"].as_str().unwrap_or(""))?,
+            &app.name,
+            b.mode == "auto",
+            b.vision,
+            &settings,
+        )),
         _ => None,
     };
     let model = Model {
@@ -304,7 +319,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
         tz_min: b.tz_min,
         auto: b.mode == "auto",
     };
-    let ctx = Ctx::new(app.clone(), model);
+    let ctx = Ctx::new(app.clone(), model, settings);
     *s.running.lock().unwrap() = Some(ctx.clone());
     status(&app, &s, true, false);
     let (a, s2) = (app.clone(), s.clone());

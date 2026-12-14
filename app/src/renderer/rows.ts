@@ -45,7 +45,7 @@ export function rowFor(kind: AgentKind, c: ToolCall, folder = ""): Row {
     // an edit with no old text is a whole-file write from before write was its own tool
     case "edit": return a.old ? { verb: "Edited", doing: "Editing", ask: "Edit", arg: s("path"), icon: "edit" } : { verb: "Wrote", doing: "Writing", ask: "Write", arg: s("path"), icon: "edit" };
     case "run": return { verb: "Ran", doing: "Running", ask: "Run", arg: s("command"), icon: "run" };
-    case "task": return { verb: "Asked a helper", doing: "Asking a helper", arg: s("task"), icon: "search" };
+    case "task": return { verb: "Asked a subagent", doing: "Asking a subagent", arg: s("task"), icon: "search" };
     default: return { verb: c.function.name, doing: c.function.name, arg: "", icon: "gauge" };
   }
 }
