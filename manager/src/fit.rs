@@ -24,8 +24,6 @@ use basalt_common::fetch;
 const HEADER: u64 = 65536;
 const MAGIC: &[u8] = b"BASALTMF";
 const ENTRY: usize = 128;
-/// The engine's answer for one pack and entry is reused this long: the cards' free memory moves.
-const FRESH: Duration = Duration::from_secs(30);
 /// The entry keys that change a plan, as the engine's flags.
 const FLAGS: &[&str] =
     &["gpu", "gpu-mode", "gpu-share", "kv", "max-context", "ple-io", "vram-reserve-mib", "expert-cache"];
@@ -249,29 +247,199 @@ pub fn at_longest(entry: &Value, answer: &Value) -> Option<Value> {
 /// Answers by key, each with when it came.
 type Kept<T> = Mutex<HashMap<String, (Instant, T)>>;
 
-fn cache() -> &'static Kept<Value> {
-    static C: OnceLock<Kept<Value>> = OnceLock::new();
-    C.get_or_init(Default::default)
+/// Who waits for a plan: a person, with a dialog open on it, or the Models list planning its rows in the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Urgency {
+    Now,
+    Background,
 }
 
-/// The plan of `pack` with `entry`'s flags by the engine at `bin`, its answer kept for a moment. One plan runs at a time:
-/// each opens a context on every card it plans.
-pub async fn plan(bin: &Path, libs: Option<&Path>, pack: &Path, entry: &Value) -> Result<Value, String> {
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The cards, one plan at a time: each plan opens a context on every card it plans. A plan someone waits for takes the
+/// next turn, ahead of the list's.
+#[derive(Default)]
+pub struct Gate {
+    state: Mutex<Waiting>,
+}
+
+#[derive(Default)]
+struct Waiting {
+    busy: bool,
+    now: std::collections::VecDeque<tokio::sync::oneshot::Sender<Turn>>,
+    later: std::collections::VecDeque<tokio::sync::oneshot::Sender<Turn>>,
+}
+
+/// The cards are this plan's until it is dropped; the next waiter, the urgent first, gets them then.
+pub struct Turn(&'static Gate);
+
+impl Gate {
+    pub async fn turn(&'static self, u: Urgency) -> Turn {
+        let rx = {
+            let mut w = self.state.lock().unwrap();
+            if !w.busy {
+                w.busy = true;
+                return Turn(self);
+            }
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if u == Urgency::Now {
+                w.now.push_back(tx)
+            } else {
+                w.later.push_back(tx)
+            }
+            rx
+        };
+        // a waiter's sender is only dropped once its turn is sent
+        rx.await.expect("the gate sends each waiter its turn")
+    }
+
+    fn pass(&'static self) {
+        loop {
+            let tx = {
+                let mut w = self.state.lock().unwrap();
+                match w.now.pop_front().or_else(|| w.later.pop_front()) {
+                    Some(tx) => tx,
+                    None => {
+                        w.busy = false;
+                        return;
+                    }
+                }
+            };
+            // a waiter that gave up (its request ended) is skipped
+            match tx.send(Turn(self)) {
+                Ok(()) => return,
+                Err(t) => std::mem::forget(t),
+            }
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.pass()
+    }
+}
+
+fn gate() -> &'static Gate {
+    static G: OnceLock<Gate> = OnceLock::new();
+    G.get_or_init(Gate::default)
+}
+
+/// How far a card's free memory may move before a kept plan of it is made again.
+pub const BUCKET_MIB: u64 = 1024;
+/// Plans kept at most; the oldest goes first.
+const KEEP: usize = 512;
+
+/// The cards as a plan sees them: each card's (nvidia-smi number, MiB) free, the running engine's memory counted free,
+/// and that memory, which the plan is told to count (`--plan-reclaim-mib`): a start replaces the running engine.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cards {
+    pub free: Vec<(u32, u64)>,
+    pub reclaim: Vec<(u32, u64)>,
+    /// The engine runs: a plan then names the memory it counts free.
+    pub engine: bool,
+}
+
+impl Cards {
+    /// From a hardware sample; the engine's memory only while it runs.
+    pub fn of(hw: Option<&crate::sample::Hardware>, engine_runs: bool) -> Cards {
+        let gpus = hw.map(|h| h.gpus.as_slice()).unwrap_or_default();
+        let held = |g: &crate::sample::GpuNow| if engine_runs { g.engine_mib.unwrap_or(0) } else { 0 };
+        Cards {
+            free: gpus
+                .iter()
+                .map(|g| (g.index, (g.vram_mib.saturating_sub(g.used_mib) + held(g)).min(g.vram_mib)))
+                .collect(),
+            reclaim: gpus.iter().filter(|g| held(g) > 0).map(|g| (g.index, held(g))).collect(),
+            engine: engine_runs,
+        }
+    }
+
+    /// `--plan-reclaim-mib`'s value; None when the engine holds nothing.
+    pub fn reclaim_flag(&self) -> Option<String> {
+        (!self.reclaim.is_empty())
+            .then(|| self.reclaim.iter().map(|(i, m)| format!("{i}:{m}")).collect::<Vec<_>>().join(","))
+    }
+
+    /// The same cards, none of them more than a bucket freer or fuller.
+    pub fn close_to(&self, other: &Cards) -> bool {
+        self.free.len() == other.free.len()
+            && self.free.iter().zip(&other.free).all(|(a, b)| a.0 == b.0 && a.1.abs_diff(b.1) < BUCKET_MIB)
+    }
+}
+
+/// A file as the cache tells its versions apart: its path, size and modification time.
+fn stamp(p: &Path) -> String {
+    let m = std::fs::metadata(p).ok();
+    let t = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    format!("{}:{}:{}", p.display(), m.map_or(0, |m| m.len()), t.map_or(0, |t| t.as_nanos()))
+}
+
+/// The key of a plan: the engine build, the pack and the flags. A switched engine, a pack downloaded (the stub gives
+/// way to it) or deleted, or other flags make another key.
+pub fn key(bin: &Path, pack: &Path, args: &[String]) -> String {
+    format!("{}\u{0}{}\u{0}{}", stamp(bin), stamp(pack), args.join(" "))
+}
+
+/// Plans by key, each with the cards it was made on, kept for the Manager's life.
+#[derive(Default)]
+pub struct Plans(Mutex<HashMap<String, (Instant, Cards, Value)>>);
+
+impl Plans {
+    /// The plan kept for `key`, while the cards are close to the ones it was made on.
+    pub fn get(&self, key: &str, cards: &Cards) -> Option<Value> {
+        self.0.lock().unwrap().get(key).filter(|(_, c, _)| c.close_to(cards)).map(|(_, _, v)| v.clone())
+    }
+
+    pub fn put(&self, key: String, cards: Cards, v: Value) {
+        let mut m = self.0.lock().unwrap();
+        if m.len() >= KEEP && !m.contains_key(&key) {
+            if let Some(old) = m.iter().min_by_key(|(_, (t, _, _))| *t).map(|(k, _)| k.clone()) {
+                m.remove(&old);
+            }
+        }
+        m.insert(key, (Instant::now(), cards, v));
+    }
+}
+
+fn plans() -> &'static Plans {
+    static P: OnceLock<Plans> = OnceLock::new();
+    P.get_or_init(Plans::default)
+}
+
+/// The plan of `pack` with `entry`'s flags by the engine at `bin` on `cards`, kept while those stay as they are. One
+/// plan runs at a time (`gate`), the one someone waits for first; the running engine's memory counts as free.
+/// `fresh` reads the cards again once the turn comes: the engine's memory then, with no other plan running.
+pub async fn plan<F, Fut>(
+    bin: &Path,
+    libs: Option<&Path>,
+    pack: &Path,
+    entry: &Value,
+    cards: &Cards,
+    urgency: Urgency,
+    fresh: F,
+) -> Result<Value, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Cards>,
+{
     let args = flags(entry);
-    let key = format!("{}\u{0}{}\u{0}{}", bin.display(), pack.display(), args.join(" "));
-    let fresh = |c: &HashMap<String, (Instant, Value)>| {
-        c.get(&key).filter(|(t, _)| t.elapsed() < FRESH).map(|(_, v)| v.clone())
-    };
-    if let Some(v) = fresh(&cache().lock().unwrap()) {
+    // the same cards with the engine running or not: the plan's figures are the same, and it names what it counts
+    let key = |c: &Cards| format!("{}\u{0}{}", key(bin, pack, &args), if c.engine { "engine" } else { "" });
+    if let Some(v) = plans().get(&key(cards), cards) {
         return Ok(v);
     }
-    let _one = ONE.lock().await;
-    if let Some(v) = fresh(&cache().lock().unwrap()) {
+    let _turn = gate().turn(urgency).await;
+    let cards = fresh().await;
+    let key = key(&cards);
+    if let Some(v) = plans().get(&key, &cards) {
         return Ok(v);
     }
+    let reclaim = cards.reclaim_flag();
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.arg("--model").arg(pack).arg("--serve").args(&args).arg("--gpu-plan").kill_on_drop(true);
+    cmd.arg("--model").arg(pack).arg("--serve").args(&args);
+    if let Some(r) = &reclaim {
+        cmd.arg("--plan-reclaim-mib").arg(r);
+    }
+    cmd.arg("--gpu-plan").kill_on_drop(true);
     if let Some(dir) = bin.parent().and_then(Path::parent) {
         cmd.current_dir(dir);
     }
@@ -285,14 +453,48 @@ pub async fn plan(bin: &Path, libs: Option<&Path>, pack: &Path, entry: &Value) -
         .map_err(|e| format!("{}: {e}", bin.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("");
-    let plan: Value = serde_json::from_str(line).map_err(|_| {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let said = err.lines().rev().find(|l| l.contains("error")).unwrap_or("no plan").trim().to_string();
-        format!("the engine gave no plan: {said}")
-    })?;
-    let v = answer(&plan);
-    cache().lock().unwrap().insert(key, (Instant::now(), v.clone()));
+    let v = match serde_json::from_str::<Value>(line) {
+        Ok(plan) => answer(&plan),
+        Err(_) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            // an engine from before --plan-reclaim-mib plans nothing while the engine runs
+            if err.contains("unknown argument: --plan-reclaim-mib") {
+                json!({"update": UPDATE})
+            } else {
+                let said = err.lines().rev().find(|l| l.contains("error")).unwrap_or("no plan").trim().to_string();
+                return Err(format!("the engine gave no plan: {said}"));
+            }
+        }
+    };
+    plans().put(key, cards, v.clone());
     Ok(v)
+}
+
+/// Whether the engine is up: while it starts, its memory counts as taken.
+fn engine_runs(app: &App) -> bool {
+    app.sup.status().state == crate::server::State::Running
+}
+
+/// The cards now, from the last hardware sample.
+fn cards_now(app: &App) -> Cards {
+    Cards::of(app.hardware.last().as_ref(), engine_runs(app))
+}
+
+/// The cards read again: a new sample while the engine runs (its memory as it is now), else the last one.
+async fn cards_fresh(app: Arc<App>) -> Cards {
+    if !engine_runs(&app) {
+        return cards_now(&app);
+    }
+    let a = app.clone();
+    let hw = tokio::task::spawn_blocking(move || {
+        let models = models::writable_dir(&a.settings.read().unwrap().model_dirs).map(|d| d.path.clone());
+        a.hardware.sample(&a.paths.engines(), a.sup.status().pid, models.as_deref())
+    })
+    .await;
+    match hw {
+        Ok(hw) => Cards::of(Some(&hw), engine_runs(&app)),
+        Err(_) => cards_now(&app),
+    }
 }
 
 /// What a catalog model's pack is planned from: the pack on this server when it is here, else its stub.
@@ -336,6 +538,9 @@ pub struct Ask {
     model: String,
     /// The model entry to plan; the recommended setup's when absent.
     entry: Option<Value>,
+    /// The Models list's plan of a row: it waits behind the plans someone has a dialog open on.
+    #[serde(default)]
+    background: bool,
 }
 
 /// `POST /m/v1/models/fit`: the engine's plan of the model with the entry, on this server's cards.
@@ -357,11 +562,15 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     let (pack, from) = pack_of(&app, &b.model).await.map_err(fail)?;
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
+    let urgency = if b.background { Urgency::Background } else { Urgency::Now };
+    let cards = cards_now(&app);
+    let fresh = || cards_fresh(app.clone());
     let mut entry = entry;
-    let mut v = plan(&bin, libs.as_deref(), &pack, &entry).await.map_err(fail)?;
+    let mut v = plan(&bin, libs.as_deref(), &pack, &entry, &cards, urgency, fresh).await.map_err(fail)?;
     if let Some(longer) = at_longest(&entry, &v) {
         entry = longer;
-        v = plan(&bin, libs.as_deref(), &pack, &entry).await.map_err(fail)?;
+        let fresh = || cards_fresh(app.clone());
+        v = plan(&bin, libs.as_deref(), &pack, &entry, &cards, urgency, fresh).await.map_err(fail)?;
     }
     v["entry"] = entry;
     v["setup"] = json!(setup);
@@ -595,6 +804,156 @@ mod tests {
             ["--gpu", "0,1", "--gpu-mode", "peer", "--kv", "int8", "--max-context", "262144", "--ple-io", "ram"]
         );
         assert!(flags(&json!({})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_plan_someone_waits_for_goes_before_the_lists() {
+        let g: &'static Gate = Box::leak(Box::default());
+        let first = g.turn(Urgency::Background).await;
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let wait = |name: &'static str, u: Urgency| {
+            let order = order.clone();
+            tokio::spawn(async move {
+                let _t = g.turn(u).await;
+                order.lock().unwrap().push(name);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            })
+        };
+        let a = wait("list a", Urgency::Background);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let b = wait("list b", Urgency::Background);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        // a request that ends before its turn comes is skipped
+        let gone = tokio::spawn(async move { g.turn(Urgency::Now).await });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        gone.abort();
+        let dialog = wait("dialog", Urgency::Now);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(order.lock().unwrap().is_empty(), "one plan at a time");
+        drop(first);
+        for t in [a, b, dialog] {
+            t.await.unwrap();
+        }
+        assert_eq!(*order.lock().unwrap(), ["dialog", "list a", "list b"]);
+        let _again =
+            tokio::time::timeout(Duration::from_secs(1), g.turn(Urgency::Background)).await.expect("the gate is free");
+    }
+
+    fn gpu(index: u32, vram: u64, used: u64, engine: Option<u64>) -> crate::sample::GpuNow {
+        crate::sample::GpuNow {
+            index,
+            name: "RTX".into(),
+            vram_mib: vram,
+            used_mib: used,
+            util: None,
+            power_w: None,
+            temp_c: None,
+            engine_mib: engine,
+        }
+    }
+
+    fn hw(gpus: Vec<crate::sample::GpuNow>) -> crate::sample::Hardware {
+        crate::sample::Hardware {
+            gpus,
+            cpu: String::new(),
+            cores: 1,
+            cpu_load: 0.0,
+            ram_total_mib: 0,
+            ram_used_mib: 0,
+            engine_ram_mib: None,
+            disk: None,
+            problems: vec![],
+        }
+    }
+
+    #[test]
+    fn the_running_engines_memory_counts_as_free_and_is_passed_to_the_plan() {
+        let running = hw(vec![gpu(0, 32607, 22000, Some(21504)), gpu(1, 16311, 3500, Some(3100))]);
+        let c = Cards::of(Some(&running), true);
+        assert_eq!(c.free, [(0, 32111), (1, 15911)]);
+        assert_eq!(c.reclaim_flag().as_deref(), Some("0:21504,1:3100"));
+        // stopped: the same cards free, nothing to reclaim; a sample from before the stop counts nothing either
+        let stopped = hw(vec![gpu(0, 32607, 500, None), gpu(1, 16311, 400, None)]);
+        let s = Cards::of(Some(&stopped), false);
+        assert_eq!(s.reclaim_flag(), None);
+        assert!(s.close_to(&c), "the engine starting or stopping does not change the plan");
+        assert_eq!(Cards::of(Some(&running), false).reclaim_flag(), None);
+        // another program taking more than a bucket does
+        let other = hw(vec![gpu(0, 32607, 500 + BUCKET_MIB, None), gpu(1, 16311, 400, None)]);
+        assert!(!Cards::of(Some(&other), false).close_to(&s));
+        let little = hw(vec![gpu(0, 32607, 500 + BUCKET_MIB / 2, None), gpu(1, 16311, 400, None)]);
+        assert!(Cards::of(Some(&little), false).close_to(&s));
+        // another set of cards
+        assert!(!Cards::of(Some(&hw(vec![gpu(0, 32607, 500, None)])), false).close_to(&s));
+        assert_eq!(Cards::of(None, false), Cards::default());
+    }
+
+    #[test]
+    fn a_plan_is_kept_until_the_engine_the_pack_or_the_cards_change() {
+        let d = tempfile::tempdir().unwrap();
+        let (bin, other_bin, pack) =
+            (d.path().join("v1/basalt"), d.path().join("v2/basalt"), d.path().join("q.basalt"));
+        for f in [&bin, &other_bin, &pack] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"x").unwrap();
+        }
+        let args = vec!["--kv".to_string(), "int8".to_string()];
+        let k = key(&bin, &pack, &args);
+        let cards = Cards { free: vec![(0, 30000)], ..Default::default() };
+        let p = Plans::default();
+        p.put(k.clone(), cards.clone(), json!({"memory": 1}));
+        assert_eq!(p.get(&k, &cards), Some(json!({"memory": 1})));
+        assert_eq!(p.get(&key(&bin, &pack, &args), &cards), Some(json!({"memory": 1})), "the same inputs");
+        assert!(
+            p.get(&k, &Cards { free: vec![(0, 30000 - BUCKET_MIB)], ..Default::default() }).is_none(),
+            "the cards moved"
+        );
+        assert_ne!(key(&other_bin, &pack, &args), k, "another engine version");
+        assert_ne!(key(&bin, &pack, &["--kv".into(), "fp16".into()]), k, "other flags");
+        // the pack downloaded over (another size), or deleted
+        std::fs::write(&pack, b"xyz").unwrap();
+        assert_ne!(key(&bin, &pack, &args), k);
+        let now = key(&bin, &pack, &args);
+        std::fs::remove_file(&pack).unwrap();
+        assert_ne!(key(&bin, &pack, &args), now);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plans_once_per_inputs_and_tells_the_engine_what_it_reclaims() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (bin, pack, log) = (d.path().join("bin/basalt"), d.path().join("q.basalt"), d.path().join("args"));
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&pack, b"").unwrap();
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> {}\necho '{{\"memory\": {{\"verdict\": \"fits\"}}, \"error\": \"\"}}'\n",
+            log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let entry = json!({"kv": "int8"});
+        let stopped = Cards { free: vec![(0, 30000)], ..Default::default() };
+        let running = Cards { free: vec![(0, 30100)], reclaim: vec![(0, 21504)], engine: true };
+        let a = plan(&bin, None, &pack, &entry, &running, Urgency::Now, || async { running.clone() }).await.unwrap();
+        assert_eq!(a["memory"]["verdict"], "fits");
+        // asked again with the engine's memory moved a little: kept
+        let more = Cards { free: vec![(0, 30200)], reclaim: vec![(0, 21600)], engine: true };
+        plan(&bin, None, &pack, &entry, &more, Urgency::Background, || async { more.clone() }).await.unwrap();
+        let runs = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            runs.lines().collect::<Vec<_>>(),
+            ["--model ".to_string()
+                + &pack.display().to_string()
+                + " --serve --kv int8 --plan-reclaim-mib 0:21504 --gpu-plan"]
+        );
+        // stopped: planned once more, without the flag, then kept too
+        for _ in 0..2 {
+            plan(&bin, None, &pack, &entry, &stopped, Urgency::Background, || async { stopped.clone() }).await.unwrap();
+        }
+        let runs = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(runs.lines().count(), 2, "{runs}");
+        assert!(runs.lines().nth(1).unwrap().ends_with("--serve --kv int8 --gpu-plan"), "{runs}");
     }
 
     #[test]

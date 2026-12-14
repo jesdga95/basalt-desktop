@@ -76,9 +76,19 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
     if args.iter().any(|a| a == "--gpu-plan") {
+        // BASALT_FAKE_PLAN_MS: the plan takes this long, as the real one does while it opens a context on each card
+        if let Some(ms) = std::env::var("BASALT_FAKE_PLAN_MS").ok().and_then(|v| v.parse().ok()) {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         println!(
             "{}",
-            plan(&arg("--gpu"), &arg("--gpu-mode"), &arg("--kv"), arg("--max-context").parse().unwrap_or(8192))
+            plan(
+                &arg("--gpu"),
+                &arg("--gpu-mode"),
+                &arg("--kv"),
+                arg("--max-context").parse().unwrap_or(8192),
+                &arg("--plan-reclaim-mib")
+            )
         );
         return;
     }
@@ -140,8 +150,9 @@ fn smi_cards() -> Vec<(String, u64)> {
 /// `--gpu-plan` with its memory section, as the engine prints it, for a stand-in Qwen4-35B-A3B on the stand-in cards: one
 /// card holds the weights, KV and workspace, then experts; peer (up to 4 cards) deals the experts the main card leaves
 /// out over the peers; split (up to 8) divides the 40 layers by the cards' free memory, each with its layers' weights, KV
-/// and experts. A mode past its card count is refused in the engine's words.
-fn plan(gpu: &str, mode: &str, kv: &str, context: u64) -> String {
+/// and experts. A mode past its card count is refused in the engine's words. Every other stand-in engine running holds
+/// 20 GiB of the first card, as the stand-in nvidia-smi lists it; `--plan-reclaim-mib` counts memory as free again.
+fn plan(gpu: &str, mode: &str, kv: &str, context: u64, reclaim: &str) -> String {
     const GIB: u64 = 1 << 30;
     const LAYERS: u64 = 40;
     let (weights, work, reserve, slot, all) = (3 * GIB, GIB, 544 << 20, 1_769_472u64, 10_240u64);
@@ -172,10 +183,27 @@ fn plan(gpu: &str, mode: &str, kv: &str, context: u64) -> String {
         return h.to_string();
     }
     let total = |d: usize| box_cards[d].1;
-    let free = |d: usize| total(d) - (512 << 20);
+    let others = std::process::Command::new("pgrep")
+        .args(["-x", "basalt"])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout).lines().filter(|p| p.trim() != std::process::id().to_string()).count()
+        })
+        .unwrap_or(0) as u64;
+    let held = |d: usize| if d == 0 { others * (20_480 << 20) } else { 0 };
+    let reclaimed = |d: usize| {
+        let asked: u64 = reclaim
+            .split(',')
+            .filter_map(|p| p.split_once(':'))
+            .filter(|(c, _)| c.trim().parse() == Ok(d))
+            .filter_map(|(_, m)| m.trim().parse::<u64>().ok())
+            .sum();
+        (asked << 20).min(held(d))
+    };
+    let free = |d: usize| total(d) - (512 << 20) - held(d) + reclaimed(d);
     let split = picked.len() > 1 && mode == "split";
     let card = |i: usize, d: usize, role: &str, w: u64, k: u64, ws: u64, n: u64| {
-        json!({"device": i, "visible": d, "role": role, "free": free(d), "total": total(d), "reserve": reserve, "weights": w,
+        json!({"device": i, "visible": d, "role": role, "free": free(d), "total": total(d), "reclaimed": reclaimed(d), "reserve": reserve, "weights": w,
             "kv": {"bytes": k, "per_token": if k > 0 { k / context.max(1) } else { 0 }, "full": k}, "workspace": ws, "runtime": 0,
             "vision": 0, "experts": {"count": n, "full": n, "bytes": n * slot, "share": n as f64 / all as f64}, "used": w + k + ws + n * slot})
     };
