@@ -7,6 +7,8 @@ import { esc, hs, type Status } from "./dom";
 export interface KvUse { bytes: number; per_token: number; full: number }
 export interface CardPlan {
   device: number; visible: number; role: "main" | "peer" | "split"; free: number; total: number; reserve: number;
+  /** Of `free`: what the running engine holds there, which the restart frees (absent from an engine before the field). */
+  reclaimed?: number;
   weights: number; kv: KvUse; workspace: number; runtime: number; vision: number;
   experts: { count: number; full: number; bytes: number; share: number }; used: number;
 }
@@ -38,7 +40,7 @@ export function cardName(a: FitAnswer, c: CardPlan): string {
 
 /** The verdict as the status mark's colour and words; `detail` is the engine's reason when there is no plan. */
 export function verdict(a: FitAnswer | undefined): { st: Status; word: string; detail?: string } {
-  if (!a) return { st: "idle", word: "Planning" };
+  if (!a) return { st: "starting", word: MEASURING };
   if (a.update) return { st: "idle", word: a.update };
   const m = a.memory;
   if (!m) return { st: "idle", word: "No fit preview", detail: a.error || a.reason || "" };
@@ -49,6 +51,20 @@ export function verdict(a: FitAnswer | undefined): { st: Status; word: string; d
   return { st: "ready", word: `Fits on the ${cardName(a, m.cards[0])}` };
 }
 
+/** What a fit says while its plan runs. */
+export const MEASURING = "Measuring on your hardware";
+
+/** A row's fit while its plan runs: the starting mark, slow pulse, and one word. */
+export const measuringCell = (): string => `<div class="mfit wait" aria-busy="true">${hs("starting", MEASURING)}<span>Measuring\u2026</span></div>`;
+
+/** The fit panel while its first plan runs: the starting mark beside the words, then a still outline of the bars the
+ * plan fills (one per card, then system RAM), in the space they take. */
+export function measuring(cards: number): string {
+  const bar = (wide: boolean) => `<div class="fit-card"><div class="fit-head"><i class="sk" style="width:${wide ? 34 : 22}%"></i><i class="sk" style="width:18%"></i></div><i class="sk fit-big"></i><div class="fit-legend"><i class="sk" style="width:62%"></i></div></div>`;
+  const rows = Array.from({ length: Math.max(1, cards) }, (_, i) => bar(i === 0)).join("") + bar(false);
+  return `<div class="fit-wait" aria-busy="true"><div class="fit-verdict">${hs("starting", MEASURING)}<span>${MEASURING}</span></div><div class="fit-split">${rows}</div><p class="fit-note"><i class="sk" style="width:80%"></i></p></div>`;
+}
+
 export const mark = (a: FitAnswer | undefined): string => { const v = verdict(a); return hs(v.st, v.detail ? `${v.word}: ${v.detail}` : v.word); };
 
 /** A catalog row's fit in a few words: "Fits · 256K context", "Experts in RAM · 1M context", "Doesn't fit" or "No fit
@@ -56,7 +72,7 @@ export const mark = (a: FitAnswer | undefined): string => { const v = verdict(a)
 export function rowFit(a: FitAnswer | undefined): { st: Status; text: string; title: string } {
   const v = verdict(a), m = a?.memory;
   const title = v.detail ? `${v.word}: ${v.detail}` : v.word;
-  if (!a) return { st: v.st, text: v.word, title };
+  if (!a) return { st: v.st, text: "Measuring\u2026", title };
   if (!m) return { st: "idle", text: "No fit preview", title: a.update || title };
   if (m.verdict === "no") return { st: v.st, text: "Doesn't fit", title };
   const ctx = `${ctxWord(m.context)} context`;
@@ -119,7 +135,9 @@ export function split(a: FitAnswer): string {
   const ram = host.total ? row("System RAM", `${gbs(host.total)} of ${gbs(host.available)} free`, hostSegs(m), Math.max(host.available, host.total), many) : "";
   const legend = many ? legendOnce(m) : "";
   const mode = many ? `<p class="fit-note">${m.cards.length} cards, ${m.cards.some((c) => c.role === "split") ? "the layers divided between them (split)" : "the main card and its peers"}.</p>` : "";
-  return `<div class="fit-split${many ? " many" : ""}">${mode}${m.cards.map(card).join("")}${ram}${legend}</div>`;
+  const freed = m.cards.reduce((n, c) => n + (c.reclaimed ?? 0), 0);
+  const restart = freed > 0 ? `<p class="fit-note">Counts the ${gbs(freed)} the running model frees on restart.</p>` : "";
+  return `<div class="fit-split${many ? " many" : ""}">${mode}${m.cards.map(card).join("")}${ram}${legend}${restart}</div>`;
 }
 
 const kindWord: Record<Seg["kind"], string> = { taken: "In use", weights: "Model", kv: "KV cache", work: "Workspace", experts: "Experts", reserve: "Kept free", ple: "N-gram table" };

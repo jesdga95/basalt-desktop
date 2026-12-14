@@ -21,7 +21,10 @@ export interface Ask {
 }
 
 /** One choice of a segmented field or a card of a cards field. */
-export interface Option { value: string; label: string; /** said quietly under a choice while it is the one picked */ note?: string }
+export interface Option {
+  value: string; label: string; /** said quietly under a choice while it is the one picked */ note?: string;
+  /** a choice that cannot be picked, and why, said under the choices */ why?: string;
+}
 
 /** A form field: a text or number input (with quick values under it), a segmented choice of one, or cards to toggle
  * with All (at least one stays on; the value is "all" or the numbers, "0,1"). */
@@ -152,7 +155,7 @@ function fieldBody(f: Field): string {
   const label = `<span>${esc(f.label)}</span>`, hidden = `<input type="hidden" name="${esc(f.name)}" value="${esc(f.value ?? "")}">`;
   if (f.multiline) return `<label class="dlg-f">${label}<textarea name="${esc(f.name)}" rows="5" spellcheck="false">${esc(f.value ?? "")}</textarea></label>`;
   if (f.type === "choice") {
-    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="seg">${(f.options ?? []).map((o) => `<button type="button" data-opt="${esc(o.value)}" aria-pressed="${o.value === (f.value ?? "")}">${esc(o.label)}</button>`).join("")}</div>${notes(f)}${hidden}</div>`;
+    return `<div class="dlg-f" role="group" aria-label="${esc(f.label)}">${label}<div class="seg">${(f.options ?? []).map((o) => `<button type="button" data-opt="${esc(o.value)}" aria-pressed="${o.value === (f.value ?? "")}"${o.why ? ` disabled title="${esc(o.why)}"` : ""}>${esc(o.label)}</button>`).join("")}</div>${notes(f)}${whys(f)}${hidden}</div>`;
   }
   if (f.type === "cards") {
     // every card named reads as All too; the value stays as written until a card is pressed
@@ -168,6 +171,30 @@ function fieldBody(f: Field): string {
 /** The notes of a choice's options, each shown while its option is the picked one. */
 function notes(f: Field): string {
   return (f.options ?? []).filter((o) => o.note).map((o) => `<span class="dlg-note" data-note="${esc(o.value)}"${o.value === (f.value ?? "") ? "" : " hidden"}>${esc(o.note as string)}</span>`).join("");
+}
+
+/** Why each choice that cannot be picked cannot, one line each. */
+function whys(f: Field): string {
+  return (f.options ?? []).filter((o) => o.why).map((o) => `<span class="dlg-note dlg-why">${esc(o.label)}: ${esc(o.why as string)}</span>`).join("");
+}
+
+/** A field of the open form drawn again from `f` (its options changed); its value stays the one the form holds unless
+ * `f.value` is given. Fields with a `when` are shown or hidden again by the values. */
+export function updateField(f: Field): void {
+  if (!shown || !("fields" in shown.q.ask)) return;
+  const at = shown.q.ask.fields.findIndex((x) => x.name === f.name);
+  const box = shown.el.querySelector<HTMLElement>(`[data-field="${CSS.escape(f.name)}"]`);
+  if (at < 0 || !box) return;
+  const now = shown.el.querySelector<HTMLInputElement>(`[name="${CSS.escape(f.name)}"]`)?.value;
+  const next = { ...f, value: f.value ?? now };
+  shown.q.ask.fields[at] = next;
+  box.outerHTML = fieldHtml(next);
+  shows();
+}
+
+/** The fields with a `when` shown or hidden again: what decides them changed outside the form. */
+export function refreshFields(): void {
+  shows();
 }
 
 /** A segment pressed: a choice of one moves to it; a card toggles (never the last one off), All turns every card on. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alternatives, cardSegs, ctxWord, fixes, hostSegs, kvTable, longest, rowFit, runsMode, split, verdict, whyLine, type FitAnswer } from "../src/renderer/fit";
+import { alternatives, cardSegs, ctxWord, fixes, hostSegs, kvTable, longest, measuring, measuringCell, rowFit, runsMode, split, verdict, whyLine, type FitAnswer } from "../src/renderer/fit";
 import plans from "./fit-plans.json";
 import fake from "./fit-plans-fake.json";
 
@@ -20,7 +20,7 @@ describe("fit verdicts", () => {
     expect(verdict(ram)).toEqual({ st: "starting", word: "Fits, some experts in RAM" });
     expect(verdict(peer)).toEqual({ st: "ready", word: "Fits across the cards" });
     expect(verdict(no)).toEqual({ st: "offline", word: "Doesn't fit" });
-    expect(verdict(undefined).st).toBe("idle");
+    expect(verdict(undefined)).toEqual({ st: "starting", word: "Measuring on your hardware" });
   });
   it("ask for an engine update when the plan has no memory section, and say why a model has none", () => {
     expect(verdict({ update: "Update the engine to see the fit" })).toEqual({ st: "idle", word: "Update the engine to see the fit" });
@@ -105,7 +105,7 @@ describe("catalog rows", () => {
     expect(rowFit(no).text).toBe("Doesn't fit");
     expect(rowFit({ memory: null, reason: "deepseek has no dry run" })).toEqual({ st: "idle", text: "No fit preview", title: "No fit preview: deepseek has no dry run" });
     expect(rowFit({ update: "Update the engine to see the fit" }).text).toBe("No fit preview");
-    expect(rowFit(undefined).text).toBe("Planning");
+    expect(rowFit(undefined).text).toBe("Measuring\u2026");
   });
 });
 
@@ -183,5 +183,22 @@ describe("four and eight cards (fake plans)", () => {
     const alts = alternatives(f8peer, draft, eight);
     expect(alts).toEqual([{ label: "Run them as split", set: { mode: "split" } }]);
     expect(fixes(f8peer, draft, eight, new Map([["Run them as split", f8split]]))).toEqual(alts);
+  });
+});
+
+describe("while a plan runs", () => {
+  it("shows the starting mark beside the words, and an outline of each card's bar and RAM's", () => {
+    const html = measuring(2);
+    expect(html).toContain('class="hs starting"');
+    expect(html).toContain("Measuring on your hardware");
+    expect(html.match(/class="sk fit-big"/g)).toHaveLength(3);
+    expect(measuringCell()).toMatch(/hs starting[\s\S]*Measuring\u2026/);
+    for (const h of [html, measuringCell()]) expect(h).not.toMatch(/spin|dot|pill/);
+  });
+  it("says what the running model frees on restart, only when the plan counted it", () => {
+    expect(split(peer)).not.toContain("frees on restart");
+    const m = peer.memory as NonNullable<FitAnswer["memory"]>;
+    const freed = { ...peer, memory: { ...m, cards: m.cards.map((c, i) => ({ ...c, reclaimed: i === 0 ? 21504 * 1048576 : 0 })) } };
+    expect(split(freed)).toContain("Counts the 21 GB the running model frees on restart.");
   });
 });

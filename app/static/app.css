@@ -691,8 +691,9 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 .mfit .hs.starting, .fit-verdict .hs.starting { animation: none; }
 /* the verdict marks are drawn larger than the status mark elsewhere, so the hexagon reads as one */
 .mfit .hs, .fit-verdict .hs { width: 10px; height: 11px; min-width: 10px; min-height: 11px; max-width: 10px; max-height: 11px; }
-.mrow.fit { grid-template-columns: minmax(0, 1fr) 230px 120px 84px; }
+.mrow.fit { grid-template-columns: minmax(0, 1fr) 230px 120px 124px; }
 .mrow.fit .macts { justify-content: flex-end; }
+.spd .spd-note { display: block; color: var(--fg3); font-size: 12px; }
 .mfit > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .fit-mid, .fit-big { display: flex; overflow: hidden; background: var(--card2); }
 .fit-mid { height: 12px; border-radius: 4px; }
@@ -724,6 +725,21 @@ button.mfit:hover > span:last-child { color: var(--fg); }
 .dlg.live { width: min(1040px, 94vw); }
 .dlg-cols { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 32px; align-items: start; }
 .dlg-live { display: flex; flex-direction: column; gap: 16px; min-width: 0; min-height: 240px; }
+/* while a plan runs: the starting mark's slow pulse beside the words, and still outlines of the bars in their space */
+.mfit.wait { color: var(--fg3); }
+.mfit.wait .hs.starting, .fit-wait .hs.starting { animation: hsp 1.4s ease-in-out infinite; }
+.fit-wait { display: flex; flex-direction: column; gap: 16px; }
+.fit-wait .fit-verdict span { color: var(--fg2); font-weight: 500; }
+.sk { display: block; height: 10px; border-radius: 4px; background: #1e1f23; animation: sk 2.4s ease-in-out infinite; }
+.fit-head .sk { margin: 5px 0; }
+.fit-legend .sk { height: 9px; margin: 5px 0; }
+.fit-note .sk { height: 9px; margin: 5px 0; }
+.sk.fit-big { height: 26px; border-radius: 7px; }
+@keyframes sk { 50% { background: #26272c; } }
+@media (prefers-reduced-motion: reduce) { .mfit.wait .hs.starting, .fit-wait .hs.starting, .sk { animation: none; } }
+.seg button:disabled { color: var(--fg3); cursor: default; }
+.seg button:disabled:hover { color: var(--fg3); }
+.dlg-why { color: var(--fg3); }
 
 /* Settings > API: a wrapped description, model chips, the disclosures and the client snippets */
 .mrow.wrap > div > span { white-space: normal; overflow: visible; }

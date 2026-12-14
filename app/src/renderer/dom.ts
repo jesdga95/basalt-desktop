@@ -93,6 +93,7 @@ const P = {
   down: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
   pause: '<path d="M9 6v12M15 6v12"/>',
   play: '<path d="M8 5.5v13l10-6.5z"/>',
+  use: '<circle cx="12" cy="12" r="8.5"/><path d="M10.25 8.75v6.5l5-3.25z"/>',
   bench: '<path d="M5 20V13M10 20V8M15 20v-5M20 20V5"/>',
   code: '<path d="M8.5 7l-5 5 5 5M15.5 7l5 5-5 5"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
