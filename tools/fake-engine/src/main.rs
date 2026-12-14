@@ -108,12 +108,38 @@ async fn main() {
     axum::serve(l, app).await.expect("serve");
 }
 
-/// `--gpu-plan` with its memory section, as the engine prints it, for a stand-in Qwen4-35B-A3B on the stand-in cards (a
-/// 32 GiB RTX 5090 and a 16 GiB RTX 5060 Ti): the weights, KV and workspace on the main card, then the experts on it, on
-/// a peer, and in RAM.
+/// The stand-in cards: what `nvidia-smi` on the PATH lists (the e2e boxes' stand-ins), else one RTX 5090. Each is its
+/// name and its memory in bytes.
+fn smi_cards() -> Vec<(String, u64)> {
+    let out = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=index,name,compute_cap,memory.total,memory.used,driver_version",
+            "--format=csv,noheader,nounits",
+        ])
+        .output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let cards: Vec<(String, u64)> = text
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(',').map(str::trim).collect();
+            let mib: u64 = f.get(3)?.parse().ok()?;
+            Some((f.get(1)?.replace("NVIDIA ", "").replace("GeForce ", ""), mib << 20))
+        })
+        .collect();
+    if cards.is_empty() {
+        vec![("RTX 5090".into(), 32_607 << 20)]
+    } else {
+        cards
+    }
+}
+
+/// `--gpu-plan` with its memory section, as the engine prints it, for a stand-in Qwen4-35B-A3B on the stand-in cards: one
+/// card holds the weights, KV and workspace, then experts; peer (up to 4 cards) deals the experts the main card leaves
+/// out over the peers; split (up to 8) divides the 40 layers by the cards' free memory, each with its layers' weights, KV
+/// and experts. A mode past its card count is refused in the engine's words.
 fn plan(gpu: &str, mode: &str, kv: &str, context: u64) -> String {
     const GIB: u64 = 1 << 30;
-    const NAMES: [&str; 2] = ["RTX 5090", "RTX 5060 Ti"];
+    const LAYERS: u64 = 40;
     let (weights, work, reserve, slot, all) = (3 * GIB, GIB, 544 << 20, 1_769_472u64, 10_240u64);
     let per_token = |kv: &str| match kv {
         "int8" => 12_100u64,
@@ -121,51 +147,91 @@ fn plan(gpu: &str, mode: &str, kv: &str, context: u64) -> String {
         _ => 24_200,
     };
     let kv = if kv.is_empty() { "fp16" } else { kv };
-    let picked: Vec<usize> = gpu.split(',').filter_map(|g| g.trim().parse().ok()).filter(|&g| g < 2).collect();
+    let box_cards = smi_cards();
+    let picked: Vec<usize> =
+        gpu.split(',').filter_map(|g| g.trim().parse().ok()).filter(|&g| g < box_cards.len()).collect();
     let picked = if picked.is_empty() { vec![0] } else { picked };
-    let free = |d: usize| if d == 0 { 32 * GIB } else { 16 * GIB } - (512 << 20);
-    let room = |kv: &str, ctx: u64| free(picked[0]) as i64 - (weights + work + reserve + per_token(kv) * ctx) as i64;
+    let names = json!(picked
+        .iter()
+        .map(|&d| json!({"visible": d, "token": d.to_string(), "smi": d, "name": format!("NVIDIA GeForce {}", box_cards[d].0)}))
+        .collect::<Vec<_>>());
+    let head = json!({"arch": "qwen4exp", "kv": {"supported": ["fp16", "int8", "nvfp4"], "default": "fp16", "experimental": ["nvfp4"]},
+        "max_context": 262144, "cards": names, "mode": if picked.len() > 1 { mode } else { "" }});
+    let most = if mode == "split" { 8 } else { 4 };
+    if picked.len() > most {
+        let mut h = head;
+        let peers = if mode == "split" { String::new() } else { format!(" (the main card and {} peers)", most - 1) };
+        h["error"] = json!(format!(
+            "gpu-mode {mode}: Qwen4-35B-A3B takes at most {most} cards{peers}; gpu names {}",
+            picked.len()
+        ));
+        return h.to_string();
+    }
+    let total = |d: usize| box_cards[d].1;
+    let free = |d: usize| total(d) - (512 << 20);
+    let split = picked.len() > 1 && mode == "split";
+    let card = |i: usize, d: usize, role: &str, w: u64, k: u64, ws: u64, n: u64| {
+        json!({"device": i, "visible": d, "role": role, "free": free(d), "total": total(d), "reserve": reserve, "weights": w,
+            "kv": {"bytes": k, "per_token": if k > 0 { k / context.max(1) } else { 0 }, "full": k}, "workspace": ws, "runtime": 0,
+            "vision": 0, "experts": {"count": n, "full": n, "bytes": n * slot, "share": n as f64 / all as f64}, "used": w + k + ws + n * slot})
+    };
     let mut left = all;
     let mut cards = Vec::new();
-    for (i, &d) in picked.iter().enumerate() {
-        if i > 0 && mode != "peer" {
-            break;
+    let mut short = false;
+    if split {
+        // the layers by the cards' free memory, the last card taking what rounding leaves
+        let sum: u64 = picked.iter().map(|&d| free(d)).sum();
+        let mut first = 0u64;
+        for (i, &d) in picked.iter().enumerate() {
+            let n = if i + 1 == picked.len() { LAYERS - first } else { (LAYERS * free(d) / sum).max(1) };
+            let (w, k, ws) =
+                (weights * n / LAYERS, per_token(kv) * context * n / LAYERS, if i == 0 { work } else { work / 4 });
+            let room = free(d) as i64 - (w + k + ws + reserve) as i64;
+            short |= room < 0;
+            let x = (room.max(0) as u64 / slot).min(n * all / LAYERS).min(left);
+            left -= x;
+            cards.push(card(i, d, if i == 0 { "main" } else { "split" }, w, k, ws, x));
+            first += n;
         }
-        let space = if i == 0 { room(kv, context) } else { (free(d) - reserve) as i64 };
-        let n = (space.max(0) as u64 / slot).min(left);
-        left -= n;
-        let (w, k, ws) = if i == 0 { (weights, per_token(kv) * context, work) } else { (0, 0, 0) };
-        cards.push(json!({"device": i, "visible": d, "role": if i == 0 { "main" } else { "peer" }, "free": free(d),
-            "total": if d == 0 { 32 * GIB } else { 16 * GIB }, "reserve": reserve, "weights": w,
-            "kv": {"bytes": k, "per_token": if i == 0 { per_token(kv) } else { 0 }, "full": k}, "workspace": ws, "runtime": 0,
-            "vision": 0, "experts": {"count": n, "full": n, "bytes": n * slot, "share": n as f64 / all as f64}, "used": w + k + ws + n * slot}));
+    } else {
+        // the main card's experts, then the rest dealt over the peers by their free memory
+        let room = free(picked[0]) as i64 - (weights + per_token(kv) * context + work + reserve) as i64;
+        short = room < 0;
+        let x = (room.max(0) as u64 / slot).min(left);
+        left -= x;
+        cards.push(card(0, picked[0], "main", weights, per_token(kv) * context, work, x));
+        let (rest, peers_free) = (left, picked[1..].iter().map(|&d| free(d)).sum::<u64>().max(1));
+        for (i, &d) in picked.iter().enumerate().skip(1) {
+            let x = ((free(d) - reserve) / slot).min(rest * free(d) / peers_free + 1).min(left);
+            left -= x;
+            cards.push(card(i, d, "peer", 0, 0, 0, x));
+        }
     }
-    let verdict = if room(kv, context) < 0 {
+    let verdict = if short {
         "no"
     } else if left > 0 {
         "ram"
     } else {
         "fits"
     };
-    let largest = |kv: &str, full: bool| {
-        let spare =
-            free(picked[0]) as i64 - (weights + work + reserve) as i64 - if full { (all * slot) as i64 } else { 0 };
-        (spare.max(0) as u64 / per_token(kv)).min(1_048_576) / 1024 * 1024
+    // the KV the cards have room for past the weights: the main card's alone, or every card's with a split
+    let spare_of = |full: bool| -> i64 {
+        let cards: Vec<usize> = if split { picked.clone() } else { vec![picked[0]] };
+        let room: i64 = cards.iter().map(|&d| free(d) as i64 - reserve as i64).sum::<i64>() - (weights + work) as i64;
+        room - if full { (all * slot) as i64 } else { 0 }
     };
+    let largest = |kv: &str, full: bool| (spare_of(full).max(0) as u64 / per_token(kv)).min(1_048_576) / 1024 * 1024;
     let lc: serde_json::Map<String, Value> = ["fp16", "int8", "nvfp4"]
         .iter()
         .map(|k| (k.to_string(), json!({"starts": largest(k, false), "fits": largest(k, true)})))
         .collect();
     let why = if verdict == "no" { "the KV cache and the weights do not fit on the main card" } else { "" };
-    json!({
-        "arch": "qwen4exp", "kv": {"supported": ["fp16", "int8", "nvfp4"], "default": "fp16", "experimental": ["nvfp4"]},
-        "max_context": 262144, "error": "",
-        "cards": picked.iter().map(|&d| json!({"visible": d, "token": d.to_string(), "smi": d, "name": NAMES[d]})).collect::<Vec<_>>(),
-        "memory": {"kv": kv, "context": context, "verdict": verdict, "why": why, "experts": {"total": all, "bytes": all * slot},
-            "cards": cards, "host": {"experts": left, "expert_bytes": all * slot, "ple_mode": "direct", "ple": 0,
-            "pinned": GIB, "total": all * slot + GIB, "available": 48 * GIB}, "largest_context": lc},
-    })
-    .to_string()
+    let mut h = head;
+    h["error"] = json!("");
+    h["memory"] = json!({"kv": kv, "context": context, "verdict": verdict, "why": why, "experts": {"total": all, "bytes": all * slot},
+        "cards": cards, "host": {"experts": left, "expert_bytes": all * slot, "ple_mode": "direct", "ple": 0,
+        "pinned": GIB, "total": all * slot + GIB, "available": 48 * GIB}, "largest_context": lc});
+    h.to_string()
 }
 
 async fn guard(State(Key(k)): State<Key>, req: Request, next: Next) -> Response {
