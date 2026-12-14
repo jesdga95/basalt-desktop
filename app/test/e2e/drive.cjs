@@ -10,9 +10,9 @@ const [planFile, shotsDir] = process.argv.slice(-2);
 if (process.env.BASALT_E2E_USER_DATA) app.setPath("userData", process.env.BASALT_E2E_USER_DATA);
 // a headless box has no keyring: the smoke stores its device token with a stand-in codec, never the real app
 const { safeStorage } = require("electron");
-safeStorage.isEncryptionAvailable = () => true;
-safeStorage.encryptString = (s) => Buffer.from(`e2e:${s}`);
-safeStorage.decryptString = (b) => b.toString().replace(/^e2e:/, "");
+safeStorage.isAsyncEncryptionAvailable = async () => true;
+safeStorage.encryptStringAsync = async (s) => Buffer.from(`e2e:${s}`);
+safeStorage.decryptStringAsync = async (b) => ({ shouldReEncrypt: false, result: b.toString().replace(/^e2e:/, "") });
 require(path.join(__dirname, "../../dist/main.js"));
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

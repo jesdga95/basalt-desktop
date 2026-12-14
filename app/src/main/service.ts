@@ -84,13 +84,13 @@ export class Service {
   async pairLocal(): Promise<MachineInfo> {
     await this.local.ensureRunning();
     const r = await this.local.pair(this.hostname);
-    return this.adopt({ name: r.name, kind: "local", host: "127.0.0.1", port: r.port, fingerprint: r.fingerprint, token: r.token });
+    return await this.adopt({ name: r.name, kind: "local", host: "127.0.0.1", port: r.port, fingerprint: r.fingerprint, token: r.token });
   }
 
   async pairLan(host: string, port: number, code: string): Promise<MachineInfo> {
     const r = await pairLan(host, port, code, this.hostname);
     const hello = await new ManagerClient({ host, port, fingerprint: r.fingerprint, token: r.token }).hello();
-    return this.adopt({ name: hello.name, kind: "lan", host, port, fingerprint: r.fingerprint, token: r.token });
+    return await this.adopt({ name: hello.name, kind: "lan", host, port, fingerprint: r.fingerprint, token: r.token });
   }
 
   async pairSsh(target: string, sshArgs: string[], onProgress: (p: InstallProgress) => void): Promise<MachineInfo> {
@@ -101,11 +101,11 @@ export class Service {
       binary: async (s) => managerPath(this.opts.env ?? process.env, this.opts.resources, s.os, s.arch),
       onProgress,
     });
-    return this.adopt({ name: r.name, kind: "ssh", host: hostOf(target), port: r.port, fingerprint: r.fingerprint, token: r.token, sshTarget: target, sshArgs });
+    return await this.adopt({ name: r.name, kind: "ssh", host: hostOf(target), port: r.port, fingerprint: r.fingerprint, token: r.token, sshTarget: target, sshArgs });
   }
 
-  private adopt(m: Omit<Machine, "id">): MachineInfo {
-    const info = this.store.add(m);
+  private async adopt(m: Omit<Machine, "id">): Promise<MachineInfo> {
+    const info = await this.store.add(m);
     this.store.select(info.id);
     this.restartStream();
     return info;
@@ -192,7 +192,7 @@ export class Service {
 
   private async open(machineId: string): Promise<Connection> {
     this.drop(machineId);
-    const m = this.store.get(machineId);
+    const m = await this.store.get(machineId);
     let host = m.host;
     let port = m.port;
     let tunnel: Tunnel | undefined;

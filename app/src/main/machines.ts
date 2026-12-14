@@ -5,8 +5,8 @@ import path from "node:path";
 import type { MachineInfo } from "../shared/api";
 
 export interface TokenCodec {
-  encrypt(plain: string): Buffer;
-  decrypt(data: Buffer): string;
+  encrypt(plain: string): Promise<Buffer>;
+  decrypt(data: Buffer): Promise<string>;
 }
 
 export interface Machine extends MachineInfo {
@@ -54,10 +54,10 @@ export class MachineStore {
   }
 
   /** Add a machine; the first one added becomes the current one. */
-  add(m: NewMachine): MachineInfo {
+  async add(m: NewMachine): Promise<MachineInfo> {
     const doc = this.read();
     const { token, ...info } = m;
-    const stored: Stored = { id: randomUUID(), ...info, token: this.codec.encrypt(token).toString("base64") };
+    const stored: Stored = { id: randomUUID(), ...info, token: (await this.codec.encrypt(token)).toString("base64") };
     doc.machines.push(stored);
     doc.current ??= stored.id;
     this.write(doc);
@@ -76,10 +76,10 @@ export class MachineStore {
   }
 
   /** One machine with its token decrypted; throws when the id is unknown. */
-  get(id: string): Machine {
+  async get(id: string): Promise<Machine> {
     const s = this.read().machines.find((m) => m.id === id);
     if (!s) throw new Error(`No paired machine with id ${id}. Pair it again from the machines list.`);
-    return { ...strip(s), token: this.codec.decrypt(Buffer.from(s.token, "base64")) };
+    return { ...strip(s), token: await this.codec.decrypt(Buffer.from(s.token, "base64")) };
   }
 
   select(id: string): void {

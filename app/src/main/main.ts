@@ -4,7 +4,7 @@ import path from "node:path";
 import { AgentProcess } from "./agent";
 import { registerIpc } from "./ipc";
 import { guardFrames, registerPreviewScheme, servePreviews } from "./preview";
-import type { TokenCodec } from "./machines";
+import { keychainCodec } from "./keychain";
 import { Service } from "./service";
 import { PUSH } from "../shared/channels";
 
@@ -34,16 +34,6 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
-const keychainCodec: TokenCodec = {
-  encrypt(plain) {
-    if (!safeStorage.isEncryptionAvailable()) {
-      throw new Error("The OS keychain is not available, so the device token cannot be stored safely. On Linux, start a keyring (gnome-keyring or kwallet) and try again.");
-    }
-    return safeStorage.encryptString(plain);
-  },
-  decrypt: (data) => safeStorage.decryptString(data),
-};
-
 registerPreviewScheme();
 
 void app.whenReady().then(() => {
@@ -51,7 +41,7 @@ void app.whenReady().then(() => {
   const userData = app.getPath("userData");
   // the installer's copy of the binaries: next to the app when packaged, in the project's resources in development
   const resources = app.isPackaged ? process.resourcesPath : path.join(__dirname, "..", "resources");
-  const service = new Service({ userData, resources, codec: keychainCodec });
+  const service = new Service({ userData, resources, codec: keychainCodec(safeStorage) });
   const agent = new AgentProcess({ userData, resources });
   registerIpc(service, agent);
   app.on("will-quit", () => { agent.stop(); service.shutdown(); });

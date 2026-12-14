@@ -26,7 +26,7 @@ let dir: string;
 let service: Service;
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "basalt-service-"));
-  service = new Service({ userData: dir, resources: dir, codec: { encrypt: (s) => Buffer.from(s), decrypt: (b) => b.toString() }, hostname: "test" });
+  service = new Service({ userData: dir, resources: dir, codec: { encrypt: async (s) => Buffer.from(s), decrypt: async (b) => b.toString() }, hostname: "test" });
   closers.push(() => service.shutdown(), () => rmSync(dir, { recursive: true, force: true }));
 });
 afterEach(() => { while (closers.length) closers.pop()!(); });
@@ -52,8 +52,8 @@ describe("Service", () => {
   });
 
   it("sends requests to the selected machine with its token", async () => {
-    const a = service.store.add(lan("a", await fakeManager("a")));
-    const b = service.store.add(lan("b", await fakeManager("b")));
+    const a = await service.store.add(lan("a", await fakeManager("a")));
+    const b = await service.store.add(lan("b", await fakeManager("b")));
     expect(await service.request("GET", "/x")).toEqual({ name: "a", auth: "Bearer tok-a" });
     service.selectMachine(b.id);
     expect(await service.request("GET", "/x")).toEqual({ name: "b", auth: "Bearer tok-b" });
@@ -64,14 +64,14 @@ describe("Service", () => {
   it("tells the agent where the current machine is, tunnel and fingerprint as the app uses them", async () => {
     expect(await service.endpoint()).toBeNull();
     const port = await fakeManager("a");
-    const a = service.store.add(lan("a", port));
+    const a = await service.store.add(lan("a", port));
     service.selectMachine(a.id);
     expect(await service.endpoint()).toEqual({ host: "127.0.0.1", port, fingerprint: cert.fingerprint, token: "tok-a" });
   });
 
   it("shares one stream and follows the selected machine", async () => {
-    const a = service.store.add(lan("a", await fakeManager("a")));
-    const b = service.store.add(lan("b", await fakeManager("b")));
+    const a = await service.store.add(lan("a", await fakeManager("a")));
+    const b = await service.store.add(lan("b", await fakeManager("b")));
     service.selectMachine(a.id);
     const got: StreamMessage[] = [];
     const unsub = service.subscribe((m) => got.push(m), () => {});
@@ -83,7 +83,7 @@ describe("Service", () => {
 
   it("reaches an ssh machine through a tunnel and not a lan one", async () => {
     tunnelTo = await fakeManager("t");
-    const m = service.store.add({ name: "t", kind: "ssh", host: "far.example", port: 7443, fingerprint: cert.fingerprint, token: "tok-t", sshTarget: "me@far.example", sshArgs: ["-p", "2222"] });
+    const m = await service.store.add({ name: "t", kind: "ssh", host: "far.example", port: 7443, fingerprint: cert.fingerprint, token: "tok-t", sshTarget: "me@far.example", sshArgs: ["-p", "2222"] });
     service.selectMachine(m.id);
     expect(await service.request("GET", "/x")).toEqual({ name: "t", auth: "Bearer tok-t" });
     expect(tunnels).toEqual([{ target: "me@far.example", args: ["-p", "2222"], remotePort: 7443, closed: false }]);
@@ -96,7 +96,7 @@ describe("Service", () => {
   it("opens one tunnel for requests that start together", async () => {
     tunnels.length = 0;
     tunnelTo = await fakeManager("t");
-    const m = service.store.add({ name: "t", kind: "ssh", host: "far.example", port: 7443, fingerprint: cert.fingerprint, token: "tok-t", sshTarget: "me@far.example", sshArgs: [] });
+    const m = await service.store.add({ name: "t", kind: "ssh", host: "far.example", port: 7443, fingerprint: cert.fingerprint, token: "tok-t", sshTarget: "me@far.example", sshArgs: [] });
     service.selectMachine(m.id);
     await Promise.all([service.request("GET", "/a"), service.request("GET", "/b"), service.request("GET", "/c")]);
     expect(tunnels).toHaveLength(1);
