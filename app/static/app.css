@@ -55,29 +55,38 @@ body.mac:not(.fs) .shead .logo { display: none; }
 .win.side-off .top { padding-left: 12px; }
 body.mac:not(.fs) .win.side-off .top { padding-left: 92px; }
 .top .title { flex: 1; min-width: 0; }
-.new { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 12px; border-radius: 8px; background: var(--card); font-weight: 500; margin: 4px 0 10px; flex: none; }
-.new:hover { background: var(--card2); }
-.new .ic { width: 16px; height: 16px; color: var(--fg2); }
 .grow { flex: 1; overflow: auto; min-height: 0; }
 .group { font-size: 13px; color: var(--fg3); padding: 10px 12px 4px; }
 .chat { display: block; width: 100%; text-align: left; border-radius: 8px; padding: 8px 12px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat:hover, .crow:hover .chat { background: var(--card); color: var(--fg); }
 /* a chat's ⋯: on hover, on focus and while its menu is open; the title gives way to it */
 .crow { position: relative; }
+.crow + .crow, .group + .crow { margin-top: 2px; }
 .cdots { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--icon); opacity: 0; }
 .cdots .ic { width: 16px; height: 16px; }
 .cdots:hover { color: var(--fg); background: var(--hover); }
 .crow:hover .cdots, .cdots:focus-visible, .cdots[aria-expanded=true] { opacity: 1; }
 .crow:hover .chat, .crow:focus-within .chat, .crow:has(.cdots[aria-expanded=true]) .chat { padding-right: 36px; }
-.chat[aria-current] { background: var(--card2); color: var(--fg); }
-.mwrap { position: relative; display: flex; align-items: center; gap: 2px; flex: none; }
-.machine { flex: 1; display: flex; align-items: center; gap: 12px; border-radius: 8px; padding: 10px 12px; text-align: left; }
-.machine:hover, .machine[aria-expanded=true] { background: var(--card); }
+.chat[aria-current], .crow:hover .chat[aria-current] { background: var(--card2); color: var(--fg); }
+/* the server row: one row, lit as a whole (also the cog at its end) while hovered, focused by keyboard or its menu is open */
+.mwrap { position: relative; flex: none; }
+.srv { display: flex; align-items: center; border-radius: 8px; }
+.srv:hover, .srv:has(:focus-visible), .srv:has(#machine[aria-expanded=true]) { background: var(--card); }
+.machine { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; border-radius: 8px; padding: 10px 12px; text-align: left; }
+.machine:focus-visible { outline-offset: -2px; }
 .machine .ic { width: 20px; height: 20px; color: var(--fg3); }
 .machine b { display: flex; align-items: center; gap: 8px; font-weight: 500; white-space: nowrap; overflow: hidden; }
 .machine b span { overflow: hidden; text-overflow: ellipsis; }
-.mwrap #cog { height: 40px; min-width: 40px; }
-.mwrap #cog .ic { width: 18px; height: 18px; }
+.srv #cog { height: 32px; min-width: 32px; margin-right: 4px; flex: none; }
+.srv #cog:hover { background: var(--hover); }
+.srv #cog .ic { width: 18px; height: 18px; }
+/* New chat, Models and Engine: three identical rows, the open page marked like the open chat */
+.nav { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 10px; flex: none; }
+.nav button { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-radius: 8px; color: var(--fg2); text-align: left; }
+.nav button:hover { background: var(--card); color: var(--fg); }
+.nav button[aria-current], .nav button[aria-current]:hover { background: var(--card2); color: var(--fg); }
+.nav .ic { width: 17px; height: 17px; color: var(--icon); }
+.nav button[aria-current] .ic { color: var(--fg2); }
 
 /* the status hexagon: the one status mark in the app */
 .hs { width: 8px; height: 9px; min-width: 8px; min-height: 9px; max-width: 8px; max-height: 9px; flex: none; display: inline-block; shape-rendering: geometricPrecision; }
@@ -96,18 +105,25 @@ body.mac:not(.fs) .win.side-off .top { padding-left: 92px; }
 @media (prefers-reduced-motion: reduce) { .hl .glow, .hl .lit { animation: none; stroke-dasharray: none; opacity: .5; } }
 .loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
 
-/* popovers: the server menu, the mode picker, a chat's menu */
-.mmenu, .pop, .ctx { background: var(--card2); border-radius: 10px; padding: 6px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); z-index: 6; display: flex; flex-direction: column; gap: 1px; }
-.mmenu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); max-height: calc(100vh - 80px); overflow: auto; }
-.mmenu button, .ctx button { display: flex; align-items: center; gap: 10px; width: 100%; border-radius: 7px; padding: 8px 10px; text-align: left; color: var(--fg); font-size: 14px; }
-.mmenu button:hover, .ctx button:hover { background: var(--hover); }
-.mmenu button .ic, .ctx button .ic { width: 16px; height: 16px; color: var(--fg3); }
-.mmenu button > div { flex: 1; overflow: hidden; }
-.mmenu button b { display: flex; align-items: center; gap: 8px; font-weight: 400; }
-.mmenu button span { display: block; font-size: 12.5px; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mmenu button em { margin-left: auto; font-style: normal; }
-.mmenu button em .ic { color: var(--fg2); }
-.mmenu .lab { font-size: 12.5px; color: var(--fg3); padding: 10px 10px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* popovers: a chat's menu and the mode picker; the server menu and the composer's + menu use the .pm style below */
+.pop, .ctx { background: var(--card2); border-radius: 10px; padding: 6px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); z-index: 6; display: flex; flex-direction: column; gap: 1px; }
+.ctx button { display: flex; align-items: center; gap: 10px; width: 100%; border-radius: 7px; padding: 8px 10px; text-align: left; color: var(--fg); font-size: 14px; }
+.ctx button:hover { background: var(--hover); }
+.ctx button .ic { width: 16px; height: 16px; color: var(--fg3); }
+/* the app's popover (popmenu.ts): near-black surface, hairline, small corners, a deep tight shadow, opening upward */
+.pm { position: absolute; z-index: 6; background: #141517; border: 1px solid var(--hover); border-radius: 6px; box-shadow: 0 12px 28px rgba(0, 0, 0, .6); padding: 4px; display: flex; flex-direction: column; gap: 1px; bottom: calc(100% + 6px); left: 0; width: 300px; max-height: calc(100vh - 80px); overflow: auto; }
+.pm[hidden] { display: none; }
+.pm .pl { font-size: 12px; color: var(--fg3); padding: 6px 8px 4px; }
+.pm .ps { height: 1px; background: var(--hover); margin: 4px 2px; flex: none; }
+.pm .pi { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border-radius: 4px; font-size: 14px; text-align: left; color: var(--fg); flex: none; }
+.pm .pi:hover, .pm .pi:focus-visible { background: var(--card2); outline: 0; }
+.pm .pi[aria-checked=true], .pm .pi[aria-checked=true]:hover { background: var(--hover); }
+.pm .pi[aria-checked=true]:focus-visible { box-shadow: inset 0 0 0 1px var(--icon); }
+.pm .pi .ic { width: 16px; height: 16px; flex: none; color: var(--icon); }
+.pm .pi .sl { width: 16px; height: 16px; flex: none; display: grid; place-items: center; }
+.pm .pi .ck { color: var(--accent); stroke-width: 1.9; }
+.pm .pi .pt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm .pi .pe { display: flex; align-items: center; margin-left: auto; padding-left: 8px; }
 .ctx { position: fixed; width: 200px; }
 
 /* main column */

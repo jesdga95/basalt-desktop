@@ -16,6 +16,7 @@ import { settingsView } from "./views/settings";
 import { bindShell, PLACES, type Page, type Panel, type View } from "./views/view";
 import { trackFullScreen } from "./fullscreen";
 import { openSwitcher } from "./views/switcher";
+import { PopMenu, type PMEntry } from "./popmenu";
 
 const PAGES: Record<Page, () => View> = { first: firstView, chat: chatView, models: modelsView, engine: engineView, machines: machinesView, settings: settingsView };
 
@@ -24,9 +25,10 @@ const place = (id: Page | Panel): string => PLACES.find((p) => p.id === id)?.nam
 const app = $("#app");
 const mac = api.window.platform === "darwin";
 app.innerHTML = `<div class="win">`
-  + `<aside class="side"><div class="shead"><img class="logo" src="icon.svg" alt=""><span class="word">Basalt</span><button type="button" class="icon" data-side aria-label="Hide sidebar" title="Hide sidebar (${mac ? "Cmd" : "Ctrl"}+B)">${ic("side")}</button></div><button type="button" class="new" id="new">${ic("plus")}New chat</button><div class="grow" id="chats"></div>`
-  + `<div class="mwrap"><div class="mmenu" id="mmenu" hidden></div><button type="button" class="machine" id="machine" aria-haspopup="true" aria-expanded="false"></button>`
-  + `<button type="button" class="icon" id="cog" aria-label="${place("settings")}" title="${place("settings")}">${ic("gear")}</button></div></aside>`
+  + `<aside class="side"><div class="shead"><img class="logo" src="icon.svg" alt=""><span class="word">Basalt</span><button type="button" class="icon" data-side aria-label="Hide sidebar" title="Hide sidebar (${mac ? "Cmd" : "Ctrl"}+B)">${ic("side")}</button></div>`
+  + `<nav class="nav"><button type="button" id="new">${ic("plusc")}New chat</button><button type="button" data-go="models">${ic("cube")}${place("models")}</button><button type="button" data-go="engine">${ic("gauge")}${place("engine")}</button></nav><div class="grow" id="chats"></div>`
+  + `<div class="mwrap"><div class="pm" id="mmenu" hidden></div><div class="srv"><button type="button" class="machine" id="machine"></button>`
+  + `<button type="button" class="icon" id="cog" aria-label="${place("settings")}" title="${place("settings")}">${ic("gear")}</button></div></div></aside>`
   + `<div class="top"><button type="button" class="icon topside" data-side aria-label="Show sidebar" title="Show sidebar (${mac ? "Cmd" : "Ctrl"}+B)">${ic("side")}</button><button type="button" class="btn bare" id="skip">Skip for now</button><div class="title" id="ttl"></div><div class="tools" id="tools">`
   + `<button type="button" class="icon" data-p="files" aria-label="${place("files")}" title="${place("files")}">${ic("folder")}</button>`
   + `<button type="button" class="icon" data-p="changes" aria-label="${place("changes")}" title="${place("changes")}">${ic("branch")}</button>`
@@ -105,6 +107,7 @@ function chrome(): void {
     // Files and Changes show only with a chat; the server pages keep Salty alone
     if (b.dataset.p !== "salty") b.hidden = page !== "chat";
   });
+  document.querySelectorAll<HTMLElement>(".nav [data-go]").forEach((b) => { if (b.dataset.go === page) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   const cur = page === "chat" ? c.cur().id : undefined;
   html($("#chats"), dayGroups(c.list()).map((g) => `<div class="group">${g.label}</div>`
     + g.chats.map((x) => `<div class="crow"><button type="button" class="chat" data-chat="${esc(x.id)}" title="${esc(x.title)}"${x.id === cur ? ' aria-current="true"' : ""}>${esc(x.title)}</button>`
@@ -130,40 +133,37 @@ const machineIcon = (m: MachineInfo): string => ic(m.kind === "local" ? "laptop"
 function drawMachine(): void {
   const m = S.machine;
   $("#machine").innerHTML = m ? `${machineIcon(m)}<b><span>${esc(m.name)}</span>${hs(status())}</b>` : `${ic("server")}<b><span>No server</span>${hs("idle")}</b>`;
-  if (!$("#mmenu").hidden) drawMenu();
+  menu.redraw();
 }
 
 let gpuHere = false;
-function drawMenu(): void {
-  const model = loadedModel() || modelComing()?.name || "";
-  const servers = S.machines.map((m) => {
+/** The server menu's rows: every server with a check on the current one and its status, then the ways to add one. */
+function menuEntries(): PMEntry[] {
+  const servers: PMEntry[] = S.machines.map((m) => {
     const cur = m.id === S.machine?.id;
-    const peek = peeks.get(m.id);
-    const st = cur ? status() : peekStatus(peek);
-    const what = cur ? model : peek ? peek.model : "Checking";
-    return `<button type="button" data-machine="${esc(m.id)}"><div><b>${esc(m.name)}${hs(st)}</b><span>${esc(what || (st === "offline" ? "Not reachable" : "No model loaded"))}</span></div>${cur ? `<em>${ic("check")}</em>` : ""}</button>`;
-  }).join("");
-  html($("#mmenu"), `<div class="lab">${esc(model || "No model loaded")}</div>`
-    + `<button type="button" data-go="models">${ic("cube")}${place("models")}</button><button type="button" data-go="engine">${ic("gauge")}${place("engine")}</button>`
-    + `<div class="lab">Servers</div>${servers}`
-    + (gpuHere && !S.machines.some((m) => m.kind === "local") ? `<button type="button" data-local>${ic("laptop")}Use this PC</button>` : "")
-    + `<button type="button" data-add>${ic("plus")}Add a server</button>`);
+    return { id: `m:${m.id}`, label: m.name, icon: m.kind === "local" ? "laptop" : "server", check: cur, end: hs(cur ? status() : peekStatus(peeks.get(m.id))) };
+  });
+  return [{ label: "Servers" }, ...servers, { sep: true },
+    ...(gpuHere && !S.machines.some((m) => m.kind === "local") ? [{ id: "local", label: "Use this PC", icon: "laptop" as const }] : []),
+    { id: "add", label: "Add server", icon: "plus" }];
 }
 
-function openMenu(): void {
-  $("#mmenu").hidden = false;
-  $("#machine").setAttribute("aria-expanded", "true");
-  drawMenu();
-  for (const m of S.machines) {
-    if (m.id === S.machine?.id) continue;
-    void api.machines.peek(m.id).then((p) => { peeks.set(m.id, p); if (!$("#mmenu").hidden) drawMenu(); });
-  }
-}
+const menu = new PopMenu({
+  menu: $("#mmenu"), trigger: $("#machine"), label: "Servers", entries: menuEntries,
+  pick: (id) => {
+    if (id === "add") go("machines", "add");
+    else if (id === "local") void api.pair.local().then((m) => selectMachine(m.id), (x) => toast(errText(x)));
+    else if (id.slice(2) !== S.machine?.id) void selectMachine(id.slice(2)).catch((x) => toast(errText(x)));
+  },
+  opened: () => {
+    for (const m of S.machines) {
+      if (m.id === S.machine?.id) continue;
+      void api.machines.peek(m.id).then((p) => { peeks.set(m.id, p); menu.redraw(); });
+    }
+  },
+});
 
-function closeMenu(): void {
-  $("#mmenu").hidden = true;
-  $("#machine").setAttribute("aria-expanded", "false");
-}
+const closeMenu = (): void => menu.hide(false);
 
 /* ---- the right panel ---- */
 function setPanel(p: Panel | null): void {
@@ -217,19 +217,9 @@ document.addEventListener("click", (e) => {
   if (t.closest("#skip")) { go("chat"); return; }
   const c = t.closest<HTMLElement>("[data-chat]");
   if (c) { go("chat", { open: c.dataset.chat }); return; }
-  if (t.closest("#machine")) { if ($("#mmenu").hidden) openMenu(); else closeMenu(); return; }
   if (t.closest("#cog")) { go("settings"); return; }
-  if (t.closest("#mmenu")) {
-    const g = t.closest<HTMLElement>("[data-go]");
-    const mc = t.closest<HTMLElement>("[data-machine]");
-    closeMenu();
-    if (g) go(g.dataset.go as Page);
-    else if (mc && mc.dataset.machine !== S.machine?.id) void selectMachine(mc.dataset.machine as string).catch((x) => toast(errText(x)));
-    else if (t.closest("[data-add]")) go("machines", "add");
-    else if (t.closest("[data-local]")) void api.pair.local().then((m) => selectMachine(m.id), (x) => toast(errText(x)));
-    return;
-  }
-  if (!t.closest(".mwrap")) closeMenu();
+  const nav = t.closest<HTMLElement>(".nav [data-go]");
+  if (nav) { go(nav.dataset.go as Page); return; }
   const p = t.closest<HTMLElement>("[data-p]");
   if (p) { const want = p.dataset.p as Panel; setPanel(panel === want ? null : want); return; }
   if (t.closest("[data-side]")) { setSide(!$(".win").classList.contains("side-off")); return; }
@@ -240,7 +230,7 @@ document.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     // Escape puts away what is on top: a menu, the lightbox, else the open panel (unless a dialog or a stop took the key)
-    const top = !$("#mmenu").hidden || !!document.querySelector(".ctx") || $("#lb").classList.contains("on");
+    const top = menu.isOpen || !!document.querySelector(".ctx") || $("#lb").classList.contains("on");
     closeMenu(); closeMenus(); $("#lb").classList.remove("on");
     if (!top && !e.defaultPrevented && !document.querySelector(".dlg")) setPanel(null);
   }

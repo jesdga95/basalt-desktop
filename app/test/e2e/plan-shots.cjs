@@ -252,7 +252,7 @@ module.exports = async (h) => {
   await js(`(() => { const t = document.querySelector(".code textarea"); window.__cfg = t.value; t.value = t.value.replace(/\}\s*$/, ""); t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await until(`document.querySelector(".checks .chk.bad .hs.offline")`, "the config error", 20000);
   await shot("settings-checks-error", ".cfgbar", 40);
-  await shot("sidebar-footer", "#machine", 40);
+  await shot("sidebar-footer", ".srv", 40);
   await js(`(() => { const t = document.querySelector(".code textarea"); t.value = window.__cfg; t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   // the loaded row: its live speed, the benchmark and the cog, no "Loaded"; a paused download: Resume and Cancel
   const models = path.join(data, "models"), part = path.join(models, "Qwen3.8-Flash-Next-NVFP4.basalt");
