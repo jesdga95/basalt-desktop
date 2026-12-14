@@ -7,6 +7,7 @@ mod config;
 mod discover;
 mod engine;
 mod events;
+mod fit;
 mod hw;
 mod models;
 mod pair;

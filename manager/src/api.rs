@@ -130,6 +130,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/engine/doctor", get(doctor))
         .route("/m/v1/models", get(models_list))
         .route("/m/v1/models/files", get(model_files))
+        .route("/m/v1/models/fit", post(crate::fit::route))
         .route("/m/v1/models/download", post(download_start))
         .route("/m/v1/models/download/{id}", delete(download_pause))
         .route("/m/v1/models/file", delete(model_delete))

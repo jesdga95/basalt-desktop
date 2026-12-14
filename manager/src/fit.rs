@@ -1,0 +1,420 @@
+//! What fits: the engine's own plan of a start (`basalt --gpu-plan`, its `memory` section) for a pack and a model entry.
+//! A pack that is not here is planned from a stub: its header, metadata and small sections fetched by HTTP Range into a
+//! sparse file of the pack's size in the Manager's cache folder, one per pack hash, each section checked against the
+//! hash the header gives it. A stub never lives in a models folder, so it is never taken for a model.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::Json;
+use std::sync::Arc;
+
+use crate::api::{ApiError, App};
+use crate::engine::install;
+use crate::models::{self, RemoteFile};
+use basalt_common::fetch;
+
+/// A `.basalt` pack's header: the magic, the section count at byte 12, then a 128-byte entry per section.
+const HEADER: u64 = 65536;
+const MAGIC: &[u8] = b"BASALTMF";
+const ENTRY: usize = 128;
+/// The engine's answer for one pack and entry is reused this long: the cards' free memory moves.
+const FRESH: Duration = Duration::from_secs(30);
+/// The entry keys that change a plan, as the engine's flags.
+const FLAGS: &[&str] =
+    &["gpu", "gpu-mode", "gpu-share", "kv", "max-context", "ple-io", "vram-reserve-mib", "expert-cache"];
+/// What the app says when the installed engine has no memory section in its plan.
+pub const UPDATE: &str = "Update the engine to see the fit";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub name: String,
+    pub offset: u64,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// The sections of a pack header; an error for anything that is not one.
+pub fn sections(head: &[u8]) -> Result<Vec<Section>, String> {
+    if head.len() < 16 || &head[..8] != MAGIC {
+        return Err("not a .basalt pack".into());
+    }
+    let n = u32::from_le_bytes(head[12..16].try_into().unwrap()) as usize;
+    if 64 + n * ENTRY > head.len() {
+        return Err(format!("the header lists {n} sections, more than it holds"));
+    }
+    (0..n)
+        .map(|i| {
+            let e = &head[64 + i * ENTRY..64 + (i + 1) * ENTRY];
+            let name = String::from_utf8(e[..64].iter().take_while(|&&b| b != 0).copied().collect())
+                .map_err(|_| format!("section {i} has no name"))?;
+            Ok(Section {
+                name,
+                offset: u64::from_le_bytes(e[64..72].try_into().unwrap()),
+                bytes: u64::from_le_bytes(e[72..80].try_into().unwrap()),
+                sha256: hex::encode(&e[80..112]),
+            })
+        })
+        .collect()
+}
+
+/// The sections the engine's plan reads: the metadata, the dense index, the experts layout and the tokenizer.
+pub fn planned(s: &Section) -> bool {
+    matches!(s.name.as_str(), "meta" | "dense.index" | "experts.layout") || s.name.starts_with("tokenizer/")
+}
+
+/// The stub of `remote` in `cache`: made once per pack hash, each section's bytes checked before they are kept.
+pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache: &Path) -> Result<PathBuf, String> {
+    let hash = remote.sha256.to_ascii_lowercase();
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("{}: no sha256 to name its stub by", remote.file));
+    }
+    let path = cache.join(format!("{hash}.basalt"));
+    let done = cache.join(format!("{hash}.ready"));
+    if done.exists() && std::fs::metadata(&path).is_ok_and(|m| m.len() == remote.size) {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    let head = fetch::range(http, url, 0, HEADER.min(remote.size)).await?;
+    let mut parts = vec![(0u64, head.clone())];
+    for s in sections(&head)?.into_iter().filter(planned) {
+        if s.offset.checked_add(s.bytes).is_none_or(|end| end > remote.size) {
+            return Err(format!("{}: section {} lies past the end of the pack", remote.file, s.name));
+        }
+        let bytes = if s.bytes == 0 { Vec::new() } else { fetch::range(http, url, s.offset, s.bytes).await? };
+        if hex::encode(Sha256::digest(&bytes)) != s.sha256 {
+            return Err(format!("{}: section {} does not match its hash", remote.file, s.name));
+        }
+        parts.push((s.offset, bytes));
+    }
+    let tmp = cache.join(format!("{hash}.basalt.tmp"));
+    write_sparse(&tmp, remote.size, &parts)?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&done, b"").map_err(|e| format!("{}: {e}", done.display()))?;
+    Ok(path)
+}
+
+/// A file of `size` bytes that holds `parts` at their offsets and holes everywhere else.
+fn write_sparse(path: &Path, size: u64, parts: &[(u64, Vec<u8>)]) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom, Write};
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut f = std::fs::File::create(path).map_err(err)?;
+    f.set_len(size).map_err(err)?;
+    for (at, bytes) in parts {
+        f.seek(SeekFrom::Start(*at)).map_err(err)?;
+        f.write_all(bytes).map_err(err)?;
+    }
+    f.sync_all().map_err(err)
+}
+
+/// The engine's flags for an entry's keys that change the plan.
+pub fn flags(entry: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for k in FLAGS {
+        let v = match &entry[*k] {
+            Value::String(s) if !s.is_empty() => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => continue,
+        };
+        out.push(format!("--{k}"));
+        out.push(v);
+    }
+    out
+}
+
+/// The answer the app reads from the engine's plan: the memory section and the cards it names, the engine's error for
+/// the cards asked, or `update` when this engine's plan has no memory section.
+pub fn answer(plan: &Value) -> Value {
+    if plan.get("memory").is_none() {
+        return json!({"update": UPDATE});
+    }
+    json!({
+        "memory": plan["memory"],
+        "reason": plan["memory_reason"],
+        "cards": plan["cards"],
+        "error": plan["error"],
+        "kv": plan["kv"],
+        "max_context": plan["max_context"],
+    })
+}
+
+/// Answers by key, each with when it came.
+type Kept<T> = Mutex<HashMap<String, (Instant, T)>>;
+
+fn cache() -> &'static Kept<Value> {
+    static C: OnceLock<Kept<Value>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// The plan of `pack` with `entry`'s flags by the engine at `bin`, its answer kept for a moment. One plan runs at a time:
+/// each opens a context on every card it plans.
+pub async fn plan(bin: &Path, libs: Option<&Path>, pack: &Path, entry: &Value) -> Result<Value, String> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let args = flags(entry);
+    let key = format!("{}\u{0}{}\u{0}{}", bin.display(), pack.display(), args.join(" "));
+    let fresh = |c: &HashMap<String, (Instant, Value)>| {
+        c.get(&key).filter(|(t, _)| t.elapsed() < FRESH).map(|(_, v)| v.clone())
+    };
+    if let Some(v) = fresh(&cache().lock().unwrap()) {
+        return Ok(v);
+    }
+    let _one = ONE.lock().await;
+    if let Some(v) = fresh(&cache().lock().unwrap()) {
+        return Ok(v);
+    }
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.arg("--model").arg(pack).arg("--serve").args(&args).arg("--gpu-plan").kill_on_drop(true);
+    if let Some(dir) = bin.parent().and_then(Path::parent) {
+        cmd.current_dir(dir);
+    }
+    if let Some(l) = libs {
+        let (var, value) = crate::engine::cuda::env(l);
+        cmd.env(var, value);
+    }
+    let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
+        .await
+        .map_err(|_| "the engine's plan took longer than two minutes".to_string())?
+        .map_err(|e| format!("{}: {e}", bin.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("");
+    let plan: Value = serde_json::from_str(line).map_err(|_| {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let said = err.lines().rev().find(|l| l.contains("error")).unwrap_or("no plan").trim().to_string();
+        format!("the engine gave no plan: {said}")
+    })?;
+    let v = answer(&plan);
+    cache().lock().unwrap().insert(key, (Instant::now(), v.clone()));
+    Ok(v)
+}
+
+/// What a catalog model's pack is planned from: the pack on this server when it is here, else its stub.
+async fn pack_of(app: &App, id: &str) -> Result<(PathBuf, &'static str), String> {
+    let cat = crate::api::catalog(app).await;
+    let dirs = app.settings.read().unwrap().model_dirs.clone();
+    let mut local = models::local_found(&dirs, &cat);
+    let config = app.paths.config();
+    let text = std::fs::read_to_string(&config).unwrap_or_default();
+    models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), &cat, &mut local);
+    if let Some(l) = local.into_iter().find(|l| l.model.as_deref() == Some(id)) {
+        return Ok((l.path, "here"));
+    }
+    let m = cat["models"].as_array().into_iter().flatten().find(|m| m["id"] == id).ok_or(format!("no model {id}"))?;
+    let repo = m["pack"].as_str().and_then(models::repo_of).ok_or(format!("{id} has no published pack"))?;
+    let remote = remote_file(&app.http, &repo, id).await?;
+    let url = format!("https://huggingface.co/{repo}/resolve/{}/{}", remote.revision, remote.file);
+    Ok((stub(&app.http, &url, &remote, &app.paths.fit_cache()).await?, "stub"))
+}
+
+/// The file Get downloads for `id`, its listing kept for ten minutes.
+async fn remote_file(http: &reqwest::Client, repo: &str, id: &str) -> Result<RemoteFile, String> {
+    static LIST: OnceLock<Kept<Vec<RemoteFile>>> = OnceLock::new();
+    let list = LIST.get_or_init(Default::default);
+    let kept =
+        list.lock().unwrap().get(repo).filter(|(t, _)| t.elapsed() < Duration::from_secs(600)).map(|(_, f)| f.clone());
+    let files = match kept {
+        Some(f) => f,
+        None => {
+            let f = models::remote_files(http, repo).await?;
+            list.lock().unwrap().insert(repo.to_string(), (Instant::now(), f.clone()));
+            f
+        }
+    };
+    models::pick_file(&files, id).ok_or(format!("{repo} has no pack"))
+}
+
+#[derive(serde::Deserialize)]
+pub struct Ask {
+    /// The catalog id.
+    model: String,
+    /// The model entry to plan; the recommended setup's when absent.
+    entry: Option<Value>,
+}
+
+/// `POST /m/v1/models/fit`: the engine's plan of the model with the entry, on this server's cards.
+pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Json<Value>, ApiError> {
+    let fail = |e: String| ApiError(StatusCode::BAD_GATEWAY, e);
+    let (_, dir) =
+        install::active(&app.paths).ok_or(ApiError(StatusCode::BAD_REQUEST, "no engine installed yet".into()))?;
+    let entry = match b.entry {
+        Some(e) => e,
+        None => {
+            let setups = crate::api::recommend_for(&app, &crate::api::probe().await).await;
+            setups.into_iter().find(|s| s.model == b.model).map(|s| s.entry).unwrap_or(json!({}))
+        }
+    };
+    let (pack, from) = pack_of(&app, &b.model).await.map_err(fail)?;
+    let libs = crate::engine::cuda::ready(&app.paths);
+    let mut v =
+        plan(&crate::engine::source::engine_binary(&dir), libs.as_deref(), &pack, &entry).await.map_err(fail)?;
+    v["entry"] = entry;
+    v["from"] = json!(from);
+    Ok(Json(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pack of `size` bytes with these sections, each `(name, offset, bytes)` holding `fill` bytes of its first letter.
+    pub(crate) fn pack(secs: &[(&str, u64, u64)], size: u64) -> Vec<u8> {
+        let mut f = vec![0u8; size as usize];
+        f[..8].copy_from_slice(MAGIC);
+        f[8..12].copy_from_slice(&2u32.to_le_bytes());
+        f[12..16].copy_from_slice(&(secs.len() as u32).to_le_bytes());
+        for (i, (name, off, n)) in secs.iter().enumerate() {
+            let body = vec![name.as_bytes()[0]; *n as usize];
+            f[*off as usize..(*off + *n) as usize].copy_from_slice(&body);
+            let e = 64 + i * ENTRY;
+            f[e..e + name.len()].copy_from_slice(name.as_bytes());
+            f[e + 64..e + 72].copy_from_slice(&off.to_le_bytes());
+            f[e + 72..e + 80].copy_from_slice(&n.to_le_bytes());
+            f[e + 80..e + 112].copy_from_slice(&Sha256::digest(&body));
+        }
+        f
+    }
+
+    use axum::http::HeaderMap;
+    use axum::response::IntoResponse;
+
+    /// Serves `body` with Range; each ranged request's `(start, end)` goes to `asked`. `tamper` flips a byte at that offset.
+    async fn serve(body: Vec<u8>, asked: Arc<Mutex<Vec<(u64, u64)>>>, tamper: Option<usize>) -> String {
+        let body = Arc::new(body);
+        let app = axum::Router::new().route(
+            "/p",
+            axum::routing::get(move |h: HeaderMap| {
+                let (body, asked) = (body.clone(), asked.clone());
+                async move {
+                    let spec = h.get("range").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes="));
+                    let Some((a, b)) = spec.and_then(|v| v.split_once('-')) else {
+                        return (StatusCode::OK, body.to_vec()).into_response();
+                    };
+                    let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+                    asked.lock().unwrap().push((a as u64, b as u64 + 1));
+                    let mut slice = body[a..=b].to_vec();
+                    if let Some(t) = tamper.filter(|t| (a..=b).contains(t)) {
+                        slice[t - a] ^= 1;
+                    }
+                    let cr = format!("bytes {a}-{b}/{}", body.len());
+                    (StatusCode::PARTIAL_CONTENT, [("content-range", cr)], slice).into_response()
+                }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        format!("http://{addr}/p")
+    }
+
+    const SIZE: u64 = 8 << 20;
+    fn secs() -> Vec<(&'static str, u64, u64)> {
+        vec![
+            ("tokenizer/vocab.json", 2 << 20, 3000),
+            ("dense", 3 << 20, 1 << 20),
+            ("dense.index", 4 << 20, 500),
+            ("experts", 5 << 20, 2 << 20),
+            ("experts.layout", 7 << 20, 100),
+            ("meta", (7 << 20) + 65536, 4000),
+        ]
+    }
+    fn remote(body: &[u8]) -> RemoteFile {
+        RemoteFile {
+            file: "Q-NVFP4.basalt".into(),
+            size: SIZE,
+            sha256: hex::encode(Sha256::digest(body)),
+            revision: "r".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stub_holds_the_planned_sections_and_holes_for_the_weights_and_is_made_once() {
+        let body = pack(&secs(), SIZE);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let url = serve(body.clone(), asked.clone(), None).await;
+        let cache = tempfile::tempdir().unwrap();
+        let path = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap();
+        assert!(path.starts_with(cache.path()));
+        let got = std::fs::read(&path).unwrap();
+        assert_eq!(got.len() as u64, SIZE, "the stub has the pack's size");
+        let mut want = vec![(0u64, 65536u64)];
+        for (name, off, n) in secs() {
+            let (a, b) = (off as usize, (off + n) as usize);
+            if name == "dense" || name == "experts" {
+                assert!(got[a..b].iter().all(|&x| x == 0), "{name} is a hole");
+            } else {
+                assert_eq!(got[a..b], body[a..b], "{name} is the pack's bytes");
+                want.push((off, off + n));
+            }
+        }
+        assert_eq!(*asked.lock().unwrap(), want, "only the header and the planned sections are fetched");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert!(std::fs::metadata(&path).unwrap().blocks() * 512 < SIZE / 2, "the weights take no disk");
+        }
+        // asked again: the stub is there, nothing is fetched
+        let again = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap();
+        assert_eq!(again, path);
+        assert_eq!(asked.lock().unwrap().len(), want.len());
+    }
+
+    #[tokio::test]
+    async fn a_section_that_does_not_match_its_hash_leaves_no_stub() {
+        let body = pack(&secs(), SIZE);
+        let meta = secs().iter().find(|s| s.0 == "meta").unwrap().1 as usize;
+        let url = serve(body.clone(), Arc::new(Mutex::new(Vec::new())), Some(meta + 7)).await;
+        let cache = tempfile::tempdir().unwrap();
+        let e = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap_err();
+        assert!(e.contains("meta does not match its hash"), "{e}");
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0, "nothing is kept");
+    }
+
+    #[tokio::test]
+    async fn a_server_without_ranges_is_refused() {
+        let app = axum::Router::new().route("/p", axum::routing::get(|| async { vec![0u8; 100] }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let e = fetch::range(&fetch::client(), &format!("http://{addr}/p"), 0, 16).await.unwrap_err();
+        assert!(e.contains("HTTP 200 OK for a range"), "{e}");
+    }
+
+    #[test]
+    fn reads_a_header_and_picks_the_sections_the_plan_reads() {
+        let f = pack(&[("tokenizer/vocab.json", 65536, 10), ("dense", 131072, 64), ("meta", 196608, 20)], 262144);
+        let s = sections(&f[..65536]).unwrap();
+        assert_eq!(s.len(), 3);
+        assert_eq!((s[1].name.as_str(), s[1].offset, s[1].bytes), ("dense", 131072, 64));
+        assert_eq!(s[2].sha256, hex::encode(Sha256::digest(vec![b'm'; 20])));
+        let names: Vec<&str> = s.iter().filter(|x| planned(x)).map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["tokenizer/vocab.json", "meta"]);
+        assert!(sections(b"GGUF....").is_err());
+        let mut bad = f[..65536].to_vec();
+        bad[12..16].copy_from_slice(&10_000u32.to_le_bytes());
+        assert!(sections(&bad).is_err(), "more sections than the header holds");
+    }
+
+    #[test]
+    fn turns_an_entry_into_the_engines_flags() {
+        let e = json!({"alias": "q", "model": "/m/q.basalt", "gpu": "0,1", "gpu-mode": "peer", "kv": "int8",
+                       "max-context": 262144, "vision": 1, "ple-io": "ram", "kv-pool": "full", "gpu-share": ""});
+        assert_eq!(
+            flags(&e),
+            ["--gpu", "0,1", "--gpu-mode", "peer", "--kv", "int8", "--max-context", "262144", "--ple-io", "ram"]
+        );
+        assert!(flags(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn an_engine_without_the_memory_section_asks_for_an_update() {
+        assert_eq!(answer(&json!({"cards": [], "error": ""}))["update"], UPDATE);
+        let a =
+            answer(&json!({"memory": null, "memory_reason": "split", "cards": [{"name": "RTX 5090"}], "error": ""}));
+        assert!(a["memory"].is_null() && a["reason"] == "split" && a.get("update").is_none());
+    }
+}

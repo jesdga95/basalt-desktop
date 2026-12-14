@@ -343,6 +343,40 @@ async fn fill_once(
     Ok(())
 }
 
+/// The most one `range` call reads: a pack's header, metadata and small sections, never a weight section.
+pub const RANGE_MAX: u64 = 64 << 20;
+
+/// `len` bytes of `url` from `start`, from a 206 reply that starts at the byte asked for.
+pub async fn range(http: &reqwest::Client, url: &str, start: u64, len: u64) -> Result<Vec<u8>, String> {
+    if len == 0 || len > RANGE_MAX {
+        return Err(format!("{url}: a range of {len} bytes"));
+    }
+    let resp = http
+        .get(url)
+        .header(reqwest::header::RANGE, format!("bytes={start}-{}", start + len - 1))
+        .send()
+        .await
+        .map_err(|e| format!("{url}: {e}"))?;
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(format!("{url}: HTTP {} for a range", resp.status()));
+    }
+    let starts = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("bytes "))
+        .and_then(|v| v.split(['-', '/']).next())
+        .and_then(|v| v.parse::<u64>().ok());
+    if starts != Some(start) {
+        return Err(format!("{url}: the reply starts at {starts:?}, not {start}"));
+    }
+    let body = resp.bytes().await.map_err(|e| format!("{url}: {e}"))?;
+    if body.len() as u64 != len {
+        return Err(format!("{url}: {} bytes for a range of {len}", body.len()));
+    }
+    Ok(body.to_vec())
+}
+
 /// The whole file on one connection, for a server that ignores Range.
 async fn whole(
     resp: reqwest::Response,

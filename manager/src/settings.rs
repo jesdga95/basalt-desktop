@@ -121,6 +121,10 @@ impl Paths {
     pub fn tools(&self) -> PathBuf {
         self.root.join("tools")
     }
+    /// The packs' headers, metadata and small sections the fit preview plans from, one sparse file per pack hash.
+    pub fn fit_cache(&self) -> PathBuf {
+        self.root.join("cache").join("fit")
+    }
 }
 
 /// The default data folder, by the OS's pattern (as the agent's): $XDG_DATA_HOME/basalt-manager or

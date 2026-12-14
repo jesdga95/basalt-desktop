@@ -32,6 +32,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | GET /m/v1/engine/doctor | | `{ok, source, lines[{level,what,fix,text,label,value,detail}], raw}`: `label`, `value` and `detail` (a path) lay a check out as a row |
 | GET /m/v1/models | | `{dirs[{path,writable}], local[{file,path,dir,size,model,name?}], catalog[...]}`: `local` also holds the packs the config names outside the models folders, with `name` from the pack header |
 | GET /m/v1/models/catalog/{id}/files | | the pack repo's `.basalt` files with size and sha256 |
+| POST /m/v1/models/fit | `{model, entry?}` | the installed engine's `--gpu-plan` of catalog model `model` with `entry`'s keys as its flags (the recommended setup's entry when absent), on this machine's cards: `{memory, reason, cards, error, kv, max_context, entry, from}`, `from` being `here` for a pack on this machine and `stub` for one not downloaded, planned from its header, metadata and small sections fetched by HTTP Range into a sparse file under `cache/fit/<sha256>.basalt` in the data folder (each section checked against the header's hash; never in a models folder). `{update: "Update the engine to see the fit"}` from an engine whose plan has no memory section. Plans run one at a time and an answer is kept for 30 s |
 | POST /m/v1/models/download | `{repo, file}` | `{id}`; progress on the stream (`download`) |
 | DELETE /m/v1/models/download/{id} | | pauses (the partial file is kept and resumes) |
 | DELETE /m/v1/models/file | `{file}` | deletes a pack, only inside the writable models dir |

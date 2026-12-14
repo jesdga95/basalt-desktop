@@ -75,6 +75,13 @@ impl Drop for Tracked {
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    if args.iter().any(|a| a == "--gpu-plan") {
+        println!(
+            "{}",
+            plan(&arg("--gpu"), &arg("--gpu-mode"), &arg("--kv"), arg("--max-context").parse().unwrap_or(8192))
+        );
+        return;
+    }
     let key = std::fs::read_to_string(arg("--api-key-file")).unwrap_or_default().trim().to_string();
     let cfg: Value =
         std::fs::read_to_string(arg("--config")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -99,6 +106,66 @@ async fn main() {
         .with_state(());
     let l = tokio::net::TcpListener::bind(format!("{}:{}", arg("--host"), arg("--port"))).await.expect("bind");
     axum::serve(l, app).await.expect("serve");
+}
+
+/// `--gpu-plan` with its memory section, as the engine prints it, for a stand-in Qwen4-35B-A3B on the stand-in cards (a
+/// 32 GiB RTX 5090 and a 16 GiB RTX 5060 Ti): the weights, KV and workspace on the main card, then the experts on it, on
+/// a peer, and in RAM.
+fn plan(gpu: &str, mode: &str, kv: &str, context: u64) -> String {
+    const GIB: u64 = 1 << 30;
+    const NAMES: [&str; 2] = ["RTX 5090", "RTX 5060 Ti"];
+    let (weights, work, reserve, slot, all) = (3 * GIB, GIB, 544 << 20, 1_769_472u64, 10_240u64);
+    let per_token = |kv: &str| match kv {
+        "int8" => 12_100u64,
+        "nvfp4" => 6_400,
+        _ => 24_200,
+    };
+    let kv = if kv.is_empty() { "fp16" } else { kv };
+    let picked: Vec<usize> = gpu.split(',').filter_map(|g| g.trim().parse().ok()).filter(|&g| g < 2).collect();
+    let picked = if picked.is_empty() { vec![0] } else { picked };
+    let free = |d: usize| if d == 0 { 32 * GIB } else { 16 * GIB } - (512 << 20);
+    let room = |kv: &str, ctx: u64| free(picked[0]) as i64 - (weights + work + reserve + per_token(kv) * ctx) as i64;
+    let mut left = all;
+    let mut cards = Vec::new();
+    for (i, &d) in picked.iter().enumerate() {
+        if i > 0 && mode != "peer" {
+            break;
+        }
+        let space = if i == 0 { room(kv, context) } else { (free(d) - reserve) as i64 };
+        let n = (space.max(0) as u64 / slot).min(left);
+        left -= n;
+        let (w, k, ws) = if i == 0 { (weights, per_token(kv) * context, work) } else { (0, 0, 0) };
+        cards.push(json!({"device": i, "visible": d, "role": if i == 0 { "main" } else { "peer" }, "free": free(d),
+            "total": if d == 0 { 32 * GIB } else { 16 * GIB }, "reserve": reserve, "weights": w,
+            "kv": {"bytes": k, "per_token": if i == 0 { per_token(kv) } else { 0 }, "full": k}, "workspace": ws, "runtime": 0,
+            "vision": 0, "experts": {"count": n, "full": n, "bytes": n * slot, "share": n as f64 / all as f64}, "used": w + k + ws + n * slot}));
+    }
+    let verdict = if room(kv, context) < 0 {
+        "no"
+    } else if left > 0 {
+        "ram"
+    } else {
+        "fits"
+    };
+    let largest = |kv: &str, full: bool| {
+        let spare =
+            free(picked[0]) as i64 - (weights + work + reserve) as i64 - if full { (all * slot) as i64 } else { 0 };
+        (spare.max(0) as u64 / per_token(kv)).min(1_048_576) / 1024 * 1024
+    };
+    let lc: serde_json::Map<String, Value> = ["fp16", "int8", "nvfp4"]
+        .iter()
+        .map(|k| (k.to_string(), json!({"starts": largest(k, false), "fits": largest(k, true)})))
+        .collect();
+    let why = if verdict == "no" { "the KV cache and the weights do not fit on the main card" } else { "" };
+    json!({
+        "arch": "qwen4exp", "kv": {"supported": ["fp16", "int8", "nvfp4"], "default": "fp16", "experimental": ["nvfp4"]},
+        "max_context": 262144, "error": "",
+        "cards": picked.iter().map(|&d| json!({"visible": d, "token": d.to_string(), "smi": d, "name": NAMES[d]})).collect::<Vec<_>>(),
+        "memory": {"kv": kv, "context": context, "verdict": verdict, "why": why, "experts": {"total": all, "bytes": all * slot},
+            "cards": cards, "host": {"experts": left, "expert_bytes": all * slot, "ple_mode": "direct", "ple": 0,
+            "pinned": GIB, "total": all * slot + GIB, "available": 48 * GIB}, "largest_context": lc},
+    })
+    .to_string()
 }
 
 async fn guard(State(Key(k)): State<Key>, req: Request, next: Next) -> Response {
