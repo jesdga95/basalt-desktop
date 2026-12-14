@@ -154,9 +154,15 @@ body.wc-on .top { padding-right: 137px; }
 .ai code { background: var(--card); padding: 1px 6px; border-radius: 5px; }
 .ai .cfg code { background: none; padding: 0; }
 .ai a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--fg3); text-underline-offset: 3px; cursor: pointer; }
-.ai table { border-collapse: separate; border-spacing: 0 4px; margin: 0 0 12px; font-size: 14px; }
-.ai th, .ai td { padding: 6px 12px; background: var(--card); text-align: left; }
-.ai th { color: var(--fg2); font-weight: 500; }
+/* a table is one quiet panel; every other row a shade lighter, no lines; a wide one scrolls inside it */
+.ai table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; border-collapse: separate; border-spacing: 0; margin: 0 0 12px; padding: 6px; background: var(--card); border-radius: 12px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.ai th, .ai td { padding: 9px 14px; text-align: left; vertical-align: top; }
+.ai th { color: var(--fg3); font-size: 12.5px; font-weight: 500; white-space: nowrap; padding-top: 10px; padding-bottom: 8px; }
+.ai td { color: #cfd0d4; }
+.ai td:first-child { color: var(--fg); font-weight: 500; }
+.ai tbody tr:nth-child(odd) td { background: #1c1d21; }
+.ai tbody td:first-child { border-radius: 8px 0 0 8px; }
+.ai tbody td:last-child { border-radius: 0 8px 8px 0; }
 .ai blockquote { margin: 0 0 12px; padding: 2px 14px; color: var(--fg2); background: var(--card); border-radius: 8px; }
 .meta { font-size: 13px; color: var(--fg3); margin-top: 10px; font-variant-numeric: tabular-nums; }
 .meta b { color: var(--fg2); font-weight: 500; }
