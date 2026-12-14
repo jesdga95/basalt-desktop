@@ -24,7 +24,7 @@ const PAGES: Record<Page, () => View> = { first: firstView, chat: chatView, mode
 const place = (id: Page | Panel): string => PLACES.find((p) => p.id === id)?.name ?? id;
 const app = $("#app");
 const mac = api.window.platform === "darwin";
-app.innerHTML = `<div class="win">`
+app.innerHTML = `<div class="dragbar"></div><div class="win">`
   + `<aside class="side"><div class="shead"><img class="logo" src="icon.svg" alt=""><span class="word">Basalt</span><button type="button" class="icon" data-side aria-label="Hide sidebar" title="Hide sidebar (${mac ? "Cmd" : "Ctrl"}+B)">${ic("side")}</button></div>`
   + `<nav class="nav"><button type="button" id="new">${ic("plusc")}New chat</button><button type="button" data-go="models">${ic("cube")}${place("models")}</button><button type="button" data-go="engine">${ic("gauge")}${place("engine")}</button></nav><div class="grow" id="chats"></div>`
   + `<div class="mwrap"><div class="pm" id="mmenu" hidden></div><div class="srv"><button type="button" class="machine" id="machine"></button>`

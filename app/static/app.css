@@ -41,10 +41,9 @@ code, .mono { font-family: var(--mono); font-size: 13px; font-weight: 400; }
 .side { background: var(--side); display: flex; flex-direction: column; padding: 0 10px 12px; min-height: 0; }
 /* the sidebar's first row: as tall as the top bar everywhere, so New chat never moves. macOS windowed leaves the traffic
    lights' room instead of the logo; full screen and the other systems show the logo in its place */
-.shead { height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 0 0 6px; -webkit-app-region: drag; }
+.shead { height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 0 0 6px; }
 .shead .logo { width: 28px; height: 28px; flex: none; }
 .shead .word { flex: 1; font-size: 15px; font-weight: 600; color: var(--fg); white-space: nowrap; }
-.shead button { -webkit-app-region: no-drag; }
 body.mac:not(.fs) .shead { padding-left: 88px; }
 body.mac:not(.fs) .shead .logo { display: none; }
 .top .topside { display: none; margin-right: 4px; }
@@ -129,8 +128,7 @@ body.mac:not(.fs) .win.side-off .top { padding-left: 92px; }
 
 /* main column */
 .main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.top { height: 52px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 12px 0 28px; -webkit-app-region: drag; box-shadow: inset 0 -1px 0 #1c1d20; }
-.top button { -webkit-app-region: no-drag; }
+.top { height: 52px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 12px 0 28px; box-shadow: inset 0 -1px 0 #1c1d20; }
 .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { display: flex; gap: 2px; flex: none; }
 .icon { height: 36px; min-width: 36px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--icon); padding: 0 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -138,6 +136,12 @@ body.mac:not(.fs) .win.side-off .top { padding-left: 92px; }
 .icon[aria-pressed=true] { background: var(--card2); color: var(--fg); }
 .view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .scroll { flex: 1; overflow: auto; min-height: 0; }
+
+/* the window is frameless: one strip across the top of every screen (the shell, setup, connect, errors) moves it. It is
+   the first child of #app (z-index -1, so it never takes a click) and the height of .top; Chromium takes regions from layout, not stacking, so a screen or a
+   dialog above it does not cut it. Anything you can click or type in is no-drag, wherever it sits. */
+.dragbar { position: fixed; top: 0; left: 0; right: 0; height: 52px; -webkit-app-region: drag; z-index: -1; }
+button, a, input, select, textarea, label, summary, [role=button], [role=menuitem], [role=option], [role=switch], [tabindex], .dlg, .pm, .ctx, .wc { -webkit-app-region: no-drag; }
 
 /* window controls where the system draws none (Windows, Linux) */
 .wc { position: fixed; top: 8px; right: 8px; display: flex; gap: 2px; z-index: 8; -webkit-app-region: no-drag; }
@@ -371,7 +375,6 @@ body.wc-on .top { padding-right: 137px; }
 .pane { display: none; flex-direction: column; min-height: 0; flex: 1; }
 .pane.on { display: flex; }
 .ptop { height: 44px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 16px; -webkit-app-region: drag; }
-.ptop button { -webkit-app-region: no-drag; }
 .ptop .t { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--fg2); font-size: 14px; white-space: nowrap; overflow: hidden; }
 .ptop .t b { color: var(--fg); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
 .ptop .t .ic { width: 16px; height: 16px; color: var(--fg3); }
