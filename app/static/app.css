@@ -842,3 +842,28 @@ button.mfit:hover > span:last-child { color: var(--fg); }
 @media (prefers-reduced-motion: reduce) { .ms-pulse { animation: none; } }
 
 .ms-tog { padding: 2px 0; }
+
+/* Settings edited in their row (inline.ts): a small number field, a compact dropdown, the slide switch */
+.mrow.inl > div { min-width: 0; }
+.inl-side { display: flex; align-items: center; gap: 10px; justify-content: flex-end; }
+.inl-busy { display: inline-flex; }
+.mrow .inl-err { display: block; color: var(--del); font-size: 13px; margin-top: 2px; }
+.mrow .inl-err[hidden] { display: none; }
+.mrow .fld.num { width: 64px; height: 28px; padding: 0 8px; border-radius: 6px; }
+.fld.num input { font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.fld.num:focus-within { box-shadow: inset 0 0 0 1px var(--icon); }
+.mrow.bad .fld.num { box-shadow: inset 0 0 0 1px var(--del); }
+.dd { width: 96px; flex: none; }
+.dd .ms-fld { height: 28px; padding: 0 8px; gap: 6px; border-radius: 6px; }
+.dd .ms-fld b { flex: 1; font-size: 13px; }
+.dd .ms-fld:disabled { opacity: .6; }
+.dd .ms-menu { top: 32px; left: auto; right: 0; min-width: 100%; width: max-content; max-width: 260px; }
+.dd .ms-menu[hidden] { display: none; }
+.dd.up .ms-menu { top: auto; bottom: 32px; }
+.dd .ms-mi { padding: 5px 6px; }
+.dd .ms-mi b { font-size: 13px; white-space: nowrap; }
+.dd .ms-mi:focus-visible { outline: 0; background: var(--card2); }
+.dd .ms-fld:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mrow.tog.inl:disabled { opacity: 1; }
+[aria-checked=true] > .inl-side > .sw { background: var(--accent); }
+[aria-checked=true] > .inl-side > .sw::after { transform: translateX(14px); background: #fff; }
