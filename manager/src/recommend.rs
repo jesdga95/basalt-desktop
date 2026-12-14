@@ -151,6 +151,27 @@ fn qwen4_entry(main: &crate::hw::Gpu) -> (&'static str, Value, Value) {
     (title, entry, reasons)
 }
 
+/// The KV format and context a model takes on a 32 GB card, with their reasons, where fp16 at 262,144 tokens does not
+/// start: Qwen3.8-27B starts 186,368 tokens with fp16 and 262,144 with int8; Gemma-4-31B 124,928 with fp16 and 239,616
+/// with fp8.
+fn big_card_kv(id: &str) -> Option<(&'static str, u64, &'static str, &'static str)> {
+    match id {
+        "Qwen3.8-27B" => Some((
+            "int8",
+            262144,
+            "half of fp16's KV memory, so the whole context starts beside the model",
+            "the model's longest context, which starts with int8 KV on a 32 GB card",
+        )),
+        "Gemma-4-31B" => Some((
+            "fp8",
+            131072,
+            "half of fp16's KV memory",
+            "a context that starts with fp8 KV beside the model on a 32 GB card, with room to spare",
+        )),
+        _ => None,
+    }
+}
+
 fn short_card(name: &str) -> String {
     name.trim_start_matches("NVIDIA ").trim_start_matches("GeForce ").to_string()
 }
@@ -210,15 +231,19 @@ pub fn setups(m: &Machine, speeds: &[Speed]) -> Vec<Setup> {
             (t.to_string(), e, r, true)
         } else {
             let ctx = if vram >= 30.0 { 262144 } else { 65536 };
-            (
-                format!("{} on one {} GB card", c.id, vram.round()),
-                json!({"gpu": main.index.to_string(), "max-context": ctx}),
-                json!({
-                    "gpu": format!("the {}, the main card", main.name),
-                    "max-context": if kind == "ram" { "a modest context leaves the card's memory to the experts" } else { "the context the guide lists for this card size" },
-                }),
-                guide,
-            )
+            let mut entry = json!({"gpu": main.index.to_string(), "max-context": ctx});
+            let mut reasons = json!({
+                "gpu": format!("the {}, the main card", main.name),
+                "max-context": if kind == "ram" { "a modest context leaves the card's memory to the experts" } else { "the context the guide lists for this card size" },
+            });
+            // on a 32 GB card fp16 KV at 262,144 tokens does not start beside these models (the engine's --gpu-plan)
+            if let Some((kv, ctx, why_kv, why_ctx)) = big_card_kv(c.id).filter(|_| vram >= 30.0) {
+                entry["kv"] = json!(kv);
+                entry["max-context"] = json!(ctx);
+                reasons["kv"] = json!(why_kv);
+                reasons["max-context"] = json!(why_ctx);
+            }
+            (format!("{} on one {} GB card", c.id, vram.round()), entry, reasons, guide)
         };
         out.push(Setup {
             title,
@@ -393,6 +418,11 @@ mod tests {
             assert_eq!(keys, setup.reasons.as_object().unwrap().keys().collect::<Vec<_>>(), "a reason for every key");
         }
         assert!(setups(&machine(&[(24000, "8.9")]), &[]).is_empty());
+        // what the engine's plan starts on a 32 GB card, never fp16 at 262,144 tokens for these two
+        let of = |id: &str| s.iter().find(|x| x.model == id).unwrap().entry.clone();
+        assert_eq!(of("Qwen3.8-27B"), json!({"gpu": "0", "kv": "int8", "max-context": 262144}));
+        assert_eq!(of("Gemma-4-31B"), json!({"gpu": "0", "kv": "fp8", "max-context": 131072}));
+        assert_eq!(of("Gemma-4-12B"), json!({"gpu": "0", "max-context": 262144}));
     }
 
     #[test]
@@ -460,9 +490,12 @@ mod tests {
     fn setups_use_keys_and_kv_values_basalt_accepts() {
         let flags = include_str!("testdata/flags.toml");
         let kv_doc = flags.lines().find(|l| l.starts_with("kv.doc")).unwrap();
-        let qwen4 = kv_doc.split("Qwen4-35B-A3B: ").nth(1).unwrap().split(';').next().unwrap();
-        let accepted: Vec<&str> = qwen4.split('`').skip(1).step_by(2).collect();
-        assert!(accepted.contains(&"int8") && !accepted.contains(&"q4_0"), "{accepted:?}");
+        // the formats the reference lists for a model, by the name it gives it
+        let accepted = |name: &str| -> Vec<&str> {
+            let list = kv_doc.split(&format!("{name}: ")).nth(1).unwrap().split(';').next().unwrap();
+            list.split('`').skip(1).step_by(2).collect()
+        };
+        assert!(accepted("Qwen4-35B-A3B").contains(&"int8") && !accepted("Qwen4-35B-A3B").contains(&"q4_0"));
         for gpus in [&[(32607, "12.0"), (16311, "12.0")][..], &[(16311, "12.0")], &[(12000, "12.0")]] {
             for setup in setups(&machine(gpus), &[]).iter().filter(|s| s.fit != "no") {
                 for (key, value) in setup.entry.as_object().unwrap() {
@@ -471,7 +504,8 @@ mod tests {
                         "{key} is not a Basalt flag"
                     );
                     if key == "kv" {
-                        assert!(accepted.contains(&value.as_str().unwrap()), "kv {value} in {}", setup.title);
+                        let name = if setup.model.starts_with("Gemma-4") { "Gemma 4" } else { setup.model.as_str() };
+                        assert!(accepted(name).contains(&value.as_str().unwrap()), "kv {value} in {}", setup.title);
                     }
                 }
             }
