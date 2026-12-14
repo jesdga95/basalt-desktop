@@ -51,15 +51,15 @@ export function verdict(a: FitAnswer | undefined): { st: Status; word: string; d
 
 export const mark = (a: FitAnswer | undefined): string => { const v = verdict(a); return hs(v.st, v.detail ? `${v.word}: ${v.detail}` : v.word); };
 
-/** A catalog row's fit in a few words: "Fits · 1M context", "Experts in RAM · 1M context", "Doesn't fit" or "No fit
- * preview" (the reason in the title). */
+/** A catalog row's fit in a few words: "Fits · 256K context", "Experts in RAM · 1M context", "Doesn't fit" or "No fit
+ * preview" (the reason in the title). The context is the one planned, which the dialog names too. */
 export function rowFit(a: FitAnswer | undefined): { st: Status; text: string; title: string } {
   const v = verdict(a), m = a?.memory;
   const title = v.detail ? `${v.word}: ${v.detail}` : v.word;
   if (!a) return { st: v.st, text: v.word, title };
   if (!m) return { st: "idle", text: "No fit preview", title: a.update || title };
   if (m.verdict === "no") return { st: v.st, text: "Doesn't fit", title };
-  const ctx = `${ctxWord(longest(m))} context`;
+  const ctx = `${ctxWord(m.context)} context`;
   return { st: v.st, text: m.verdict === "ram" ? `Experts in RAM · ${ctx}` : `Fits · ${ctx}`, title };
 }
 
@@ -84,7 +84,8 @@ export function cardSegs(c: CardPlan, m: Memory): Seg[] {
     { kind: "experts", bytes: c.experts.bytes, label: `Experts ${pct(c.experts.count, all)}` },
     { kind: "reserve", bytes: c.reserve, label: `Kept free ${gbs(c.reserve)}` },
   ];
-  return segs.filter((s) => s.bytes > 0);
+  // an expert tier keeps its prompt workspace inside its reserve: a workspace that would read 0.0 GB is left out
+  return segs.filter((s) => s.bytes > 0 && !(s.kind === "work" && s.bytes < 0.05 * 1024 ** 3));
 }
 
 /** System RAM's parts: the experts the cards have no room for, the n-gram table when it is read from RAM, and the pinned buffers. */

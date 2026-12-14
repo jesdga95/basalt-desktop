@@ -40,7 +40,8 @@ describe("fit bars", () => {
     expect(segs.find((s) => s.kind === "experts")?.label).toBe("Experts 100%");
     expect(segs.find((s) => s.kind === "kv")?.label).toBe("KV 0.1 GB now, 3.0 GB full");
     const side = cardSegs(peer.memory!.cards[1], peer.memory!);
-    expect(side.map((s) => s.kind)).toEqual(["taken", "work", "experts", "reserve"]);
+    // the peer's 3 MB of runtime would read 0.0 GB: left out
+    expect(side.map((s) => s.kind)).toEqual(["taken", "experts", "reserve"]);
     expect(side.find((s) => s.kind === "experts")?.label).toBe("Experts 88%");
   });
   it("show the experts read from RAM", () => {
@@ -99,12 +100,29 @@ describe("fit fixes", () => {
 
 describe("catalog rows", () => {
   it("say the fit in a few words, with no bars", () => {
-    expect(rowFit(ram).text).toBe("Experts in RAM · 955K context");
-    expect(rowFit(peer).text).toBe("Fits · 1M context");
+    expect(rowFit(ram).text).toBe("Experts in RAM · 256K context");
+    expect(rowFit(peer).text).toBe("Fits · 256K context");
     expect(rowFit(no).text).toBe("Doesn't fit");
     expect(rowFit({ memory: null, reason: "deepseek has no dry run" })).toEqual({ st: "idle", text: "No fit preview", title: "No fit preview: deepseek has no dry run" });
     expect(rowFit({ update: "Update the engine to see the fit" }).text).toBe("No fit preview");
     expect(rowFit(undefined).text).toBe("Planning");
+  });
+});
+
+describe("a catalog model's planned context", () => {
+  it("is the one its row shows, and a tier's empty workspace is left out", () => {
+    // an expert-tier model with no recommended setup, planned at its longest context (the Manager's at_longest)
+    const m = structuredClone(ram.memory!);
+    m.context = 1048576;
+    m.kv = "fp8";
+    m.largest_context = { fp8: { starts: 1048576, fits: 0 } };
+    m.cards[0].workspace = 10 * 1024 ** 2;
+    m.cards[0].runtime = 0;
+    const a: FitAnswer = { ...ram, memory: m };
+    expect(rowFit(a).text).toBe(`Experts in RAM · ${ctxWord(m.context)} context`);
+    expect(rowFit(a).text).toBe("Experts in RAM · 1M context");
+    expect(cardSegs(m.cards[0], m).map((s) => s.kind)).not.toContain("work");
+    for (const x of [ram, peer, f4peer, f4split, f8split]) expect(rowFit(x).text).toContain(`${ctxWord(x.memory!.context)} context`);
   });
 });
 

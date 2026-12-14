@@ -227,6 +227,24 @@ pub fn answer(plan: &Value) -> Value {
     })
 }
 
+/// An entry that names no context (a model with no recommended setup) is planned at the longest context that starts
+/// with its KV format, the one its row then shows, not at the engine's short default: the entry with that context, or
+/// None when it names one or nothing starts.
+pub fn at_longest(entry: &Value, answer: &Value) -> Option<Value> {
+    if !entry["max-context"].is_null() {
+        return None;
+    }
+    let m = &answer["memory"];
+    let kv = m["kv"].as_str()?;
+    let starts = m["largest_context"][kv]["starts"].as_u64().filter(|&n| n > 0)?;
+    if m["context"].as_u64() == Some(starts) {
+        return None;
+    }
+    let mut e = if entry.is_object() { entry.clone() } else { json!({}) };
+    e["max-context"] = json!(starts);
+    Some(e)
+}
+
 /// Answers by key, each with when it came.
 type Kept<T> = Mutex<HashMap<String, (Instant, T)>>;
 
@@ -333,8 +351,13 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     };
     let (pack, from) = pack_of(&app, &b.model).await.map_err(fail)?;
     let libs = crate::engine::cuda::ready(&app.paths);
-    let mut v =
-        plan(&crate::engine::source::engine_binary(&dir), libs.as_deref(), &pack, &entry).await.map_err(fail)?;
+    let bin = crate::engine::source::engine_binary(&dir);
+    let mut entry = entry;
+    let mut v = plan(&bin, libs.as_deref(), &pack, &entry).await.map_err(fail)?;
+    if let Some(longer) = at_longest(&entry, &v) {
+        entry = longer;
+        v = plan(&bin, libs.as_deref(), &pack, &entry).await.map_err(fail)?;
+    }
     v["entry"] = entry;
     v["from"] = json!(from);
     Ok(Json(v))
@@ -487,6 +510,24 @@ mod tests {
         g.extend(0u32.to_le_bytes());
         g.extend(0u64.to_le_bytes());
         g
+    }
+
+    #[test]
+    fn a_model_with_no_context_is_planned_at_the_one_its_row_shows() {
+        let short = json!({"memory": {"kv": "fp8", "context": 8192, "verdict": "ram",
+                           "largest_context": {"fp8": {"starts": 1048576, "fits": 0}, "fp16": {"starts": 524288, "fits": 0}}}});
+        let e = at_longest(&json!({"gpu": "0"}), &short).unwrap();
+        assert_eq!(e, json!({"gpu": "0", "max-context": 1048576}), "the row's context, with the plan's KV");
+        assert_eq!(flags(&e), ["--gpu", "0", "--max-context", "1048576"]);
+        assert_eq!(at_longest(&json!({}), &short).unwrap()["max-context"], 1048576);
+        // the plan at that context: the row's words and the planned context are one number
+        let at = json!({"memory": {"kv": "fp8", "context": 1048576, "largest_context": {"fp8": {"starts": 1048576}}}});
+        assert_eq!(at_longest(&e, &at), None, "a context named is kept");
+        assert_eq!(at_longest(&json!({}), &at), None, "planned there already");
+        assert_eq!(at_longest(&json!({"max-context": 65536}), &short), None, "a recommended setup's context is kept");
+        let none = json!({"memory": {"kv": "fp8", "context": 8192, "largest_context": {"fp8": {"starts": 0}}}});
+        assert_eq!(at_longest(&json!({}), &none), None, "nothing starts: the plan says why");
+        assert_eq!(at_longest(&json!({}), &json!({"update": UPDATE})), None);
     }
 
     #[test]
