@@ -14,7 +14,7 @@ module.exports = async (h) => {
   const [user, host] = target.split("@");
   await js(`(() => { for (const [sel, v] of [["[data-sshhost]", ${JSON.stringify(host)}], ["[data-sshuser]", ${JSON.stringify(user)}], ["[data-sshargs]", ${JSON.stringify(args)}]]) { const i = document.querySelector(sel); i.value = v; i.dispatchEvent(new Event("input", { bubbles: true })); } })()`);
   await click("[data-install]");
-  await until(`document.querySelector(".obin .note")`, "the install steps");
+  await until(`document.querySelector(".obin .step[data-state=running]")`, "the install steps");
   await shot("ssh-01-installing");
   await until(`!document.querySelector(".machines.onb") || document.querySelector(".obin .err")`, "pairing over SSH", 120000);
   if (await js(`!!document.querySelector(".obin .err")`)) throw new Error(await js(`document.querySelector(".obin .err").textContent`));

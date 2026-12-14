@@ -2,6 +2,8 @@
 // without Basalt yet, set up over SSH (which pairs inside the session). The first screen on a computer without a GPU,
 // and "Add a server" in the server menu.
 import type { FoundManager, InstallProgress, MachineInfo } from "../../shared/api";
+import { FIRST_STEPS } from "../../shared/steps";
+import { steps, type Steps } from "../steps";
 import { errText, esc, hexLoad, html } from "../dom";
 import { api, S } from "../store";
 import { parseCode, wholeCode } from "../code";
@@ -10,7 +12,7 @@ import { page, shell, type View } from "./view";
 export function machinesView(): View {
   const el = page("machines onb", `<div class="obin"></div>`);
   const lan = { host: "", port: "7443", name: "", fromAddr: false, code: ["", "", ""], busy: false, error: "" };
-  const ssh = { target: "", host: "", user: "", args: "", busy: false, error: "", steps: [] as InstallProgress[] };
+  const ssh = { target: "", host: "", user: "", args: "", busy: false, error: "", reports: [] as InstallProgress[], editing: false, list: null as Steps | null };
   let found: FoundManager[] = [], searching = false, searchErr = "";
   // from the server menu, Back returns to the app; from the welcome, to the welcome
   let from: "add" | "first" | "" = "";
@@ -56,18 +58,43 @@ export function machinesView(): View {
         + `<div class="paircode">${[0, 1, 2].map((i) => `<input data-code="${i}" maxlength="3" value="${esc(lan.code[i])}" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="Code, part ${i + 1} of 3">`).join("<i>–</i>")}</div>`
         + `${err()}<div class="actions"><button type="button" class="btn primary" data-pair ${lan.busy ? "disabled" : ""}>${lan.busy ? `${hexLoad(13)}Connecting` : "Connect"}</button><button type="button" class="quiet" data-obback="${lan.fromAddr ? "addr" : "list"}">Back</button></div></section>`;
     } else {
-      h = `<section class="screen"><h1>Set up Basalt on a PC over SSH.</h1>`
+      // the SSH screen is drawn once; the install then updates its own rows, button and message in place (syncSsh)
+      if (el.querySelector("[data-sshscreen]")) { syncSsh(); return; }
+      h = `<section class="screen" data-sshscreen><h1>Set up Basalt on a PC over SSH.</h1>`
         + `<p class="lede">Basalt signs in with your SSH keys, installs itself on the PC and pairs with this ${mac ? "Mac" : "PC"}. No code needed.</p>`
-        + `<div class="field"><label for="o-ssh">Host</label><input id="o-ssh" class="mono" data-sshhost placeholder="server.local" value="${esc(ssh.host)}" spellcheck="false" autocomplete="off"></div>`
+        + `<div data-sshfields><div class="field"><label for="o-ssh">Host</label><input id="o-ssh" class="mono" data-sshhost placeholder="server.local" value="${esc(ssh.host)}" spellcheck="false" autocomplete="off"></div>`
         + `<div class="field"><label for="o-user">User</label><input id="o-user" class="mono" data-sshuser placeholder="jay" value="${esc(ssh.user)}" spellcheck="false" autocomplete="off"></div>`
-        + `<div class="field"><label for="o-opts">SSH options, if you need any</label><input id="o-opts" class="mono" data-sshargs placeholder="-p 2222 -i ~/.ssh/server" value="${esc(ssh.args)}" spellcheck="false" autocomplete="off"></div>`
-        + (ssh.steps.length ? `<p class="note">${esc(ssh.steps.at(-1)!.step)}</p>` : "")
-        + (ssh.error ? `<p class="err">${esc(ssh.error)}</p>` : "")
-        + `<div class="actions"><button type="button" class="btn primary" data-install ${ssh.busy ? "disabled" : ""}>${ssh.busy ? `${hexLoad(13)}Installing` : "Install and connect"}</button><button type="button" class="quiet" data-obback="list">Back</button></div></section>`;
+        + `<div class="field"><label for="o-opts">SSH options, if you need any</label><input id="o-opts" class="mono" data-sshargs placeholder="-p 2222 -i ~/.ssh/server" value="${esc(ssh.args)}" spellcheck="false" autocomplete="off"></div></div>`
+        + `<ol class="steps" data-steps aria-live="polite" hidden></ol><p class="err" data-ssherr hidden></p>`
+        + `<div class="actions"><button type="button" class="btn primary" data-install></button><button type="button" class="quiet" data-sshedit hidden>Change the address</button><button type="button" class="quiet" data-obback="list">Back</button></div></section>`;
     }
     html(el.querySelector(".obin") as HTMLElement, h);
     const first = obStep === "pair" ? [...el.querySelectorAll<HTMLInputElement>("[data-code]")].find((b) => b.value.length < 3) : el.querySelector<HTMLInputElement>(obStep === "ssh" ? "[data-sshhost]" : "[data-host]");
+    if (obStep === "ssh") {
+      ssh.list = steps(el.querySelector<HTMLElement>("[data-steps]")!, FIRST_STEPS);
+      ssh.reports.forEach((p) => ssh.list!.report(p));
+      if (!ssh.busy && ssh.error) ssh.list.fail();
+      syncSsh();
+    }
     if (first && !lan.busy && !ssh.busy) first.focus();
+  }
+
+  /** Bring the SSH screen's busy state, steps and error up to date without redrawing it. */
+  function syncSsh(): void {
+    const q = <T extends HTMLElement>(sel: string): T => el.querySelector<T>(sel)!;
+    const btn = q<HTMLButtonElement>("[data-install]");
+    // a run in view (going or stopped) takes the room of the fields, so the steps fit the window without scrolling
+    const ran = ssh.reports.length > 0 && !ssh.editing;
+    const stopped = ran && !ssh.busy && !!ssh.error;
+    const label = ssh.busy ? `${hexLoad(13)}Installing` : stopped ? "Try again" : "Install and connect";
+    if (btn.dataset.label !== label) { btn.innerHTML = label; btn.dataset.label = label; }
+    btn.disabled = ssh.busy;
+    q("[data-sshfields]").hidden = ran || ssh.busy;
+    q("[data-steps]").hidden = !ran && !ssh.busy;
+    q("[data-sshedit]").hidden = !stopped;
+    const e = q("[data-ssherr]");
+    e.hidden = !ssh.error;
+    if (e.textContent !== ssh.error) e.textContent = ssh.error;
   }
 
   function draw(): void { drawOb(); }
@@ -106,14 +133,15 @@ export function machinesView(): View {
         .then(paired, (x) => { lan.error = errText(x); }).finally(() => { lan.busy = false; draw(); });
       return;
     }
+    if (t.closest("[data-sshedit]")) { ssh.editing = true; syncSsh(); el.querySelector<HTMLInputElement>("[data-sshhost]")?.focus(); return; }
     if (t.closest("[data-install]")) {
       ssh.target = ssh.user.trim() ? `${ssh.user.trim()}@${ssh.host.trim()}` : ssh.host.trim();
-      if (!ssh.host.trim()) { ssh.error = "Type the PC's host, such as server.local."; draw(); return; }
-      ssh.busy = true; ssh.error = ""; ssh.steps = []; draw();
+      if (!ssh.host.trim()) { ssh.error = "Type the PC's host, such as server.local."; syncSsh(); return; }
+      ssh.busy = true; ssh.editing = false; ssh.error = ""; ssh.reports = []; ssh.list?.clear(); syncSsh();
       const args = ssh.args.trim() ? ssh.args.trim().split(/\s+/) : [];
-      // each step reports when it starts and again with its output when it ends: keep one row per step
-      void api.pair.ssh(ssh.target.trim(), args, (p) => { if (ssh.steps.at(-1)?.step === p.step) ssh.steps[ssh.steps.length - 1] = p; else ssh.steps.push(p); draw(); })
-        .then(paired, (x) => { ssh.error = errText(x); }).finally(() => { ssh.busy = false; draw(); });
+      // each step reports when it starts and again when it ends: the list moves that step's row, nothing is redrawn
+      void api.pair.ssh(ssh.target.trim(), args, (p) => { ssh.reports.push(p); ssh.list?.report(p); })
+        .then(async (m) => { ssh.list?.finish(); await paired(m); }, (x) => { ssh.error = errText(x); ssh.list?.fail(); }).finally(() => { ssh.busy = false; if (obStep === "ssh") syncSsh(); });
     }
   });
   el.addEventListener("input", (e) => {

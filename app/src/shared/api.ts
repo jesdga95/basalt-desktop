@@ -50,9 +50,13 @@ export type ContentPart = { type: "text"; text: string } | { type: "image_url"; 
 /** A message as sent to the engine: like ChatMessage, with a user message's images as content parts. */
 export type SentMessage = Omit<ChatMessage, "content"> & { content: string | ContentPart[] };
 
+/** One report of an install step: it starts (`done` false) and later ends with its output. The report that ends the
+ * system detection also carries `plan`, the names of every step in order. */
 export interface InstallProgress {
   step: string;
   output: string;
+  done: boolean;
+  plan?: string[];
 }
 
 /** A workspace folder on this computer: the agent's tools for a chat in it run there. */

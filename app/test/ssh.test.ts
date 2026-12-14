@@ -25,6 +25,7 @@ vi.mock("node:child_process", () => ({
 }));
 
 const { installOverSsh, openTunnel, listSshHosts, shq } = await import("../src/main/ssh");
+const { PLAN } = await import("../src/shared/steps");
 
 const pairJson = JSON.stringify({ token: "t", device: "d_1", fingerprint: "ab".repeat(32), port: 7443, name: "forge" });
 const decode = (cmd: string) => Buffer.from(cmd.split("-EncodedCommand ")[1]!, "base64").toString("utf16le");
@@ -38,10 +39,10 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 beforeEach(() => { calls.length = 0; spawned.length = 0; });
 
 describe("install over ssh: Linux", () => {
-  const progress: { step: string; output: string }[] = [];
+  const progress: { step: string; output: string; done: boolean }[] = [];
   const opts = {
     target: "me@box", args: ["-p", "2222", "-o", "UserKnownHostsFile=/tmp/kh"], name: "laptop",
-    binary: async () => bin, onProgress: (p: { step: string; output: string }) => progress.push(p),
+    binary: async () => bin, onProgress: (p: { step: string; output: string; done: boolean }) => progress.push(p),
   };
 
   it("runs the exact steps and reports a refused linger without failing", async () => {
@@ -157,5 +158,26 @@ describe("install over ssh: a damaged upload", () => {
     };
     await expect(installOverSsh({ target: "me@box", args: [], name: "n", binary: async () => bin, onProgress: () => {} }, 1)).rejects.toThrow(/arrived damaged/);
     expect(calls.some((c) => remoteCmd(c).includes("chmod 755"))).toBe(false);
+  });
+});
+
+describe("the install's step reports", () => {
+  it("name only steps of the plan, start then end each, and carry the plan once the system is known", async () => {
+    const reports: { step: string; output: string; done: boolean; plan?: string[] }[] = [];
+    handler = (_file, args) => {
+      const cmd = args.at(-1)!;
+      if (cmd === "sh -c 'uname -sm'") return { stdout: "Linux x86_64\n" };
+      if (cmd.includes(" pair --direct")) return { stdout: `${pairJson}\n` };
+      if (cmd.includes("sha256sum")) return { stdout: `${binSum}  /home/me/x\n` };
+      if (cmd.includes("mkdir -p")) return { stdout: "/home/me/.local/share/basalt-manager/bin\n" };
+      return { stdout: "" };
+    };
+    await installOverSsh({ target: "me@box", args: [], name: "n", binary: async () => bin, onProgress: (p) => reports.push(p) }, 1);
+    const plan = reports.find((r) => r.plan)!;
+    expect(plan.step).toBe("Detect the system");
+    expect(plan.done).toBe(true);
+    expect(plan.plan).toEqual(PLAN.linux);
+    expect([...new Set(reports.map((r) => r.step))]).toEqual(PLAN.linux);
+    for (const name of PLAN.linux) expect(reports.filter((r) => r.step === name).map((r) => r.done)).toEqual([false, true]);
   });
 });

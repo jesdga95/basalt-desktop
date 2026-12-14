@@ -78,6 +78,19 @@
 .onb .track i { display: block; height: 100%; background: var(--o-accent); width: 0; transition: width .3s linear; }
 .onb .part.done .track i { background: #5c8a66; }
 
+/* the SSH install: one row per step, each moved in place by its own report */
+.onb .steps { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 7px; }
+.onb [data-sshfields][hidden] { display: none; }
+.onb .steps[hidden], .onb .err[hidden] { display: none; }
+.onb .step { display: grid; grid-template-columns: 16px minmax(0, auto) minmax(0, 1fr); align-items: center; gap: 10px; font-size: 15px; color: var(--o-fg); }
+.onb .step .mk { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
+.onb .step .mk .ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.onb .step .out { font: 13px var(--o-mono); color: var(--o-fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.onb .step[data-state="pending"] { color: var(--o-fg3); }
+.onb .step[data-state="pending"] .hl.idle .base { stroke: #3a3d42; }
+.onb .step[data-state="done"] .mk { color: #8fc79a; }
+.onb .step[data-state="failed"] { color: #ff9b78; }
+
 /* ready: a small label, the measured speed, and the live demo */
 .onb h1.big { font-size: clamp(44px, min(7.4vw, 14vh), 96px); letter-spacing: -.05em; margin-bottom: clamp(12px, 2.6vh, 26px); font-variant-numeric: tabular-nums; }
 .onb .demo { padding: clamp(14px, 2.6vh, 22px) 24px; background: rgba(21, 26, 31, .88); border: 1px solid var(--o-line); border-radius: 8px; height: clamp(150px, 34vh, 260px); overflow: hidden; display: flex; flex-direction: column; }

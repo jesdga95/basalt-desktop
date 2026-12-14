@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { InstallProgress } from "../shared/api";
+import { PLAN, STEP } from "../shared/steps";
 
 export interface SshTarget {
   target: string;
@@ -148,14 +149,14 @@ async function pairWithRetry(attempt: () => Promise<Output>, tries = 10, delayMs
 
 /** Install the Manager on the remote machine, start it, and pair with it inside the SSH session. */
 export async function installOverSsh(o: InstallOptions, pairDelayMs = 1000): Promise<PairedBySsh & RemoteSystem> {
-  const step = async <T>(name: string, fn: () => Promise<T>, show: (r: T) => string = () => ""): Promise<T> => {
-    o.onProgress({ step: name, output: "" });
+  const step = async <T>(name: string, fn: () => Promise<T>, show: (r: T) => string = () => "", plan?: (r: T) => string[]): Promise<T> => {
+    o.onProgress({ step: name, output: "", done: false });
     const r = await fn();
-    o.onProgress({ step: name, output: show(r) });
+    o.onProgress({ step: name, output: show(r), done: true, ...(plan ? { plan: plan(r) } : {}) });
     return r;
   };
-  const system = await step("Detect the system", () => detectSystem(o), (s) => `${s.os} ${s.arch}`);
-  const binary = await step("Find the bundled Manager", () => o.binary(system));
+  const system = await step(STEP.detect, () => detectSystem(o), (s) => `${s.os} ${s.arch}`, (s) => PLAN[s.os]);
+  const binary = await step(STEP.find, () => o.binary(system));
   const paired = system.os === "linux" ? await installLinux(o, binary, step, pairDelayMs) : await installWindows(o, binary, step, pairDelayMs);
   return { ...paired, ...system };
 }
@@ -166,18 +167,18 @@ const out = (r: Output): string => (r.stdout + r.stderr).trim();
 
 async function installLinux(o: InstallOptions, binary: string, step: Step, pairDelayMs: number): Promise<PairedBySsh> {
   // scp may start in a different folder than the shell's home, so the upload names the folder in full.
-  const dir = (await step("Create folders", () => sh(o, `mkdir -p ~/${LINUX_DIR} ~/.config/systemd/user && cd ~/${LINUX_DIR} && pwd`), out)).stdout.trim();
+  const dir = (await step(STEP.folders, () => sh(o, `mkdir -p ~/${LINUX_DIR} ~/.config/systemd/user && cd ~/${LINUX_DIR} && pwd`), out)).stdout.trim();
   if (!dir.startsWith("/")) throw new Error(`The remote machine did not report its install folder (${dir || "nothing"}).`);
-  await step("Upload the Manager", () => upload(o, binary, `${dir}/basalt-manager.new`));
-  await step("Check the upload", async () => {
+  await step(STEP.upload, () => upload(o, binary, `${dir}/basalt-manager.new`));
+  await step(STEP.check, async () => {
     const want = sha256(binary);
     const got = (await sh(o, `sha256sum ~/${LINUX_BIN}.new`)).stdout.trim().split(/\s+/)[0];
     if (got !== want) throw new Error(`The upload to ${o.target} arrived damaged (checksum ${got} instead of ${want}).`);
     return "checksum matches";
   }, (s) => s);
-  await step("Install the Manager", () => sh(o, `chmod 755 ~/${LINUX_BIN}.new && mv -f ~/${LINUX_BIN}.new ~/${LINUX_BIN}`), out);
+  await step(STEP.install, () => sh(o, `chmod 755 ~/${LINUX_BIN}.new && mv -f ~/${LINUX_BIN}.new ~/${LINUX_BIN}`), out);
   await step(
-    "Start the service",
+    STEP.service,
     () =>
       sh(
         o,
@@ -188,7 +189,7 @@ async function installLinux(o: InstallOptions, binary: string, step: Step, pairD
     out,
   );
   await step(
-    "Keep it running after logout",
+    STEP.linger,
     async () => {
       try {
         await sh(o, 'loginctl enable-linger "$USER"');
@@ -199,23 +200,23 @@ async function installLinux(o: InstallOptions, binary: string, step: Step, pairD
     },
     (s) => s,
   );
-  return step("Pair", () => pairWithRetry(() => sh(o, `~/${LINUX_BIN} pair --direct --name ${shq(o.name)}`), 10, pairDelayMs), (p) => `device ${p.device}`);
+  return step(STEP.pair, () => pairWithRetry(() => sh(o, `~/${LINUX_BIN} pair --direct --name ${shq(o.name)}`), 10, pairDelayMs), (p) => `device ${p.device}`);
 }
 
 async function installWindows(o: InstallOptions, binary: string, step: Step, pairDelayMs: number): Promise<PairedBySsh> {
-  const dir = (await step("Create folders", () => powershell(o, "$d = Join-Path $env:LOCALAPPDATA 'Basalt\\Manager'; New-Item -ItemType Directory -Force $d | Out-Null; $d"), out)).stdout.trim();
+  const dir = (await step(STEP.folders, () => powershell(o, "$d = Join-Path $env:LOCALAPPDATA 'Basalt\\Manager'; New-Item -ItemType Directory -Force $d | Out-Null; $d"), out)).stdout.trim();
   if (!dir) throw new Error("The remote machine did not report its LOCALAPPDATA folder.");
   // The task does not exist on a first install, so a failed stop is expected and only shown.
-  await step("Stop the running Manager", () => powershell(o, "schtasks --% /End /TN \"Basalt Manager\"").catch(() => ({ stdout: "", stderr: "" })), out);
-  await step("Upload the Manager", () => upload(o, binary, `/${dir.replace(/\\/g, "/")}/basalt-manager.exe`));
-  await step("Check the upload", async () => {
+  await step(STEP.stop, () => powershell(o, "schtasks --% /End /TN \"Basalt Manager\"").catch(() => ({ stdout: "", stderr: "" })), out);
+  await step(STEP.upload, () => upload(o, binary, `/${dir.replace(/\\/g, "/")}/basalt-manager.exe`));
+  await step(STEP.check, async () => {
     const want = sha256(binary);
     const got = (await powershell(o, "(Get-FileHash -Algorithm SHA256 (Join-Path $env:LOCALAPPDATA 'Basalt\\Manager\\basalt-manager.exe')).Hash")).stdout.trim().toLowerCase();
     if (got !== want) throw new Error(`The upload to ${o.target} arrived damaged (checksum ${got} instead of ${want}).`);
     return "checksum matches";
   }, (s) => s);
   await step(
-    "Start the task",
+    STEP.task,
     () =>
       powershell(
         o,
@@ -225,7 +226,7 @@ async function installWindows(o: InstallOptions, binary: string, step: Step, pai
     out,
   );
   const pairScript = `& (Join-Path $env:LOCALAPPDATA 'Basalt\\Manager\\basalt-manager.exe') pair --direct --name ${psq(o.name)}`;
-  return step("Pair", () => pairWithRetry(() => powershell(o, pairScript), 10, pairDelayMs), (p) => `device ${p.device}`);
+  return step(STEP.pair, () => pairWithRetry(() => powershell(o, pairScript), 10, pairDelayMs), (p) => `device ${p.device}`);
 }
 
 /** An unused local TCP port. */
