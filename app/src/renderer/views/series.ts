@@ -1,5 +1,5 @@
 // The engine page's pure helpers: sparklines from the last requests, and a model's name as people say it.
-import { num, pos } from "../dom";
+import { esc, hs, num, pos } from "../dom";
 import type { StateFrame } from "../store";
 
 /** A sparkline of the last values (oldest first), in the accent colour, spread over the height between their lowest
@@ -27,3 +27,14 @@ export function modelName(s: string): string {
   return base.replace(/\.[a-z0-9]+$/i, "").replace(/[-_.](NVFP4|MXFP\d|FP\d+|BF16|F16|I?Q\d\w*)([-_.].*)?$/i, "").replace(/[-_]+/g, " ").trim();
 }
 
+
+export interface DoctorLine { level: string; what: string; fix: string; text: string; label?: string; value?: string; detail?: string }
+
+/** One doctor check as a settings row: the hex status, a sentence-case label, the value at the right, and for a problem
+ * its fix. The full path (detail) is the row's tooltip, never printed. */
+export function doctorRow(l: DoctorLine): string {
+  const st = l.level === "ok" ? "ready" : l.level === "warn" ? "idle" : "offline";
+  const word = l.level === "ok" ? "OK" : l.level === "warn" ? "Warning" : "Problem";
+  const label = l.label || l.what.charAt(0).toUpperCase() + l.what.slice(1);
+  return `<div class="ckrow"${l.detail ? ` title="${esc(l.detail)}"` : ""}>${hs(st, word)}<div><b>${esc(label)}</b>${l.fix ? `<span>${esc(l.fix)}</span>` : ""}</div>${l.value ? `<em>${esc(l.value)}</em>` : ""}</div>`;
+}

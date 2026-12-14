@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelName, requestSeries, spark } from "../src/renderer/views/series";
+import { doctorRow, modelName, requestSeries, spark } from "../src/renderer/views/series";
 
 describe("engine page", () => {
   it("draws the last requests oldest first, and nothing under two points", () => {
@@ -14,5 +14,13 @@ describe("engine page", () => {
   it("names a model the way people say it", () => {
     expect(modelName("/models/Qwen4-35B-A3B-NVFP4.basalt")).toBe("Qwen4 35B A3B");
     expect(modelName("Gemma-4-12B-FP8.basalt")).toBe("Gemma 4 12B");
+  });
+  it("shows a doctor check short, keeps the path as a tooltip, and marks warnings", () => {
+    const row = doctorRow({ level: "ok", what: "cuBLAS 13.1.0", fix: "", text: "", label: "cuBLAS", value: "13.1.0", detail: "/home/u/data/cuda/libcublas.so.13" });
+    expect(row).toContain('title="/home/u/data/cuda/libcublas.so.13"');
+    expect(row).toContain("<em>13.1.0</em>");
+    expect(row.replace(/title="[^"]*"/, "")).not.toContain("/home/u");
+    expect(doctorRow({ level: "warn", what: "disk", fix: "Free space", text: "", label: "Disk", value: "5.0 GiB free" })).toContain("Warning");
+    expect(doctorRow({ level: "error", what: "port", fix: "", text: "" })).toContain("Problem");
   });
 });

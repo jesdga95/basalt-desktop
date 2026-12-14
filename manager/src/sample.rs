@@ -158,8 +158,7 @@ impl Sampler {
                 .with_exe(UpdateKind::OnlyIfNotSet),
         );
         let pids = engine_pids(&sys, engines, engine_pid);
-        let engine_ram: u64 =
-            pids.iter().filter_map(|p| sys.processes().get(&Pid::from_u32(*p))).map(|p| p.memory() >> 20).sum();
+        let engine_ram = resident_mib(&sys, &pids);
         let hw = Hardware {
             gpus: mark_engine(
                 gpus_csv.as_deref().map(parse_gpus).unwrap_or_default(),
@@ -179,6 +178,16 @@ impl Sampler {
         *self.last.write().unwrap() = Some(hw.clone());
         hw
     }
+}
+
+/// The RAM the processes `pids` hold resident, in MiB. On Linux every thread of a process is listed as a process of its
+/// own with the memory of the whole, so threads are left out: counting them multiplies the figure by the thread count.
+fn resident_mib(sys: &System, pids: &HashSet<u32>) -> u64 {
+    pids.iter()
+        .filter_map(|p| sys.processes().get(&Pid::from_u32(*p)))
+        .filter(|p| p.thread_kind().is_none())
+        .map(|p| p.memory() >> 20)
+        .sum()
 }
 
 /// The engine's processes: those whose program or first words are under the engines folder (a wrapper such as
@@ -242,6 +251,42 @@ mod tests {
     use super::*;
 
     const GPUS: &str = "0, GPU-aaa, NVIDIA GeForce RTX 5090, 32607, 27648, 41, 92.30, 41\n1, GPU-bbb, NVIDIA GeForce RTX 5060 Ti, 16311, 2, 0, [N/A], 33\n";
+
+    /// A process with many threads holds its memory once: the threads Linux lists as processes of their own are not summed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resident_memory_counts_a_process_once_not_per_thread() {
+        let mut block = vec![0u8; 256 << 20];
+        block.iter_mut().step_by(4096).for_each(|b| *b = 1); // touched: resident
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                })
+            })
+            .collect();
+        let mut sys = System::new().expect("system info");
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_memory());
+        let me = std::process::id();
+        let tids: HashSet<u32> = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .collect();
+        assert!(tids.len() > 8 && tids.contains(&me));
+        let listed = tids.iter().filter(|t| sys.processes().contains_key(&Pid::from_u32(**t))).count();
+        assert!(listed > 1, "the threads are listed as processes, which is what is guarded");
+        let own = sys.process(Pid::from_u32(me)).unwrap().memory() >> 20;
+        assert!(own >= 256, "the block is resident: {own}");
+        assert_eq!(resident_mib(&sys, &tids), own);
+        assert_eq!(resident_mib(&sys, &HashSet::from([me])), own);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        drop(block);
+    }
 
     #[test]
     fn two_cards_where_the_engine_uses_one() {

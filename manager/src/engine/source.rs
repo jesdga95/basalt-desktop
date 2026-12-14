@@ -229,10 +229,84 @@ fn row(what: &str) -> (String, String) {
     }
 }
 
+/// The closing line of `basalt doctor`'s text ("no problems found", "a problem above stops `basalt serve`"): a verdict on
+/// the checks, not a check.
+fn is_summary(line: &str) -> bool {
+    let body = line.split_once(": ").map(|(_, b)| b).unwrap_or(line);
+    body == "no problems found" || body.starts_with("a problem above stops")
+}
+
+/// The short facts of the checks that carry a path or a long sentence, taken from `basalt doctor --json`: the label, the
+/// value shown, and the full path (kept as the row's tooltip, never printed).
+fn json_row(report: &Value, check: &Value) -> Option<(String, String, String)> {
+    let message = check["message"].as_str().unwrap_or("");
+    let ok = check["status"] != "fail";
+    match check["id"].as_str()? {
+        "python" if ok => {
+            let p = &report["python"];
+            Some((
+                "Python".into(),
+                format!("{}, packages as uv.lock pins", p["version"].as_str()?),
+                p["executable"].as_str()?.into(),
+            ))
+        }
+        "cublas" if ok && report["cuda"]["cublas"]["found"] == true => {
+            let c = &report["cuda"]["cublas"];
+            Some(("cuBLAS".into(), c["version"].as_str()?.into(), c["path"].as_str().unwrap_or("").into()))
+        }
+        "model" if ok => {
+            let path = message.strip_prefix("model: ")?;
+            Some(("Model".into(), file_name(path), path.into()))
+        }
+        "disk" if ok => {
+            let d = &report["disk"];
+            let gib = d["free_bytes"].as_u64()? as f64 / (1u64 << 30) as f64;
+            Some(("Disk".into(), format!("{gib:.1} GiB free"), d["path"].as_str().unwrap_or("").into()))
+        }
+        _ => None,
+    }
+}
+
+/// The last component of a path written with either separator.
+fn file_name(path: &str) -> String {
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(path).to_string()
+}
+
+/// The rows of a `basalt doctor --json` report: ok, warn or error, with the short facts of `json_row` where there are some.
+pub fn parse_doctor_json(report: &Value) -> Vec<DoctorLine> {
+    report["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let message = c["message"].as_str().unwrap_or("").to_string();
+            let level = match c["status"].as_str() {
+                Some("fail") => "error",
+                Some("warn") => "warn",
+                _ => "ok",
+            };
+            let (what, fix) = match (level, message.split_once(": ")) {
+                ("ok", _) => (message.clone(), String::new()),
+                // a warning's long first words name a folder: only its advice is shown
+                ("warn", Some((w, f))) => {
+                    (w.to_string(), sentence(f.rsplit_once(": ").map_or(f, |(_, advice)| advice)))
+                }
+                (_, Some((w, f))) => (w.to_string(), sentence(f)),
+                _ => (message.clone(), String::new()),
+            };
+            let (label, value, detail) = json_row(report, c).unwrap_or_else(|| {
+                let (l, v) = row(&what);
+                (l, v, String::new())
+            });
+            DoctorLine { level: level.into(), what, fix, text: message, label, value, detail }
+        })
+        .collect()
+}
+
 /// `basalt doctor` prints `TAG: error: <what>: <fix>` for a problem and `TAG: <what>` for a passed check.
 pub fn parse_doctor(text: &str) -> Vec<DoctorLine> {
     text.lines()
-        .filter(|l| !l.trim().is_empty())
+        .filter(|l| !l.trim().is_empty() && !is_summary(l))
         .map(|l| {
             let body = l.split_once(": ").map(|(_, b)| b).unwrap_or(l);
             match body.strip_prefix("error: ") {
@@ -291,22 +365,38 @@ pub struct Doctor {
 /// `basalt doctor` of the engine in `dir`; an engine without the command gets the Manager's checks instead, labelled.
 pub async fn doctor(dir: &Path, config: Option<&Path>, m: &Machine, libs: Option<&Path>) -> Result<Doctor, String> {
     let bin = engine_binary(dir);
-    let mut cmd = tokio::process::Command::new(&bin);
-    cmd.arg("doctor").current_dir(dir);
-    if let Some(l) = libs {
-        let (var, value) = crate::engine::cuda::env(l);
-        cmd.env(var, value);
+    // `--json` first; an engine whose doctor predates it says "unknown argument: --json" and is asked again for its text
+    let ask = |json: bool| {
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.arg("doctor").current_dir(dir);
+        if json {
+            cmd.arg("--json");
+        }
+        if let Some(l) = libs {
+            let (var, value) = crate::engine::cuda::env(l);
+            cmd.env(var, value);
+        }
+        if let Some(c) = config {
+            cmd.arg("--config").arg(c);
+        }
+        let shown = bin.display().to_string();
+        async move { cmd.output().await.map_err(|e| format!("{shown}: {e}")) }
+    };
+    let mut out = ask(true).await?;
+    if String::from_utf8_lossy(&out.stderr).contains("unknown argument: --json") {
+        out = ask(false).await?;
     }
-    if let Some(c) = config {
-        cmd.arg("--config").arg(c);
-    }
-    let out = cmd.output().await.map_err(|e| format!("{}: {e}", bin.display()))?;
     let raw = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     if raw.contains("unknown argument: doctor") {
         let lines = manager_checks(m, python(dir).exists(), libs);
         let ok = lines.iter().all(|l| l.level == "ok");
         let raw = lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
         return Ok(Doctor { source: "manager".into(), ok, lines, raw });
+    }
+    // an engine whose doctor has --json answers with the report; one without it answers with its lines of text
+    if let Some(report) = serde_json::from_slice::<Value>(&out.stdout).ok().filter(|v| v["schema"].is_number()) {
+        let lines = parse_doctor_json(&report);
+        return Ok(Doctor { source: "engine".into(), ok: report["ok"] == true, lines, raw });
     }
     let mut lines = parse_doctor(&raw);
     // a doctor that ends badly without a line of its own format (a crash): one error line with its last words
@@ -519,6 +609,62 @@ mod tests {
         assert_eq!(l[1].what, "cuBLAS 13 is not on the loader path");
         assert_eq!(l[1].fix, "Install the CUDA 13 toolkit");
         assert_eq!((l[0].label.as_str(), l[0].value.as_str()), ("GPU 0", "RTX 5090 (12.0)"));
+    }
+
+    fn report() -> Value {
+        serde_json::json!({
+            "schema": 1, "ok": false,
+            "python": {"version": "3.12.14", "executable": "/home/u/engines/v1/.venv/bin/python"},
+            "cuda": {"cublas": {"found": true, "path": "/home/u/data/cuda/13.1.0.3/libcublas.so.13", "version": "13.1.0"}},
+            "disk": {"path": "/mnt/nvme/models", "free_bytes": 37580963840u64, "total_bytes": 1u64 << 40},
+            "checks": [
+                {"id": "cublas", "status": "ok", "message": "cuBLAS 13.1.0 (/home/u/data/cuda/13.1.0.3/libcublas.so.13)"},
+                {"id": "python", "status": "ok", "message": "Python 3.12.14 (/home/u/engines/v1/.venv/bin/python) with the packages uv.lock pins"},
+                {"id": "model", "status": "ok", "message": "model: /mnt/nvme/models/qwen4-35b-a3b.basalt"},
+                {"id": "port", "status": "ok", "message": "port 8080 on 0.0.0.0: this server"},
+                {"id": "disk", "status": "warn", "message": "disk: 5.0 GiB free for /mnt/nvme/models: a model pack is tens of GiB, so free space or choose another folder"},
+                {"id": "web_port", "status": "fail", "message": "port 9 is in use (--web-port N)"}
+            ]
+        })
+    }
+
+    #[test]
+    fn doctor_json_rows_are_short_with_the_path_in_the_detail() {
+        let l = parse_doctor_json(&report());
+        let at = |label: &str| l.iter().find(|x| x.label == label).unwrap();
+        assert_eq!(
+            (at("cuBLAS").value.as_str(), at("cuBLAS").detail.as_str()),
+            ("13.1.0", "/home/u/data/cuda/13.1.0.3/libcublas.so.13")
+        );
+        assert_eq!(at("Python").value, "3.12.14, packages as uv.lock pins");
+        assert_eq!(at("Python").detail, "/home/u/engines/v1/.venv/bin/python");
+        assert_eq!(
+            (at("Model").value.as_str(), at("Model").detail.as_str()),
+            ("qwen4-35b-a3b.basalt", "/mnt/nvme/models/qwen4-35b-a3b.basalt")
+        );
+        assert_eq!(at("Port 8080 on 0.0.0.0").value, "this server");
+        assert_eq!(at("Port 8080 on 0.0.0.0").level, "ok");
+        assert!(l.iter().filter(|x| x.level != "error").all(|x| !x.label.contains('/') && !x.value.contains('/')));
+    }
+
+    #[test]
+    fn doctor_json_levels_and_no_summary_row() {
+        let l = parse_doctor_json(&report());
+        assert_eq!(l.len(), 6, "one row per check, no verdict row");
+        let disk = l.iter().find(|x| x.what.starts_with("disk")).unwrap();
+        assert_eq!((disk.level.as_str(), disk.value.as_str()), ("warn", "35.0 GiB free"));
+        assert_eq!(disk.fix, "A model pack is tens of GiB, so free space or choose another folder");
+        assert_eq!(l.last().unwrap().level, "error");
+        assert_eq!(l.last().unwrap().fix, "");
+    }
+
+    #[test]
+    fn doctor_text_drops_the_summary_line() {
+        let l = parse_doctor(
+            "basalt doctor: GPU 0: RTX 5090 (12.0)\nbasalt doctor: a problem above stops `basalt serve`\n",
+        );
+        assert_eq!(l.len(), 1);
+        assert!(parse_doctor("basalt doctor: no problems found\n").is_empty());
     }
 
     #[test]

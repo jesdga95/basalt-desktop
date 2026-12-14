@@ -1,6 +1,6 @@
 // Engine: three readouts live from the state stream (writing, reading, and where the experts or weights sit), the
 // recent requests, the slots and cards, the log, the engine's actions, its versions to switch between, and the doctor.
-import { esc, fmt, gib, hexLoad, hs, html, num, pos, short, size } from "../dom";
+import { esc, fmt, gib, hexLoad, html, num, pos, short, size } from "../dom";
 import { chat } from "./chat";
 import { tiers } from "../tiers";
 import { errText } from "../dom";
@@ -8,9 +8,8 @@ import { loadedModel, req, S, type Hardware, type StateFrame } from "../store";
 import { confirmDialog } from "../dialog";
 import { act, page, shell, type View } from "./view";
 import { alias } from "./first";
-import { modelName, requestSeries, spark } from "./series";
+import { doctorRow, modelName, requestSeries, spark, type DoctorLine } from "./series";
 
-interface DoctorLine { level: string; what: string; fix: string; text: string; label?: string; value?: string; detail?: string }
 interface Doctor { ok: boolean; source: string; lines: DoctorLine[] }
 interface Release { tag: string; date?: string; notes?: string; pick?: { name: string; size: number } | null; problems?: string[] }
 interface EngineInfo { active: string | null; previous: string | null; running: string | null; keep: number; switching: boolean; installed: { tag: string; python: boolean }[] }
@@ -108,16 +107,11 @@ export function engineView(): View {
   };
   const bar = (share: number): string => `<div class="sbar"><i style="width:${Math.max(0, Math.min(1, share)) * 100}%"></i></div>`;
 
-  /** The doctor's checks as settings rows: the hex status, a sentence-case label (a path under it in mono), the
+  /** The doctor's checks as settings rows: the hex status, a sentence-case label (the full path is a tooltip), the
    * value at the right, and for a problem its fix. */
   function doctorRows(): string {
     if (!doctor?.lines.length) return "";
-    const st = (l: DoctorLine) => (l.level === "ok" ? "ready" : l.level === "warn" ? "idle" : "offline");
-    const word = (l: DoctorLine) => (l.level === "ok" ? "OK" : l.level === "warn" ? "Warning" : "Problem");
-    return `<p class="h2 gap">Doctor</p><div class="list checks">${doctor.lines.map((l) => {
-      const label = l.label || l.what.charAt(0).toUpperCase() + l.what.slice(1);
-      return `<div class="ckrow">${hs(st(l), word(l))}<div><b>${esc(label)}</b>${l.detail ? `<code>${esc(l.detail)}</code>` : ""}${l.fix ? `<span>${esc(l.fix)}</span>` : ""}</div>${l.value ? `<em>${esc(l.value)}</em>` : ""}</div>`;
-    }).join("")}</div>`;
+    return `<p class="h2 gap">Doctor</p><div class="list checks">${doctor.lines.map(doctorRow).join("")}</div>`;
   }
 
   /** Recent requests, the slots and the cards, then the engine's actions. */
