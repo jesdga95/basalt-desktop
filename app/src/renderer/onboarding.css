@@ -54,9 +54,9 @@
 .onb .field label { font-size: 14px; color: var(--o-fg2); }
 .onb .field input { height: 46px; padding: 0 14px; background: rgba(21, 26, 31, .9); border: 1px solid var(--o-line2); border-radius: 8px; color: var(--o-fg); font: 16px var(--o-sans); }
 .onb .field input.mono { font: 15px var(--o-mono); }
-.onb .code { display: flex; gap: 10px; align-items: center; margin: 4px 0 6px; }
-.onb .code input { width: 76px; height: clamp(46px, 7vh, 56px); text-align: center; text-transform: uppercase; font: 500 22px var(--o-mono); letter-spacing: .12em; background: rgba(21, 26, 31, .9); border: 1px solid var(--o-line2); border-radius: 8px; color: var(--o-fg); }
-.onb .code i { color: var(--o-fg3); font-style: normal; }
+.onb .paircode { display: flex; gap: 10px; align-items: center; margin: 4px 0 6px; }
+.onb .paircode input { width: 76px; height: clamp(46px, 7vh, 56px); text-align: center; text-transform: uppercase; font: 500 22px var(--o-mono); letter-spacing: .12em; background: rgba(21, 26, 31, .9); border: 1px solid var(--o-line2); border-radius: 8px; color: var(--o-fg); }
+.onb .paircode i { color: var(--o-fg3); font-style: normal; }
 
 /* the model card */
 .onb .pick { display: grid; grid-template-columns: 1fr auto; gap: 8px 24px; align-items: end; padding: clamp(14px, 2.8vh, 22px) 24px; background: rgba(21, 26, 31, .85); border: 1px solid var(--o-line); border-radius: 8px; }
@@ -82,7 +82,7 @@
 .onb .ask { margin: 0 0 12px; font-size: 15px; color: var(--o-fg2); flex: none; }
 .onb .stream { margin: 0; font-size: 17px; line-height: 1.6; color: #d6dbdf; white-space: pre-wrap; overflow: hidden; flex: 1; min-height: 0; }
 
-@media (max-width: 700px) { .onb .pick { grid-template-columns: 1fr; } .onb .pick .size { grid-row: auto; grid-column: auto; text-align: left; } .onb .code input { width: 64px; } }
+@media (max-width: 700px) { .onb .pick { grid-template-columns: 1fr; } .onb .pick .size { grid-row: auto; grid-column: auto; text-align: left; } .onb .paircode input { width: 64px; } }
 
 /* the machines page in onboarding mode shows only its onboarding column */
 .machines > .obin { display: none; }
