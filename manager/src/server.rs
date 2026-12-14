@@ -1,4 +1,4 @@
-//! The supervisor of `basalt serve`: starts it on 127.0.0.1 with a key only the Manager holds, follows its output and
+//! The supervisor of `basalt serve`: starts it on loopback with a key only the Manager holds (or on the network when the API is shared), follows its output and
 //! health, rebroadcasts its live state stream, stops it, and forwards requests to it.
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::events::Hub;
+use crate::share::Binding;
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -34,9 +35,14 @@ pub struct Status {
     pub command: Option<Vec<String>>,
 }
 
+/// Where the running (or last started) engine listens and the key the Manager sends it.
+struct Conn {
+    port: u16,
+    key: Option<String>,
+}
+
 pub struct Supervisor {
-    pub port: u16,
-    key: String,
+    conn: Mutex<Conn>,
     status: Mutex<Status>,
     hub: Arc<Hub>,
     http: reqwest::Client,
@@ -46,30 +52,31 @@ pub struct Launch {
     pub engine_dir: PathBuf,
     pub engine_tag: String,
     pub config: PathBuf,
-    pub key_file: PathBuf,
+    pub binding: Binding,
     pub wrapper: Vec<String>,
     /// The folder with the engine's cuBLAS, first on its library path.
     pub libs: PathBuf,
 }
 
-/// The engine's command line: the wrapper, then `bin/basalt serve` bound to loopback on `port`.
-pub fn command_line(l: &Launch, port: u16) -> Vec<String> {
+/// The engine's command line: the wrapper, then `bin/basalt serve` bound as the launch's binding says.
+pub fn command_line(l: &Launch) -> Vec<String> {
     let mut v = l.wrapper.clone();
     v.push(crate::engine::source::engine_binary(&l.engine_dir).display().to_string());
     v.extend(["serve", "--config"].map(String::from));
     v.push(l.config.display().to_string());
-    v.push("--api-key-file".into());
-    v.push(l.key_file.display().to_string());
-    v.extend(["--host".to_string(), "127.0.0.1".to_string(), "--port".to_string(), port.to_string()]);
+    if let Some(k) = &l.binding.key_file {
+        v.push("--api-key-file".into());
+        v.push(k.display().to_string());
+    }
+    v.extend(["--host".to_string(), l.binding.host.clone(), "--port".to_string(), l.binding.port.to_string()]);
     v
 }
 
 impl Supervisor {
-    pub fn new(port: u16, key: String, hub: Arc<Hub>) -> Arc<Self> {
+    pub fn new(port: u16, hub: Arc<Hub>) -> Arc<Self> {
         let http = reqwest::Client::builder().no_proxy().build().expect("http client");
         Arc::new(Supervisor {
-            port,
-            key,
+            conn: Mutex::new(Conn { port, key: None }),
             status: Mutex::new(Status {
                 state: State::Stopped,
                 port,
@@ -106,8 +113,17 @@ impl Supervisor {
         self.hub.send(json!({"type": "server", "state": s.state, "error": s.error}));
     }
 
+    /// The engine's URL for the Manager: always loopback, whatever the engine is bound to.
     pub fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
+        format!("http://127.0.0.1:{}{path}", self.conn.lock().unwrap().port)
+    }
+
+    /// `req` with the engine's key when the engine was started with one.
+    fn keyed(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.conn.lock().unwrap().key {
+            Some(k) => req.bearer_auth(k),
+            None => req,
+        }
     }
 
     pub fn start(self: &Arc<Self>, launch: Launch) -> Result<(), String> {
@@ -120,14 +136,17 @@ impl Supervisor {
                 ));
             }
         }
-        if std::net::TcpListener::bind(("127.0.0.1", self.port)).is_err() {
+        let b = &launch.binding;
+        if std::net::TcpListener::bind((b.host.as_str(), b.port)).is_err() {
             return Err(format!(
-                "port {} is taken on 127.0.0.1: stop what uses it or set engine_port in manager.json",
-                self.port
+                "port {} is taken on {}: stop what uses it or change {} (manager.json, or Settings > API)",
+                b.port, b.host, b.setting
             ));
         }
-        basalt_common::util::write_private(&launch.key_file, self.key.as_bytes())?;
-        let argv = command_line(&launch, self.port);
+        let key = b.key_file.as_deref().map(crate::share::read_or_create_key).transpose()?;
+        *self.conn.lock().unwrap() = Conn { port: b.port, key };
+        self.status.lock().unwrap().port = b.port;
+        let argv = command_line(&launch);
         self.hub.log("manager", &format!("starting: {}", argv.join(" ")));
         let mut cmd = tokio::process::Command::new(&argv[0]);
         let (var, value) = crate::engine::cuda::env(&launch.libs);
@@ -184,9 +203,7 @@ impl Supervisor {
             if !matches!(state, State::Starting | State::Running) {
                 return;
             }
-            if let Ok(r) =
-                self.http.get(self.url("/health")).bearer_auth(&self.key).timeout(Duration::from_secs(5)).send().await
-            {
+            if let Ok(r) = self.keyed(self.http.get(self.url("/health"))).timeout(Duration::from_secs(5)).send().await {
                 if let Ok(h) = r.json::<Value>().await {
                     self.status.lock().unwrap().health = Some(h);
                     if state == State::Starting {
@@ -200,7 +217,7 @@ impl Supervisor {
     }
 
     async fn relay_state(&self) {
-        let Ok(resp) = self.http.get(self.url("/api/state/stream")).bearer_auth(&self.key).send().await else { return };
+        let Ok(resp) = self.keyed(self.http.get(self.url("/api/state/stream"))).send().await else { return };
         if !resp.status().is_success() {
             return;
         }
@@ -239,13 +256,8 @@ impl Supervisor {
             }
             // asked fresh each time: the follower reads /health once, then relays the state stream
             if s.state == State::Running {
-                if let Ok(r) = self
-                    .http
-                    .get(self.url("/health"))
-                    .bearer_auth(&self.key)
-                    .timeout(Duration::from_secs(5))
-                    .send()
-                    .await
+                if let Ok(r) =
+                    self.keyed(self.http.get(self.url("/health"))).timeout(Duration::from_secs(5)).send().await
                 {
                     if let Ok(h) = r.json::<Value>().await {
                         if h["status"] == "ok" && h["loading"] != true {
@@ -288,9 +300,7 @@ impl Supervisor {
             return Err("the engine is not running: start it first".into());
         }
         let r = self
-            .http
-            .post(self.url(path))
-            .bearer_auth(&self.key)
+            .keyed(self.http.post(self.url(path)))
             .json(&body)
             .timeout(Duration::from_secs(600))
             .send()
@@ -316,7 +326,7 @@ impl Supervisor {
             )
                 .into_response();
         }
-        let mut req = self.http.request(method, self.url(path_query)).bearer_auth(&self.key);
+        let mut req = self.keyed(self.http.request(method, self.url(path_query)));
         for (k, v) in headers {
             let n = k.as_str();
             if !matches!(
@@ -426,7 +436,7 @@ mod tests {
     async fn the_proxy_closes_the_engine_request_when_its_client_goes_away() {
         basalt_common::fetch::install_tls_provider();
         let (hold, stream) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let sup = Supervisor::new(engine(hold.clone(), stream.clone()).await, "k".into(), Arc::new(Hub::default()));
+        let sup = Supervisor::new(engine(hold.clone(), stream.clone()).await, Arc::new(Hub::default()));
         sup.set(State::Running, None);
         let app = axum::Router::new().fallback(move |m: axum::http::Method, r: axum::extract::Request| {
             let sup = sup.clone();
@@ -458,21 +468,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_engine_listens_on_loopback_only() {
-        let l = Launch {
+    fn launch(host: &str, port: u16, key: bool) -> Launch {
+        Launch {
             engine_dir: "/e".into(),
             engine_tag: "v0.7.3".into(),
             config: "/d/basalt_config.json".into(),
-            key_file: "/d/engine.key".into(),
+            binding: Binding {
+                host: host.into(),
+                port,
+                setting: "engine_port",
+                key_file: key.then(|| "/d/engine.key".into()),
+            },
             wrapper: vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--".into()],
             libs: "/d/cuda/13.1.0.3".into(),
-        };
-        let argv = command_line(&l, 18080);
+        }
+    }
+
+    #[test]
+    fn the_engine_argv_follows_its_binding() {
+        let argv = command_line(&launch("127.0.0.1", 18080, true));
         assert_eq!(argv[0], "systemd-run");
         assert_eq!(argv[4], crate::engine::source::engine_binary(std::path::Path::new("/e")).display().to_string());
-        let tail = &argv[argv.len() - 4..];
-        assert_eq!(tail, ["--host", "127.0.0.1", "--port", "18080"]);
+        assert_eq!(argv[argv.len() - 4..], ["--host", "127.0.0.1", "--port", "18080"]);
         assert!(argv.windows(2).any(|w| w[0] == "--api-key-file" && w[1] == "/d/engine.key"));
+
+        let argv = command_line(&launch("0.0.0.0", 8080, true));
+        assert_eq!(argv[argv.len() - 4..], ["--host", "0.0.0.0", "--port", "8080"]);
+        assert!(argv.contains(&"--api-key-file".to_string()));
+
+        let argv = command_line(&launch("0.0.0.0", 8080, false));
+        assert_eq!(argv[argv.len() - 4..], ["--host", "0.0.0.0", "--port", "8080"]);
+        assert!(!argv.contains(&"--api-key-file".to_string()));
     }
 }

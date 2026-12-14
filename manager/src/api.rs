@@ -92,7 +92,12 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     h.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ")
 }
 
-async fn guard(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+/// Set by the guard on every request: the caller proved the owner secret (a process on this machine that can read the
+/// data folder), not just a paired device's token.
+#[derive(Clone, Copy)]
+struct Owner(bool);
+
+async fn guard(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
     let lan = app.settings.read().unwrap().lan;
     if !source_allowed(peer.ip(), lan) {
         return ApiError(StatusCode::FORBIDDEN, "this address may not use the Manager".into()).into_response();
@@ -101,7 +106,9 @@ async fn guard(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: R
     let open = matches!(path, "/m/v1/hello" | "/m/v1/pair/start" | "/m/v1/pair/finish");
     let token = bearer(req.headers()).unwrap_or("");
     let owner_only = path == "/m/v1/pair/direct";
-    let ok = open || app.devices.is_owner(token) || (!owner_only && app.devices.check(token));
+    let owner = app.devices.is_owner(token);
+    let ok = open || owner || (!owner_only && app.devices.check(token));
+    req.extensions_mut().insert(Owner(owner));
     if !ok {
         return ApiError(StatusCode::UNAUTHORIZED, "missing or unknown device token: pair this device first".into())
             .into_response();
@@ -121,6 +128,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/machine", get(machine))
         .route("/m/v1/hardware", get(hardware))
         .route("/m/v1/settings", get(settings_get).patch(settings_patch))
+        .route("/m/v1/share", get(share_get).patch(share_patch))
+        .route("/m/v1/share/key", post(share_regenerate))
         .route("/m/v1/engine", get(engine))
         .route("/m/v1/engine/releases", get(releases))
         .route("/m/v1/engine/install", post(engine_install))
@@ -306,6 +315,109 @@ async fn settings_patch(State(app): S, Json(b): Json<SettingsPatch>) -> R {
     Ok(Json(json!(s)))
 }
 
+/// The API-sharing page of Settings: the switch, port and key mode, the addresses to reach the engine at, the model
+/// names clients put in their model field, and the key itself for the owner only.
+async fn share_get(State(app): S, axum::Extension(Owner(owner)): axum::Extension<Owner>) -> R {
+    Ok(Json(share_view(&app, owner).await?))
+}
+
+async fn share_view(app: &App, owner: bool) -> Result<Value, ApiError> {
+    let (s, key_file) = {
+        let s = app.settings.read().unwrap();
+        (s.clone(), app.paths.engine_key())
+    };
+    let addresses = tokio::task::spawn_blocking(crate::share::addresses).await.map_err(|e| fail(e.to_string()))?;
+    let mut v = json!({
+        "share_api": s.share_api, "share_port": s.share_port, "share_key": s.share_key,
+        "addresses": addresses, "models": model_aliases(app),
+    });
+    if owner {
+        v["key"] = json!(crate::share::read_or_create_key(&key_file).map_err(fail)?);
+    }
+    Ok(v)
+}
+
+/// The aliases of the config's models: what a client puts in its model field.
+fn model_aliases(app: &App) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(app.paths.config()) else { return Vec::new() };
+    let v: Value = serde_json::from_str(&config::strip_comments(&text)).unwrap_or(Value::Null);
+    v["models"]
+        .as_array()
+        .map(|m| m.iter().filter_map(|m| m["alias"].as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharePatch {
+    share_api: Option<bool>,
+    share_port: Option<u16>,
+    share_key: Option<bool>,
+}
+
+fn engine_up(app: &App) -> bool {
+    matches!(app.sup.status().state, crate::server::State::Running | crate::server::State::Starting)
+}
+
+/// Start the engine again with the current settings: stop it if it is up, then start it, when `wanted`.
+async fn restart_engine(app: &App, wanted: bool) -> Result<(), String> {
+    if wanted {
+        if engine_up(app) {
+            app.sup.stop().await?;
+        }
+        start_engine(app).await?;
+    }
+    Ok(())
+}
+
+async fn share_patch(
+    State(app): S,
+    axum::Extension(Owner(owner)): axum::Extension<Owner>,
+    Json(b): Json<SharePatch>,
+) -> R {
+    let (before, after) = {
+        let mut s = app.settings.write().unwrap();
+        let before = s.clone();
+        if let Some(p) = b.share_port {
+            crate::share::check_port(p, &s).map_err(bad)?;
+            s.share_port = p;
+        }
+        if let Some(on) = b.share_api {
+            s.share_api = on;
+        }
+        if let Some(k) = b.share_key {
+            s.share_key = k;
+        }
+        (before, s.clone())
+    };
+    let changed =
+        (before.share_api, before.share_port, before.share_key) != (after.share_api, after.share_port, after.share_key);
+    if changed {
+        crate::settings::save(&app.paths, &after).map_err(fail)?;
+        let was_up = engine_up(&app);
+        if let Err(e) = restart_engine(&app, was_up).await {
+            // the settings that did not start stay out: the engine comes back as it was
+            *app.settings.write().unwrap() = before.clone();
+            crate::settings::save(&app.paths, &before).map_err(fail)?;
+            let _ = restart_engine(&app, was_up).await;
+            return Err(bad(e));
+        }
+        app.hub.log("manager", &format!("API sharing: {}", if after.share_api { "on" } else { "off" }));
+    }
+    Ok(Json(share_view(&app, owner).await?))
+}
+
+/// Write a new engine key and restart the engine with it.
+async fn share_regenerate(State(app): S, axum::Extension(Owner(owner)): axum::Extension<Owner>) -> R {
+    if !owner {
+        return Err(ApiError(StatusCode::FORBIDDEN, "only this machine's own app can replace the key".into()));
+    }
+    crate::share::new_key(&app.paths.engine_key()).map_err(fail)?;
+    let was_up = engine_up(&app);
+    restart_engine(&app, was_up).await.map_err(bad)?;
+    Ok(Json(share_view(&app, owner).await?))
+}
+
 fn active_dir(app: &App) -> Option<PathBuf> {
     install::active(&app.paths).map(|(_, d)| d)
 }
@@ -367,6 +479,7 @@ fn switcher(app: &App) -> Switcher {
         http: app.http.clone(),
         wrapper: s.engine_wrapper.clone(),
         keep: s.engine_keep,
+        binding: crate::share::binding(&app.paths, &s),
         health_timeout: switch::HEALTH_TIMEOUT,
     }
 }
@@ -642,16 +755,12 @@ pub(crate) async fn start_engine(app: &App) -> Result<(), String> {
     if !app.paths.config().exists() {
         return Err("there is no config yet: add a model first".into());
     }
-    let wrapper = app.settings.read().unwrap().engine_wrapper.clone();
+    let (wrapper, binding) = {
+        let s = app.settings.read().unwrap();
+        (s.engine_wrapper.clone(), crate::share::binding(&app.paths, &s))
+    };
     let libs = cuda::ensure_job(&app.http, &app.paths, &app.hub).await?;
-    app.sup.start(Launch {
-        engine_dir: dir,
-        engine_tag: tag,
-        config: config_path,
-        key_file: app.paths.engine_key(),
-        wrapper,
-        libs,
-    })
+    app.sup.start(Launch { engine_dir: dir, engine_tag: tag, config: config_path, binding, wrapper, libs })
 }
 
 async fn server_stop(State(app): S) -> R {

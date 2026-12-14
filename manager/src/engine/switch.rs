@@ -106,6 +106,7 @@ pub struct Switcher {
     pub http: reqwest::Client,
     pub wrapper: Vec<String>,
     pub keep: usize,
+    pub binding: crate::share::Binding,
     /// How long a started engine has to answer its health check with its model loaded.
     pub health_timeout: Duration,
 }
@@ -251,7 +252,7 @@ impl Switcher {
             engine_dir: self.paths.engines().join(tag),
             engine_tag: tag.to_string(),
             config: config_for(&self.paths, tag),
-            key_file: self.paths.engine_key(),
+            binding: self.binding.clone(),
             wrapper: self.wrapper.clone(),
             libs: super::cuda::ready(&self.paths)
                 .ok_or("the CUDA libraries are not fetched yet: start the engine once")?,
@@ -428,7 +429,13 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_foreve
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let hub = Arc::new(Hub::default());
             Switcher {
-                sup: Supervisor::new(port, "k".into(), hub.clone()),
+                sup: Supervisor::new(port, hub.clone()),
+                binding: crate::share::Binding {
+                    host: "127.0.0.1".into(),
+                    port,
+                    setting: "engine_port",
+                    key_file: Some(paths.engine_key()),
+                },
                 hub,
                 http,
                 wrapper: Vec::new(),

@@ -27,6 +27,11 @@ pub struct Settings {
     pub model_dirs: Vec<ModelDir>,
     /// The port `basalt serve` listens on, always on 127.0.0.1.
     pub engine_port: u16,
+    /// Serve the engine's API on this machine's network (0.0.0.0 on `share_port`) instead of loopback only.
+    pub share_api: bool,
+    pub share_port: u16,
+    /// Shared engine needs the API key. Off only takes effect while `share_api` is on.
+    pub share_key: bool,
     /// A command the engine is started under, such as `systemd-run --user --scope --`.
     pub engine_wrapper: Vec<String>,
     /// The GitHub repository engine releases come from.
@@ -35,6 +40,7 @@ pub struct Settings {
     pub engine_keep: usize,
 }
 
+pub const DEFAULT_SHARE_PORT: u16 = 8080;
 pub const DEFAULT_ENGINE_KEEP: usize = 3;
 
 impl Default for Settings {
@@ -45,6 +51,9 @@ impl Default for Settings {
             lan: false,
             model_dirs: Vec::new(),
             engine_port: DEFAULT_ENGINE_PORT,
+            share_api: false,
+            share_port: DEFAULT_SHARE_PORT,
+            share_key: true,
             engine_wrapper: Vec::new(),
             engine_repo: "jesdga95/basalt".into(),
             engine_keep: DEFAULT_ENGINE_KEEP,
@@ -231,6 +240,21 @@ mod tests {
         let problems = crate::config::check(&text, None, &paths.root);
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].message, format!("{} does not exist", model.display()));
+    }
+
+    #[test]
+    fn the_share_keys_default_off_and_unknown_neighbours_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().to_path_buf());
+        let s = load(&paths).unwrap();
+        assert!(!s.share_api && s.share_key);
+        assert_eq!(s.share_port, DEFAULT_SHARE_PORT);
+        std::fs::write(paths.settings(), r#"{"share_api": true, "share_port": 18391, "share_key": false}"#).unwrap();
+        let s = load(&paths).unwrap();
+        assert!(s.share_api && !s.share_key);
+        assert_eq!(s.share_port, 18391);
+        std::fs::write(paths.settings(), r#"{"share_prot": 1}"#).unwrap();
+        assert!(load(&paths).unwrap_err().contains("unknown field"));
     }
 
     #[test]

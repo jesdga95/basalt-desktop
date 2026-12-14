@@ -17,7 +17,7 @@ use futures_util::stream;
 use serde_json::{json, Value};
 
 #[derive(Clone)]
-struct Key(String);
+struct Key(Option<String>);
 
 /// The configured model: its alias (the id it is served as) and its file name. Any model but the stand-in "fake" also
 /// gets a real-looking frame (two cards, a request history) for the screenshots.
@@ -82,7 +82,11 @@ async fn main() {
         );
         return;
     }
-    let key = std::fs::read_to_string(arg("--api-key-file")).unwrap_or_default().trim().to_string();
+    // started without --api-key-file the engine takes any request, as the real one does
+    let key = args
+        .iter()
+        .any(|a| a == "--api-key-file")
+        .then(|| std::fs::read_to_string(arg("--api-key-file")).unwrap_or_default().trim().to_string());
     let cfg: Value =
         std::fs::read_to_string(arg("--config")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let first = &cfg["models"][0];
@@ -235,7 +239,9 @@ fn plan(gpu: &str, mode: &str, kv: &str, context: u64) -> String {
 }
 
 async fn guard(State(Key(k)): State<Key>, req: Request, next: Next) -> Response {
-    let ok = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) == Some(&format!("Bearer {k}"));
+    let ok = k.as_ref().is_none_or(|k| {
+        req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) == Some(&format!("Bearer {k}"))
+    });
     if ok {
         next.run(req).await
     } else {

@@ -10,6 +10,7 @@ import { api, req, S } from "../store";
 import type { Machine } from "./first";
 import { confirmDialog, formDialog, type Ask } from "../dialog";
 import { pick } from "../picker";
+import { mask, maskedSnippet, portProblem, snippets, urls, type Share } from "../share";
 import { act, page, shell, type View } from "./view";
 
 interface Problem { at: string; message: string }
@@ -69,7 +70,7 @@ const supportHtml = (): string => `<p class="h2 gap">Support Basalt</p><div clas
 
 export function settingsView(): View {
   const el = page("scroll", `<div class="page"><h1>Settings</h1><p class="sub"></p>`
-    + `<div class="s-top"></div><div class="s-config"></div><div class="s-cache"></div><div class="s-files"></div><div class="s-hw"></div><div class="s-servers"></div><div class="s-devices"></div><div class="s-versions"></div><div class="s-support"></div></div>`);
+    + `<div class="s-top"></div><div class="s-config"></div><div class="s-cache"></div><div class="s-files"></div><div class="s-hw"></div><div class="s-servers"></div><div class="s-devices"></div><div class="s-api"></div><div class="s-versions"></div><div class="s-support"></div></div>`);
   const box = (k: string) => el.querySelector(`.s-${k}`) as HTMLElement;
   html(box("support"), supportHtml());
   let path = "", saved = "", draft = "", schema = false, check: Check | null = null, history: Saved[] = [];
@@ -80,6 +81,9 @@ export function settingsView(): View {
   /** What each confirming button asks in the dialog, by its key. */
   const asks = new Map<string, Ask>();
   let checkTimer = 0, hwTimer = 0;
+  // the API section: what the Manager says, whether the key shows, the port's error, the disclosures, and the texts the copy buttons hold
+  let share: Share | null = null, keyShown = false, portError = "", shareBusy = false, othersOpen = false, snipOpen = false;
+  let copies: string[] = [];
   /** Edits asked for on the way here (a pack to add, Salty's entry), applied to the draft once the file is loaded. */
   const pending: ((text: string) => string)[] = [];
 
@@ -106,11 +110,13 @@ export function settingsView(): View {
   }
 
   async function loadRest(): Promise<void> {
-    const [s, d, sto, m, e, md] = await Promise.all([
+    const [s, d, sto, m, e, md, sh] = await Promise.all([
       req<Settings>("GET", "/m/v1/settings"), req<Device[]>("GET", "/m/v1/devices").catch(() => []),
       req<Storage>("GET", "/m/v1/storage").catch(() => null), req<{ local: Pack[] }>("GET", "/m/v1/models").catch(() => ({ local: [] as Pack[] })),
       req<{ active: string | null }>("GET", "/m/v1/engine").catch(() => ({ active: null })), req<Machine>("GET", "/m/v1/machine").catch(() => null),
+      req<Share>("GET", "/m/v1/share").catch(() => null),
     ]);
+    share = sh;
     settings = s; devices = d; st = sto; packs = m.local.slice().sort((a, b) => b.size - a.size); engineTag = e.active ?? ""; machine = md;
     draw();
     clearTimeout(hwTimer);
@@ -297,13 +303,86 @@ export function settingsView(): View {
       : `<p class="pnull">No other device can reach ${esc(S.machine?.name ?? "this server")}.</p>`) + `</div><p class="pnull">A revoked device needs a new pairing code to come back.</p>`);
   }
 
+  /** The API section: one switch, and everything needed to use the shared API once it is on. */
+  function drawApi(): void {
+    copies = [];
+    const copy = (text: string, label = "Copy"): string => {
+      copies.push(text);
+      return `<button type="button" class="icon" data-cp="${copies.length - 1}" title="${esc(label)}" aria-label="${esc(label)}">${ic("copy")}</button>`;
+    };
+    const onOff = (name: string, on: boolean): string => `<div class="seg" role="group">`
+      + `<button type="button" data-${name}="1" aria-pressed="${on}"${shareBusy ? " disabled" : ""}>On</button>`
+      + `<button type="button" data-${name}="0" aria-pressed="${!on}"${shareBusy ? " disabled" : ""}>Off</button></div>`;
+    if (!share) { html(box("api"), ""); return; }
+    const sh = share;
+    const head = `<p class="h2 gap">API</p><div class="list">`
+      + `<div class="mrow two wrap"><div><b>Share the API on my network</b><span>Apps on other computers can use this server's models through the OpenAI and Anthropic APIs.</span></div>${onOff("shareapi", sh.share_api)}</div>`;
+    if (!sh.share_api) {
+      html(box("api"), `${head}</div><p class="pnull">Only this computer's Basalt app can reach the engine.</p>`);
+      return;
+    }
+    const [first, ...others] = sh.addresses;
+    const needKey = sh.share_key;
+    const key = needKey ? sh.key : undefined;
+    const label = (a: { kind: string; interface: string }): string => (a.kind === "tailscale" ? "Tailscale" : a.interface);
+    const rows: string[] = [];
+    rows.push(`<div class="mrow two"><div><b>Port</b><span>From 1024 to 65535</span></div><label class="fld"><input type="text" inputmode="numeric" data-sport value="${esc(sh.share_port)}" aria-label="Port"${shareBusy ? " disabled" : ""}></label></div>`);
+    if (first) {
+      const u = urls(first.address, sh.share_port);
+      rows.push(`<div class="mrow"><div><b>OpenAI</b><span>Base URL</span></div><code>${esc(u.openai)}</code>${copy(u.openai)}</div>`);
+      rows.push(`<div class="mrow"><div><b>Anthropic</b><span>Base URL</span></div><code>${esc(u.anthropic)}</code>${copy(u.anthropic)}</div>`);
+    } else {
+      rows.push(`<p class="pnull">This computer has no private network address to share on.</p>`);
+    }
+    if (sh.models.length) {
+      rows.push(`<div class="mrow two wrap"><div><b>Model names</b><span>Put one in the client's model field.</span></div><div class="chips">${sh.models.map((m) => { copies.push(m); return `<button type="button" class="chip mono" data-cp="${copies.length - 1}" title="Copy">${esc(m)}</button>`; }).join("")}</div></div>`);
+    }
+    if (needKey) {
+      rows.push(`<div class="mrow wrap"><div><b>API key</b><span>${key ? "Clients send it as their API key." : "Only the owner of this server can see the key."}</span></div>`
+        + (key ? `<code class="keyv">${esc(keyShown ? key : mask(key))}</code>` : "<span></span>")
+        + `<div class="acts2">`
+        + (key ? `<button type="button" class="btn" data-keyshow>${keyShown ? "Hide" : "Show"}</button><button type="button" class="btn" data-cp="${(copies.push(key), copies.length - 1)}">Copy</button>` : "")
+        + askBtn("regen", "Regenerate", { title: "Regenerate the key?", text: "Apps using the old key stop working until you paste the new one.", yes: "Regenerate", danger: true })
+        + `</div></div>`);
+    }
+    rows.push(`<div class="mrow two wrap"><div><b>Require a key</b><span>${needKey ? "Apps send the key above." : "Apps connect without a key."}</span></div>${onOff("sharekey", needKey)}</div>`);
+    const sn = first ? snippets(first.address, sh.share_port, needKey ? (key ?? "<your key>") : undefined, sh.models[0] ?? "model").map((s) => `<div class="snip"><div><b>${esc(s.name)}</b>${copy(s.text)}</div><pre class="mono">${esc(maskedSnippet(s.text, key))}</pre></div>`).join("") : "";
+    const more = others.length
+      ? `<details class="more" data-more${othersOpen ? " open" : ""}><summary>Other addresses</summary><div class="list">${others.map((a) => {
+        const u = urls(a.address, sh.share_port).openai;
+        return `<div class="mrow"><div><b>${esc(label(a))}</b><span>OpenAI base URL</span></div><code>${esc(u)}</code>${copy(u)}</div>`;
+      }).join("")}</div></details>` : "";
+    const use = first ? `<details class="more" data-snips${snipOpen ? " open" : ""}><summary>Use it from…</summary><div class="snips">${sn}</div></details>` : "";
+    html(box("api"), `${head}${rows.join("")}${more}${use}</div>`
+      + (portError ? `<p class="err">${esc(portError)}</p>` : "")
+      + (!needKey ? `<p class="warnline">Anyone on your network can use this server's models.</p>` : "")
+      + (machine?.os === "windows" ? `<p class="pnull">Windows may ask to allow Basalt through the firewall.</p>` : ""));
+  }
+
+  /** Change the sharing settings; the engine restarts when it is running. */
+  async function setShare(patch: Record<string, unknown>): Promise<void> {
+    shareBusy = true; drawApi();
+    const r = await act(() => req<Share>("PATCH", "/m/v1/share", patch));
+    shareBusy = false;
+    if (r) { share = r; portError = ""; void shell.refreshServer(); }
+    drawApi();
+  }
+
+  async function regenerateKey(): Promise<void> {
+    shareBusy = true; drawApi();
+    const r = await act(() => req<Share>("POST", "/m/v1/share/key"));
+    shareBusy = false;
+    if (r) { share = r; keyShown = false; shell.toast("Made a new key. Paste it into the apps that use this server.", true); void shell.refreshServer(); }
+    drawApi();
+  }
+
   function drawVersions(): void {
     html(box("versions"), `<p class="h2 gap">Versions</p><div class="list">`
       + `<div class="mrow two"><div><b>App</b><span>Basalt for this computer</span></div><div class="spd"><b>0.1.0</b></div></div>`
       + `<div class="mrow"><div><b>Engine versions kept</b><span>Besides the current one, so switching back needs no download</span></div><div class="spd"><b>${esc(settings?.engine_keep ?? 3)}</b></div><button type="button" class="btn" data-keep>Change</button></div></div>`);
   }
 
-  function draw(): void { drawTop(); drawConfig(); drawCache(); drawFiles(); drawHw(); drawServers(); drawDevices(); drawVersions(); }
+  function draw(): void { drawTop(); drawConfig(); drawCache(); drawFiles(); drawHw(); drawServers(); drawDevices(); drawApi(); drawVersions(); }
 
   async function save(): Promise<void> {
     busy = "save"; drawConfig();
@@ -340,6 +419,7 @@ export function settingsView(): View {
   function confirmed(key: string): void {
     const [what, id] = [key.split(":")[0], key.slice(key.indexOf(":") + 1)];
     if (what === "rollback") { void act(() => req("POST", "/m/v1/config/rollback", { id })).then(async () => { viewing = null; draft = ""; await act(loadConfig); }); return; }
+    if (what === "regen") { void regenerateKey(); return; }
     if (what === "clear") { void clearCache(); return; }
     if (what === "del") { void act(() => req("DELETE", "/m/v1/models/file", { file: id })).then(() => loadRest()); return; }
     if (what === "revoke") { void act(() => req("DELETE", `/m/v1/devices/${id}`)).then(() => loadRest()); return; }
@@ -356,6 +436,13 @@ export function settingsView(): View {
       if (a) void confirmDialog(a).then((yes) => { if (yes) { confirmed(key); draw(); } });
       return;
     }
+    const cp = t.closest<HTMLElement>("[data-cp]");
+    if (cp) { void navigator.clipboard.writeText(copies[Number(cp.dataset.cp)]).then(() => shell.toast("Copied.", true)); return; }
+    const sa = t.closest<HTMLElement>("[data-shareapi]");
+    if (sa) { void setShare({ share_api: sa.dataset.shareapi === "1" }); return; }
+    const sk = t.closest<HTMLElement>("[data-sharekey]");
+    if (sk) { void setShare({ share_key: sk.dataset.sharekey === "1" }); return; }
+    if (t.closest("[data-keyshow]")) { keyShown = !keyShown; drawApi(); return; }
     const dir = t.closest<HTMLElement>("[data-dir]");
     if (dir) {
       const now = settings?.model_dirs.find((d) => !d.writable) ?? settings?.model_dirs.find((d) => d.writable);
@@ -396,6 +483,19 @@ export function settingsView(): View {
     if (use) { void shell.selectMachine(use.dataset.use as string).catch((x) => shell.toast(errText(x))); return; }
     if (t.closest("[data-add]")) shell.go("machines", "add");
   });
+  // the port is saved when its field is left or Enter is pressed
+  el.addEventListener("change", (e) => {
+    const f = e.target as HTMLInputElement;
+    if (!f.matches("[data-sport]")) return;
+    portError = portProblem(f.value);
+    if (portError) { drawApi(); return; }
+    if (Number(f.value) !== share?.share_port) void setShare({ share_port: Number(f.value) }); else drawApi();
+  });
+  el.addEventListener("toggle", (e) => {
+    const d = e.target as HTMLElement;
+    if (d.matches("[data-more]")) othersOpen = (d as HTMLDetailsElement).open;
+    if (d.matches("[data-snips]")) snipOpen = (d as HTMLDetailsElement).open;
+  }, true);
   /** Ask Salty about the config, the editor's text attached; a config he answers with comes back to the editor. */
   function askSalty(q: string): void {
     void shell.salty().send(q, [{ name: "basalt_config.json", size: draft.length, text: draft }]);

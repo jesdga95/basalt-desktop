@@ -17,6 +17,7 @@ mod sample;
 mod server;
 mod settings;
 mod setup;
+mod share;
 mod storage;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -114,7 +115,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
     let owner = auth::new_owner_token(&paths)?;
     let devices = auth::Devices::load(&paths, owner)?;
     let hub = Arc::new(events::Hub::default());
-    let sup = server::Supervisor::new(s.engine_port, basalt_common::util::random_token(), hub.clone());
+    let sup = server::Supervisor::new(share::binding(&paths, &s).port, hub.clone());
     let addrs = bind_addrs(s.port, s.lan);
     let (name, port, lan) = (s.name.clone(), s.port, s.lan);
     let app = Arc::new(api::App {

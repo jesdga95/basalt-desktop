@@ -1,0 +1,49 @@
+// Settings > API against a box on 127.0.0.1 (test/e2e/box.sh; E2E_BOX_PORT, E2E_BOX_CODE, E2E_API_PORT: the share port).
+// Turns sharing on, checks the URLs, key, chips and snippets the section shows, turns the key requirement off, regenerates
+// the key through the modal, and turns sharing off again.
+module.exports = async (h) => {
+  const { js, click, until, wait, shot } = h;
+  const port = Number(process.env.E2E_API_PORT);
+  if (!port) throw new Error("set E2E_API_PORT");
+  await require("./onb.cjs").pairBox(h);
+  await require("./onb.cjs").nav(h, "settings");
+  const sec = `document.querySelector(".page .s-api")`;
+  await until(`${sec}?.textContent.includes("Share the API on my network")`, "the API section");
+  const text = () => js(`${sec}.textContent`);
+  if (!(await text()).includes("Only this computer's Basalt app can reach the engine.")) throw new Error("the off line is missing");
+  await shot("api-01-off", ".page .s-api");
+
+  await click(".page .s-api [data-shareapi='1']");
+  await until(`${sec}.querySelector("[data-sport]")`, "the port field", 60000);
+  await js(`(() => { const i = ${sec}.querySelector("[data-sport]"); i.value = "80"; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  await until(`${sec}.querySelector(".err")`, "the port error");
+  await js(`(() => { const i = ${sec}.querySelector("[data-sport]"); i.value = "${port}"; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  await until(`!${sec}.querySelector(".err") && ${sec}.textContent.includes(":${port}/v1")`, "the URLs on the new port", 60000);
+  const t = await text();
+  if (!t.includes("OpenAI") || !t.includes("Anthropic") || !t.includes("Model names")) throw new Error(`the section is missing rows: ${t}`);
+  await shot("api-02-on", ".page .s-api");
+
+  await js(`${sec}.querySelector("[data-more] summary")?.click()`);
+  await wait(300);
+  await shot("api-03-others", ".page .s-api");
+
+  await js(`${sec}.querySelector("[data-snips] summary").click()`);
+  await wait(300);
+  if (/Key: [0-9a-f]{64}/.test(await text())) throw new Error("a snippet shows the key");
+  await shot("api-04-snippets", ".page .s-api");
+
+  // a paired device is not told the key (the owner route only): the row says so and Regenerate is refused by the Manager
+  if (!(await text()).includes("Only the owner of this server can see the key.")) throw new Error("the key row is wrong");
+  await click(".page .s-api [data-confirm='regen']");
+  await until(`document.querySelector(".dlg [data-dyes]")`, "the regenerate modal");
+  await shot("api-05-regenerate");
+  await click(".dlg [data-dno]");
+  await wait(500);
+
+  await click(".page .s-api [data-sharekey='0']");
+  await until(`${sec}.textContent.includes("Anyone on your network can use this server's models.")`, "the warning", 60000);
+  await shot("api-06-no-key", ".page .s-api");
+
+  await click(".page .s-api [data-shareapi='0']");
+  await until(`${sec}.textContent.includes("Only this computer's Basalt app can reach the engine.")`, "off again", 60000);
+};

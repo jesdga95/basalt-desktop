@@ -724,3 +724,19 @@ button.mfit:hover > span:last-child { color: var(--fg); }
 .dlg.live { width: min(1040px, 94vw); }
 .dlg-cols { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 32px; align-items: start; }
 .dlg-live { display: flex; flex-direction: column; gap: 16px; min-width: 0; min-height: 240px; }
+
+/* Settings > API: a wrapped description, model chips, the disclosures and the client snippets */
+.mrow.wrap > div > span { white-space: normal; overflow: visible; }
+.mrow .keyv { color: var(--fg); letter-spacing: .5px; }
+.mrow .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.chip { padding: 4px 10px; border-radius: 7px; background: var(--card2); color: var(--fg2); font-size: 12.5px; }
+.chip:hover { color: var(--fg); }
+.warnline { color: var(--warn); font-size: 14px; margin-top: 8px; }
+.more { margin-top: 6px; }
+.more > summary { cursor: pointer; color: var(--fg2); font-size: 13px; padding: 10px 2px; list-style: none; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary:hover { color: var(--fg); }
+.snips { display: grid; gap: 6px; }
+.snip { background: var(--card); border-radius: 10px; padding: 12px 18px; }
+.snip > div { display: flex; align-items: center; justify-content: space-between; }
+.snip pre { margin: 6px 0 0; color: var(--fg2); white-space: pre-wrap; overflow-wrap: anywhere; }
