@@ -116,6 +116,14 @@ const STATUS_WORD: Record<Status, string> = { ready: "Ready", starting: "Startin
 export const hs = (st: Status, label = STATUS_WORD[st]): string =>
   `<svg class="hs ${st}" width="8" height="9" viewBox="0 0 10 11" shape-rendering="geometricPrecision" role="img" aria-label="${esc(label)}"><title>${esc(label)}</title><path d="M5 0.3l4.5 2.6v5.2L5 10.7 0.5 8.1V2.9z"/></svg>`;
 
+/** The one loader: a grey hexagon outline with a light running around its edge, for work under way (a reply
+ * thinking, a busy button, a loading panel). A wait for a result (measuring, the engine starting) is the pulsing
+ * status mark instead. 13-14 px inline, 28 px centred in a panel. */
+export const hexLoad = (size = 14, label = "Loading"): string => {
+  const p = "M5 0.3l4.5 2.6v5.2L5 10.7 0.5 8.1V2.9z";
+  return `<svg class="hl" width="${size}" height="${Math.round(size * 1.1)}" viewBox="-0.5 -0.5 11 12" role="img" aria-label="${esc(label)}"><path class="base" d="${p}"/><path class="glow" pathLength="100" d="${p}"/><path class="lit" pathLength="100" d="${p}"/></svg>`;
+};
+
 /** "+3 −1" in the add and remove colours; the minus count is left out when it is zero. */
 export const counts = (a: number, d: number): string => `<span class="add">+${a}</span>${d ? ` <span class="del">\u2212${d}</span>` : ""}`;
 

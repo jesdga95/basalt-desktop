@@ -3,7 +3,7 @@
 // the conversation cache, the model files, the drives and cards, the servers this app knows, the devices that may
 // reach this one, and the versions kept; a support section at the foot. Everything comes from the server's Manager, so it reads the same remotely.
 import type { MachineInfo } from "../../shared/api";
-import { ago, diffRows, errText, esc, gb, hs, html, ic, midCut, size } from "../dom";
+import { ago, diffRows, errText, esc, gb, hexLoad, hs, html, ic, midCut, size } from "../dom";
 import { checkJson, highlight, pointerLine, type SyntaxProblem } from "../jsoncode";
 import { addPack, applyEngine, applyEntry, engineSetting, type Entry } from "../entry";
 import { api, req, S } from "../store";
@@ -180,7 +180,7 @@ export function settingsView(): View {
     html(box("config"), `<p class="h2 gap">Config file</p>${line}`
       + `<div class="code"><div class="gut" aria-hidden="true"></div><div class="stack"><pre aria-hidden="true"></pre><textarea spellcheck="false" wrap="off" autocapitalize="off" aria-label="basalt_config.json">${esc(draft)}</textarea></div></div>`
       + `<div class="cfgbar"><div class="checks"></div>${dirty ? `<button type="button" class="btn bare" data-discard>Discard</button>` : ""}`
-      + `<button type="button" class="btn primary" data-save disabled>${busy === "save" ? "Saving" : running ? "Save and restart" : "Save"}</button></div>` + historyHtml());
+      + `<button type="button" class="btn primary" data-save disabled>${busy === "save" ? `${hexLoad(13)}Saving` : running ? "Save and restart" : "Save"}</button></div>` + historyHtml());
     const ta = box("config").querySelector("textarea") as HTMLTextAreaElement;
     ta.addEventListener("input", () => {
       const was = draft !== saved;

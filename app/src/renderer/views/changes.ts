@@ -4,7 +4,7 @@
 // the loaded model drafts. Discarding asks first, in the one dialog.
 import type { ChatFolder } from "../../shared/api";
 import { confirmDialog, formDialog } from "../dialog";
-import { counts, diffRows, errText, esc, ic, type IconName } from "../dom";
+import { counts, diffRows, errText, esc, hexLoad, ic, type IconName } from "../dom";
 import { LETTER, age, branchProblem, commitLabel, splitPath } from "../gitfmt";
 import { loadedModel } from "../store";
 import { shell } from "./view";
@@ -338,7 +338,7 @@ export class Changes {
   /* ---- drawing ---- */
 
   private diffBlock(key: string): string {
-    return `<div class="diff">${this.diffs.has(key) ? diffRows(this.diffs.get(key) || "") || "<div>No difference</div>" : "<div>Reading the diff</div>"}</div>`;
+    return `<div class="diff">${this.diffs.has(key) ? diffRows(this.diffs.get(key) || "") || "<div>No difference</div>" : `<div>${hexLoad(13)} Reading the diff</div>`}</div>`;
   }
 
   private fileRow(key: string, path: string, code: string, added: number | null, removed: number | null, acts: string, title = path): string {
@@ -367,7 +367,7 @@ export class Changes {
     const files = this.files.get(c.hash);
     const undo = i === 0 && (c.unpushed || !g.remote);
     return `<div class="gc open">${head}<div class="gcd">${c.body ? `<p class="gbody">${esc(c.body)}</p>` : ""}`
-      + `<div class="chg">${files ? files.map((f) => this.fileRow(`c:${c.hash}:${f.path}`, f.path, f.code, f.added, f.removed, "")).join("") || '<p class="gwait">No files of this folder</p>' : '<p class="gwait">Reading the commit</p>'}</div>`
+      + `<div class="chg">${files ? files.map((f) => this.fileRow(`c:${c.hash}:${f.path}`, f.path, f.code, f.added, f.removed, "")).join("") || '<p class="gwait">No files of this folder</p>' : `<p class="gwait">${hexLoad(13)} Reading the commit</p>`}</div>`
       + `<div class="gcacts">${iconBtn("data-gcopy", "copy", "Copy the hash")}${undo ? `<button type="button" class="glink" data-gundo>${ic("undo")}Undo commit</button>` : ""}<button type="button" class="glink" data-gfrom>${ic("branch")}Branch from here</button></div></div></div>`;
   }
 
@@ -380,7 +380,7 @@ export class Changes {
     if (!f) { ct.innerHTML = `${ic("branch")}<b>Changes</b>`; cb.innerHTML = `<p class="empty">Pick the chat's folder first</p>`; return; }
     if (!g) {
       ct.innerHTML = `${ic("folder")}<b>${esc(f.name)}</b>`;
-      cb.innerHTML = `<p class="empty">${esc(NOT_REPO.test(this.err) ? "This folder is not a git repository." : this.err || "Reading git")}</p>`;
+      cb.innerHTML = this.err ? `<p class="empty">${esc(NOT_REPO.test(this.err) ? "This folder is not a git repository." : this.err)}</p>` : `<div class="empty loading">${hexLoad(28)}<span>Reading git</span></div>`;
       return;
     }
     const history = this.view === "history";
@@ -393,7 +393,7 @@ export class Changes {
     if (history) {
       cb.innerHTML = this.commits.length
         ? `<div class="ghist">${this.commits.map((c, i) => this.commitRow(c, i)).join("")}</div>${this.more ? '<button type="button" class="glink gmore" data-gmore>Older commits</button>' : ""}`
-        : `<p class="empty">${g.head ? "Reading the history" : "No commits yet"}</p>`;
+        : (g.head ? `<div class="empty loading">${hexLoad(28)}<span>Reading the history</span></div>` : `<p class="empty">No commits yet</p>`);
       return;
     }
     const n = this.count();
@@ -404,14 +404,14 @@ export class Changes {
       foot.hidden = false;
       const model = loadedModel();
       foot.innerHTML = `<textarea data-msg aria-label="Commit message" placeholder="${this.drafting ? "Writing a message" : "Commit message"}" spellcheck="false">${esc(this.message)}</textarea>`
-        + `<button type="button" class="btn primary" data-commit>${this.busy === "commit" ? "Committing" : esc(commitLabel(g.staged.length))}</button>`
+        + `<button type="button" class="btn primary" data-commit>${this.busy === "commit" ? `${hexLoad(13)}Committing` : esc(commitLabel(g.staged.length))}</button>`
         + (this.drafted && this.message === this.drafted && model ? `<small>Message written by ${esc(model)}</small>` : "");
       this.commitState();
     } else if (this.committed || (g.ahead && g.remote)) {
       cb.innerHTML = (this.committed ? `<div class="okcard"><p>${ic("check")}Committed <code>${esc(this.committed.hash.slice(0, 7))}</code></p><p>${esc(this.committed.message.split("\n")[0])}</p></div>` : "") + note;
       if (g.remote && (g.ahead > 0 || !g.upstream)) {
         foot.hidden = false;
-        foot.innerHTML = `<button type="button" class="btn primary" data-push ${this.busy ? "disabled" : ""}>${this.busy === "push" ? "Pushing" : "Push to origin"}</button>`;
+        foot.innerHTML = `<button type="button" class="btn primary" data-push ${this.busy ? "disabled" : ""}>${this.busy === "push" ? `${hexLoad(13)}Pushing` : "Push to origin"}</button>`;
       }
     } else cb.innerHTML = `<p class="empty">No changes</p>${note}`;
   }

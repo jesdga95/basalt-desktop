@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alternatives, cardSegs, ctxWord, fixes, hostSegs, kvTable, longest, measuring, measuringCell, rowFit, runsMode, split, verdict, whyLine, type FitAnswer } from "../src/renderer/fit";
+import { alternatives, cardSegs, ctxWord, fixes, hostSegs, kvTable, longest, measuringCell, rowFit, runsMode, split, verdict, whyLine, type FitAnswer } from "../src/renderer/fit";
 import plans from "./fit-plans.json";
 import fake from "./fit-plans-fake.json";
 
@@ -187,13 +187,9 @@ describe("four and eight cards (fake plans)", () => {
 });
 
 describe("while a plan runs", () => {
-  it("shows the starting mark beside the words, and an outline of each card's bar and RAM's", () => {
-    const html = measuring(2);
-    expect(html).toContain('class="hs starting"');
-    expect(html).toContain("Measuring on your hardware");
-    expect(html.match(/class="sk fit-big"/g)).toHaveLength(3);
+  it("says it is measuring beside the pulsing starting mark", () => {
     expect(measuringCell()).toMatch(/hs starting[\s\S]*Measuring\u2026/);
-    for (const h of [html, measuringCell()]) expect(h).not.toMatch(/spin|dot|pill/);
+    expect(measuringCell()).not.toMatch(/spin|dot|pill/);
   });
   it("says what the running model frees on restart, only when the plan counted it", () => {
     expect(split(peer)).not.toContain("frees on restart");

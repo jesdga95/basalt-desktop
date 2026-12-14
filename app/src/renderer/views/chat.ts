@@ -4,7 +4,7 @@
 // The chat is made once and kept, so the conversation stays as it was while pages come and go.
 import type { ChatFolder, ChatSummary } from "../../shared/api";
 import { Convo } from "../convo";
-import { errText, esc, ic } from "../dom";
+import { errText, esc, hs, ic } from "../dom";
 import { pick } from "../picker";
 import type { Mode } from "../rows";
 import { api, loadedModel, modelComing, req, S } from "../store";
@@ -156,7 +156,7 @@ function makeChat(): Chat {
     if (goEl) { shell.go(goEl.dataset.go as "models"); return; }
     const start = t.closest<HTMLButtonElement>("[data-start]");
     if (start) {
-      start.disabled = true; start.textContent = "Starting";
+      start.disabled = true; start.innerHTML = `${hs("starting")}Starting`;
       void req("POST", "/m/v1/server/start").catch((x) => shell.toast(errText(x))).then(() => shell.refreshServer());
     }
   });

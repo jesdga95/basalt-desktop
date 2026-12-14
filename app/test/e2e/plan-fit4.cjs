@@ -1,7 +1,7 @@
 // The fit preview on a stand-in box of four cards (two RTX 5090s, two RTX 5060 Tis) and the stand-in engine
 // (tools/fake-engine), whose plans run peer up to 4 cards and split up to 8: the fit dialog of a 4-card split shows a
 // thin bar per card and one legend; in the settings a card alone that does not fit offers the bigger card and one more
-// card, the fix adds it with the gpu-mode, All runs every card as split, and peer is one press away. The shots are of
+// card, the fix adds it with the card mode, every card runs as split, and peer is one menu away. The shots are of
 // fake plans.
 // Needs the same variables as plan-agent.cjs, on a box made with E2E_BOX_GPU=fake-gpu-four. Nothing is fetched from the
 // internet.
@@ -25,7 +25,7 @@ module.exports = async (h) => {
 
   await require("./onb.cjs").pairBox(h);
   await require("./onb.cjs").nav(h, "models");
-  for (const id of ids) await until(`document.querySelector('.mrow[data-model="${id}"] .mfit .hs:not(.idle)')`, `the fit of ${id}`, 30000);
+  for (const id of ids) await until(`document.querySelector('.mrow[data-model="${id}"] .mfit .hs:not(.idle):not(.starting)')`, `the fit of ${id}`, 30000);
   const text = await js(`document.querySelector('${Q} .mfit > span:last-child').textContent`);
   if (text !== "Fits · 1M context") throw new Error(`the row says: ${text}`);
   await shot("fake4-catalog");
@@ -40,30 +40,43 @@ module.exports = async (h) => {
   await click(`.fit-dlg [data-x]`);
   await until(`!document.querySelector(".fit-dlg")`, "the fit dialog to close");
 
-  // settings: every card, split picked; the gpu-mode offers what the model runs
+  // settings: every card, split picked; the card mode offers what the model runs
+  const on = (v) => js(`document.querySelector('.ms-menu [data-k="gpu"][data-v="${v}"]').getAttribute("aria-selected") === "true"`);
+  /** The cards menu set to these cards (the menu stays open while they are toggled), then closed. */
+  const cards = async (want) => {
+    await click(`.dlg [data-open="gpu"]`);
+    for (const v of want) if (!(await on(v))) await click(`.ms-menu [data-k="gpu"][data-v="${v}"]`);
+    for (const v of ["0", "1", "2", "3"]) if (!want.includes(v) && (await on(v))) await click(`.ms-menu [data-k="gpu"][data-v="${v}"]`);
+    await js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await until(`!document.querySelector(".ms-menu") && document.querySelector(".dlg.ms")`, "the cards menu to close");
+  };
   await click(`[data-msettings="Qwen4-35B-A3B"]`);
-  await until(`document.querySelector(".dlg.live .dlg-live .fit-split.many") && !document.querySelector('.dlg [data-field="mode"]').hidden`, "the settings' split");
-  const modes = await js(`[...document.querySelectorAll('.dlg [data-field="mode"] [data-opt]')].map((b) => b.dataset.opt).join(",")`);
+  await until(`document.querySelectorAll(".ms-plan .ms-crow").length >= 4 && document.querySelector('.dlg [data-open="mode"]')`, "the settings' plan");
+  if ((await js(`document.querySelectorAll(".ms-plan .ms-legend").length`)) !== 1) throw new Error("the cards' rows do not share one legend");
+  if ((await js(`document.querySelector('.dlg [data-open="gpu"] b').textContent`)) !== "All 4 cards") throw new Error("the cards field does not say All 4 cards");
+  if ((await js(`document.querySelector('.dlg [data-open="mode"] b').textContent`)) !== "Split") throw new Error("split is not the mode picked");
+  await click(`.dlg [data-open="mode"]`);
+  const modes = await js(`[...document.querySelectorAll('.ms-menu [data-k="mode"]:not(:disabled)')].map((b) => b.dataset.v).join(",")`);
   if (modes !== "peer,split") throw new Error(`the modes offered: ${modes}`);
-  if ((await js(`document.querySelector('.dlg [data-opt="split"]').getAttribute("aria-pressed")`)) !== "true") throw new Error("split is not the mode picked");
+  await click(`.dlg [data-open="mode"]`);
   await shot("fake4-settings-split");
-  // from All, an RTX 5060 Ti alone: no gpu-mode, and 1M fp16 does not fit
-  await click(`.dlg [data-opt="2"]`);
-  await until(`document.querySelector('.dlg [data-field="mode"]').hidden && document.querySelector(".dlg-live .hs.offline") && document.querySelectorAll(".dlg-live .fit-fix button").length === 3`, "the card alone not to fit", 15000);
-  const fixes = await js(`[...document.querySelectorAll(".dlg-live .fit-fix button")].map((b) => b.textContent)`);
+  // an RTX 5060 Ti alone: no card mode, and 1M fp16 does not fit
+  await cards(["2"]);
+  await until(`!document.querySelector('.dlg [data-open="mode"]') && document.querySelectorAll(".ms-plan .fit-fix button").length === 3`, "the card alone not to fit", 15000);
+  const fixes = await js(`[...document.querySelectorAll(".ms-plan .fit-fix button")].map((b) => b.textContent)`);
   for (const want of ["Use the RTX 5090", "Add the RTX 5090", "Use 256K context"]) if (!fixes.includes(want)) throw new Error(`no fix "${want}": ${fixes}`);
   await shot("fake4-settings-no");
-  // adding the 5090 picks it beside the 5060 Ti, the gpu-mode with it, and it fits
-  await js(`[...document.querySelectorAll(".dlg-live .fit-fix button")].find((b) => b.textContent === "Add the RTX 5090").click()`);
-  await until(`document.querySelector('.dlg [data-opt="0"][aria-pressed="true"]') && document.querySelector('.dlg [data-opt="2"][aria-pressed="true"]') && !document.querySelector('.dlg [data-field="mode"]').hidden && document.querySelector(".dlg-live .hs.starting, .dlg-live .hs.ready")`, "the added card to make it fit", 15000);
+  // adding the 5090 picks it beside the 5060 Ti, the card mode with it, and it fits
+  await js(`[...document.querySelectorAll(".ms-plan .fit-fix button")].find((b) => b.textContent === "Add the RTX 5090").click()`);
+  await until(`document.querySelector('.dlg [data-open="gpu"] b').textContent === "0 · 5090 + 2 · 5060 Ti" && document.querySelector('.dlg [data-open="mode"]') && document.querySelector(".ms-plan .ms-verdict") && !document.querySelector(".ms-plan .fit-fix")`, "the added card to make it fit", 15000);
   await shot("fake4-settings-added");
-  // All, as peers: the main card and three peers
-  await click(`.dlg [data-opt="all"]`);
-  await click(`.dlg [data-opt="peer"]`);
-  await until(`(document.querySelector(".dlg-live .fit-split")?.textContent || "").includes("4 cards, the main card and its peers") && document.querySelector(".dlg-live .hs.ready")`, "the four cards as peers", 15000);
-  if ((await bars(".dlg-live")) < 4) throw new Error("the peers' split has no bar per card");
+  // every card, as peers
+  await cards(["0", "1", "2", "3"]);
+  await click(`.dlg [data-open="mode"]`);
+  await click(`.ms-menu [data-k="mode"][data-v="peer"]`);
+  await until(`document.querySelector('.dlg [data-open="mode"] b').textContent === "Peer" && document.querySelectorAll(".ms-plan .ms-crow").length >= 4 && !document.querySelector(".ms-plan[aria-busy]")`, "the four cards as peers", 15000);
   await shot("fake4-settings-peer");
-  await click(".dlg [data-dyes]");
+  await click(".dlg [data-save]");
   await until(`!document.querySelector(".dlg")`, "the dialog to close");
   await wait(300);
   const cfg = JSON.parse(fs.readFileSync(path.join(data, "basalt_config.json"), "utf8")).models[0];

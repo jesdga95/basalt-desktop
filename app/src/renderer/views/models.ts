@@ -8,9 +8,10 @@
 // plans run in the background (rowplans.ts), the rows on screen first, and each answer fills its own row. The settings
 // open at once from what the page holds; their plans run ahead of the list's.
 import { benchmark } from "../bench";
-import { confirmDialog, formDialog, panelDialog, refreshFields, updateField, type Field } from "../dialog";
-import { esc, ic, size } from "../dom";
-import { alternatives, ctxWord, fixes, kvTable, longest, mark, measuring, measuringCell, pickedCards, rowFit, runsMode, split, verdict, whyLine, type Draft, type FitAnswer, type Offered } from "../fit";
+import { confirmDialog, panelDialog } from "../dialog";
+import { esc, hexLoad, ic, size } from "../dom";
+import { alternatives, ctxWord, fixes, kvTable, mark, measuringCell, rowFit, runsMode, split, verdict, whyLine, type Draft, type FitAnswer, type Offered } from "../fit";
+import { cardsValue, KV_HINT, peerMost, pickerHtml, planHtml, quickHtml, type Choice, type PlanView } from "../modelsettings";
 import { Latest, RowPlans } from "../rowplans";
 import { hs } from "../dom";
 import { addPack, aliases, applyEntry, entryFor } from "../entry";
@@ -112,7 +113,7 @@ export function modelsView(): View {
    * quiet word under the name), the live speed, or the community's. */
   function speedCell(m: CatalogModel): string {
     const t = running(m), best = isLoaded(m) ? S.frame?.best?.decode?.tok_s : null;
-    if (t) return `${t.state === "verifying" ? "Checking" : `${Math.floor((t.done / t.total) * 100)}%`}${t.rate && t.state === "running" ? ` · ${Math.round(t.rate / 1e6)} MB/s` : ""}`;
+    if (t) return `${t.state === "verifying" ? `${hexLoad(13)} Checking` : `${Math.floor((t.done / t.total) * 100)}%`}${t.rate && t.state === "running" ? ` · ${Math.round(t.rate / 1e6)} MB/s` : ""}`;
     if (pausedOf(m) && !locals(m).length) return pausedWord(m);
     const paused = pausedOf(m) ? `<span class="spd-note">${esc(pausedWord(m))}</span>` : "";
     if (fits.get(m.id)?.memory?.verdict === "no") return paused;
@@ -250,8 +251,8 @@ export function modelsView(): View {
     const target = l?.model ? el.querySelector(`[data-model="${CSS.escape(l.model)}"]`) : el.querySelector(`[data-pack="${CSS.escape(p.path)}"]`);
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
   }
-  /** A model's own settings, its entry in the config, in the dialog beside the engine's plan of the draft: the split
-   * changes as the values do, and a draft that does not fit offers the changes that make it fit. Saving restarts a
+  /** A model's own settings, its entry in the config, beside the engine's plan of the draft (modelsettings.ts): the
+   * plan changes as the values do, and a draft that does not fit offers the changes that make it fit. Saving restarts a
    * running engine to use them. The dialog opens at once from what the page holds (the config, the cards, the KV
    * formats); the plans fill it in as they come, the newest draft's only, ahead of the list's. */
   function modelSettings(m: CatalogModel): void {
@@ -265,126 +266,194 @@ export function modelsView(): View {
       .catch((x: Error) => { if (signal?.aborted) throw x; return { error: x.message } as FitAnswer; });
     // what the page knows of the model: the list's plan of its entry, the engine's row while it runs
     const known = fits.get(m.id);
-    // the KV formats come from the model's row in the engine's /v1/models, else from the engine's plan, after Default
     const curKv = e.kv == null ? "" : String(e.kv);
     const row = modelRow(S.frame, e.alias);
     const kvOf = (planKv: FitAnswer["kv"]) => kvChoices(row?.kv ? row : planKv ? { kv: planKv } : row, curKv);
-    let kv = kvOf(known?.kv);
+    let kv = kvOf(known?.kv), ple = !!known?.memory?.host.ple_mode || e["ple-io"] != null;
     const max = m.maxContext;
-    const quick = [32768, 65536, 131072, 262144, 524288, 1048576].filter((n) => n < max).slice(-3).map((n) => ({ value: String(n), label: ctxWord(n) }))
-      .concat(max ? [{ value: String(max), label: `${ctxWord(max)}, the most` }] : []);
-    const fields: Field[] = [
-      { name: "ctx", label: "Context length, in tokens", type: "number", value: e["max-context"] == null ? "" : String(e["max-context"]), placeholder: "Engine default", suffix: max ? `Up to ${max.toLocaleString("en-US")}` : undefined, quick },
-    ];
-    const kvField = (): Field => ({ name: "kv", label: "KV cache", type: "choice", value: curKv, options: kv.options, when: () => !kv.hidden });
-    fields.push(kvField());
     const gpuNow = e.gpu == null ? "" : String(e.gpu);
-    const many = (gpu: string) => (gpu === "all" || (!gpu && !gpuNow) ? gpus.length : (gpu || gpuNow).split(",").filter(Boolean).length) > 1;
-    // the gpu-modes show at once; the engine's plans of each then say which the model does not run, and why
-    const modeNote: Record<string, string> = { peer: "The main card runs every layer; the others hold experts and help read prompts", split: "The layers are divided between the cards" };
+    const v: Record<string, string> = {
+      ctx: e["max-context"] == null ? "" : String(e["max-context"]), kv: curKv, gpu: gpuNow,
+      mode: e["gpu-mode"] === "split" ? "split" : "peer", ple: e["ple-io"] == null ? "" : String(e["ple-io"]),
+    };
+    // the gpu-modes the engine refuses for this model, and why; peer's most cards once a plan names it
     const why: Record<string, string> = {};
-    const modes = ["peer", "split"];
-    let modeNow = e["gpu-mode"] != null && modes.includes(String(e["gpu-mode"])) ? String(e["gpu-mode"]) : "peer";
-    const modeField = (): Field => ({
-      name: "mode", label: "How the cards work together", type: "choice", value: modeNow, when: (v) => many(v.gpu ?? gpuNow),
-      options: modes.map((k) => ({ value: k, label: k === "peer" ? "Peer" : "Split", note: modeNote[k], why: why[k] })),
-    });
-    if (gpus.length > 1) {
-      fields.push({ name: "gpu", label: "Cards", type: "cards", value: gpuNow, options: gpus.map((g) => ({ value: String(g.index), label: `${g.index} · ${g.name.replace(/^NVIDIA (GeForce )?/, "")}` })) });
-      fields.push(modeField());
-    }
-    // a model with an n-gram table reads it from the SSD or from RAM
-    const pleNow = e["ple-io"] == null ? "" : String(e["ple-io"]);
-    let ple = !!known?.memory?.host.ple_mode || !!pleNow;
-    fields.push({ name: "ple", label: "N-gram table", type: "choice", value: pleNow, when: () => ple, options: [{ value: "", label: "Default (from the SSD)" }, { value: "ram", label: "In RAM", note: "Faster reads; takes its size in RAM" }] });
+    let peerMax = 0, open: string | null = null, view: PlanView = known?.update ? { kind: "update" } : { kind: "measuring" };
+    const picked = (gpu = v.gpu): string[] => (gpu === "all" || !gpu ? gpus.map((g) => String(g.index)) : gpu.split(",").filter(Boolean));
+    const many = (gpu: string) => picked(gpu).length > 1;
     /** The entry the values make; with two cards or more, the gpu-mode picked. */
-    const draft = (v: Record<string, string>): Record<string, unknown> => {
-      const gpu = v.gpu == null ? gpuNow : v.gpu === "all" && !gpuNow ? "" : v.gpu === "all" ? gpus.map((g) => g.index).join(",") : v.gpu;
+    const draft = (x: Record<string, string>): Record<string, unknown> => {
+      const gpu = x.gpu === "all" && !gpuNow ? "" : x.gpu === "all" ? gpus.map((g) => g.index).join(",") : x.gpu;
       return {
-        "max-context": v.ctx ? Math.round(Number(v.ctx)) : null, kv: v.kv === undefined ? e.kv ?? null : v.kv || null, gpu: gpu || null,
-        "gpu-mode": many(gpu) ? v.mode || modeNow || null : null, "ple-io": v.ple === undefined ? e["ple-io"] ?? null : v.ple || null,
+        "max-context": x.ctx ? Math.round(Number(x.ctx)) : null, kv: x.kv || null, gpu: gpu || null,
+        "gpu-mode": many(x.gpu) ? x.mode || null : null, "ple-io": x.ple || null,
       };
     };
-    const offered: Offered = { kv: kv.hidden ? [] : kv.options.map((o) => o.value), gpus: gpus.map((g) => ({ value: String(g.index), label: g.name.replace(/^NVIDIA (GeForce )?/, ""), total: g.vram_mib })), modes: [...modes] };
+    const offered = (): Offered => ({ kv: kv.hidden ? [] : kv.options.map((o) => o.value), gpus: gpus.map((g) => ({ value: String(g.index), label: g.name.replace(/^NVIDIA (GeForce )?/, ""), total: g.vram_mib })), modes: ["peer", "split"].filter((k) => !modeWhy(k)) });
     const asDraft = (d: Record<string, unknown>, mm: FitAnswer["memory"]): Draft => ({ ctx: Number(d["max-context"] ?? mm?.context ?? 0), kv: String(d.kv ?? ""), gpu: String(d.gpu ?? ""), mode: String(d["gpu-mode"] ?? "") });
-    /** The entry a fix makes of the values. */
-    const fixed = (v: Record<string, string>, set: Record<string, string>) => draft({ ...v, ...set });
-    const show = (a: FitAnswer, v: Record<string, string>, box: HTMLElement, tried?: Map<string, FitAnswer>) => {
-      const mm = a.memory, d = draft(v), cards = pickedCards(asDraft(d, mm), offered).length;
-      const fx = fixes(a, asDraft(d, mm), offered, tried);
-      const mode = cards > 1 && mm && mm.cards.length <= 2 ? `<p class="fit-note">${d["gpu-mode"] === "split" ? "The layers are divided between the cards, each layer's KV cache on its card (split)." : "Experts that do not fit on the main card go to the next card first, then to RAM (peer)."}</p>` : "";
-      box.innerHTML = `<div class="fit-verdict">${mark(a)}<span>${esc(verdict(a).word)}</span></div>${mm?.verdict === "no" ? `<p class="fit-note" title="${esc(mm.why)}">${esc(whyLine(a))}</p>` : ""}`
-        + (fx.length ? `<div class="fit-fix">${fx.map((f) => `<button type="button" class="btn" data-set="${esc(JSON.stringify(f.set))}">${esc(f.label)}</button>`).join("")}</div>` : "")
-        + `${split(a)}${mode}${mm ? `<p class="fit-note">${mm.verdict === "no" ? "" : `Up to ${ctxWord(longest(mm))} context starts with ${esc(mm.kv)} KV. `}From the engine's own plan of these settings: the placement it does at load, with nothing allocated.</p>` : ""}`;
+    const modeWhy = (k: string): string | undefined => why[k] ?? (k === "peer" && peerMax && picked().length > peerMax ? `Max ${peerMax} cards` : undefined);
+    const problem = (): string => {
+      if (!v.ctx) return "";
+      const n = Number(v.ctx);
+      if (!Number.isInteger(n) || n < 1024) return "The context length is a whole number of at least 1,024 tokens.";
+      if (max && n > max) return `${m.name} reads at most ${max.toLocaleString("en-US")} tokens.`;
+      return "";
     };
-    /** The plan of the values, then of the card changes that might make a start that does not fit fit. */
-    const planAndFixes = async (x: Record<string, string>, signal: AbortSignal): Promise<{ a: FitAnswer; tried: Map<string, FitAnswer> }> => {
-      const a = await plan({ ...e, ...draft(x) }, signal);
-      const tried = new Map<string, FitAnswer>();
-      for (const f of alternatives(a, asDraft(draft(x), a.memory), offered)) tried.set(f.label, await plan({ ...e, ...fixed(x, f.set) }, signal));
-      return { a, tried };
+    const short = (name: string) => name.replace(/^NVIDIA (GeForce )?/, "");
+    const gb = (mib: number) => `${Math.round(mib / 1024)} GB`;
+
+    /** The settings' fields, as menus. */
+    const fieldsHtml = (): string => {
+      const kvOpts: Choice[] = kv.options.map((o) => ({ value: o.value, label: o.value ? o.label : "Default", hint: o.value ? (o.note ?? KV_HINT[o.value] ?? "") : (/\((.+)\)/.exec(o.label)?.[1] ?? "Engine default") }));
+      const kvCur = kvOpts.find((o) => o.value === v.kv) ?? kvOpts[0];
+      let out = kv.hidden ? "" : pickerHtml("kv", "KV cache", kvOpts, [v.kv], open === "kv", kvCur.label, kvCur.hint);
+      if (gpus.length > 1) {
+        const on = picked(), cardOpts: Choice[] = gpus.map((g) => ({ value: String(g.index), label: gpus.length > 2 ? `${g.index} · ${short(g.name).replace(/^RTX /, "")}` : short(g.name), hint: gb(g.vram_mib) }));
+        const names = cardOpts.filter((c) => on.includes(c.value)).map((c) => c.label);
+        const sum = gpus.filter((g) => on.includes(String(g.index))).reduce((n, g) => n + g.vram_mib, 0);
+        out += pickerHtml("gpu", "Cards", cardOpts, on, open === "gpu", cardsValue(names, on, gpus.length), gb(sum));
+        if (on.length > 1) {
+          const modes: Choice[] = [{ value: "peer", label: "Peer", hint: "Expert overflow", why: modeWhy("peer") }, { value: "split", label: "Split", hint: "Layers divided", why: modeWhy("split") }];
+          const cur = modes.find((x) => x.value === v.mode) ?? modes[0];
+          out += pickerHtml("mode", "Card mode", modes, [v.mode], open === "mode", cur.label, cur.why ?? cur.hint);
+        }
+      }
+      if (ple) {
+        const opts: Choice[] = [{ value: "", label: "From the SSD", hint: "Default" }, { value: "ram", label: "In RAM", hint: "Faster reads" }];
+        const cur = opts.find((x) => x.value === v.ple) ?? opts[0];
+        out += pickerHtml("ple", "N-gram table", opts, [v.ple], open === "ple", cur.label, cur.hint);
+      }
+      return out;
+    };
+    const quick = [131072, 262144, 524288, 1048576].filter((n) => !max || n <= max);
+    let card: HTMLElement | null = null, tried = new Map<string, FitAnswer>();
+    const drawFields = () => {
+      if (!card) return;
+      (card.querySelector(".ms-pickers") as HTMLElement).innerHTML = fieldsHtml();
+      (card.querySelector(".ms-quick") as HTMLElement).innerHTML = quickHtml(quick, Number(v.ctx));
+      const p = problem(), err = card.querySelector(".ms-err") as HTMLElement;
+      err.textContent = p;
+      (card.querySelector("[data-save]") as HTMLButtonElement).disabled = !!p;
+    };
+    const drawPlan = () => {
+      if (!card) return;
+      const box = card.querySelector(".ms-planbox") as HTMLElement;
+      if (view.kind === "plan") {
+        const a = view.a, d = draft(v);
+        view = { ...view, fixes: fixes(a, asDraft(d, a.memory), offered(), tried), why: a.memory?.verdict === "no" ? whyLine(a) : undefined };
+      }
+      box.innerHTML = planHtml(view);
+      box.style.opacity = "1";
     };
     /** What the first plan says that the page did not know: the KV formats, the n-gram table, then which gpu-modes run. */
     let learned = false;
     const learn = (a: FitAnswer) => {
       if (learned) return;
       learned = true;
-      if (!row?.kv && !known?.kv && a.kv) { kv = kvOf(a.kv); offered.kv = kv.hidden ? [] : kv.options.map((o) => o.value); updateField({ ...kvField(), value: undefined }); }
-      if (!ple && a.memory?.host.ple_mode) { ple = true; refreshFields(); }
+      if (!row?.kv && !known?.kv && a.kv) kv = kvOf(a.kv);
+      if (a.memory?.host.ple_mode) ple = true;
+      drawFields();
       if (gpus.length < 2) return;
       void (async () => {
-        for (const k of modes) {
+        for (const k of ["peer", "split"]) {
           const p = await plan({ ...e, gpu: gpus.slice(0, 2).map((g) => g.index).join(","), "gpu-mode": k }).catch(() => null);
           if (p && !runsMode(p)) why[k] = (p.error ?? "").replace(/^gpu-mode \w+: /, "");
         }
-        offered.modes = modes.filter((k) => !why[k]);
-        if (!Object.keys(why).length) return;
-        // a mode the model does not run is not kept picked: the other one is, and planned
-        const input = document.querySelector<HTMLInputElement>('.dlg input[name="mode"]');
-        const pick = input && why[input.value] && offered.modes[0] ? offered.modes[0] : undefined, dlg = input?.closest(".dlg");
-        if (why[modeNow] && offered.modes[0]) modeNow = offered.modes[0];
-        updateField({ ...modeField(), value: pick });
-        if (pick) dlg?.dispatchEvent(new Event("input", { bubbles: true }));
+        // peer on every card: the engine says how many cards it takes at most
+        if (!why.peer && !peerMax && gpus.length > 2) {
+          const p = await plan({ ...e, gpu: gpus.map((g) => g.index).join(","), "gpu-mode": "peer" }).catch(() => null);
+          if (p) peerMax = peerMost(p);
+        }
+        // a mode the model does not run is not kept picked
+        if (modeWhy(v.mode)) { const other = ["peer", "split"].find((k) => !modeWhy(k)); if (other) { v.mode = other; changed(); return; } }
+        drawFields();
       })();
     };
-    let seq = 0, timer: ReturnType<typeof setTimeout> | undefined;
-    void formDialog({
-      title: `${m.name} settings`,
-      text: `Its entry in basalt_config.json on ${S.machine?.name ?? "the server"}.${running ? " The engine restarts to use them." : ""}`,
-      fields,
-      yes: running ? "Save and restart" : "Save",
-      check: (x) => {
-        if (!x.ctx) return "";
-        const n = Number(x.ctx);
-        if (!Number.isInteger(n) || n < 1024) return "The context length is a whole number of at least 1,024 tokens.";
-        if (max && n > max) return `${m.name} reads at most ${max.toLocaleString("en-US")} tokens.`;
-        return "";
+    let first = true, timer: ReturnType<typeof setTimeout> | undefined, slow: ReturnType<typeof setTimeout> | undefined;
+    /** The values changed: the fields again, then the plan of the newest draft. A plan that takes a moment shows the
+     * measuring state; one that comes back at once replaces the last without it. */
+    const changed = () => {
+      if (modeWhy(v.mode)) { const other = ["peer", "split"].find((k) => !modeWhy(k)); if (other) v.mode = other; }
+      drawFields();
+      if (problem()) return;
+      clearTimeout(timer);
+      clearTimeout(slow);
+      const box = card?.querySelector(".ms-planbox") as HTMLElement | null;
+      if (box && view.kind === "plan") box.style.opacity = ".6";
+      if (!first) slow = setTimeout(() => { if (view.kind !== "update") { view = { kind: "measuring" }; drawPlan(); } }, 600);
+      timer = setTimeout(() => {
+        const ask = asks.next(), x = { ...v };
+        void (async () => {
+          const a = await plan({ ...e, ...draft(x) }, ask.signal);
+          if (peerMost(a)) peerMax = peerMost(a);
+          const t = new Map<string, FitAnswer>();
+          for (const f of alternatives(a, asDraft(draft(x), a.memory), offered())) t.set(f.label, await plan({ ...e, ...draft({ ...x, ...f.set }) }, ask.signal));
+          return { a, t };
+        })().then(({ a, t }) => {
+          if (!ask.current()) return;
+          clearTimeout(slow);
+          tried = t;
+          view = a.update ? { kind: "update" } : { kind: "plan", a, fixes: [] };
+          drawPlan();
+          learn(a);
+          // a draft past peer's most cards runs split
+          if (modeWhy(v.mode)) changed(); else if (peerMax) drawFields();
+        }, () => undefined);
+      }, first ? 0 : 250);
+      first = false;
+    };
+    const engine = running ? `${hs("ready", "Running")}Running` : `${hs("idle", "Stopped")}Stopped`;
+    void panelDialog<Record<string, string>>({
+      label: `${m.name} settings`, cls: "dlg ms", key: "msettings",
+      escape: () => { if (!open) return false; open = null; drawFields(); return true; },
+      build(c, done) {
+        card = c;
+        c.innerHTML = `<div class="ms-head"><div><h2>${esc(m.name)}</h2><p><code>basalt_config.json</code></p></div><div class="ms-eng">${engine}</div></div>`
+          + `<div class="ms-body"><div class="ms-form"><div class="ms-f"><label class="ms-lbl" for="ms-ctx">Context</label><div class="ms-inp"><input id="ms-ctx" name="ctx" type="number" value="${esc(v.ctx)}" placeholder="Default" spellcheck="false"><span>${max ? `Max ${ctxWord(max)}` : ""}</span></div><div class="ms-quick"></div></div><div class="ms-pickers"></div></div>`
+          + `<div class="ms-planbox" aria-live="polite"></div></div>`
+          + `<div class="ms-foot"><span class="ms-err"></span><button class="btn" type="button" data-cancel-settings>Cancel</button><button class="btn primary" type="button" data-save>${running ? "Save and restart" : "Save"}</button></div>`;
+        drawFields();
+        drawPlan();
+        changed();
+        const input = c.querySelector("#ms-ctx") as HTMLInputElement;
+        input.addEventListener("input", () => { v.ctx = input.value.trim(); changed(); });
+        c.addEventListener("click", (ev) => {
+          const t = ev.target as HTMLElement;
+          const opener = t.closest<HTMLElement>("[data-open]");
+          if (opener) { open = open === opener.dataset.open ? null : (opener.dataset.open as string); drawFields(); return; }
+          const item = t.closest<HTMLButtonElement>("[data-k]");
+          if (item && !item.disabled) {
+            const k = item.dataset.k as string, val = item.dataset.v as string;
+            if (k === "gpu") {
+              // cards toggle, at least one stays on, and the menu stays open
+              const on = new Set(picked());
+              if (on.has(val) && on.size > 1) on.delete(val); else on.add(val);
+              const ids = gpus.map((g) => String(g.index)).filter((x) => on.has(x));
+              v.gpu = ids.length === gpus.length ? "all" : ids.join(",");
+            } else { v[k] = val; open = null; }
+            changed();
+            return;
+          }
+          const q = t.closest<HTMLElement>("[data-ctx]");
+          if (q) { v.ctx = q.dataset.ctx as string; input.value = v.ctx; changed(); return; }
+          const fix = t.closest<HTMLElement>("[data-set]");
+          if (fix) { Object.assign(v, JSON.parse(fix.dataset.set as string) as Record<string, string>); input.value = v.ctx; changed(); return; }
+          if (t.closest("[data-update]")) { done(null); shell.go("engine"); return; }
+          if (t.closest("[data-cancel-settings]")) { done(null); return; }
+          if (t.closest("[data-save]")) { if (!problem()) done({ ...v }); return; }
+          // a click anywhere else closes an open menu
+          if (open && !t.closest(".ms-menu")) { open = null; drawFields(); }
+        });
+        input.focus();
       },
-      live: (x, box) => {
-        const n = Number(x.ctx);
-        if (x.ctx && (!Number.isInteger(n) || n < 1024 || (max && n > max))) return;
-        const first = ++seq === 1;
-        // the first plan: the panel waits in the space the split takes; later ones dim the split shown until theirs lands
-        if (first) box.innerHTML = measuring(pickedCards(asDraft(draft(x), undefined), offered).length);
-        else box.style.opacity = ".6";
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          const ask = asks.next();
-          void planAndFixes(x, ask.signal).then(({ a, tried }) => {
-            if (!ask.current() || !box.isConnected) return;
-            show(a, x, box, tried);
-            box.style.opacity = "1";
-            learn(a);
-          }, () => undefined);
-        }, first ? 0 : 250);
-      },
-    }).then(async (v) => {
+    }).then(async (got) => {
       asks.stop();
       clearTimeout(timer);
-      if (!v) return;
+      clearTimeout(slow);
+      if (!got) return;
       await act(async () => {
         const cfg = await req<{ text: string }>("GET", "/m/v1/config");
-        const text = applyEntry(cfg.text, { alias: e.alias, model: l.path, ...draft(v) });
+        const text = applyEntry(cfg.text, { alias: e.alias, model: l.path, ...draft(got) });
         await req("PUT", "/m/v1/config", { text });
         if (running) { await req("POST", "/m/v1/server/stop"); await req("POST", "/m/v1/server/start"); await shell.refreshServer(); }
         shell.toast(`Saved ${m.name}'s settings${running ? "; the engine is starting again" : ""}.`, true);

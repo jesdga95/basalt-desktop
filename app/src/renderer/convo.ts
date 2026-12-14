@@ -3,7 +3,7 @@
 // and draws the patches of turns the agent sends back. The chat and Salty's panel each hold one.
 import type { AgentEvent, ToolCall } from "../shared/api";
 import { chatLevel, fit, levels, rememberLevel, takesImages, think } from "./thinking";
-import { counts, diffRows, errText, esc, ic, lightbox, num } from "./dom";
+import { counts, diffRows, errText, esc, hexLoad, ic, lightbox, num } from "./dom";
 import { render, split } from "./markdown";
 import { rowFor, type AgentKind, type Mode } from "./rows";
 import { HTML, IMAGE } from "./views/project";
@@ -577,7 +577,7 @@ export class Convo {
     this.frame = requestAnimationFrame(() => { this.frame = 0; this.draw(); this.chrome(); });
   }
 
-  /** One tool call as a quiet step: an icon by kind (a spinner while it runs), the verb, the target and its outcome.
+  /** One tool call as a quiet step: an icon by kind (the loader while it runs), the verb, the target and its outcome.
    * A done step opens to its diff, output or result; a running command streams its output below. */
   private stepRow(c: ToolCall, res: Turn | undefined): string {
     const r = rowFor(this.opts.kind(), c, this.opts.folder?.() ?? "");
@@ -603,7 +603,7 @@ export class Convo {
     const can = !running && !!detail;
     // a command shows its output while it runs
     const open = (running && c.function.name === "run" && !!res?.output) || (can && this.openRows.has(c.id));
-    return `<div class="st"><button type="button" class="srow${open ? " open" : ""}${denied ? " denied" : ""}" data-row="${esc(c.id)}"${can ? "" : " disabled"}>${running ? '<i class="spin"></i>' : ic(r.icon)}`
+    return `<div class="st"><button type="button" class="srow${open ? " open" : ""}${denied ? " denied" : ""}" data-row="${esc(c.id)}"${can ? "" : " disabled"}>${running ? hexLoad(14) : ic(r.icon)}`
       + `<span>${esc(verb)}${r.arg ? ` <code>${esc(r.arg)}</code>` : ""}</span><em${failed ? ' class="bad"' : waits ? ' class="wait"' : ""}>${meta}</em>${ic("chev", `chev${can ? "" : " ghost"}`)}</button>`
       + (open ? `<div class="sdet">${detail}</div>` : "") + `</div>`;
   }
@@ -753,9 +753,9 @@ export class Convo {
     let line: string;
     if (now?.kind === "step") {
       const r = rowFor(this.opts.kind(), now.call, this.opts.folder?.() ?? "");
-      line = `<i class="spin"></i><span>${esc(r.doing)}${r.arg ? ` <code>${esc(r.arg)}</code>` : ""}</span>${count}`;
-    } else if (now) line = `<i class="spin"></i><span>Thinking</span>${count}`;
-    else if (active && !g.rest.some((x) => x.kind === "text")) line = `<i class="spin"></i><span>Working</span>${count}`;
+      line = `${hexLoad(14)}<span>${esc(r.doing)}${r.arg ? ` <code>${esc(r.arg)}</code>` : ""}</span>${count}`;
+    } else if (now) line = `${hexLoad(14)}<span>Thinking</span>${count}`;
+    else if (active && !g.rest.some((x) => x.kind === "text")) line = `${hexLoad(14)}<span>Working</span>${count}`;
     else line = `${ic("chev")}<span>${esc(foldLabel(g.fold, took, (at) => this.secs(at)))}</span>`;
     const anow = now?.kind === "thought" && this.opts.tools ? `<button type="button" class="anow" data-anow>Answer now</button>` : "";
     const open = only ? this.thinkOpen.has(only.at) : this.foldWork.has(i);
@@ -783,12 +783,12 @@ export class Convo {
     return x.thinking ? `<div class="tthink" data-tlive></div>` : `<div class="tthink">${esc(x.text)}</div>`;
   }
 
-  /** A step or a thought inside the fold. A thought opens to its text ("Thinking" with a spinner while it runs). */
+  /** A step or a thought inside the fold. A thought opens to its text ("Thinking" with the loader while it runs). */
   private itemRow(x: Item): string {
     if (x.kind === "step") return this.stepRow(x.call, x.res);
     if (x.kind !== "thought") return "";
     const open = this.thinkOpen.has(x.at);
-    return `<div class="st"><button type="button" class="srow${open ? " open" : ""}" data-thought="${x.at}" aria-expanded="${open}">${x.thinking ? '<i class="spin"></i>' : ic("bulb")}`
+    return `<div class="st"><button type="button" class="srow${open ? " open" : ""}" data-thought="${x.at}" aria-expanded="${open}">${x.thinking ? hexLoad(14) : ic("bulb")}`
       + `<span>${esc(thoughtLabel(x.thinking, this.secs(x.at)))}</span><em></em>${ic("chev", "chev")}</button>`
       + (open ? `<div class="sdet">${this.thoughtText(x)}</div>` : "") + `</div>`;
   }

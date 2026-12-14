@@ -99,7 +99,7 @@ module.exports = async (h) => {
   if (!(await js(`document.querySelector("${C} [data-think]").textContent.includes("High")`))) throw new Error("the picker does not show High");
   await ask(C, "[think] a while");
   await until(`document.querySelector("${C} .fhead [data-anow]")`, "Answer now while it thinks", 20000);
-  if (await js(`!document.querySelector("${C} .fhead .ghead .spin") || [...document.querySelectorAll("${C} .msg.a")].pop().querySelector(".ghead").textContent !== "Thinking"`)) throw new Error("the fold's line does not say Thinking with the spinner");
+  if (await js(`!document.querySelector("${C} .fhead .ghead .hl") || [...document.querySelectorAll("${C} .msg.a")].pop().querySelector(".ghead").textContent !== "Thinking"`)) throw new Error("the fold's line does not say Thinking with the loader");
   await shot("agent-thinking-answer-now");
   await click(`${C} .fhead [data-anow]`);
   await until(`${lastAnswer(C)}.includes("The answer, straight away.")`, "the answer after Answer now", 15000);
@@ -151,7 +151,7 @@ module.exports = async (h) => {
   // one fold per turn: a thought, a read, a note with a listing, a thought and the answer; while it works the fold's
   // line says what it does now, and once it ends everything before the answer is in it, in order
   await ask(C, "[mix] look around");
-  await until(`${last}.querySelector(".ghead .spin") && ${last}.querySelector(".ghead span")?.textContent === "Thinking" && ${last}.querySelector(".ghead em")?.textContent === "5 steps"`, "the live line thinking after 2 tools", 20000);
+  await until(`${last}.querySelector(".ghead .hl") && ${last}.querySelector(".ghead span")?.textContent === "Thinking" && ${last}.querySelector(".ghead em")?.textContent === "5 steps"`, "the live line thinking after 2 tools", 20000);
   if (await js(`${last}.querySelectorAll(".steps").length !== 1 || !${last}.querySelector(".fhead [data-anow]") || !!${last}.querySelector(".steps.open")`)) throw new Error("the live turn is not one folded line with Answer now");
   await until(`${lastAnswer(C)}.includes("nothing else in the folder needs it")`, "the mixed turn's answer", 20000);
   await idle(C, "the mixed turn to end");

@@ -2,7 +2,7 @@
 // without Basalt yet, set up over SSH (which pairs inside the session). The first screen on a computer without a GPU,
 // and "Add a server" in the server menu.
 import type { FoundManager, InstallProgress, MachineInfo } from "../../shared/api";
-import { errText, esc, html } from "../dom";
+import { errText, esc, hexLoad, html } from "../dom";
 import { api, S } from "../store";
 import { parseCode, wholeCode } from "../code";
 import { page, shell, type View } from "./view";
@@ -54,7 +54,7 @@ export function machinesView(): View {
       h = `<section class="screen"><h1>Enter the code from ${esc(who)}.</h1>`
         + `<p class="lede">On that PC, run <code>basalt-manager pair</code> and type the code it prints. Or pair over SSH, which needs no code.</p>`
         + `<div class="code">${[0, 1, 2].map((i) => `<input data-code="${i}" maxlength="3" value="${esc(lan.code[i])}" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="Code, part ${i + 1} of 3">`).join("<i>–</i>")}</div>`
-        + `${err()}<div class="actions"><button type="button" class="btn primary" data-pair ${lan.busy ? "disabled" : ""}>${lan.busy ? "Connecting" : "Connect"}</button><button type="button" class="quiet" data-obback="${lan.fromAddr ? "addr" : "list"}">Back</button></div></section>`;
+        + `${err()}<div class="actions"><button type="button" class="btn primary" data-pair ${lan.busy ? "disabled" : ""}>${lan.busy ? `${hexLoad(13)}Connecting` : "Connect"}</button><button type="button" class="quiet" data-obback="${lan.fromAddr ? "addr" : "list"}">Back</button></div></section>`;
     } else {
       h = `<section class="screen"><h1>Set up Basalt on a PC over SSH.</h1>`
         + `<p class="lede">Basalt signs in with your SSH keys, installs itself on the PC and pairs with this ${mac ? "Mac" : "PC"}. No code needed.</p>`
@@ -63,7 +63,7 @@ export function machinesView(): View {
         + `<div class="field"><label for="o-opts">SSH options, if you need any</label><input id="o-opts" class="mono" data-sshargs placeholder="-p 2222 -i ~/.ssh/server" value="${esc(ssh.args)}" spellcheck="false" autocomplete="off"></div>`
         + (ssh.steps.length ? `<p class="note">${esc(ssh.steps.at(-1)!.step)}</p>` : "")
         + (ssh.error ? `<p class="err">${esc(ssh.error)}</p>` : "")
-        + `<div class="actions"><button type="button" class="btn primary" data-install ${ssh.busy ? "disabled" : ""}>${ssh.busy ? "Installing" : "Install and connect"}</button><button type="button" class="quiet" data-obback="list">Back</button></div></section>`;
+        + `<div class="actions"><button type="button" class="btn primary" data-install ${ssh.busy ? "disabled" : ""}>${ssh.busy ? `${hexLoad(13)}Installing` : "Install and connect"}</button><button type="button" class="quiet" data-obback="list">Back</button></div></section>`;
     }
     html(el.querySelector(".obin") as HTMLElement, h);
     const first = obStep === "pair" ? [...el.querySelectorAll<HTMLInputElement>("[data-code]")].find((b) => b.value.length < 3) : el.querySelector<HTMLInputElement>(obStep === "ssh" ? "[data-sshhost]" : "[data-host]");

@@ -80,6 +80,11 @@ async fn main() {
         if let Some(ms) = std::env::var("BASALT_FAKE_PLAN_MS").ok().and_then(|v| v.parse().ok()) {
             std::thread::sleep(Duration::from_millis(ms));
         }
+        // BASALT_FAKE_PLAN_OLD: an engine from before the plan's memory section (the app offers the update)
+        if std::env::var_os("BASALT_FAKE_PLAN_OLD").is_some() {
+            println!("{}", json!({"cards": [], "error": ""}));
+            return;
+        }
         println!(
             "{}",
             plan(
@@ -183,11 +188,14 @@ fn plan(gpu: &str, mode: &str, kv: &str, context: u64, reclaim: &str) -> String 
         return h.to_string();
     }
     let total = |d: usize| box_cards[d].1;
-    let others = std::process::Command::new("pgrep")
-        .args(["-x", "basalt"])
-        .output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout).lines().filter(|p| p.trim() != std::process::id().to_string()).count()
+    // other running copies of this stand-in (a running engine), matched by binary so no real engine on the box counts
+    let me = std::env::current_exe().ok();
+    let others = std::fs::read_dir("/proc")
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok_and(|p| p != std::process::id()))
+                .filter(|e| std::fs::read_link(e.path().join("exe")).ok() == me)
+                .count()
         })
         .unwrap_or(0) as u64;
     let held = |d: usize| if d == 0 { others * (20_480 << 20) } else { 0 };

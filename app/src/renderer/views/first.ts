@@ -2,7 +2,7 @@
 // the setup progress while the Manager fetches the engine, NVIDIA's cuBLAS and the model at the same time and loads
 // it, and the Ready screen with the speed measured on a real answer. A check that fails replaces the lede with one
 // plain sentence and its fix. The styles are in onboarding.css.
-import { esc, gb, hero, html, size } from "../dom";
+import { esc, gb, hero, hexLoad, html, size } from "../dom";
 import { api, loadedModel, req, S, type SetupState } from "../store";
 import { act, page, shell, type View } from "./view";
 
@@ -210,7 +210,7 @@ export function firstView(): View {
     return `<section class="screen"><h1>Your ${esc(card())} can run ${esc(short)}${s.speed_tps ? ` at up to ${s.speed_tps} tok/s` : ""}.</h1>`
       + `<p class="lede">${esc(there)}</p>`
       + `<div class="pick"><h2>${esc(name)}</h2><div class="size"><b>${esc(dl)}</b>${have ? "" : "to download"}</div><p>${esc(facts)}</p></div>`
-      + `<div class="actions"><button type="button" class="btn primary" data-primary data-setup ${loaded && !starting ? "" : "disabled"}>${starting ? "Starting" : `Get ${esc(short)} and start`}</button>`
+      + `<div class="actions"><button type="button" class="btn primary" data-primary data-setup ${loaded && !starting ? "" : "disabled"}>${starting ? `${hexLoad(13)}Starting` : `Get ${esc(short)} and start`}</button>`
       + `<button type="button" class="quiet" data-models>Choose another model</button></div></section>`;
   }
 
@@ -238,7 +238,7 @@ export function firstView(): View {
     const loading = st.step === "load" || st.step === "start" || st.step === "config";
     const doneAll = st.state === "done";
     parts.push({ label: `Load into the ${card()}`, right: doneAll ? "Done" : loading ? "Loading" : "Next", done: doneAll, pct: doneAll ? 100 : 0, wait: !loading && !doneAll, busy: loading && !doneAll });
-    const rows = parts.map((p) => `<div class="part${p.done ? " done" : ""}${p.wait ? " wait" : ""}"><span>${esc(p.label)}</span><em>${esc(p.right)}</em><div class="track${p.busy ? " busy" : ""}"><i style="width:${p.pct}%"></i></div></div>`).join("");
+    const rows = parts.map((p) => `<div class="part${p.done ? " done" : ""}${p.wait ? " wait" : ""}"><span>${esc(p.label)}</span><em>${p.busy ? hexLoad(13) : ""}${esc(p.right)}</em><div class="track"><i style="width:${p.pct}%"></i></div></div>`).join("");
     const lede = S.machine?.kind === "local" ? "If you close Basalt, downloads pick up where they stopped next time." : `You can close this window. Setup keeps going on ${where()}.`;
     return `<section class="screen"><h1>Setting up ${esc(where())}.</h1><p class="lede">${esc(lede)}</p><div class="parts">${rows}</div>`
       + (doneAll ? `<div class="actions"><button type="button" class="btn primary" data-primary data-continue>Continue</button></div>` : "")
@@ -307,7 +307,7 @@ export function firstView(): View {
   }
 
   function draw(): void {
-    if (!machine) { html(el, `<div class="screen"><p class="lede">Reading the machine.</p></div>`); return; }
+    if (!machine) { html(el, `<div class="screen"><p class="lede">${hexLoad(14)} Reading the machine.</p></div>`); return; }
     const st = S.setup;
     const busy = !!st && (st.state === "running" || st.state === "failed" || (st.state === "done" && stage !== "ready"));
     html(el, busy ? progress(st!) : stage === "ready" ? ready() : stage === "models" ? modelList() : welcome());

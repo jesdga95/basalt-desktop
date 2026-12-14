@@ -1,6 +1,6 @@
 // Engine: three readouts live from the state stream (writing, reading, and where the experts or weights sit), the
 // recent requests, the slots and cards, the log, the engine's actions, its versions to switch between, and the doctor.
-import { esc, fmt, gib, hs, html, num, pos, short, size } from "../dom";
+import { esc, fmt, gib, hexLoad, hs, html, num, pos, short, size } from "../dom";
 import { chat } from "./chat";
 import { tiers } from "../tiers";
 import { errText } from "../dom";
@@ -190,7 +190,7 @@ export function engineView(): View {
   function drawVersions(): void {
     const box = el.querySelector(".eng-ver") as HTMLElement;
     if (!showVersions) { box.innerHTML = ""; return; }
-    if (!info) { html(box, `<p class="h2 gap">Versions</p><p class="pnull">Reading the installed engines</p>`); return; }
+    if (!info) { html(box, `<p class="h2 gap">Versions</p><p class="pnull">${hexLoad(14)} Reading the installed engines</p>`); return; }
     const jobs = [...S.jobs.values()];
     const busy = info.switching || jobs.some((j) => j.id.startsWith("switch-") && j.state === "running");
     // every release, and any installed version GitHub no longer lists (or that was installed by hand)

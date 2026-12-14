@@ -50,7 +50,7 @@ exports.drivers = ({ js, click, until, wait }, work) => {
     return send(box, text);
   };
   const key = (box, k) => js(`document.querySelector("${box} textarea").dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true }))`);
-  const idle = (box, what) => until(`!document.querySelector("${box} .caret") && !document.querySelector("${box} .send.stop") && !document.querySelector("${box} .spin")`, what, 30000);
+  const idle = (box, what) => until(`!document.querySelector("${box} .caret") && !document.querySelector("${box} .send.stop") && !document.querySelector("${box} .hl")`, what, 30000);
   const lastAnswer = (box) => `([...document.querySelectorAll("${box} .msg.a")].pop()?.textContent || "")`;
   const exists = (f) => fs.existsSync(path.join(work, f));
   return { ask, key, idle, lastAnswer, exists, folder, goTo };

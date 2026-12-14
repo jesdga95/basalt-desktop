@@ -210,9 +210,10 @@ pub fn flags(entry: &Value) -> Vec<String> {
 }
 
 /// The answer the app reads from the engine's plan: the memory section and the cards it names, the engine's error for
-/// the cards asked, or `update` when this engine's plan has no memory section.
+/// the cards asked, or `update` when this engine's plan has no memory section. A refusal of the cards (an error) comes
+/// with no memory section and is the error.
 pub fn answer(plan: &Value) -> Value {
-    if plan.get("memory").is_none() {
+    if plan.get("memory").is_none() && plan["error"].as_str().unwrap_or("").is_empty() {
         return json!({"update": UPDATE});
     }
     json!({
@@ -959,6 +960,10 @@ mod tests {
     #[test]
     fn an_engine_without_the_memory_section_asks_for_an_update() {
         assert_eq!(answer(&json!({"cards": [], "error": ""}))["update"], UPDATE);
+        // a refusal of the cards has no memory section either: it is the engine's error, not an update
+        let no = answer(&json!({"cards": [], "error": "gpu-mode peer: X takes at most 4 cards; gpu names 8"}));
+        assert!(no.get("update").is_none() && no["memory"].is_null());
+        assert_eq!(no["error"], "gpu-mode peer: X takes at most 4 cards; gpu names 8");
         let a =
             answer(&json!({"memory": null, "memory_reason": "split", "cards": [{"name": "RTX 5090"}], "error": ""}));
         assert!(a["memory"].is_null() && a["reason"] == "split" && a.get("update").is_none());

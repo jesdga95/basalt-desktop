@@ -3,7 +3,7 @@
 // longest context, and a model's settings show the split of the draft, which changes with it; a draft that does not fit
 // offers the changes that make it fit (the engine plans each card change first), and one of them, pressed, makes it fit.
 // The plans run in the background: the list and the settings open at once, a row's fit and the settings' split say
-// "Measuring" until their plan lands, the settings' plan goes before the list's, and the list's rows are filled in place.
+// "Measuring" until their plan lands (the plan's place keeps its size), the settings' plan goes before the list's, and the list's rows are filled in place.
 // With the engine running, its memory counts as free (a start replaces it) and the split says so.
 // Needs the same variables as plan-agent.cjs, on a box made with E2E_BOX_GPU=fake-gpu-two (two cards) and
 // BASALT_FAKE_PLAN_MS=2000 (each plan takes two seconds). Every pack here is in the box's models folder, so nothing is
@@ -30,19 +30,19 @@ module.exports = async (h) => {
   await until(`document.querySelectorAll(".mrow[data-model] .mfit.wait .hs.starting").length === 2`, "the rows measuring", 3000);
   await js(`document.querySelectorAll(".mrow[data-model]").forEach((r) => { r.dataset.kept = "1"; })`);
   await shot("fitasync-list-measuring");
-  // the settings open before their plan returns, measuring in the space the split takes; their plan goes before the list's
+  // the settings open before their plan returns, measuring in the space the plan takes; their plan goes before the list's
   const opened = await js(`(async () => { const t = performance.now(); document.querySelector('[data-msettings="Qwen4-35B-A3B"]').click();
-    while (!document.querySelector(".dlg.live .dlg-live .fit-wait")) await new Promise((r) => requestAnimationFrame(r)); return performance.now() - t; })()`);
+    while (!document.querySelector(".dlg.ms .ms-plan[aria-busy]")) await new Promise((r) => requestAnimationFrame(r)); return performance.now() - t; })()`);
   if (opened > 500) throw new Error(`the settings took ${Math.round(opened)} ms to open`);
-  if (!(await js(`document.querySelector(".dlg-live .fit-wait .hs.starting") && document.querySelector(".dlg-live").textContent.includes("Measuring on your hardware") && document.querySelectorAll(".dlg-live .sk.fit-big").length === 2`))) throw new Error("the settings do not say they are measuring");
-  if (!(await js(`!!document.querySelector('.dlg [data-field="kv"] [data-opt="int8"]')`))) throw new Error("the KV formats are not there at once");
+  if (!(await js(`document.querySelector(".ms-plan .ms-empty .ms-pulse") && document.querySelector(".ms-plan h3").textContent === "Measuring on your hardware"`))) throw new Error("the settings do not say they are measuring");
+  if (!(await js(`document.querySelector('.dlg [data-open="kv"] b').textContent === "int8" && document.querySelector('.dlg [data-open="kv"] small').textContent === "Near-lossless"`))) throw new Error("the KV format is not there at once");
   await shot("fitasync-settings-measuring");
-  const before = await js(`document.querySelector(".dlg-live").getBoundingClientRect().height`);
-  await until(`document.querySelector(".dlg.live .dlg-live .fit-verdict .hs.ready")`, "the settings' split", 8000);
-  const after = await js(`document.querySelector(".dlg-live").getBoundingClientRect().height`);
-  if (Math.abs(after - before) > 60) throw new Error(`the split moved the dialog by ${Math.round(after - before)} px`);
+  const before = await js(`document.querySelector(".dlg.ms").getBoundingClientRect().height`);
+  await until(`document.querySelector(".ms-plan .ms-verdict")`, "the settings' plan", 8000);
+  const after = await js(`document.querySelector(".dlg.ms").getBoundingClientRect().height`);
+  if (Math.abs(after - before) > 2) throw new Error(`the plan moved the dialog by ${Math.round(after - before)} px`);
   await shot("fitasync-settings-measured");
-  await click(".dlg [data-dno]");
+  await click(".dlg [data-cancel-settings]");
   await until(`!document.querySelector(".dlg")`, "the settings to close");
   // each row: the verdict's mark and a few words, no bars; filled in place, never drawn again
   for (const id of ids) await until(`document.querySelector('.mrow[data-model="${id}"] .mfit .hs:not(.idle):not(.starting)')`, `the fit of ${id}`, 30000);
@@ -61,22 +61,32 @@ module.exports = async (h) => {
   await click(`.fit-dlg [data-x]`);
   await until(`!document.querySelector(".fit-dlg")`, "the fit dialog to close");
 
-  // the settings' live split: one card, 1M context and fp16 KV do not fit on the 5060 Ti
+  // the settings' live plan: one card, 1M context and fp16 KV do not fit on the 5060 Ti
+  const pick = async (k, v) => { await click(`.dlg [data-open="${k}"]`); await click(`.dlg [data-k="${k}"][data-v="${v}"]`); };
   await click(`[data-msettings="Qwen4-35B-A3B"]`);
-  await until(`document.querySelector(".dlg.live .dlg-live .fit-verdict .hs.ready")`, "the settings' split", 15000);
+  await until(`document.querySelector(".ms-plan .ms-verdict")`, "the settings' plan", 15000);
   await js(`(() => { const i = document.querySelector('.dlg input[name="ctx"]'); i.value = "1048576"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
-  await click(`.dlg [data-opt="fp16"]`);
-  await click(`.dlg [data-opt="1"]`); // both cards (All): the gpu-mode shows, the modes the model runs
-  await until(`!document.querySelector('.dlg [data-field="mode"]').hidden && document.querySelector('.dlg [data-opt="split"]')`, "the gpu-mode choice");
-  await click(`.dlg [data-opt="1"]`); // from All, the 5060 Ti alone: no gpu-mode
-  await until(`document.querySelector('.dlg [data-field="mode"]').hidden && document.querySelector(".dlg-live .hs.offline") && document.querySelectorAll(".dlg-live .fit-fix button").length === 3`, "the draft not to fit", 40000);
-  const fixes = await js(`[...document.querySelectorAll(".dlg-live .fit-fix button")].map((b) => b.textContent)`);
+  await click(`.dlg [data-open="kv"]`);
+  await shot("fitasync-menu-kv");
+  await click(`.dlg [data-k="kv"][data-v="fp16"]`);
+  await until(`!document.querySelector(".ms-menu")`, "the KV menu to close");
+  await pick("gpu", "1"); // both cards: the menu stays open, the card mode shows
+  await until(`document.querySelector('.ms-menu [data-k="gpu"][data-v="1"][aria-selected="true"]') && document.querySelector('.dlg [data-open="mode"]')`, "the card mode");
+  await shot("fitasync-menu-cards");
+  await click(`.dlg [data-k="gpu"][data-v="0"]`); // the 5060 Ti alone: no card mode
+  await js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  await until(`!document.querySelector(".ms-menu") && document.querySelector(".dlg.ms") && !document.querySelector('.dlg [data-open="mode"]') && document.querySelectorAll(".ms-plan .fit-fix button").length === 3`, "the draft not to fit", 40000);
+  const fixes = await js(`[...document.querySelectorAll(".ms-plan .fit-fix button")].map((b) => b.textContent)`);
   for (const want of ["Use the RTX 5090", "Add the RTX 5090", "Use 256K context"]) if (!fixes.includes(want)) throw new Error(`no fix "${want}": ${fixes}`);
   await shot("fit-settings-no");
-  await js(`[...document.querySelectorAll(".dlg-live .fit-fix button")].find((b) => b.textContent === "Add the RTX 5090").click()`);
-  await until(`!document.querySelector(".dlg-live .hs.offline") && document.querySelector(".dlg-live .hs.starting, .dlg-live .hs.ready") && document.querySelector('.dlg [data-opt="all"][aria-pressed="true"]') && !document.querySelector('.dlg [data-field="mode"]').hidden`, "the fix to make it fit", 40000);
+  await js(`[...document.querySelectorAll(".ms-plan .fit-fix button")].find((b) => b.textContent === "Add the RTX 5090").click()`);
+  await until(`!document.querySelector(".ms-plan .fit-fix") && document.querySelector(".ms-plan .ms-verdict") && document.querySelector('.dlg [data-open="mode"]')`, "the fix to make it fit", 40000);
+  await click(`.dlg [data-open="mode"]`);
+  await shot("fitasync-menu-mode");
+  await click(`.dlg [data-k="mode"][data-v="peer"]`);
+  await until(`document.querySelector(".ms-plan .ms-verdict") && document.querySelector('.dlg [data-open="mode"] b').textContent === "Peer"`, "peer");
   await shot("fit-settings-fixed");
-  await click(".dlg [data-dyes]");
+  await click(".dlg [data-save]");
   await until(`!document.querySelector(".dlg")`, "the dialog to close");
   await wait(300);
   const cfg = JSON.parse(fs.readFileSync(path.join(data, "basalt_config.json"), "utf8")).models[0];
@@ -99,5 +109,10 @@ module.exports = async (h) => {
   if (/In use (\d+)/.test(inUse) && Number(/In use (\d+(\.\d+)?)/.exec(inUse)[1]) >= 20) throw new Error(`the engine's own memory shows as taken: ${inUse}`);
   await shot("fitasync-fit-running");
   await click(`.fit-dlg [data-x]`);
+  // the settings say so too, under the card's bar, beside the engine running
+  await click(`[data-msettings="Qwen4-35B-A3B"]`);
+  await until(`[...document.querySelectorAll(".ms-plan .ms-extra")].some((e) => e.textContent === "20 GB reclaimed") && document.querySelector(".ms-eng").textContent.includes("Running")`, "the settings' reclaimed memory", 20000);
+  await shot("fitasync-settings-running");
+  await click(".dlg [data-cancel-settings]");
   await js(`window.basalt.manager.request("POST", "/m/v1/server/stop")`);
 };

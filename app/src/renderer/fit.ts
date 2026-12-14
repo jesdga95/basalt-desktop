@@ -57,14 +57,6 @@ export const MEASURING = "Measuring on your hardware";
 /** A row's fit while its plan runs: the starting mark, slow pulse, and one word. */
 export const measuringCell = (): string => `<div class="mfit wait" aria-busy="true">${hs("starting", MEASURING)}<span>Measuring\u2026</span></div>`;
 
-/** The fit panel while its first plan runs: the starting mark beside the words, then a still outline of the bars the
- * plan fills (one per card, then system RAM), in the space they take. */
-export function measuring(cards: number): string {
-  const bar = (wide: boolean) => `<div class="fit-card"><div class="fit-head"><i class="sk" style="width:${wide ? 34 : 22}%"></i><i class="sk" style="width:18%"></i></div><i class="sk fit-big"></i><div class="fit-legend"><i class="sk" style="width:62%"></i></div></div>`;
-  const rows = Array.from({ length: Math.max(1, cards) }, (_, i) => bar(i === 0)).join("") + bar(false);
-  return `<div class="fit-wait" aria-busy="true"><div class="fit-verdict">${hs("starting", MEASURING)}<span>${MEASURING}</span></div><div class="fit-split">${rows}</div><p class="fit-note"><i class="sk" style="width:80%"></i></p></div>`;
-}
-
 export const mark = (a: FitAnswer | undefined): string => { const v = verdict(a); return hs(v.st, v.detail ? `${v.word}: ${v.detail}` : v.word); };
 
 /** A catalog row's fit in a few words: "Fits · 256K context", "Experts in RAM · 1M context", "Doesn't fit" or "No fit

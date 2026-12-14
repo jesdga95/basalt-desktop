@@ -285,7 +285,7 @@ function openSalty(): void {
       const ask = (e.target as HTMLElement).closest<HTMLElement>("[data-ask]");
       if (ask) void salty?.send(ask.textContent || "");
       const st = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-sstart]");
-      if (st) { st.disabled = true; st.textContent = "Starting"; void req("POST", "/m/v1/server/start").catch((x) => toast(errText(x))).then(() => refreshServer()); }
+      if (st) { st.disabled = true; st.innerHTML = `${hs("starting")}Starting`; void req("POST", "/m/v1/server/start").catch((x) => toast(errText(x))).then(() => refreshServer()); }
       if ((e.target as HTMLElement).closest("[data-snew]")) resetSalty();
     });
   }
