@@ -31,7 +31,10 @@ describe("sharing the API", () => {
     }
   });
 
-  it("names no key in the snippets when none is required", () => {
-    for (const s of snippets("10.0.0.7", 8080, undefined, "m")) expect(s.text).toContain("none");
+  it("puts a placeholder key only where the client needs one when none is required", () => {
+    const [cc, sdk, webui] = snippets("10.0.0.7", 8080, undefined, "m");
+    expect(cc.text).toContain("ANTHROPIC_API_KEY=none");
+    expect(sdk.text).toContain('api_key="none"');
+    expect(webui.text).toBe("URL: http://10.0.0.7:8080/v1");
   });
 });
