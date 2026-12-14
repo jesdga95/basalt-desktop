@@ -342,11 +342,15 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     let fail = |e: String| ApiError(StatusCode::BAD_GATEWAY, e);
     let (_, dir) =
         install::active(&app.paths).ok_or(ApiError(StatusCode::BAD_REQUEST, "no engine installed yet".into()))?;
-    let entry = match b.entry {
-        Some(e) => e,
+    // the entry asked, else the recommended setup's, else none: planned at the longest context that starts
+    let (entry, setup) = match b.entry {
+        Some(e) => (e, false),
         None => {
             let setups = crate::api::recommend_for(&app, &crate::api::probe().await).await;
-            setups.into_iter().find(|s| s.model == b.model).map(|s| s.entry).unwrap_or(json!({}))
+            match setups.into_iter().find(|s| s.model == b.model) {
+                Some(s) => (s.entry, true),
+                None => (json!({}), false),
+            }
         }
     };
     let (pack, from) = pack_of(&app, &b.model).await.map_err(fail)?;
@@ -359,6 +363,7 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
         v = plan(&bin, libs.as_deref(), &pack, &entry).await.map_err(fail)?;
     }
     v["entry"] = entry;
+    v["setup"] = json!(setup);
     v["from"] = json!(from);
     Ok(Json(v))
 }

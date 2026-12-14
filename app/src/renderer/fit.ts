@@ -21,7 +21,7 @@ export interface PlanCard { visible: number; token: string; smi: number; name: s
 export interface FitAnswer {
   memory?: Memory | null; reason?: string | null; cards?: PlanCard[]; error?: string; update?: string;
   kv?: { supported?: string[]; default?: string; experimental?: string[] } | null; max_context?: number;
-  entry?: Record<string, unknown>; from?: "here" | "stub";
+  entry?: Record<string, unknown>; from?: "here" | "stub"; setup?: boolean;
 }
 
 const short = (name: string): string => name.replace(/^NVIDIA (GeForce )?/, "");

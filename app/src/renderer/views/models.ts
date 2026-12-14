@@ -112,7 +112,7 @@ export function modelsView(): View {
     if (!a || !mm) return;
     const v = verdict(a), e = a.entry ?? {};
     const l = locals(m)[0], own = !!l && !!cfgText && !!entryFor(cfgText, l.path);
-    const how = [own ? "its entry in the config" : "the recommended setup", e.kv ? `${e.kv} KV` : "", `${ctxWord(mm.context)} context`, a.from === "stub" ? "planned from the pack's header before it is downloaded" : ""].filter(Boolean).join(", ");
+    const how = [own ? "its entry in the config" : a.setup ? "the recommended setup" : "the longest context that starts", e.kv ? `${e.kv} KV` : "", own || a.setup ? `${ctxWord(mm.context)} context` : `${ctxWord(mm.context)} with ${mm.kv} KV`, a.from === "stub" ? "planned from the pack's header before it is downloaded" : ""].filter(Boolean).join(", ");
     void panelDialog({
       label: `What fits: ${m.name}`, cls: "dlg fit-dlg", key: "fit",
       build(card, done) {
