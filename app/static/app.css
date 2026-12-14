@@ -214,13 +214,13 @@ body.wc-on .top { padding-right: 137px; }
 .sdet > .tthink { padding: 2px 0 0 26px; }
 .srow { display: flex; align-items: center; gap: 10px; width: calc(100% + 10px); border-radius: 8px; padding: 6px 10px; margin-left: -10px; color: var(--fg2); font-size: 14px; text-align: left; }
 .srow:not(:disabled):hover { background: var(--card); color: var(--fg); }
-.srow .ic { width: 16px; height: 16px; color: var(--icon); }
-.srow .chev { width: 14px; height: 14px; transition: transform .15s; }
+.srow .ic { width: 16px; height: 16px; flex: none; color: var(--icon); }
+.srow .chev { width: 14px; flex: none; height: 14px; transition: transform .15s; }
 .srow .ghost { visibility: hidden; }
 .srow.open .chev { transform: rotate(90deg); }
 .srow span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .srow code { color: var(--fg); }
-.srow em { margin-left: auto; font-style: normal; font-size: 13px; color: var(--fg3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.srow em { margin-left: auto; flex: none; font-style: normal; font-size: 13px; color: var(--fg3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .srow em.bad { color: var(--del); }
 .srow em.wait { color: var(--fg3); }
 .srow.denied, .srow.denied code { color: var(--fg3); }
