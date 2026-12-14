@@ -8,7 +8,7 @@
 import { benchmark } from "../bench";
 import { confirmDialog, formDialog, type Field } from "../dialog";
 import { esc, ic, size } from "../dom";
-import { ctxWord, fixes, kvTable, longest, mark, miniBars, split, verdict, type FitAnswer } from "../fit";
+import { ctxWord, fixes, kvTable, longest, mark, miniBars, split, verdict, whyLine, type FitAnswer } from "../fit";
 import { addPack, aliases, applyEntry, entryFor } from "../entry";
 import { pick, slugAlias } from "../picker";
 import { kvChoices, modelRow } from "../kv";
@@ -113,7 +113,7 @@ export function modelsView(): View {
     const v = verdict(a), e = a.entry ?? {};
     const l = locals(m)[0], own = !!l && !!cfgText && !!entryFor(cfgText, l.path);
     const how = [own ? "its entry in the config" : "the recommended setup", e.kv ? `${e.kv} KV` : "", `${ctxWord(mm.context)} context`, a.from === "stub" ? "planned from the pack's header before it is downloaded" : ""].filter(Boolean).join(", ");
-    return `<div class="mopen"><div class="fit-verdict">${mark(a)}<span>${esc(v.word)}</span></div>${mm.why ? `<p class="fit-note">${esc(mm.why)}</p>` : ""}`
+    return `<div class="mopen"><div class="fit-verdict">${mark(a)}<span>${esc(v.word)}</span></div>${mm.verdict === "no" ? `<p class="fit-note" title="${esc(mm.why)}">${esc(whyLine(a))}</p>` : ""}`
       + `${split(a)}${kvTable(mm)}<p class="fit-note">The engine's own plan of this start (${esc(how)}): the placement it does at load, with nothing allocated.</p></div>`;
   }
 
@@ -248,7 +248,7 @@ export function modelsView(): View {
       const mm = a.memory, d = draft(v), many = String(d.gpu ?? "").includes(",");
       const fx = fixes(a, { ctx: Number(d["max-context"] ?? mm?.context ?? 0), kv: String(d.kv ?? ""), gpu: String(d.gpu ?? "") }, offered);
       const mode = many ? `<p class="fit-note">${d["gpu-mode"] === "peer" ? "Experts that do not fit on the main card go to the next card first, then to RAM (peer)." : `The cards run as ${esc(d["gpu-mode"])}.`}</p>` : "";
-      box.innerHTML = `<div class="fit-verdict">${mark(a)}<span>${esc(verdict(a).word)}</span></div>${mm?.why ? `<p class="fit-note">${esc(mm.why)}</p>` : ""}`
+      box.innerHTML = `<div class="fit-verdict">${mark(a)}<span>${esc(verdict(a).word)}</span></div>${mm?.verdict === "no" ? `<p class="fit-note" title="${esc(mm.why)}">${esc(whyLine(a))}</p>` : ""}`
         + (fx.length ? `<div class="fit-fix">${fx.map((f) => `<button type="button" class="btn" data-setv="${esc(f.field)}" data-v="${esc(f.value)}">${esc(f.label)}</button>`).join("")}</div>` : "")
         + `${split(a)}${mode}${mm ? `<p class="fit-note">${mm.verdict === "no" ? "" : `Up to ${ctxWord(longest(mm))} context starts with ${esc(mm.kv)} KV. `}From the engine's own plan of these settings: the placement it does at load, with nothing allocated.</p>` : ""}`;
     };

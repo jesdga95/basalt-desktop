@@ -689,6 +689,8 @@ button.chk.bad:hover { text-decoration: underline; text-underline-offset: 3px; }
 /* the fit preview (fit.ts): a thin bar per card in a model's row, the full split when it opens and in its settings */
 .mrow .mfit { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--fg2); font-size: 13px; white-space: nowrap; }
 .mfit .hs.starting, .fit-verdict .hs.starting { animation: none; }
+/* the verdict marks are drawn larger than the status mark elsewhere, so the hexagon reads as one */
+.mfit .hs, .fit-verdict .hs { width: 10px; height: 11px; min-width: 10px; min-height: 11px; max-width: 10px; max-height: 11px; }
 .mrow.fit { grid-template-columns: minmax(0, 1fr) 230px 120px 84px; }
 .mrow.fit .macts { justify-content: flex-end; }
 .mfit .fit-bars { display: flex; flex-direction: column; gap: 3px; width: 96px; flex: none; }

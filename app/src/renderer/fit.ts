@@ -25,7 +25,8 @@ export interface FitAnswer {
 }
 
 const short = (name: string): string => name.replace(/^NVIDIA (GeForce )?/, "");
-export const gbs = (bytes: number): string => { const g = bytes / 1e9; return `${g < 10 ? g.toFixed(1) : Math.round(g)} GB`; };
+/** Sizes in binary units, as cards are sold: a 32 GB card is 32 GiB. */
+export const gbs = (bytes: number): string => { const g = bytes / 1024 ** 3; return `${g < 10 ? g.toFixed(1) : Math.round(g)} GB`; };
 const pct = (n: number, all: number): string => `${Math.round((n / all) * 100)}%`;
 export const ctxWord = (n: number): string => (n >= 1048576 ? `${+(n / 1048576).toFixed(1)}M` : `${Math.round(n / 1024)}K`);
 
@@ -62,9 +63,9 @@ export function cardSegs(c: CardPlan, m: Memory): Seg[] {
   const segs: Seg[] = [
     { kind: "taken", bytes: Math.max(0, c.total - c.free), label: `In use ${gbs(Math.max(0, c.total - c.free))}` },
     { kind: "weights", bytes: c.weights, label: `Model ${gbs(c.weights)}` },
-    { kind: "kv", bytes: c.kv.bytes, label: c.kv.full > c.kv.bytes ? `KV ${gbs(c.kv.bytes)}, ${gbs(c.kv.full)} at ${ctxWord(m.context)}` : `KV ${gbs(c.kv.bytes)}` },
+    { kind: "kv", bytes: c.kv.bytes, label: c.kv.full > c.kv.bytes ? `KV ${gbs(c.kv.bytes)} now, ${gbs(c.kv.full)} full` : `KV ${gbs(c.kv.bytes)}` },
     { kind: "work", bytes: c.workspace + c.runtime + c.vision, label: `Workspace ${gbs(c.workspace + c.runtime + c.vision)}` },
-    { kind: "experts", bytes: c.experts.bytes, label: `Experts ${pct(c.experts.count, all)}${pct(c.experts.full, all) !== pct(c.experts.count, all) ? `, ${pct(c.experts.full, all)} at ${ctxWord(m.context)}` : ""}` },
+    { kind: "experts", bytes: c.experts.bytes, label: `Experts ${pct(c.experts.count, all)}` },
     { kind: "reserve", bytes: c.reserve, label: `Kept free ${gbs(c.reserve)}` },
   ];
   return segs.filter((s) => s.bytes > 0);
@@ -72,9 +73,9 @@ export function cardSegs(c: CardPlan, m: Memory): Seg[] {
 
 /** System RAM's parts: the experts the cards have no room for, the n-gram table when it is read from RAM, and the pinned buffers. */
 export function hostSegs(m: Memory): Seg[] {
-  const h = m.host, all = m.experts.total || 1;
+  const h = m.host;
   const segs: Seg[] = [
-    { kind: "experts", bytes: h.expert_bytes, label: h.experts ? `Experts ${gbs(h.expert_bytes)}, ${pct(h.experts, all)} read from here at ${ctxWord(m.context)}` : `Expert copies ${gbs(h.expert_bytes)}` },
+    { kind: "experts", bytes: h.expert_bytes, label: `Experts ${gbs(h.expert_bytes)}` },
     { kind: "ple", bytes: h.ple, label: `N-gram table ${gbs(h.ple)}` },
     { kind: "work", bytes: h.pinned, label: `Buffers ${gbs(h.pinned)}` },
   ];
@@ -114,6 +115,20 @@ function row(name: string, used: string, segs: Seg[], cap: number): string {
 export function kvTable(m: Memory): string {
   const rows = Object.entries(m.largest_context).map(([kv, l]) => `<tr${kv === m.kv ? ' class="on"' : ""}><td>${esc(kv)}</td><td>${l.starts ? ctxWord(l.starts) : "Does not start"}</td><td>${l.fits ? ctxWord(l.fits) : "None"}</td></tr>`);
   return `<table class="fit-kv"><thead><tr><th>KV cache</th><th>Longest context</th><th>All on the cards</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
+}
+
+/** Why a start does not fit, in one sentence from the plan's numbers (the engine's own words go in the hover title):
+ * the weights the main card cannot hold, the experts RAM cannot hold, or the KV cache of the context asked. */
+export function whyLine(a: FitAnswer): string {
+  const m = a.memory;
+  if (!m || m.verdict !== "no") return "";
+  const c = m.cards[0], name = cardName(a, c), room = c.free - c.reserve;
+  const beside = c.weights + c.workspace + c.runtime + c.vision;
+  if (beside > room) return `The model's weights take ${gbs(c.weights)}, more than the ${name} has free (${gbs(room)}).`;
+  if (m.host.total > m.host.available) return `The experts left in RAM need ${gbs(m.host.total)}, more than the ${gbs(m.host.available)} of RAM free.`;
+  const asked = `${ctxWord(m.context)} context with ${m.kv} KV`;
+  if (c.kv.full > room - beside) return `${asked} needs ${gbs(c.kv.full)} of KV cache, more than the ${name} has left.`;
+  return `${asked} leaves the ${name} too little room for the experts it must hold.`;
 }
 
 export interface Fix { label: string; field: string; value: string }
