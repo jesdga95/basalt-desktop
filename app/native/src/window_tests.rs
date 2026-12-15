@@ -361,7 +361,14 @@ fn fit_dialog_uses_the_selected_plan_and_closes_without_loading(cx: &mut TestApp
         ui.sync(w,cx);
     }));
     cx.run_until_parked();
-    cx.update(|_, app| assert_eq!(view.read(app).fit_dialog().0, "Fixture"));
+    assert!(cx.debug_bounds("fit-heading").is_some());
+    assert!(cx.debug_bounds("fit-kv").is_some());
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.data("fit-model"), "demo");
+        assert_eq!(s.catalog("demo")["name"], "Fixture");
+        assert!(s.outbox.is_empty());
+    });
     cx.simulate_keystrokes("escape");
     cx.update(|_, app| assert!(view.read(app).s.modal.is_none()));
 }
@@ -430,8 +437,9 @@ fn escape_from_rollback_sends_no_write(cx: &mut TestAppContext) {
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.cache.insert("saved".into(), json!({"id":"123","diff":"-old\n+new"}));
-            ui.s.modal = Some("saved".into());
+            ui.s.cache.insert("settings-viewing".into(), json!(true));
             ui.s.ask_rollback();
+            assert_eq!(ui.s.modal.as_deref(), Some("rollback"));
             ui.sync(w, cx)
         })
     });

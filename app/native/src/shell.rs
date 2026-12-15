@@ -249,8 +249,9 @@ impl Desktop {
                 return root.child(self.switch_dialog(cx));
             }
             let (title, content) = match mode {
-                "model-settings" => self.model_editor(cx),
-                "agent-settings" | "agent-edit" => self.agent_dialog(mode, cx),
+                "model-fit" => return root.child(self.fit_dialog(window, cx)),
+                "model-settings" => return root.child(self.model_editor(window, cx)),
+                "agent-settings" | "agent-edit" => return root.child(self.agent_dialog(mode, window, cx)),
                 "new-branch" | "discard" | "switch-branch" | "undo-commit" => self.git_dialog(mode, cx),
                 "share-port" | "share-regenerate" => self.share_dialog(mode, cx),
                 "picture" => attachments::preview(s),
@@ -260,7 +261,7 @@ impl Desktop {
             root = root.child(
                 row().absolute().inset_0().occlude().bg(rgba(0x00000085)).justify_center().child(
                     col()
-                        .w(px(if mode == "model-settings" { 920. } else { 680. }))
+                        .w(px(680.))
                         .max_w(relative(0.95))
                         .max_h(relative(0.85))
                         .p(px(22.))
@@ -274,10 +275,6 @@ impl Desktop {
                             "close-modal",
                             control("x", ""),
                             |s| {
-                                if s.modal.as_deref() == Some("model-settings") {
-                                    s.close_model();
-                                    return;
-                                }
                                 s.cache.remove("picture");
                                 s.modal = None;
                                 s.error.clear()
@@ -309,6 +306,10 @@ pub(super) fn dialog_layer(card: Div) -> Div {
         .bg(rgba(0x070708b8))
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(card)
+}
+
+pub(super) fn number_field(input: Entity<Input>, width: f32, bg: u32) -> Div {
+    row().w(px(width)).flex_none().h(px(28.)).px(px(8.)).rounded(px(6.)).bg(rgb(bg)).child(input)
 }
 
 pub(super) fn toggle_switch(on: bool) -> Div {
@@ -497,14 +498,4 @@ fn counted_panel_tool(
         .tooltip(move |_, cx| cx.new(|_| Tip(title.into())).into())
 }
 
-pub(super) fn grouped(n: f64) -> String {
-    let digits = (n.round() as u64).to_string();
-    let mut s = String::new();
-    for (i, d) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            s.push(',');
-        }
-        s.push(d);
-    }
-    s
-}
+pub(super) use basalt_desktop::fit::grouped;

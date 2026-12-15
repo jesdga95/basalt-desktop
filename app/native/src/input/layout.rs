@@ -198,8 +198,18 @@ impl DisplayText {
             runs.push(TextRun { len: marked.len(), underline: Some(underline), ..run.clone() });
             run.len = value.len() - marked.end;
         }
-        runs.push(run);
-        Self { value, runs, size: px(input.font_size), multiline: input.buffer.multiline, source: input.read_only }
+        if let Some(highlight) = input.highlighter.filter(|_| !placeholder && input.buffer.marked.is_none()) {
+            runs = highlight(&value, run);
+        } else {
+            runs.push(run);
+        }
+        Self {
+            value,
+            runs,
+            size: px(input.font_size),
+            multiline: input.buffer.multiline && input.highlighter.is_none(),
+            source: input.read_only,
+        }
     }
 
     fn shape(&self, width: Pixels, window: &Window) -> Vec<WrappedLine> {
@@ -295,7 +305,7 @@ impl Element for Field {
         style.size.width = relative(1.).into();
         let text = DisplayText::new(self.0.read(cx), window);
         let height = self.0.read(cx).line_height;
-        if self.0.read(cx).read_only {
+        if self.0.read(cx).read_only || self.0.read(cx).highlighter.is_some() {
             style.size.height = relative(1.).into();
             return (window.request_layout(style, [], cx), text);
         }
@@ -334,7 +344,15 @@ impl Element for Field {
             content.origin.x += px(54.);
             content.size.width = (bounds.size.width - px(68.)).max(px(1.));
         }
-        let mut layout = Layout::new(text.shape(content.size.width, window), content, previous, input.line_height);
+        let lines = text.shape(content.size.width, window);
+        if input.right_aligned
+            && let Some(line) = lines.first()
+        {
+            let offset = (content.size.width - line.width() - CARET).max(px(0.));
+            content.origin.x += offset;
+            content.size.width -= offset;
+        }
+        let mut layout = Layout::new(lines, content, previous, input.line_height);
         if input.follow || input.layout.as_ref().is_none_or(|l| l.bounds.size != content.size) {
             layout.reveal(input.buffer.caret());
         }

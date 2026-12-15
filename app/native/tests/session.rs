@@ -133,7 +133,8 @@ fn local_machine_to_approval() {
     wait(&mut s, "config history after model save", |s| !list(s.data("/m/v1/config/history")).is_empty());
     let id = text(&s.data("/m/v1/config/history")[0]["id"]).to_owned();
     s.view_save(&id);
-    wait(&mut s, "saved config diff", |s| s.modal.as_deref() == Some("saved"));
+    wait(&mut s, "saved config diff", |s| s.modal.is_none() && s.data("settings-viewing") == true);
+    assert_eq!(s.data("saved")["id"], id);
     assert!(text(&s.data("saved")["diff"]).contains("max-context"));
     s.ask_rollback();
     assert_eq!(s.modal.as_deref(), Some("rollback"));

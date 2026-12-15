@@ -25,11 +25,12 @@ impl Desktop {
         let (id, body) = match s.page {
             Page::Models => ("models-page", self.models(cx)),
             Page::Engine => ("engine-page", self.engine(width, window, cx)),
-            Page::Settings => ("settings-page", self.settings(width, cx)),
+            Page::Settings => ("settings-page", self.settings(width, window, cx)),
             _ => unreachable!(),
         };
         col().flex_1().h_full().min_w_0().child(
             scroll(id)
+                .when(s.page == Page::Settings, |d| d.track_scroll(&self.settings_scroll))
                 .items_center()
                 .px(px(28.))
                 .pt(px(14.))
@@ -42,7 +43,6 @@ impl Desktop {
         match mode {
             "engine-keep" | "remove-setting" => self.preference_dialog(mode, cx),
             "cache-limit" | "clear-cache" => self.cache_dialog(mode, cx),
-            "model-fit" => self.fit_dialog(),
             "cancel-pack" => {
                 let file = text(&s.data("cancel-pack")["file"]);
                 (
@@ -94,27 +94,6 @@ impl Desktop {
                     ),
                 )
             }
-            "saved" => {
-                let diff = text(&s.data("saved")["diff"]);
-                (
-                    "Saved configuration".into(),
-                    section()
-                        .child(scroll("saved").max_h(px(400.)).flex_initial().child(code_block(if diff.is_empty() {
-                            "Same as the current config."
-                        } else {
-                            diff
-                        })))
-                        .child(
-                            row()
-                                .justify_end()
-                                .gap(px(10.))
-                                .child(button(cx, "Back", |s| s.modal = None))
-                                .when(!diff.is_empty(), |d| {
-                                    d.child(button(cx, "Roll back to this save", State::ask_rollback))
-                                }),
-                        ),
-                )
-            }
             "rollback" => (
                 "Roll back the config?".into(),
                 section()
@@ -127,11 +106,11 @@ impl Desktop {
                         d.child(label("Restart the engine to use the restored settings.", 14., SOFT))
                     })
                     .child(
-                        row()
-                            .justify_end()
-                            .gap(px(10.))
-                            .child(button(cx, "Cancel", |s| s.modal = Some("saved".into())))
-                            .child(button(cx, "Roll back", State::rollback)),
+                        row().justify_end().gap(px(10.)).child(button(cx, "Cancel", |s| s.modal = None)).child(button(
+                            cx,
+                            "Roll back",
+                            State::rollback,
+                        )),
                     ),
             ),
             "config" | "config-review" => {

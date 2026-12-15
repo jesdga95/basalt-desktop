@@ -1,76 +1,116 @@
-use super::{pages::line, shell::*, *};
+use super::{
+    pages::line,
+    settings_view::{empty, face, heading, rows},
+    shell::*,
+    *,
+};
 use basalt_desktop::sharing::{base, examples, mask};
 
-fn copy(id: impl Into<ElementId>, title: &str, value: String) -> Stateful<Div> {
-    control("copy", title.to_owned())
-        .id(id)
-        .cursor_pointer()
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(value.clone())))
-}
-fn toggle(cx: &Cx, key: &'static str, title: &str, hint: &str, on: bool) -> Div {
-    line(title.to_owned(), hint.to_owned()).child(action(
-        cx,
-        key,
-        control(if on { "check" } else { "" }, if on { "On" } else { "Off" }),
-        move |s| s.toggle_share(key),
+fn copy(cx: &Cx, id: impl Into<ElementId>, view: Div, value: String) -> Stateful<Div> {
+    view.id(id).cursor_pointer().tooltip(|_, cx| cx.new(|_| Tip("Copy".into())).into()).on_click(cx.listener(
+        move |ui, _, w, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+            ui.s.notice = "Copied.".into();
+            ui.sync(w, cx);
+        },
     ))
 }
-fn expand(cx: &Cx, key: &'static str, title: &str, on: bool) -> Stateful<Div> {
-    action(cx, key, control(if on { "down" } else { "chev" }, title.to_owned()), move |s| {
-        s.cache.insert(key.into(), json!(!on));
-    })
+fn copy_icon() -> Div {
+    sidebar::icon_control("copy", 36., 36., 17., HOVER)
+}
+fn url_row(cx: &Cx, id: impl Into<ElementId>, name: &str, detail: &str, url: String) -> Div {
+    line(name.to_owned(), detail.to_owned())
+        .child(label(url.clone(), 13., SOFT).font_family("Geist Mono").max_w(px(380.)).truncate())
+        .child(copy(cx, id, copy_icon(), url))
+}
+fn toggle(cx: &Cx, key: &'static str, title: &str, hint: &str, on: bool) -> Stateful<Div> {
+    action(cx, key, line(title.to_owned(), hint.to_owned()).child(toggle_switch(on)), move |s| s.toggle_share(key))
+}
+fn expand(cx: &Cx, key: &'static str, title: &'static str, on: bool) -> Stateful<Div> {
+    action(
+        cx,
+        key,
+        label(title, 13., SOFT).mt(px(6.)).px(px(2.)).py(px(10.)).hover(|d| d.text_color(rgb(0xe9eaec))),
+        move |s| {
+            s.cache.insert(key.into(), json!(!on));
+        },
+    )
 }
 impl Desktop {
     pub fn share_section(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let sh = s.sharing();
         let Some(on) = sh["share_api"].as_bool() else { return div() };
-        let mut body = section().child(head("API")).child(toggle(
+        let section = col().flex_none().child(heading("API"));
+        let mut body = rows().child(toggle(
             cx,
             "share_api",
             "Share the API on my network",
-            "Apps on other computers can use this server’s models through the OpenAI and Anthropic APIs.",
+            "Apps on other computers can use this server's models through the OpenAI and Anthropic APIs.",
             on,
         ));
         if s.data("share-saving") == true {
-            return body.child(label("Saving…", 14., SOFT));
+            body = body.child(steps::pulsing_hexagon(ACCENT, 13., 14.));
         }
         if !on {
-            return body.child(label("Only this computer’s Basalt app can reach the engine.", 14., SOFT));
+            return section.child(body).child(empty("Only this computer's Basalt app can reach the engine."));
         }
         let port = sh["share_port"].as_u64().unwrap_or_default();
-        body = body.child(line("Port", format!("Apps connect on port {port}")).child(button(
-            cx,
-            "Change port",
-            State::share_port,
-        )));
+        body = body.child(line("Port", "Where apps connect").child(self.setting_number("settings-port", 72., cx)));
         let addresses = list(&sh["addresses"]);
         let url = addresses.first().map(|a| base(text(&a["address"]), port));
         if let Some(u) = &url {
             let openai = format!("{u}/v1");
-            body = body
-                .child(line("OpenAI", openai.clone()).child(copy("copy-openai", "", openai)))
-                .child(line("Anthropic", u.clone()).child(copy("copy-anthropic", "", u.clone())));
+            body = body.child(url_row(cx, "copy-openai", "OpenAI", "Base URL", openai)).child(url_row(
+                cx,
+                "copy-anthropic",
+                "Anthropic",
+                "Base URL",
+                u.clone(),
+            ));
         } else {
-            body = body.child(label("This computer has no private network address to share on.", 14., SOFT))
+            body = body.child(empty("This computer has no private network address to share on."))
         }
         let models = list(&sh["models"]);
         if !models.is_empty() {
-            body = body.child(label("Model names", 15., FG)).child(row().flex_wrap().children(
-                models.iter().enumerate().map(|(i, m)| copy(("share-model", i), text(m), text(m).to_owned())),
-            ))
+            body = body.child(line("Model names", "Put one in the client's model field.").child(
+                row().max_w(relative(0.6)).gap(px(6.)).flex_wrap().children(models.iter().enumerate().map(|(i, m)| {
+                    copy(
+                        cx,
+                        ("share-model", i),
+                        label(text(m).to_owned(), 12.5, SOFT)
+                            .font_family("Geist Mono")
+                            .rounded(px(7.))
+                            .bg(rgb(0x1e1f23))
+                            .hover(|d| d.bg(rgb(HOVER)))
+                            .py(px(4.))
+                            .px(px(10.)),
+                        text(m).to_owned(),
+                    )
+                })),
+            ));
         }
         let require = sh["share_key"] == true;
         let key = sh["key"].as_str().filter(|_| require);
         let visible = s.data("share-visible") == true;
         if let Some(k) = key {
             body = body.child(
-                line("API key", if visible { k.into() } else { mask(k) })
-                    .child(button(cx, if visible { "Hide" } else { "Show" }, move |s| {
-                        s.cache.insert("share-visible".into(), json!(!visible));
-                    }))
-                    .child(copy("copy-key", "Copy", k.into()))
-                    .child(button(cx, "Regenerate", State::ask_regenerate)),
+                line("API key", "Clients send it as their API key.")
+                    .child(
+                        label(if visible { k.to_owned() } else { mask(k) }, 13., 0xe9eaec)
+                            .font_family("Geist Mono")
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(action(cx, "share-visible", face(if visible { "Hide" } else { "Show" }), move |s| {
+                                s.cache.insert("share-visible".into(), json!(!visible));
+                            }))
+                            .child(copy(cx, "copy-key", face("Copy"), k.into()))
+                            .child(action(cx, "share-rotate", face("Regenerate"), State::ask_regenerate)),
+                    ),
             );
         }
         body = body.child(toggle(
@@ -80,9 +120,6 @@ impl Desktop {
             if require { "Apps send the key above." } else { "Apps connect without a key." },
             require,
         ));
-        if !require {
-            body = body.child(label("Anyone on your network can use this server’s models.", 14., ACCENT))
-        }
         if addresses.len() > 1 {
             let open = s.data("share-more") == true;
             body = body.child(expand(cx, "share-more", "Other addresses", open));
@@ -90,7 +127,7 @@ impl Desktop {
                 for (i, a) in addresses.iter().enumerate().skip(1) {
                     let name = if a["kind"] == "tailscale" { "Tailscale" } else { text(&a["interface"]) };
                     let u = format!("{}/v1", base(text(&a["address"]), port));
-                    body = body.child(line(name.to_owned(), u.clone()).child(copy(("other-address", i), "", u)));
+                    body = body.child(url_row(cx, ("other-address", i), name, "OpenAI base URL", u));
                 }
             }
         }
@@ -100,17 +137,33 @@ impl Desktop {
             if open {
                 let model = sh["models"][0].as_str().unwrap_or("model");
                 let masked = key.map(mask);
-                let display = examples(&url, model, if visible { key } else { masked.as_deref() });
+                let display = examples(&url, model, masked.as_deref());
                 for ((name, raw), (_, shown)) in examples(&url, model, key).into_iter().zip(display) {
-                    body = body
-                        .child(row().justify_between().child(label(name, 15., FG)).child(copy(name, "Copy", raw)))
-                        .child(code_block(&shown));
+                    body = body.child(
+                        col()
+                            .bg(rgb(CARD))
+                            .rounded(px(10.))
+                            .py(px(12.))
+                            .px(px(18.))
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .child(label(name, 15., FG).font_family("BasaltMedium"))
+                                    .child(copy(cx, name, copy_icon(), raw)),
+                            )
+                            .child(label(shown, 13., SOFT).mt(px(6.)).font_family("Geist Mono").whitespace_normal()),
+                    );
                 }
             }
         }
-        body.when(s.data("/m/v1/machine")["os"] == "windows", |d| {
-            d.child(label("Windows may ask to allow Basalt through the firewall.", 14., SOFT))
-        })
+        section
+            .child(body)
+            .when(!require, |d| {
+                d.child(label("Anyone on your network can use this server's models.", 14., 0xd9a35a).mt(px(8.)))
+            })
+            .when(s.data("/m/v1/machine")["os"] == "windows", |d| {
+                d.child(empty("Windows may ask to allow Basalt through the firewall."))
+            })
     }
     pub fn share_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
         let (title, content, yes, save): (&str, Div, &'static str, fn(&mut State)) = if mode == "share-port" {

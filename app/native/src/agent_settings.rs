@@ -66,6 +66,11 @@ impl State {
             };
             json!(n)
         };
+        if self.data(ROUTE)[&key] == value {
+            self.modal = Some("agent-settings".into());
+            self.error.clear();
+            return;
+        }
         self.patch_agent(&key, value)
     }
     pub fn patch_agent(&mut self, key: &str, value: V) {

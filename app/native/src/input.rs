@@ -36,7 +36,11 @@ pub fn bindings(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("ctrl-y", Redo, context)]);
 }
 
+type Highlighter = fn(&str, TextRun) -> Vec<TextRun>;
+
 pub struct Input {
+    highlighter: Option<Highlighter>,
+    right_aligned: bool,
     focus: FocusHandle,
     buffer: Buffer,
     placeholder: SharedString,
@@ -70,6 +74,8 @@ impl Input {
             buffer: Buffer::default(),
             placeholder: SharedString::default(),
             read_only: false,
+            highlighter: None,
+            right_aligned: false,
             newline_on_enter: false,
             mono: false,
             replace_on_paste: false,
@@ -101,7 +107,7 @@ impl Input {
     // Silent writes allow forms to normalize a value in response to Changed.
     pub fn set_text(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         if self.buffer.reset(value.into()) {
-            if self.read_only {
+            if self.read_only || self.highlighter.is_some() {
                 self.buffer.select(0..0);
             }
             self.layout = None;
@@ -121,6 +127,25 @@ impl Input {
         }
     }
 
+    pub fn align_right(&mut self) {
+        self.right_aligned = true;
+    }
+    pub fn code_editor(&mut self, highlighter: Highlighter) {
+        self.newline_on_enter();
+        self.mono = true;
+        self.highlighter = Some(highlighter);
+    }
+    pub fn scroll_y(&self) -> Pixels {
+        self.layout.as_ref().map_or(px(0.), |l| l.scroll.y)
+    }
+    pub fn jump_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        let offset = self.text().split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum();
+        self.buffer.select(offset..offset);
+        if let Some(layout) = self.layout.as_mut() {
+            layout.scroll.y = self.line_height * line.saturating_sub(4);
+        }
+        self.reveal(cx);
+    }
     pub fn set_row_limits(&mut self, min: usize, max: usize, height: f32) {
         self.line_height = px(height);
         self.row_limits = (min, max)
@@ -232,6 +257,7 @@ impl Input {
             "enter" if (self.newline_on_enter || m.shift) && self.buffer.multiline => self.insert("\n", cx),
             "enter" => cx.emit(InputEvent::Submit),
             "escape" => cx.emit(InputEvent::Escape),
+            "tab" if self.highlighter.is_some() && !m.shift => self.insert("  ", cx),
             "tab" => cx.emit(InputEvent::Tab(m.shift)),
             "backspace" if self.text().is_empty() => cx.emit(InputEvent::EmptyBackspace),
             "backspace" | "delete" => {
@@ -302,7 +328,7 @@ impl Render for Input {
             .font_family(if self.mono { "Geist Mono" } else { "Geist" })
             .text_size(px(self.font_size))
             .text_color(rgb(if self.read_only { 0xd7d9dc } else { 0xe9eaec }))
-            .when(self.read_only, |d| d.h_full())
+            .when(self.read_only || self.highlighter.is_some(), |d| d.h_full())
             .key_context("BasaltInput")
             .track_focus(&self.focus)
             .on_action(cx.listener(|input, _: &Copy, _, cx| {

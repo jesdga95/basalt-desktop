@@ -149,7 +149,7 @@ fn paused_word(done: f64, size: f64) -> String {
     }
 }
 
-fn fit_description(plan: &V) -> (String, String, u32) {
+pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     let memory = &plan["memory"];
     if !memory.is_object() {
         let title = if let Some(update) = plan["update"].as_str().filter(|v| !v.is_empty()) {

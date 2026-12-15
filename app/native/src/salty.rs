@@ -108,7 +108,9 @@ impl State {
         self.send(true);
     }
     pub fn ask_config(&mut self) {
-        if !matches!(self.modal.as_deref(), Some("config" | "config-review")) {
+        if !matches!(self.modal.as_deref(), Some("config" | "config-review"))
+            && !(self.page == Page::Settings && self.modal.is_none())
+        {
             return;
         }
         if self.model().is_empty() {

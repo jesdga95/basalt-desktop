@@ -28,6 +28,19 @@ pub fn usage(frame: &V) -> String {
     }
     facts.join(" · ")
 }
+pub(crate) fn set_limit(cfg: &mut V, key: &str, n: u64) {
+    if n == 0 {
+        if let Some(engine) = cfg["engine"].as_object_mut() {
+            engine.remove(key);
+            if engine.is_empty() {
+                cfg.as_object_mut().unwrap().remove("engine");
+            }
+        }
+    } else {
+        cfg["engine"][key] = json!(n)
+    }
+}
+
 impl State {
     pub fn cache_config(&self) -> Result<V, String> {
         let source = if self.data("salty-config") == true {
@@ -76,16 +89,7 @@ impl State {
             self.error = "The config changed. Reopen the limit to use the current file.".into();
             return;
         }
-        if n == 0 {
-            if let Some(engine) = cfg["engine"].as_object_mut() {
-                engine.remove(key);
-                if engine.is_empty() {
-                    cfg.as_object_mut().unwrap().remove("engine");
-                }
-            }
-        } else {
-            cfg["engine"][key] = json!(n)
-        }
+        set_limit(&mut cfg, key, n);
         self.error.clear();
         self.edit_config(format!("{cfg:#}\n"));
         self.check_config();

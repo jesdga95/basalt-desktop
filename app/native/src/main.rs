@@ -8,6 +8,7 @@ mod changes_panel;
 mod config_view;
 mod conversation;
 mod engine_view;
+mod fields_view;
 mod file_image;
 mod fit_view;
 mod markdown;
@@ -53,10 +54,13 @@ pub(crate) struct Desktop {
     sidebar_keys: sidebar::Keys,
     pub(crate) transcripts: [ScrollHandle; 2],
     engine_log: ScrollHandle,
+    pub(crate) settings_scroll: ScrollHandle,
     #[cfg(target_os = "macos")]
     card: card_view::Card,
+    preview_timer: Option<(std::time::Instant, Task<()>)>,
     bench_clock: Option<Task<()>>,
     recheck: Option<Task<()>>,
+    settings_clock: Option<Task<()>>,
     notifications: overlays::Notifications,
     salty_art: Arc<RenderImage>,
     art: Arc<RenderImage>,
@@ -84,6 +88,11 @@ const FIELDS: &[(&str, &str)] = &[
     ("message", "Message Basalt"),
     ("salty", "Ask Salty"),
     ("config", ""),
+    ("settings-draft", ""),
+    ("settings-keep", ""),
+    ("settings-port", ""),
+    ("conversation-cache-mib", ""),
+    ("conversation-cache-disk-mib", ""),
     ("reason", "Reason, optional"),
     ("salty-reason", "Reason, optional"),
     ("prefix", "Command prefix"),
@@ -166,9 +175,24 @@ impl Desktop {
                 } else {
                     15.
                 });
-                if matches!(key, "rename" | "search") {
+                if matches!(key, "rename" | "search" | "model-context") {
                     input.set_font_size(14.);
                     input.set_row_limits(1, 1, 21.);
+                }
+                if key == "agent-prompt" {
+                    input.newline_on_enter();
+                    input.set_font_size(14.);
+                    input.set_row_limits(4, 8, 21.);
+                }
+                if settings_view::is_number(key) || key == "agent-rounds" {
+                    input.set_font_size(13.);
+                    input.set_row_limits(1, 1, 20.);
+                    input.align_right();
+                }
+                if key == "settings-draft" {
+                    input.code_editor(settings_view::highlight);
+                    input.set_font_size(12.5);
+                    input.set_row_limits(8, 8, 20.);
                 }
                 if key == "commit" {
                     input.newline_on_enter();
@@ -200,8 +224,24 @@ impl Desktop {
                             ui.s.edit_host(value)
                         } else {
                             ui.s.fields.insert(key, value);
-                            if key == "model-context" {
-                                ui.s.preview_model();
+                            if settings_view::is_number(key) {
+                                ui.s.cache.remove(&format!("error-{key}"));
+                                ui.s.cache.insert(format!("typing-{key}"), json!(true));
+                            }
+                            if key == "settings-draft" {
+                                ui.settings_edited(w, cx);
+                            }
+                            if key == "model-context"
+                                && let Some(rev) = ui.s.queue_model_preview()
+                            {
+                                cx.spawn_in(w, async move |this, cx| {
+                                    Timer::after(std::time::Duration::from_millis(250)).await;
+                                    let _ = this.update_in(cx, |ui, w, cx| {
+                                        ui.s.preview_if_current(rev);
+                                        ui.sync(w, cx)
+                                    });
+                                })
+                                .detach();
                             }
                             if key == "filter" {
                                 ui.s.reset_filter_cursor();
@@ -210,6 +250,12 @@ impl Desktop {
                                 ui.s.find_chats()
                             }
                         }
+                    }
+                    InputEvent::Submit if settings_view::is_number(key) => ui.s.commit_setting(key),
+                    InputEvent::Escape if settings_view::is_number(key) => {
+                        ui.s.revert_setting(key);
+                        ui.sync(w, cx);
+                        field.update(cx, |input, cx| input.select_all(cx));
                     }
                     InputEvent::Submit => match key {
                         "edit-message" | "edit-salty" => ui.s.submit_edit(key == "edit-salty"),
@@ -264,6 +310,22 @@ impl Desktop {
                 ui.sync(w, cx)
             })
             .detach();
+            if settings_view::is_number(key) {
+                cx.on_blur(&field.read(cx).focus_handle(cx), window, move |ui, w, cx| {
+                    ui.s.commit_setting(key);
+                    ui.sync(w, cx);
+                })
+                .detach();
+            }
+            if key == "agent-rounds" {
+                cx.on_blur(&field.read(cx).focus_handle(cx), window, |ui, w, cx| {
+                    if ui.s.modal.as_deref() == Some("agent-edit") && ui.s.data("agent-key") != "system_prompt" {
+                        ui.s.save_agent_edit();
+                        ui.sync(w, cx)
+                    }
+                })
+                .detach();
+            }
             inputs.insert(key, field);
         }
         let source = cx.new(Input::source);
@@ -283,10 +345,13 @@ impl Desktop {
             inputs,
             transcripts: Default::default(),
             engine_log: Default::default(),
+            settings_scroll: Default::default(),
             #[cfg(target_os = "macos")]
             card: Default::default(),
+            preview_timer: None,
             bench_clock: None,
             recheck: None,
+            settings_clock: None,
             focus,
             focused_modal: None,
             sidebar_keys: sidebar::Keys::new(cx),
@@ -308,6 +373,8 @@ impl Desktop {
         let hint = if self.s.project.changes.drafting { "Writing a message" } else { "Commit message" };
         self.inputs["commit"].update(cx, |i, cx| i.placeholder(hint, cx));
         self.inputs["message"].update(cx, |i, cx| i.placeholder(self.s.message_hint(), cx));
+        self.sync_settings_clock(w, cx);
+        self.sync_setting_numbers();
         for (&k, e) in &self.inputs {
             let val = self.s.field(k);
             if e.read(cx).text() != val {
@@ -332,12 +399,25 @@ impl Desktop {
             && let Some(e) = self.inputs.get(k)
         {
             e.focus_handle(cx).focus(w);
-            if k == "rename" {
+            if matches!(k, "rename" | "agent-rounds") {
                 e.update(cx, |i, cx| i.select_all(cx));
             }
         }
         #[cfg(target_os = "macos")]
         self.sync_card(w, cx);
+        if let Some(t) = self.s.editor.pending_since {
+            if self.preview_timer.as_ref().is_none_or(|p| p.0 != t) {
+                self.preview_timer = Some((
+                    t,
+                    cx.spawn(async move |this, cx| {
+                        Timer::after(std::time::Duration::from_millis(600)).await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    }),
+                ));
+            }
+        } else {
+            self.preview_timer = None;
+        }
         if self.s.bench.started.is_none() {
             self.bench_clock = None;
         } else if self.bench_clock.is_none() {
@@ -376,6 +456,9 @@ impl Desktop {
         let s = &mut self.s;
         if s.modal.as_deref().is_some_and(|m| m.starts_with("bench-")) {
             s.close_benchmark();
+            return;
+        }
+        if s.cache.remove("field-menu").is_some() {
             return;
         }
         if s.modal.as_deref() == Some("agent-edit") {

@@ -1,5 +1,8 @@
 use crate::state::*;
 use serde_json::json;
+
+#[path = "settings_config.rs"]
+mod settings_config;
 impl State {
     pub fn refresh_models(&mut self) {
         self.plans.inventory_ready = false;
@@ -54,11 +57,21 @@ impl State {
     pub fn refresh_settings(&mut self) {
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
         self.refresh_share();
-        for route in ["settings", "devices", "storage", "machine", "config/history"] {
+        self.refresh_settings_storage();
+        for route in ["settings", "devices", "machine", "config/history"] {
             self.fetch(&format!("/m/v1/{route}"))
         }
         self.inventory();
-        self.get("/m/v1/config", |s, v| s.config = v);
+        self.cache.remove("settings-viewing");
+        self.discard_settings_draft();
+        self.get("/m/v1/config", |s, v| {
+            let clean = s.field("settings-draft") == text(&s.config["text"]);
+            s.config = v;
+            if s.page == Page::Settings && clean {
+                s.discard_settings_draft();
+                s.validate_settings_draft();
+            }
+        });
         self.get("/m/v1/engine", |s, v| s.engine = v);
     }
     pub fn server_op(&mut self, op: &str) {
@@ -177,6 +190,7 @@ impl State {
             return;
         }
         let modal = self.modal.clone();
+        let submitted = args[2]["text"].as_str().map(str::to_owned);
         self.cache.insert("config-busy".into(), json!(true));
         self.error.clear();
         self.request("manager:request", args, move |s, r| {
@@ -192,7 +206,15 @@ impl State {
             s.notice =
                 if modal.as_deref() == Some("rollback") { "Restored the saved config." } else { "Config saved." }
                     .into();
-            s.get("/m/v1/config", |s, v| s.config = v);
+            s.get("/m/v1/config", move |s, v| {
+                let reload = s.field("settings-draft") == text(&s.config["text"])
+                    || submitted.as_deref().is_none_or(|t| t == s.field("settings-draft"));
+                s.config = v;
+                if s.page == Page::Settings && reload {
+                    s.cache.remove("settings-viewing");
+                    s.discard_settings_draft();
+                }
+            });
             s.fetch("/m/v1/config/history");
             if restart {
                 s.restart_engine()
@@ -208,12 +230,16 @@ impl State {
         self.get(&format!("/m/v1/config/history/{}", encode(&id)), move |s, v| {
             if s.page == Page::Settings && s.modal.is_none() && s.data("view-save") == &id && v["id"] == id {
                 s.cache.insert("saved".into(), v);
-                s.modal = Some("saved".into())
+                s.cache.insert("settings-viewing".into(), json!(true));
             }
         });
     }
     pub fn ask_rollback(&mut self) {
-        if self.modal.as_deref() != Some("saved") || text(&self.data("saved")["diff"]).is_empty() {
+        if self.page != Page::Settings
+            || self.modal.is_some()
+            || self.data("settings-viewing") != true
+            || text(&self.data("saved")["diff"]).is_empty()
+        {
             return;
         }
         self.cache.insert("rollback-id".into(), self.data("saved")["id"].clone());

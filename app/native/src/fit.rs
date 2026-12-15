@@ -10,6 +10,18 @@ pub struct Plans {
     pub(crate) config_ready: bool,
     pub(crate) inventory_ready: bool,
 }
+pub fn grouped(n: f64) -> String {
+    let digits = (n.round() as u64).to_string();
+    let mut s = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            s.push(',');
+        }
+        s.push(d);
+    }
+    s
+}
+
 pub fn context(n: f64) -> String {
     if n >= 1048576. { format!("{}M", (n / 1048576. * 10.).round() / 10.) } else { format!("{:.0}K", n / 1024.) }
 }

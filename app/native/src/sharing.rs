@@ -67,6 +67,12 @@ impl State {
             self.error = "Enter a port from 1024 to 65535.".into();
             return;
         };
+        self.update_share_port(n);
+    }
+    pub(crate) fn update_share_port(&mut self, n: u32) {
+        if self.sharing()["share_api"] != true || !(1024..=65535).contains(&n) {
+            return;
+        }
         if self.data("/m/v1/settings")["port"] == n {
             self.error = "The Manager already uses that port.".into();
             return;

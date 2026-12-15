@@ -123,6 +123,18 @@ pub fn loading(elapsed: f32) -> impl IntoElement {
     mark(Mark::Running(elapsed), 26.)
 }
 
+pub fn outline_hexagon(width: f32, height: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let pts = HEX.map(|(x, y)| bounds.origin + point(px(x * width / 10.), px(y * height / 11.)));
+            stroke(window, &pts, width / 10., rgb(0x5f6268), true);
+        },
+    )
+    .w(px(width))
+    .h(px(height))
+    .flex_none()
+}
 pub fn hexagon(color: u32) -> impl IntoElement {
     status_hexagon(color, 10., 11.)
 }

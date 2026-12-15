@@ -13,7 +13,7 @@ fn parse(source: &str) -> Result<Value, String> {
     }
     Ok(v)
 }
-pub(crate) fn config(source: &str) -> Result<Value, String> {
+pub fn config(source: &str) -> Result<Value, String> {
     let mut cfg = parse(source)?;
     if cfg["models"].is_null() {
         cfg["models"] = json!([])

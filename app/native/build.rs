@@ -27,6 +27,17 @@ fn main() {
         );
         icons.push_str(&format!("\"card-{name}\"=>Some({svg:?}),\n"));
     }
+    let settings = "../src/renderer/views/settings.ts";
+    println!("cargo:rerun-if-changed={settings}");
+    let raw = std::fs::read_to_string(settings).unwrap();
+    let supports = raw.split_once("const SUPPORT:").unwrap().1.lines().skip(1);
+    for (name, line) in ["github", "kofi", "paypal"].into_iter().zip(supports) {
+        let path = line.split('"').nth(7).expect("support link icon");
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="white" d="{path}"/></svg>"#
+        );
+        icons.push_str(&format!("\"support-{name}\"=>Some({svg:?}),\n"));
+    }
     icons.push_str("_=>None}");
     std::fs::write(std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("icons.rs"), icons).unwrap();
 }
