@@ -1,9 +1,9 @@
 # Building Basalt Desktop
 
-Three pieces: the Basalt agent (Rust, `agent/`, runs beside the app on every OS), the Basalt Manager (Rust, `manager/`, runs
-on the GPU box) and the desktop (Rust and GPUI, `desktop/`). `common/` holds what the two Rust binaries
-share. `tools/fake-engine` is a stand-in engine for the end-to-end tests, never released; `tools/sign` builds
-`basalt-sign`, kept for the signed manifests the update work will use.
+The Cargo workspace builds the GPUI desktop (`desktop/`), its local Agent (`agent/`) and the
+Manager that runs on a GPU machine (`manager/`). The services share `common/`. The `xtask/`
+crate stages binaries, runs the integration fixture and packages the desktop. The stand-in
+engine in `tools/fake-engine/` runs only during tests.
 
 ## Prerequisites
 
@@ -11,7 +11,10 @@ share. `tools/fake-engine` is a stand-in engine for the end-to-end tests, never 
 - For the static Linux Manager: the `x86_64-unknown-linux-musl` target (`rustup target add x86_64-unknown-linux-musl`)
   and a C compiler for it. `musl-tools` (package, needs root) provides `musl-gcc`. Without it, any gcc works:
   set `CC_x86_64_unknown_linux_musl=gcc`.
-- Windows: Visual Studio Build Tools (MSVC) for the Manager.
+- Windows requires Visual Studio Build Tools with MSVC and the Windows SDK.
+- macOS requires Xcode command line tools. Interactive HTML previews and benchmark card
+  export currently use the system WebKit on macOS. Other platforms show HTML source and
+  benchmark results in the native UI.
 - Linux requires the GPUI development libraries listed in CI and `libsecret-tools` with an unlocked keyring for pairing.
 
 ## Agent and Manager
@@ -40,8 +43,10 @@ Each keeps its state in one folder, by the OS's pattern; `--data-dir` picks anot
 
 ## Desktop
 
-Stage the trusted build artifacts from the same revision under `desktop/bundle/`. CI creates them
-in the Rust jobs and combines the artifacts before building the desktop. The folders are ignored by Git.
+Stage trusted builds from the same revision under `desktop/bundle/`. For a manual build, copy
+the binaries from `target/<rust-target>/release/` into the corresponding folder below.
+For a CI build, extract the three `bin-*` artifacts together into `desktop/bundle/`,
+preserving their platform folders. Git ignores the staged binaries.
 
 | Folder | Manager | Agent |
 |---|---|---|
@@ -50,9 +55,10 @@ in the Rust jobs and combines the artifacts before building the desktop. The fol
 | macos-arm64 | basalt-manager | basalt-agent |
 | macos-x64 | basalt-manager | basalt-agent |
 
-Local builds require Linux x64 and both Mac Managers. Include Windows x64 whenever available.
-CI requires all four. Only the host Agent is embedded. Generate the manifest once after staging
-trusted files. The native build rejects mismatched digests and binary formats.
+Local builds require the Linux x64 and both Mac Managers. The Windows x64 Manager is required on
+Windows and included whenever staged on other hosts. The build embeds only the host Agent.
+Generate the manifest once after staging trusted files. The native build rejects mismatched
+digests and binary formats.
 
 ```sh
 cargo xtask manifest
@@ -91,7 +97,26 @@ size-optimized helper binaries. Packaging writes a DMG, Windows executable or Li
 to `target/dist/` and verifies the embedded binaries. `cargo xtask verify` repeats the checks.
 On macOS, `--launch` tests a temporary app copy with an isolated profile and system tools only.
 
-CI uses `cargo xtask dist --all` with trusted, prebuilt artifacts for every platform.
-This preserves the Linux musl builds and requires all four Manager targets. The Mac bundle
-is ad-hoc signed. Developer ID signing, notarization and Windows signing are separate release
-steps. A version tag collects the desktop artifacts into a draft release.
+The Mac bundle is ad-hoc signed. Developer ID signing, notarization and Windows signing
+are separate release steps.
+
+## GitHub Actions
+
+When enabling automated builds, enable both **ci** and **release** in the repository's
+Actions tab. Use **ci → Run workflow** on `main` to verify the builds without creating a tag.
+CI also runs for pull requests and pushes to `main`.
+
+The helper jobs upload `bin-ubuntu-latest`, `bin-windows-latest` and `bin-macos-latest`.
+The Mac artifact contains both Apple Silicon and Intel helpers. Each desktop job runs
+`cargo xtask dist --all` with the staged binaries, preserving the static Linux build.
+It verifies all four Managers and the host Agent inside the executable, then compares
+that executable with the one in the package.
+
+| Desktop | CI artifact | Release file |
+|---|---|---|
+| Linux x64 | `app-ubuntu-latest` | `Basalt-linux-x64.tar.gz` |
+| Windows x64 | `app-windows-latest` | `Basalt-windows-x64.exe` |
+| macOS Apple Silicon | `app-macos-latest` | `Basalt-macos-arm64.dmg` |
+
+Pushing a `v*` tag runs the same workflow and prepares a draft release with those three
+files. The individual Managers and Agents remain available as CI artifacts.

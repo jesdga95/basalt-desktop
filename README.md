@@ -42,8 +42,11 @@ Stage the platform builds as described in [Building and releasing](docs/building
 cargo xtask run
 ```
 
-Use `cargo xtask dist` to package and verify a release in `target/dist/`. The desktop,
-helper binaries, integration tests and build tooling share a single Cargo workspace.
+Use `cargo xtask dist` to package and verify a release in `target/dist/`. On macOS the
+release app is `target/desktop/Basalt.app`. [CI artifacts](docs/building.md#github-actions)
+include the desktop packages and the Manager and Agent builds. The desktop, helper
+binaries, integration tests and build tooling share a single Cargo workspace.
+
 Pair machines again when moving from an older desktop profile. The native app stores new device
 tokens in the OS credential store and leaves the previous pairing file intact.
 

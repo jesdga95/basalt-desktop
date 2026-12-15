@@ -2,7 +2,9 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
   workflow_call:
 
 permissions:
@@ -71,7 +73,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            file: Basalt-linux-x64.tar.gz
+          - os: windows-latest
+            file: Basalt-windows-x64.exe
+          - os: macos-latest
+            file: Basalt-macos-arm64.dmg
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -88,13 +96,14 @@ jobs:
           pattern: bin-*
           path: desktop/bundle
           merge-multiple: true
-      - name: Check all four Manager targets and write the build manifest
+      - name: Check all helper targets and write the build manifest
         shell: bash
         run: |
           for target in macos-arm64 macos-x64 linux-x64 windows-x64; do
             suffix=""
             if [ "$target" = windows-x64 ]; then suffix=".exe"; fi
             test -s "desktop/bundle/$target/basalt-manager$suffix"
+            test -s "desktop/bundle/$target/basalt-agent$suffix"
           done
           cargo xtask manifest
       - name: Check the desktop and run the model-free integration
@@ -104,8 +113,30 @@ jobs:
           cargo xtask integration
       - name: Package and verify all four Manager payloads
         run: cargo xtask dist --all
+      - name: Compare the packaged executable with the verified build
+        shell: bash
+        env:
+          PACKAGE: target/dist/${{ matrix.file }}
+        run: |
+          test -s "$PACKAGE"
+          case "$RUNNER_OS" in
+            Linux)
+              tar -xOzf "$PACKAGE" basalt-desktop | cmp - target/desktop/basalt-desktop
+              ;;
+            Windows)
+              cmp "$PACKAGE" target/desktop/basalt-desktop.exe
+              ;;
+            macOS)
+              mount=$(mktemp -d)
+              hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$PACKAGE"
+              trap 'hdiutil detach "$mount"' EXIT
+              codesign --verify --strict "$mount/Basalt.app"
+              cmp "$mount/Basalt.app/Contents/MacOS/Basalt" target/desktop/Basalt.app/Contents/MacOS/Basalt
+              ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: app-${{ matrix.os }}
-          path: target/dist/*
+          path: target/dist/${{ matrix.file }}
           if-no-files-found: error
