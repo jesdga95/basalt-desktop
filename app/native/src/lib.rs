@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod checks;
 pub mod onboarding;
 pub mod project;
 pub mod server;

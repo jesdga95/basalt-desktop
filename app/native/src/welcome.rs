@@ -1,5 +1,6 @@
 use super::*;
 use Page::*;
+use basalt_desktop::checks::Blocker;
 fn link(cx: &Cx, s: &'static str, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(
         cx,
@@ -317,25 +318,54 @@ impl Desktop {
         let t = &s.setup;
         let choices = list(&t.choices["setups"]);
         let other = link(cx, "Set up without a model", |s| s.start_setup(true));
+        if s.page == Welcome
+            && let Some(block) = s.blocker()
+        {
+            let again = link(cx, "Check again", State::inspect_machine);
+            let change = primary(cx, "Connect to another PC", |s| s.go(Machines));
+            let name = if s.machine["kind"] == "local" { "This PC".into() } else { format!("“{}”", s.name()) };
+            return match block {
+                Blocker::NoGpu => l
+                    .intro(
+                        format!("{name} has no NVIDIA GPU."),
+                        "Basalt runs on NVIDIA GPUs. Connect to a PC that has one.",
+                    )
+                    .child(l.actions().child(change)),
+                Blocker::Machine(message) => {
+                    l.intro(format!("Basalt cannot run on {name} yet."), message).child(l.actions().child(again))
+                }
+                Blocker::Driver { loops, installed, need } => {
+                    let title = if loops {
+                        "This NVIDIA driver makes every reply loop."
+                    } else {
+                        "The NVIDIA driver is too old."
+                    };
+                    let action = label("Get the driver from nvidia.com", 15., ACCENT)
+                        .id("driver")
+                        .cursor_pointer()
+                        .on_click(|_, _, cx| cx.open_url("https://www.nvidia.com/en-us/drivers/"));
+                    l.intro(title, format!("{name} has driver {installed} and Basalt needs {need}."))
+                        .child(l.actions().child(action).child(again))
+                }
+                Blocker::Storage { dir, available, required } => {
+                    let lead = format!(
+                        "The model goes to {dir}, which has {available} free and needs {required}. Free some space, or choose a smaller model."
+                    );
+                    l.intro("There is not enough disk space.", lead).child(l.actions().child(again).child(link(
+                        cx,
+                        "Choose another model",
+                        |s| s.go(Choose),
+                    )))
+                }
+            };
+        }
         if choices.is_empty() {
-            let blockers = list(&t.machine["blockers"])
-                .iter()
-                .map(|x| x.as_str().unwrap_or_else(|| text(&x["message"])))
-                .collect::<Vec<_>>()
-                .join("\n");
             return l
                 .intro(
-                    "Check the machine.",
-                    if blockers.is_empty() { "No model is listed for this card.".into() } else { blockers },
+                    format!("No measured model fits “{}” yet.", s.name()),
+                    "Another PC with a bigger card can run a model for this one.",
                 )
-                .child(
-                    l.actions()
-                        .when(!list(&t.machine["gpus"]).is_empty() && list(&t.machine["blockers"]).is_empty(), |d| {
-                            d.child(other)
-                        })
-                        .child(link(cx, "Check again", State::inspect_machine))
-                        .child(link(cx, "Choose another PC", |s| s.go(Machines))),
-                );
+                .child(l.actions().child(other).child(link(cx, "Connect to another PC", |s| s.go(Machines))));
         }
         let model = |v: &V| {
             let id = text(&v["model"]);
@@ -346,11 +376,32 @@ impl Desktop {
             options.sort_by_key(|(_, v)| {
                 (v["fit"] == "no", std::cmp::Reverse(v["speed_tps"].as_u64()), v["recommended"] != true)
             });
-            return l.intro("Choose a model.","Fastest first, the ones that do not fit at the end. Pick one to start. You can download more models any time later.")
-        .child(col().gap(px(8.)).children(options.into_iter().map(|(i,v)|{
-            let detail=if v["fit"]=="no"{format!("Does not fit: {}",text(&v["fit_note"]))}else{format!("up to {} tok/s · {}",v["speed_tps"],bytes(number(&v["pack_gib"])*1073741824.))};
-            l.option(cx,i,model(v),detail,move|s|s.choose(i))
-        }))).child(l.actions().child(link(cx,"Back",|s|s.go(Welcome))).child(other));
+            let rows = options.into_iter().map(|(i, v)| {
+                let mut detail = vec![];
+                if v["fit"] == "no" {
+                    detail.push(format!("Does not fit: {}", text(&v["fit_note"])))
+                } else {
+                    if let Some(n) = v["speed_tps"].as_f64() {
+                        detail.push(format!("up to {n} tok/s"))
+                    }
+                    if let Some(n) = v["pack_gib"].as_f64() {
+                        detail.push(bytes(n * 1073741824.))
+                    }
+                    if v["fit"] == "ram" {
+                        detail.push("experts in RAM".into())
+                    }
+                }
+                let mut title = model(v);
+                if text(&v["title"]).contains("peer expert tier") {
+                    title.push_str(" with a second card")
+                }
+                l.option(cx, i, title, detail.join(" · "), move |s| s.choose(i))
+            });
+            let lead = "Fastest first, the ones that do not fit at the end. Pick one to start. You can download more models any time later.";
+            return l
+                .intro("Choose a model.", lead)
+                .child(col().gap(px(8.)).children(rows))
+                .child(l.actions().child(link(cx, "Back", |s| s.go(Welcome))).child(other));
         }
         let v = t.choice();
         let title = model(v);

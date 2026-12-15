@@ -197,6 +197,9 @@ impl State {
     }
     pub fn inspect_machine(&mut self) {
         self.go(Checking);
+        self.setup.ready = false;
+        self.setup.choices = V::Null;
+        self.setup.release = V::Null;
         self.get("/m/v1/machine", |s, v| {
             s.setup.machine = v;
             if s.page != Checking {
@@ -241,6 +244,10 @@ impl State {
     pub fn choose(&mut self, index: usize) {
         let choice = &self.setup.choices["setups"][index];
         if choice["fit"] == "no" {
+            if self.page == Checking {
+                self.go(Choose);
+                return;
+            }
             self.error = format!("{} does not fit: {}", text(&choice["model"]), text(&choice["fit_note"]));
             return;
         }
@@ -304,7 +311,9 @@ impl State {
             Ssh => self.install(),
             Pair => self.pair(),
             Paired | Install if self.setup.paired.is_object() => self.select(self.setup.paired.clone()),
-            Welcome if self.setup.ready && !self.setup.choice().is_null() => self.start_setup(false),
+            Welcome if self.setup.ready && self.blocker().is_none() && !self.setup.choice().is_null() => {
+                self.start_setup(false)
+            }
             Progress if self.setup.progress["state"] == "done" => {
                 if self.setup.progress["engine_only"] == true {
                     self.go(Models)
