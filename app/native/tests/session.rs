@@ -90,6 +90,12 @@ fn local_machine_to_approval() {
     wait(&mut s, "discard fixture partial and preserve installed pack", |s| {
         !s.paused("fake.basalt") && list(&s.models["local"]).iter().any(|p| p["file"] == "fake.basalt")
     });
+    s.picker("server-pack");
+    wait(&mut s, "server pack picker", |s| s.picker_entries().iter().any(|e| e["name"] == "fake.basalt"));
+    let i = s.picker_entries().iter().position(|e| e["name"] == "fake.basalt").unwrap();
+    assert_eq!(s.data("listing")["path"], s.models["local"][0]["dir"]);
+    s.pick_row(i, false, false, true);
+    wait(&mut s, "existing pack avoids duplicate config entry", |s| s.modal.is_none() && s.notice.contains("already"));
     s.server_op("start");
     wait(&mut s, "fake engine", |s| !s.model().is_empty());
     s.go(Page::Ready);

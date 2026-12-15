@@ -5,7 +5,8 @@ impl Desktop {
         let s = &self.s;
         let listing = s.data("listing");
         let places = s.data("places");
-        let attach = mode == "attach";
+        let pack = mode == "server-pack";
+        let attach = mode == "attach" || pack;
         let server = mode == "server-folder";
         let mut shortcuts = col().w(px(145.)).flex_none();
         for (key, title, i) in
@@ -68,7 +69,7 @@ impl Desktop {
                     .when(!dir && e["size"].is_number(), |d| {
                         d.child(label(attachments::size(number(&e["size"])), 12., SOFT))
                     });
-                if !dir && !attach {
+                if !dir && !s.accepts_file(e) {
                     return line.opacity(0.45).into_any_element();
                 }
                 line.id(("entry", i))
@@ -91,7 +92,13 @@ impl Desktop {
                 .filter(|e| s.picks.chosen.contains(text(&e["name"])))
                 .map(|e| number(&e["size"]))
                 .sum();
-            if count == 0 { "Pick files".into() } else { format!("{count} selected · {}", attachments::size(size)) }
+            if count == 0 && pack {
+                "Pick a .basalt file".into()
+            } else if count == 0 {
+                "Pick files".into()
+            } else {
+                format!("{count} selected · {}", attachments::size(size))
+            }
         } else if listing["writable"] == false {
             "Read only".into()
         } else if let Some(free) = listing["free_bytes"].as_f64() {
@@ -99,7 +106,13 @@ impl Desktop {
         } else {
             String::new()
         };
-        let title = if attach { "Attach" } else { "Use this folder" };
+        let title = if pack {
+            "Add model"
+        } else if attach {
+            "Attach"
+        } else {
+            "Use this folder"
+        };
         let form = col()
             .gap(px(10.))
             .child(
@@ -133,7 +146,9 @@ impl Desktop {
                     .when(!ready, |d| d.child(label(title, 14., SOFT))),
             );
         (
-            if attach {
+            if pack {
+                "Add a model file"
+            } else if attach {
                 "Pick files to attach"
             } else if server {
                 "Choose a models folder"

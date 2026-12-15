@@ -1,7 +1,7 @@
 // Always use an isolated loopback Manager, empty pack and stand-in engine.
 import { build } from "esbuild";
 import { spawn,execFileSync } from "node:child_process";
-import { mkdtempSync,mkdirSync,writeFileSync,cpSync,rmSync } from "node:fs";
+import { realpathSync,mkdtempSync,mkdirSync,writeFileSync,cpSync,rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join,resolve } from "node:path";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 process.chdir(fileURLToPath(new URL("../",import.meta.url)));
 execFileSync("cargo",["build","--locked","-p","basalt-manager","-p","basalt-agent","-p","basalt-fake-engine"],{stdio:"inherit"});
 const bin = name => resolve("../target/debug",name+(process.platform==="win32"?".exe":""));
-const root=mkdtempSync(join(tmpdir(),"basalt-native-"));
+const root=mkdtempSync(join(realpathSync(tmpdir()),"basalt-native-"));
 const path=(...parts)=>join(root,...parts);
 const manager=bin("basalt-manager");
 const env={...process.env, BASALT_AGENT_BIN:bin("basalt-agent"), BASALT_E2E_USER_DATA:path("profile"), E2E_HOST:path("host.cjs"), E2E_WORK_DIR:path("work"),BASALT_E2E_FOUND:"[]"};

@@ -113,11 +113,50 @@ fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
             }
             alias = format!("{base}-{n}");
         }
-        models.push(json!({"model":path,"alias":alias}));
+        let mut entry = file["entry"].as_object().cloned().unwrap_or_default();
+        entry.insert("model".into(), json!(path));
+        entry.insert("alias".into(), json!(alias));
+        models.push(Value::Object(entry));
     }
     Ok(format!("{cfg:#}\n"))
 }
 impl State {
+    pub(crate) fn register_pack(&mut self, cfg: &Value, file: &Value) {
+        let Some(source) = cfg["text"].as_str() else {
+            self.error = "Could not read the current config. Open Settings to check it.".into();
+            return;
+        };
+        let draft = match pack_draft(source, file) {
+            Ok(v) => v,
+            Err(e) => {
+                self.error = e;
+                return;
+            }
+        };
+        self.modal = None;
+        let path = text(&file["path"]);
+        let entry =
+            |source: &str| config(source).ok()?.get("models")?.as_array()?.iter().find(|v| v["model"] == path).cloned();
+        let name = text(&file["name"]).to_owned();
+        if entry(source).is_some() {
+            self.config = cfg.clone();
+            self.notice = format!("{name} is already in the config.");
+            self.inventory();
+            return;
+        }
+        let Some(added) = entry(&draft) else {
+            self.error = "The pack could not be added.".into();
+            return;
+        };
+        let alias = text(&added["alias"]).to_owned();
+        self.call("manager:request", json!(["PUT","/m/v1/config",{"text":draft}]), move |s, _| {
+            s.notice = format!("Added {name} as {alias}.");
+            s.get("/m/v1/config", |s, v| {
+                s.config = v;
+                s.inventory();
+            });
+        });
+    }
     pub fn add_pack(&mut self, file: &Value) {
         match pack_draft(text(&self.config["text"]), file) {
             Ok(draft) => self.edit_config(draft),

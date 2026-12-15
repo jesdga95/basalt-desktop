@@ -215,7 +215,7 @@ impl Desktop {
             );
         if let Some(mode) = s.modal.as_deref() {
             let (title, content) = match mode {
-                "server-folder" | "folder" | "attach" => self.picker_view(mode, cx),
+                "server-folder" | "server-pack" | "folder" | "attach" => self.picker_view(mode, cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
                 "chat-options" | "delete-chat" | "think" | "mode" => self.chat_dialog(mode, cx),

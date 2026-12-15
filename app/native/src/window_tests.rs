@@ -357,3 +357,19 @@ fn fit_dialog_uses_the_selected_plan_and_closes_without_loading(cx: &mut TestApp
     cx.simulate_keystrokes("escape");
     cx.update(|_, app| assert!(view.read(app).s.modal.is_none()));
 }
+
+#[gpui::test]
+fn pack_picker_accepts_only_basalt_files(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.modal=Some("server-pack".into());
+        ui.s.fields.insert("path","/packs".into());
+        ui.s.cache.insert("listing".into(),json!({"path":"/packs","entries":[{"kind":"file","name":"note.txt"},{"kind":"file","name":"model.basalt"}]}));
+        ui.s.focus=Some("filter");
+        ui.sync(w,cx);
+    }));
+    cx.simulate_keystrokes("down enter");
+    cx.update(|_, app| assert!(view.read(app).s.picks.chosen.is_empty()));
+    cx.simulate_keystrokes("down enter");
+    cx.update(|_, app| assert!(view.read(app).s.picks.chosen.contains("model.basalt")));
+}

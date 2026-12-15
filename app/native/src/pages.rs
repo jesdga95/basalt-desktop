@@ -32,7 +32,7 @@ impl Desktop {
                 .child(head("Models"))
                 .child(div().flex_1())
                 .child(div().w(px(210.)).child(self.field("search")))
-                .child(button(cx, "Add a folder", |s| s.picker("server-folder"))),
+                .child(button(cx, "Add a model file", |s| s.picker("server-pack"))),
         );
         for (i, (id, v)) in s.transfers.active.iter().enumerate() {
             let target = id.clone();
@@ -77,13 +77,21 @@ impl Desktop {
             if !name.to_lowercase().contains(&query) {
                 continue;
             }
-            let pack = p.clone();
+            let mut pack = p.clone();
             let id = text(&p["model"]);
+            if !id.is_empty()
+                && let Some(setup) = list(&s.setup.choices["setups"]).iter().find(|v| v["model"] == id)
+            {
+                pack["entry"] = setup["entry"].clone();
+            }
             let show = !id.is_empty() && s.local_pack(id).is_some_and(|first| first["path"] == p["path"]);
             body = body.child(
                 line(name.to_owned(), format!("{} · {}", bytes(number(&p["size"])), text(&p["dir"])))
                     .when(show, |d| d.child(self.fit_cell(id, cx)))
-                    .child(action(cx, ("use", i), control("use", "Use"), move |s| s.add_pack(&pack))),
+                    .child(action(cx, ("use", i), control("use", "Use"), move |s| {
+                        s.go(Page::Settings);
+                        s.add_pack(&pack)
+                    })),
             );
         }
 

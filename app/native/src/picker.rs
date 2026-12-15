@@ -13,8 +13,11 @@ pub struct Picker {
 impl State {
     fn picker_request(&mut self, route: String, done: impl FnOnce(&mut Self, V) + 'static) {
         let mode = self.modal.clone();
-        let (channel, api) =
-            if mode.as_deref() == Some("server-folder") { ("manager:request", "/m") } else { ("agent:request", "/a") };
+        let (channel, api) = if matches!(mode.as_deref(), Some("server-folder" | "server-pack")) {
+            ("manager:request", "/m")
+        } else {
+            ("agent:request", "/a")
+        };
         self.picks.serial += 1;
         let serial = self.picks.serial;
         self.error.clear();
@@ -38,8 +41,11 @@ impl State {
         self.fields.remove("path");
         self.focus = Some("filter");
         self.picker_request("places".into(), move |s, v| {
-            let home =
-                if mode == "server-folder" && v["models"].is_string() { text(&v["models"]) } else { text(&v["home"]) };
+            let home = if matches!(mode, "server-folder" | "server-pack") && v["models"].is_string() {
+                text(&v["models"])
+            } else {
+                text(&v["home"])
+            };
             if s.field("path").is_empty() {
                 s.browse(home.into());
             }
@@ -91,6 +97,14 @@ impl State {
             self.pick_row(0, false, false, true);
         }
     }
+    pub fn accepts_file(&self, e: &V) -> bool {
+        e["kind"] == "file"
+            && match self.modal.as_deref() {
+                Some("server-pack") => text(&e["name"]).to_ascii_lowercase().ends_with(".basalt"),
+                Some("attach") => true,
+                _ => false,
+            }
+    }
     pub fn pick_row(&mut self, i: usize, extend: bool, toggle: bool, activate: bool) {
         let entries = self.picker_entries();
         let Some(e) = entries.get(i) else {
@@ -102,17 +116,21 @@ impl State {
             self.browse(join(text(&self.data("listing")["path"]), &name));
             return;
         }
-        if self.modal.as_deref() != Some("attach") || e["kind"] != "file" {
+        if !self.accepts_file(e) || self.picks.checking {
             return;
         }
-        if extend && let Some(a) = self.picks.anchor.filter(|a| *a < entries.len()) {
+        let multi = self.modal.as_deref() == Some("attach");
+        if multi
+            && extend
+            && let Some(a) = self.picks.anchor.filter(|a| *a < entries.len())
+        {
             self.picks.chosen = entries[i.min(a)..=i.max(a)]
                 .iter()
                 .filter(|e| e["kind"] == "file")
                 .map(|e| text(&e["name"]).into())
                 .collect();
         } else {
-            if !toggle || activate {
+            if !multi || !toggle || activate {
                 self.picks.chosen.clear();
             }
             if !self.picks.chosen.remove(&name) {
@@ -129,6 +147,29 @@ impl State {
         let listing = self.data("listing");
         let path = text(&listing["path"]).to_owned();
         if self.picks.checking || path.is_empty() || path != self.field("path") {
+            return;
+        }
+        if self.modal.as_deref() == Some("server-pack") {
+            let Some(e) = list(&listing["entries"])
+                .iter()
+                .find(|e| self.accepts_file(e) && self.picks.chosen.contains(text(&e["name"])))
+            else {
+                return;
+            };
+            let name = text(&e["name"]);
+            let file = json!({"path":join(&path,name),"name":e["model"].as_str().unwrap_or(name),"file":name,"model":self.pack_model(name).map(|m|&m["id"])});
+            self.picks.checking = true;
+            let serial = self.picks.serial;
+            self.request("manager:request", json!(["GET", "/m/v1/config"]), move |s, r| {
+                if s.modal.as_deref() != Some("server-pack") || serial != s.picks.serial {
+                    return;
+                }
+                s.picks.checking = false;
+                match r {
+                    Ok(cfg) => s.register_pack(&cfg, &file),
+                    Err(e) => s.error = e,
+                }
+            });
             return;
         }
         if self.modal.as_deref() == Some("attach") {
@@ -175,6 +216,37 @@ mod tests {
         s.fields.insert("path", "/demo".into());
         s.cache.insert("listing".into(),json!({"path":"/demo","writable":true,"entries":[{"name":"a","kind":"file"},{"name":"dir","kind":"dir"},{"name":"b","kind":"file","model":"Gemma"},{"name":"c","kind":"file"}]}));
         s
+    }
+    #[test]
+    fn server_pack_is_single_select_and_uses_fresh_config() {
+        let mut s = State::default();
+        s.picker("server-pack");
+        assert_eq!(s.outbox[0]["channel"], "manager:request");
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"models":"/packs"}}}));
+        s.receive(json!({"id":2,"reply":{"ok":true,"value":{"path":"/packs","entries":[{"kind":"file","name":"no.txt"},{"kind":"file","name":"a.basalt"},{"kind":"file","name":"b.BASALT"}]}}}));
+        s.pick_row(0, false, false, true);
+        assert!(s.picks.chosen.is_empty());
+        s.pick_row(1, false, false, false);
+        s.pick_row(2, true, true, false);
+        assert_eq!(s.picks.chosen.len(), 1);
+        s.confirm_picker();
+        s.confirm_picker();
+        assert_eq!(s.outbox.len(), 3);
+        s.receive(json!({"id":3,"reply":{"ok":true,"value":{"text":"{\"engine\":{\"port\":9123},\"models\":[]}"}}}));
+        assert_eq!(s.outbox[3]["args"][0], "PUT");
+        let cfg: V = serde_json::from_str(text(&s.outbox[3]["args"][2]["text"])).unwrap();
+        assert_eq!(cfg["engine"]["port"], 9123);
+        assert_eq!(cfg["models"][0]["model"], "/packs/b.BASALT");
+    }
+    #[test]
+    fn closing_picker_while_config_loads_prevents_the_write() {
+        let mut s = listing();
+        s.modal = Some("server-pack".into());
+        s.cache.get_mut("listing").unwrap()["entries"][0]["name"] = json!("a.basalt");
+        s.pick_row(0, false, false, true);
+        s.modal = None;
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"text":"{}"}}}));
+        assert_eq!(s.outbox.len(), 1);
     }
     #[test]
     fn ranges_skip_folders_and_submit_in_listing_order() {
