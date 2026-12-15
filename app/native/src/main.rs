@@ -25,6 +25,7 @@ struct Desktop {
     out: Box<dyn Write>,
     s: State,
     focus: FocusHandle,
+    transcripts: [ScrollHandle; 2],
     art: Arc<Image>,
     started: Instant,
     inputs: HashMap<&'static str, Entity<Input>>,
@@ -44,6 +45,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("commit", "Commit message"),
     ("path", "Path"),
     ("search", "Search"),
+    ("query", "Search chats"),
     ("filter", "Filter"),
     ("rename", "Name"),
 ];
@@ -69,6 +71,16 @@ impl Desktop {
             while let Ok(packet) = rx.recv().await {
                 if this
                     .update_in(cx, |ui, w, cx| {
+                        let event = &packet["data"];
+                        if packet["event"] == "agent:event" && event["type"] == "turns" {
+                            let salty = event["chat"] == ui.s.salty.id;
+                            let scroll = &ui.transcripts[usize::from(salty)];
+                            if event["chat"] == ui.s.conv(salty).id
+                                && scroll.max_offset().height + scroll.offset().y < px(60.)
+                            {
+                                scroll.scroll_to_bottom();
+                            }
+                        }
                         ui.s.receive(packet);
                         ui.sync(w, cx)
                     })
@@ -115,15 +127,24 @@ impl Desktop {
                             ui.s.code(i, &value)
                         } else {
                             ui.s.fields.insert(key, value);
+                            if key == "query" {
+                                ui.s.find_chats()
+                            }
                         }
                     }
                     InputEvent::Submit => match key {
                         "message" | "salty" => ui.s.send(key == "salty"),
+                        "query" => ui.s.open_result(ui.s.search.selected),
                         "path" => ui.s.browse(ui.s.field(key).into()),
                         "config" => ui.s.check_config(),
                         _ => ui.s.advance(),
                     },
                     InputEvent::Escape => ui.back(),
+                    InputEvent::Navigate(down) => {
+                        if key == "query" {
+                            ui.s.search.step(*down)
+                        }
+                    }
                     InputEvent::EmptyBackspace => {
                         if let Some(i) = CODES.iter().position(|k| *k == key)
                             && i > 0
@@ -150,6 +171,7 @@ impl Desktop {
             out,
             s: State::default(),
             inputs,
+            transcripts: Default::default(),
             focus,
             started: Instant::now(),
             art: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/contours.png").to_vec())),
@@ -197,9 +219,12 @@ impl Desktop {
         }
     }
     fn keyboard(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        let m = e.keystroke.modifiers;
+        let shortcut = (m.platform || m.control) && !m.shift && !m.alt && self.s.page.shell() && self.s.modal.is_none();
         match e.keystroke.key.as_str() {
             "q" if e.keystroke.modifiers.platform => cx.quit(),
-            "b" if e.keystroke.modifiers.platform && self.s.page.shell() => self.s.side_off = !self.s.side_off,
+            "k" if shortcut => self.s.switcher(),
+            "b" if shortcut => self.s.side_off = !self.s.side_off,
             "escape" => self.back(),
             "enter" if !self.s.page.shell() => self.s.advance(),
             _ => return,

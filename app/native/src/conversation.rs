@@ -153,8 +153,12 @@ impl Desktop {
         let key = if salty { "salty" } else { "message" };
         let pending = held(&c.turns);
         let empty = c.turns.is_empty();
-        let mut messages =
-            scroll(if salty { "salty-turns" } else { "turns" }).w_full().items_center().px(px(20.)).py(px(18.));
+        let mut messages = scroll(if salty { "salty-turns" } else { "turns" })
+            .track_scroll(&self.transcripts[usize::from(salty)])
+            .w_full()
+            .items_center()
+            .px(px(20.))
+            .py(px(18.));
         if empty {
             messages = messages.justify_center().child(if salty {
                 col().gap(px(8.)).child(head("Ask Salty")).child(label(
@@ -334,6 +338,38 @@ impl Desktop {
                     }))
                     .child(button(cx, "Delete chat", |s| s.modal = Some("delete-chat".into()))),
             ),
+        )
+    }
+}
+impl Desktop {
+    pub fn switcher_view(&self, cx: &Cx) -> (String, Div) {
+        let search = &self.s.search;
+        let rows = std::iter::once(None).chain(search.hits.iter().map(Some)).enumerate().map(|(i, hit)| {
+            let (title, snippet, folder) = hit
+                .map(|v| (text(&v["title"]), text(&v["snippet"]), text(&v["folder"]["name"])))
+                .unwrap_or(("New chat", "", ""));
+            let body = col()
+                .min_w_0()
+                .flex_1()
+                .child(label(title.to_owned(), 14., FG).truncate())
+                .when(!snippet.is_empty(), |d| d.child(label(snippet.to_owned(), 13., SOFT).truncate()));
+            let d = row()
+                .rounded_md()
+                .p(px(10.))
+                .flex_none()
+                .gap(px(10.))
+                .hover(|d| d.bg(rgb(HOVER)))
+                .when(i == search.selected, |d| d.bg(rgb(HOVER)))
+                .child(body)
+                .child(label(folder.to_owned(), 13., SOFT));
+            action(cx, ("result", i), d, move |s| s.open_result(i))
+        });
+        (
+            "Search chats".into(),
+            col()
+                .gap(px(8.))
+                .child(self.field("query"))
+                .child(scroll("results").h(px(310.)).flex_initial().children(rows)),
         )
     }
 }

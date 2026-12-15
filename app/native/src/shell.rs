@@ -203,6 +203,7 @@ impl Desktop {
         if let Some(mode) = s.modal.as_deref() {
             let (title, content) = match mode {
                 "server-folder" | "folder" | "attach" => self.picker_view(mode, cx),
+                "switcher" => self.switcher_view(cx),
                 "chat-options" | "delete-chat" | "think" | "mode" => self.chat_dialog(mode, cx),
                 _ => self.server_dialog(mode, cx),
             };

@@ -82,3 +82,19 @@ fn back_from_pairing_keeps_the_address(cx: &mut TestAppContext) {
         assert_eq!(s.field("address"), "box")
     });
 }
+#[gpui::test]
+fn chat_switcher_uses_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.simulate_keystrokes("ctrl-k a b");
+    cx.update(|_, app| {
+        view.update(app, |ui, cx| {
+            assert_eq!(ui.s.field("query"), "ab");
+            ui.s.search.hits = vec![json!({"id":"one","title":"One"})];
+            cx.notify()
+        })
+    });
+    cx.simulate_keystrokes("down");
+    cx.update(|_, app| assert_eq!(view.read(app).s.search.selected, 1));
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| assert!(view.read(app).s.modal.is_none()));
+}

@@ -79,6 +79,7 @@ pub struct State {
     pub downloads: HashMap<String, V>,
     pub setup: Setup,
     pub chat: Conversation,
+    pub search: crate::search::Search,
     pub salty: Conversation,
     pub chats: V,
     pub folders: V,

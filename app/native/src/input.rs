@@ -14,6 +14,7 @@ pub enum InputEvent {
     Escape,
     Tab(bool),
     EmptyBackspace,
+    Navigate(bool),
 }
 
 actions!(basalt_input, [Copy, Cut, Paste, SelectAll, Undo, Redo, CharacterPalette]);
@@ -210,9 +211,10 @@ impl Input {
                 let index = if m.control { if end { self.text().len() } else { 0 } } else { self.edge(end) };
                 self.buffer.move_to(index, m.shift);
             }
+            "up" | "down" if !self.buffer.multiline => cx.emit(InputEvent::Navigate(key == "down")),
             "up" | "down" => {
                 let down = key == "down";
-                let index = if line || !self.buffer.multiline {
+                let index = if line {
                     if down { self.text().len() } else { 0 }
                 } else if let Some(layout) = &self.layout {
                     layout.vertical(self.buffer.caret(), down, &mut goal)
