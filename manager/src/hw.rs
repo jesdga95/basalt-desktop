@@ -56,8 +56,20 @@ pub fn arch() -> &'static str {
 }
 
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(cmd).args(args).output().ok()?;
+    let mut command = Command::new(cmd);
+    // The desktop Manager has no console. Don't open one on each hardware refresh.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = command.args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub(crate) fn nvidia_smi(args: &[&str]) -> Option<String> {
+    run("nvidia-smi", args)
 }
 
 /// Rows of `nvidia-smi --query-gpu=index,name,compute_cap,memory.total,memory.used,driver_version`.
@@ -105,14 +117,14 @@ pub fn probe() -> Machine {
     let cpu = sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default();
     let mut problems = Vec::new();
     let query = "--query-gpu=index,name,compute_cap,memory.total,memory.used,driver_version";
-    let (gpus, driver) = match run("nvidia-smi", &[query, "--format=csv,noheader,nounits"]) {
+    let (gpus, driver) = match nvidia_smi(&[query, "--format=csv,noheader,nounits"]) {
         Some(csv) => parse_gpus(&csv),
         None => {
             problems.push("nvidia-smi did not run: no NVIDIA driver, or no NVIDIA GPU".into());
             (Vec::new(), None)
         }
     };
-    let cuda = run("nvidia-smi", &[]).as_deref().and_then(parse_cuda);
+    let cuda = nvidia_smi(&[]).as_deref().and_then(parse_cuda);
     let disk_list = Disks::new_with_refreshed_list().ok();
     let mut disks: Vec<Disk> = disk_list
         .iter()
@@ -151,6 +163,14 @@ pub fn free_mib_at(machine: &Machine, path: &std::path::Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn background_probe_captures_output_only_on_success() {
+        let output = run("cmd.exe", &["/d", "/c", "echo gpu"]).unwrap();
+        assert_eq!(output.trim(), "gpu");
+        assert_eq!(run("cmd.exe", &["/d", "/c", "echo failed & exit /b 1"]), None);
+    }
 
     #[test]
     fn parses_nvidia_smi() {
