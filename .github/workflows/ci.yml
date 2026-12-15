@@ -183,6 +183,7 @@ jobs:
           export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
           export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
           data="$RUNNER_TEMP/smoke"
+          mkdir -p "$data"
           sh test/e2e/box.sh "$data/box" 18176 bare > "$data/box.env"
           set -a; . "$data/box.env"; set +a
           BASALT_E2E_USER_DATA="$data/app" timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-nogpu.cjs "$data/shots"
@@ -193,6 +194,7 @@ jobs:
           export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
           export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
           data="$RUNNER_TEMP/agent"
+          mkdir -p "$data"
           sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
           set -a; . "$data/box.env"; set +a
           BASALT_E2E_USER_DATA="$data/app" \
@@ -205,6 +207,7 @@ jobs:
           export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
           export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
           data="$RUNNER_TEMP/parity"
+          mkdir -p "$data"
           sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
           set -a; . "$data/box.env"; set +a
           BASALT_E2E_USER_DATA="$data/app" \
@@ -217,6 +220,7 @@ jobs:
           export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
           export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
           data="$RUNNER_TEMP/benchcancel"
+          mkdir -p "$data"
           sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
           set -a; . "$data/box.env"; set +a
           BASALT_E2E_USER_DATA="$data/app" \
@@ -285,6 +289,7 @@ jobs:
           export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent"
           export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager"
           data="$RUNNER_TEMP/switch"
+          mkdir -p "$data"
           sh test/e2e/box.sh "$data/box" 18174 bare > "$data/box.env"
           set -a; . "$data/box.env"; set +a
           E2E_MANAGER_DATA="$data/box/data" BASALT_E2E_USER_DATA="$data/app" \
@@ -297,6 +302,7 @@ jobs:
           export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager"
           export BASALT_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt"
           data="$RUNNER_TEMP/picker"
+          mkdir -p "$data"
           sh test/e2e/box.sh "$data/box" 18178 > "$data/box.env"
           set -a; . "$data/box.env"; set +a
           mkdir -p "$data/files"
