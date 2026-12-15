@@ -1,11 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["common", "manager", "agent", "tools/sign", "tools/fake-engine"]
+members = ["common", "manager", "agent", "tools/sign", "tools/fake-engine", "desktop"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+
+# xattr 0.2.3 (via Zed's gpui) names libc::ENOATTR, which current libc does not expose on Linux.
+# third_party/xattr is the same crate with that constant inlined (61 here, 93 on macOS).
+[patch.crates-io]
+xattr = { path = "third_party/xattr" }
 
 [profile.release]
 opt-level = "z"
