@@ -1,9 +1,0 @@
-#!/bin/sh
-# A stand-in for nvidia-smi: one RTX 5090 (32 GB) on a current driver, for the Ready smoke.
-case "$*" in
-  *utilization.gpu*) echo "0, GPU-00000000-0000-0000-0000-000000000002, NVIDIA GeForce RTX 5090, 32607, 0, 0, 20.00, 30" ;;
-  *--query-compute-apps*) ;;
-  *--query-gpu*) echo "0, NVIDIA GeForce RTX 5090, 12.0, 32607, 0, 590.48.01" ;;
-  -L) echo "GPU 0: NVIDIA GeForce RTX 5090 (UUID: GPU-00000000-0000-0000-0000-000000000002)" ;;
-  *) echo "| NVIDIA-SMI 590.48.01    Driver Version: 590.48.01    CUDA Version: 13.1 |" ;;
-esac
