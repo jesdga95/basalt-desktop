@@ -124,12 +124,8 @@ async fn storage(State(app): S) -> Json<Value> {
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(std::time::Duration::from_millis(200)));
         sys.refresh_cpu_usage();
         let query = "--query-gpu=index,name,memory.total,memory.used,utilization.gpu,temperature.gpu";
-        let gpus = std::process::Command::new("nvidia-smi")
-            .args([query, "--format=csv,noheader,nounits"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| parse_live(&String::from_utf8_lossy(&o.stdout)))
+        let gpus = crate::hw::nvidia_smi(&[query, "--format=csv,noheader,nounits"])
+            .map(|csv| parse_live(&csv))
             .unwrap_or_default();
         // each drive once, with what it holds
         let mut drives: Vec<(String, u64, u64, Vec<String>)> = Vec::new();
