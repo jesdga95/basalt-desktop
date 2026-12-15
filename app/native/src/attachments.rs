@@ -61,7 +61,7 @@ pub fn sent(files: &[V], key: &str, cx: &Cx) -> Div {
         )
     }))
 }
-pub fn draft(files: &[V], cx: &Cx) -> Div {
+pub fn draft(files: &[V], salty: bool, cx: &Cx) -> Div {
     row().flex_wrap().gap(px(6.)).children(files.iter().enumerate().map(|(i, f)| {
         let thumb = if let Some(image) = image_data(text(&f["image"])) {
             img(image).size(px(28.)).rounded_sm().object_fit(ObjectFit::Cover).into_any_element()
@@ -76,10 +76,8 @@ pub fn draft(files: &[V], cx: &Cx) -> Div {
             .max_w(px(220.))
             .child(thumb)
             .child(label(text(&f["name"]).to_owned(), 13., FG).min_w_0().truncate())
-            .child(action(cx, ("remove", i), control("x", ""), move |s| {
-                if i < s.chat.files.len() {
-                    s.chat.files.remove(i);
-                }
+            .child(action(cx, (if salty { "remove-salty" } else { "remove" }, i), control("x", ""), move |s| {
+                s.remove_draft_file(salty, i);
             }))
     }))
 }

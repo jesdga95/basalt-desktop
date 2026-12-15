@@ -264,16 +264,19 @@ impl Desktop {
                                     .child(code_block(text(&check["diff"]))),
                             )
                         })
-                        .child(row().gap(px(10.)).child(button(cx, "Check", State::check_config)).when(
-                            current && check["valid"] == true,
-                            |d| {
-                                d.child(button(
-                                    cx,
-                                    if s.server["state"] == "running" { "Save and restart" } else { "Save" },
-                                    State::save_config,
-                                ))
-                            },
-                        )),
+                        .child(
+                            row()
+                                .gap(px(10.))
+                                .child(button(cx, "Check", State::check_config))
+                                .child(button(cx, "Ask Salty", State::ask_config))
+                                .when(current && check["valid"] == true, |d| {
+                                    d.child(button(
+                                        cx,
+                                        if s.server["state"] == "running" { "Save and restart" } else { "Save" },
+                                        State::save_config,
+                                    ))
+                                }),
+                        ),
                 )
             }
             _ => unreachable!(),

@@ -292,14 +292,13 @@ impl State {
         self.connected = false;
         self.started = false;
         self.setup = Setup::default();
-        if !self.salty.id.is_empty() {
-            self.call("agent:request", json!(["DELETE", format!("/a/v1/chats/{}", encode(&self.salty.id))]), |_, _| {});
-        }
+        let old_salty = std::mem::take(&mut self.salty.id);
+        self.discard_salty(&old_salty);
         self.reset_project();
         self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
         self.chats = V::Null;
         self.folders = V::Null;
-        for key in ["message", "edit-message", "edit-salty"] {
+        for key in ["message", "edit-message", "edit-salty", "salty-prefix", "salty-reason"] {
             self.fields.remove(key);
         }
         self.salty = Conversation::default();

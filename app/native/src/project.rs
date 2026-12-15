@@ -89,7 +89,7 @@ impl State {
         match self.panel {
             Panel::Files => self.refresh_tree(),
             Panel::Changes => self.refresh_changes(),
-            Panel::Salty => self.focus = Some("salty"),
+            Panel::Salty => self.greet_salty(),
             _ => {}
         }
     }

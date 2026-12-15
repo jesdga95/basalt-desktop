@@ -178,6 +178,9 @@ impl Desktop {
                     .h(px(42.))
                     .justify_between()
                     .child(head(title))
+                    .when(s.panel == Panel::Salty && !s.salty.turns.is_empty(), |d| {
+                        d.child(action(cx, "new-salty", control("plus", "New chat"), State::reset_salty))
+                    })
                     .when(s.panel != Panel::Salty, |d| {
                         d.child(action(cx, "refresh-panel", control("redo", ""), State::refresh_panel))
                     })

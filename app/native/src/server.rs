@@ -79,6 +79,7 @@ impl State {
         }
     }
     pub fn edit_config(&mut self, draft: String) {
+        self.cache.remove("salty-config");
         self.fields.insert("config", draft);
         self.cache.remove("check");
         self.modal = Some("config".into());

@@ -34,7 +34,14 @@ impl Desktop {
             .child(line("basalt_config.json", text(&s.config["path"]).to_owned()).child(button(
                 cx,
                 "Edit config",
-                |s| s.edit_config(text(&s.config["text"]).to_owned()),
+                |s| {
+                    if s.cache.remove("salty-config").is_some() {
+                        s.modal = Some("config".into());
+                        s.focus = Some("config")
+                    } else {
+                        s.edit_config(text(&s.config["text"]).to_owned())
+                    }
+                },
             )))
             .child(head("Earlier saves"))
             .when(list(s.data("/m/v1/config/history")).is_empty(), |d| {

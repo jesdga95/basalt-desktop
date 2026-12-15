@@ -224,15 +224,8 @@ impl Desktop {
             .px(px(20.))
             .py(px(18.));
         if empty {
-            messages = messages.justify_center().child(if salty {
-                col().gap(px(8.)).child(head("Ask Salty")).child(label(
-                    "Ask about Basalt, your server or a model.",
-                    14.,
-                    SOFT,
-                ))
-            } else {
-                self.empty_chat(cx)
-            });
+            messages =
+                messages.justify_center().child(if salty { self.salty_greeting(cx) } else { self.empty_chat(cx) });
         } else {
             messages = messages
                 .child(col().w_full().max_w(px(760.)).gap(px(15.)).flex_none().children(self.transcript(salty, cx)));
@@ -268,7 +261,7 @@ impl Desktop {
                     .when(c.reading_files > 0, |d| {
                         d.child(label(format!("Reading {} remaining…", c.reading_files), 13., SOFT))
                     })
-                    .when(!c.files.is_empty(), |d| d.child(attachments::draft(&c.files, cx)))
+                    .when(!c.files.is_empty(), |d| d.child(attachments::draft(&c.files, salty, cx)))
                     .child(self.inputs[key].clone())
                     .child(
                         row()
@@ -435,5 +428,61 @@ impl Desktop {
                 .child(self.field("query"))
                 .child(scroll("results").h(px(310.)).flex_initial().children(rows)),
         )
+    }
+}
+
+impl Desktop {
+    fn salty_greeting(&self, cx: &Cx) -> Div {
+        let s = &self.s;
+        let mut body = col()
+            .w_full()
+            .gap(px(10.))
+            .items_center()
+            .child(img(self.salty_art.clone()).object_fit(ObjectFit::Contain).size(px(144.)));
+        if s.model().is_empty() {
+            if s.config["text"].is_string() && !s.configured() {
+                return body.child(label("Salty needs a model. Add one on the Models page.", 14., SOFT)).child(button(
+                    cx,
+                    "Open Models",
+                    |s| s.go(Page::Models),
+                ));
+            }
+            body = body.child(label(format!("Salty needs a model running on {}.", s.name()), 14., SOFT));
+            if s.configured()
+                && s.engine["active"].is_string()
+                && !matches!(text(&s.server["state"]), "running" | "starting")
+                && s.data("engine-busy") != true
+            {
+                body = body.child(button(cx, "Start the engine", |s| s.server_op("start")));
+            }
+            return body;
+        }
+        body.child(head("Ask me about Basalt."))
+            .child(label(
+                format!(
+                    "I read the live state of {} and Basalt’s docs, and suggest config changes for you to save.",
+                    s.name()
+                ),
+                14.,
+                SOFT,
+            ))
+            .children(list(s.data("salty-suggestions")).iter().enumerate().map(|(i, q)| {
+                let q = text(q).to_owned();
+                action(
+                    cx,
+                    ("salty-suggestion", i),
+                    label(q.clone(), 14., FG)
+                        .w_full()
+                        .p(px(10.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .hover(|d| d.bg(rgb(HOVER))),
+                    move |s| s.ask_salty(&q),
+                )
+            }))
+            .when_some(s.data("salty-error").as_str(), |d, e| {
+                d.child(label(e.to_owned(), 13., SOFT)).child(button(cx, "Retry", State::greet_salty))
+            })
     }
 }

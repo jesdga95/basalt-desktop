@@ -41,6 +41,7 @@ struct Desktop {
     transcripts: [ScrollHandle; 2],
     engine_log: ScrollHandle,
     recheck: Option<Task<()>>,
+    salty_art: Arc<Image>,
     art: Arc<Image>,
     started: Instant,
     inputs: HashMap<&'static str, Entity<Input>>,
@@ -235,6 +236,10 @@ impl Desktop {
             focus,
             focused_modal: None,
             started: Instant::now(),
+            salty_art: Arc::new(Image::from_bytes(
+                ImageFormat::Webp,
+                include_bytes!("../../static/salty-card-rune.webp").to_vec(),
+            )),
             art: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/contours.png").to_vec())),
         }
     }

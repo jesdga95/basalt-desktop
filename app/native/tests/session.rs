@@ -148,6 +148,26 @@ fn local_machine_to_approval() {
     });
     wait(&mut s, "demo hidden from history", |s| s.data("after-demo")["chats"].is_array());
     assert!(list(&s.data("after-demo")["chats"]).is_empty());
+    s.show_panel(Panel::Salty);
+    wait(&mut s, "Salty live suggestions", |s| {
+        !list(s.data("salty-suggestions")).is_empty() || s.data("salty-error").is_string()
+    });
+    assert!(s.data("salty-error").is_null(), "{}", s.data("salty-error"));
+    let q = text(&s.data("salty-suggestions")[0]).to_owned();
+    s.ask_salty(&q);
+    wait(&mut s, "Salty temporary reply", |s| {
+        !s.salty.streaming && s.salty.turns.iter().any(|t| t["role"] == "assistant")
+    });
+    assert!(s.salty.id.starts_with("e_"));
+    assert!(s.chat.id.is_empty());
+    s.reset_salty();
+    wait(&mut s, "Salty fresh greeting", |s| !list(s.data("salty-suggestions")).is_empty());
+    s.get("/a/v1/chats", |s, v| {
+        s.cache.insert("after-salty".into(), v);
+    });
+    wait(&mut s, "Salty hidden from history", |s| s.data("after-salty")["chats"].is_array());
+    assert!(list(&s.data("after-salty")["chats"]).is_empty());
+    s.show_panel(Panel::Closed);
     s.modal = Some("folder".into());
     s.browse(env("E2E_WORK_DIR"));
     wait(&mut s, "writable folder listing", |s| s.data("listing")["writable"] == true);

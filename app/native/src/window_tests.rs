@@ -469,3 +469,32 @@ fn settings_reject_invalid_retention_and_escape_cancels_revoke(cx: &mut TestAppC
         assert_eq!(s.data("/m/v1/devices")[0]["name"], "Tablet");
     });
 }
+
+#[gpui::test]
+fn salty_panel_has_its_own_composer_and_reset_keeps_the_project(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.id = "work".into();
+            ui.s.fields.insert("message", "draft".into());
+            ui.s.machine = json!({"name":"Studio"});
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({"engine":{"model":"tiny"}});
+            ui.s.show_panel(basalt_desktop::state::Panel::Salty);
+            ui.s.cache.insert("salty-suggestions".into(), json!(["How is my server doing?", "What should I try?"]));
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("h i");
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            assert_eq!(ui.s.field("salty"), "hi");
+            ui.s.reset_salty();
+            ui.sync(w, cx);
+            assert_eq!(ui.s.field("salty"), "");
+            assert_eq!(ui.s.field("message"), "draft");
+            assert_eq!(ui.s.chat.id, "work");
+        })
+    });
+}

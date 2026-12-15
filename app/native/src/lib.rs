@@ -16,6 +16,7 @@ pub mod preferences;
 pub mod progress;
 pub mod project;
 pub mod recommendation;
+pub mod salty;
 pub mod search;
 pub mod server;
 pub mod state;

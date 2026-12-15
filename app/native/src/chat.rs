@@ -152,6 +152,12 @@ impl State {
             self.enqueue(salty, text(&c.turns[u]["content"]).into(), Some(u));
         }
     }
+    pub fn remove_draft_file(&mut self, salty: bool, i: usize) {
+        let files = &mut self.conv_mut(salty).files;
+        if i < files.len() {
+            files.remove(i);
+        }
+    }
     pub fn send(&mut self, salty: bool) {
         if self.conv(salty).reading_files > 0 {
             return;
@@ -213,6 +219,9 @@ impl State {
                 let body = if salty { json!({"ephemeral":true}) } else { json!({"folder":c.folder}) };
                 self.request("agent:request", json!(["POST", "/a/v1/chats", body]), move |s, r| {
                     if s.conv(salty).generation != generation {
+                        if salty && let Ok(v) = r {
+                            s.discard_salty(text(&v["id"]))
+                        }
                         return;
                     }
                     match r {
@@ -366,7 +375,9 @@ impl State {
                         self.restore_queue(salty);
                     }
                     self.load_chats();
-                    self.refresh_panel();
+                    if self.panel != Panel::Salty {
+                        self.refresh_panel();
+                    }
                     self.send_queued()
                 }
             }
