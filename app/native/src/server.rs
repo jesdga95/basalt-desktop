@@ -2,7 +2,7 @@ use crate::state::*;
 use serde_json::json;
 impl State {
     pub fn refresh_models(&mut self) {
-        self.get("/m/v1/models", |s, v| s.models = v);
+        self.inventory();
         self.get("/m/v1/recommend", |s, v| s.setup.choices = v);
         self.fetch("/m/v1/speeds");
         self.get("/m/v1/config", |s, v| s.config = v);
@@ -10,7 +10,7 @@ impl State {
     }
     pub fn refresh_engine(&mut self) {
         self.get("/m/v1/engine", |s, v| s.engine = v);
-        self.get("/m/v1/models", |s, v| s.models = v);
+        self.inventory();
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
         self.fetch("/m/v1/engine/doctor");
         self.fetch("/m/v1/engine/releases");
@@ -19,7 +19,7 @@ impl State {
         for route in ["settings", "devices", "storage", "machine", "share", "config/history"] {
             self.fetch(&format!("/m/v1/{route}"))
         }
-        self.get("/m/v1/models", |s, v| s.models = v);
+        self.inventory();
         self.get("/m/v1/config", |s, v| s.config = v);
         self.get("/m/v1/engine", |s, v| s.engine = v);
     }
@@ -52,27 +52,6 @@ impl State {
         } else {
             self.modal = Some("switch".into())
         }
-    }
-    pub fn download_options(&mut self, id: String) {
-        let repo = text(&self.catalog(&id)["repo"]).to_owned();
-        if repo.is_empty() {
-            self.error = "No download repository is listed for this model.".into();
-            return;
-        }
-        self.modal = Some("download".into());
-        self.cache.insert("download-id".into(), json!(id));
-        self.cache.remove("packs");
-        self.get(&format!("/m/v1/models/files?repo={}", encode(&repo)), move |s, v| {
-            if s.data("download-id") == &id {
-                s.cache.insert("packs".into(), v);
-            }
-        });
-    }
-    pub fn download(&mut self, file: &str) {
-        let repo = text(&self.catalog(text(self.data("download-id")))["repo"]);
-        let body = json!({"repo":repo,"file":file});
-        self.modal = None;
-        self.post("/m/v1/models/download", body, |s, _| s.refresh_models());
     }
     pub fn edit_config(&mut self, draft: String) {
         self.fields.insert("config", draft);

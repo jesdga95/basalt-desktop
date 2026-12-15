@@ -77,6 +77,14 @@ fn local_machine_to_approval() {
     wait(&mut s, "config validation", |s| s.data("check")["valid"] == true);
     s.go(Page::Models);
     wait(&mut s, "model inventory", |s| list(&s.models["local"]).iter().any(|p| p["file"] == "fake.basalt"));
+    assert!(s.paused("fake.basalt"));
+    s.ask_cancel_pack("fake.basalt");
+    assert_eq!(s.modal.as_deref(), Some("cancel-pack"));
+    assert!(s.outbox.is_empty());
+    s.cancel_pack();
+    wait(&mut s, "discard fixture partial and preserve installed pack", |s| {
+        !s.paused("fake.basalt") && list(&s.models["local"]).iter().any(|p| p["file"] == "fake.basalt")
+    });
     s.server_op("start");
     wait(&mut s, "fake engine", |s| !s.model().is_empty());
     s.go(Page::Ready);

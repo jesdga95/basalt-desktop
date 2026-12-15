@@ -3,6 +3,7 @@ pub mod changes;
 pub mod chat;
 pub mod checks;
 pub mod demo;
+pub mod downloads;
 pub mod entry;
 pub mod html;
 pub mod machines;

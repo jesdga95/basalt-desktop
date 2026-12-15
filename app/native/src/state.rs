@@ -77,7 +77,7 @@ pub struct State {
     pub config: V,
     pub models: V,
     pub logs: VecDeque<String>,
-    pub downloads: HashMap<String, V>,
+    pub transfers: crate::downloads::Transfers,
     pub setup: Setup,
     pub chat: Conversation,
     pub picks: crate::picker::Picker,
@@ -197,11 +197,9 @@ impl State {
                     }
                 }
             }
-            "download" | "job" => {
-                self.downloads.insert(text(&v["id"]).into(), v.clone());
-                if self.page == Page::Models && v["state"] == "done" {
-                    self.refresh_models()
-                }
+            "download" => self.transfer_event(v),
+            "job" => {
+                self.cache.insert(format!("job/{}", text(&v["id"])), v.clone());
             }
             _ => {}
         }
@@ -289,7 +287,7 @@ impl State {
         self.models = V::Null;
         self.cache.clear();
         self.logs.clear();
-        self.downloads.clear();
+        self.transfers = Default::default();
         self.error.clear();
         self.modal = None;
         self.panel = Panel::Closed;

@@ -324,3 +324,21 @@ fn html_source_mode_keeps_the_page_inert_and_resets_on_file_change(cx: &mut Test
         })
     });
 }
+
+#[gpui::test]
+fn cancelling_a_partial_requires_confirmation_and_escape_keeps_it(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.models=json!({"catalog":{"models":[{"id":"demo","name":"Demo","repo":"org/demo","maxContext":8192}]},"paused":[{"file":"demo.basalt","done":4000000}]});
+        ui.s.ask_cancel_pack("demo.basalt");
+        ui.sync(w,cx)
+    }));
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("cancel-pack")));
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert!(s.paused("demo.basalt"));
+    });
+}

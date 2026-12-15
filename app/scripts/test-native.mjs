@@ -27,6 +27,8 @@ try {
   writeFileSync(path("data/engines/active"),"v9.0.1");
   writeFileSync(path("data/cuda/13.1.0.3/.complete"),"");
   writeFileSync(path("data/models/fake.basalt"),"");
+  writeFileSync(path("data/models/fake.basalt.part"),"fixture");
+  writeFileSync(path("data/models/fake.basalt.part.ranges"),"fixture\n0 7 7\n");
   writeFileSync(path("data/basalt_config.json"),JSON.stringify({models:[{alias:"fake",model:path("data/models/fake.basalt")}]}));
   writeFileSync(path("data/manager.json"),JSON.stringify({port,engine_port,lan:false,name:"Test server",model_dirs:[{path:path("data/models"),writable:true}]}));
   writeFileSync(path("work/greet.txt"),"Hello world\n");

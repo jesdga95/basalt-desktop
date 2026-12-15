@@ -34,28 +34,42 @@ impl Desktop {
                 .child(div().w(px(210.)).child(self.field("search")))
                 .child(button(cx, "Add a folder", |s| s.picker("server-folder"))),
         );
-        for (id, v) in &s.downloads {
-            if v["type"] != "download" || matches!(text(&v["state"]), "done" | "failed") {
+        for (i, (id, v)) in s.transfers.active.iter().enumerate() {
+            let target = id.clone();
+            let cancel = id.clone();
+            let busy = s.transfers.pausing.contains(id);
+            body = body.child(
+                line(id.clone(), if busy { "Pausing…".into() } else { basalt_desktop::downloads::progress(v) })
+                    .when(!busy && v["state"] == "running", |d| {
+                        d.child(action(cx, ("pause", i), control("pause", "Pause"), move |s| s.pause_pack(&target)))
+                    })
+                    .when(!busy, |d| {
+                        d.child(action(cx, ("cancel-active", i), control("x", "Cancel"), move |s| {
+                            s.ask_cancel_pack(&cancel)
+                        }))
+                    }),
+            );
+        }
+        for (i, v) in list(&s.models["paused"]).iter().enumerate() {
+            let file = text(&v["file"]);
+            if !s.paused(file) {
                 continue;
             }
-            let id = id.clone();
+            let target = file.to_owned();
+            let cancel = file.to_owned();
+            let model =
+                s.pack_model(file).filter(|m| m["repo"].is_string() && !s.transfers.starting.contains(text(&m["id"])));
             body = body.child(
-                line(
-                    text(&v["file"]).to_owned(),
-                    format!("{} of {}", bytes(number(&v["done"])), bytes(number(&v["total"]))),
-                )
-                .child(action(
-                    cx,
-                    SharedString::from(format!("pause-{id}")),
-                    control("pause", "Pause"),
-                    move |s| {
-                        s.call(
-                            "manager:request",
-                            json!(["DELETE", format!("/m/v1/models/download/{}", encode(&id))]),
-                            |s, _| s.refresh_models(),
-                        )
-                    },
-                )),
+                line(file.to_owned(), format!("Paused · {} here", bytes(number(&v["done"]))))
+                    .when_some(model, |d, m| {
+                        let id = text(&m["id"]).to_owned();
+                        d.child(action(cx, ("resume", i), control("play", "Resume"), move |s| {
+                            s.get_pack(id.clone(), Some(target.clone()))
+                        }))
+                    })
+                    .child(action(cx, ("cancel-partial", i), control("x", "Cancel"), move |s| {
+                        s.ask_cancel_pack(&cancel)
+                    })),
             );
         }
         for (i, p) in list(&s.models["local"]).iter().enumerate() {
@@ -86,16 +100,21 @@ impl Desktop {
         body.children(models.into_iter().enumerate().map(|(i, m)| {
             let id = text(&m["id"]).to_owned();
             let rate = speed(m);
-            let paused = list(&s.models["paused"])
-                .iter()
-                .any(|p| text(&p["file"]).to_lowercase().starts_with(&id.to_lowercase()));
+            let busy = s.transfers.starting.contains(&id);
+            let transfer = s
+                .transfers
+                .active
+                .keys()
+                .map(String::as_str)
+                .chain(list(&s.models["paused"]).iter().map(|p| text(&p["file"])))
+                .any(|file| s.pack_model(file).is_some_and(|p| p["id"] == id));
             let detail = list(&m["input"]).iter().map(text).collect::<Vec<_>>().join(", ");
             line(text(&m["name"]).to_owned(), format!("{detail} · {} context", m["maxContext"]))
                 .when(rate > 0., |d| d.child(label(format!("up to {rate} tok/s"), 14., SOFT)))
-                .when(m["repo"].is_string(), |d| {
-                    d.child(action(cx, ("get", i), control("dl", if paused { "Resume" } else { "Get" }), move |s| {
-                        s.download_options(id.clone())
-                    }))
+                .when(busy, |d| d.child(label("Starting…", 14., SOFT)))
+                .when(!m["repo"].is_string(), |d| d.child(label("Not published", 14., SOFT)))
+                .when(!transfer && !busy && m["repo"].is_string(), |d| {
+                    d.child(action(cx, ("get", i), control("dl", "Get"), move |s| s.get_pack(id.clone(), None)))
                 })
         }))
     }
@@ -201,24 +220,30 @@ impl Desktop {
     pub fn server_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
         let s = &self.s;
         match mode {
-            "download" => (
-                "Choose a pack".into(),
-                col().child(
-                    scroll("packs")
-                        .flex_initial()
-                        .max_h(px(360.))
-                        .when(s.data("packs").is_null(), |d| d.child(label("Looking for packs", 14., SOFT)))
-                        .children(list(s.data("packs")).iter().enumerate().map(|(i, f)| {
-                            let file = text(&f["file"]).to_owned();
-                            action(
-                                cx,
-                                ("pack", i),
-                                line(file.clone(), bytes(number(&f["size"]))).child(icon("dl")),
-                                move |s| s.download(&file),
-                            )
-                        })),
-                ),
-            ),
+            "cancel-pack" => {
+                let file = text(&s.data("cancel-pack")["file"]);
+                (
+                    "Cancel the download?".into(),
+                    section()
+                        .child(label(
+                            format!(
+                                "The partial download of {file} will be deleted. Any installed copy stays in place."
+                            ),
+                            15.,
+                            FG,
+                        ))
+                        .child(
+                            row()
+                                .justify_end()
+                                .gap(px(12.))
+                                .child(button(cx, "Keep it", |s| {
+                                    s.modal = None;
+                                    s.cache.remove("cancel-pack");
+                                }))
+                                .child(button(cx, "Cancel the download", State::cancel_pack)),
+                        ),
+                )
+            }
             "switch" => {
                 let tag = text(s.data("switch-tag")).to_owned();
                 let fit = s.data("fit-version");
