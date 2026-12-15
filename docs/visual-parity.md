@@ -102,3 +102,11 @@ The chat checks scroll a long Markdown reply to its final action row with Files 
 open and closed. They compare the row, stack and composer bounds in real windows.
 The window tests also resize the transcript, change sidebars and replay bursts of
 patches, short tool preambles and terminal events without contacting a model.
+
+For Engine, hover a long release note near the window edge and check that the tooltip
+wraps. The log wheel test checks both axes, both vertical limits and scrolling outside
+the log. For Benchmarks, replay the confirmation and cancel controls at Electron’s
+coordinates. The progress fixture pauses on the third measure. The card comparison
+uses a fixed terrain seed only in the two capture runners. The native runner also
+clicks Switch style and waits for the alternate artwork. Use a separate live run to
+verify timings on hardware.

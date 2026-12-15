@@ -70,6 +70,20 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
     s.chat.turns = list(&c["turns"]).to_vec();
     s.page = Page::Chat;
     s.cache.insert("git".into(), a["/a/v1/folders/demo/git"].clone());
+    if scene.starts_with("bench-") {
+        server_page(s, f, "models-catalog");
+        s.modal = Some(scene.to_owned());
+        s.bench.result = f["benchmark"].clone();
+        s.bench.result["steps"] = json!([
+            {"id":"conv","label":"Conversation"},{"id":"struct","label":"Structured JSON"},
+            {"id":"prose","label":"Prose"},{"id":"prefill","label":"Prefill (16K)"}
+        ]);
+        if scene == "bench-running" {
+            s.bench.result["rows"]["prose"] = Value::Null;
+            s.bench.result["rows"]["prefill"] = Value::Null;
+        }
+        return;
+    }
     if (scene.starts_with("engine-") || scene.starts_with("models-")) && !scene.ends_with("-active") {
         return server_page(s, f, scene);
     }

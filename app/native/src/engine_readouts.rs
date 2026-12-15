@@ -20,18 +20,6 @@ fn short(n: f64) -> String {
         n.round().to_string()
     }
 }
-pub(super) fn grouped(n: f64) -> String {
-    let digits = (n.round() as u64).to_string();
-    let mut s = String::new();
-    for (i, d) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            s.push(',');
-        }
-        s.push(d);
-    }
-    s
-}
-
 fn spark(values: Vec<f64>) -> Option<AnyElement> {
     if values.len() < 2 {
         return None;

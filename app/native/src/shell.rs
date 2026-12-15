@@ -238,14 +238,18 @@ impl Desktop {
                 }
                 return root.child(action(cx, "exit-zoom", cover, |s| s.modal = None));
             }
+            #[cfg(target_os = "macos")]
+            if mode == "bench-result" {
+                return root.child(self.card_dialog(window, cx));
+            }
+            if mode.starts_with("bench-") {
+                return root.child(self.bench_dialog(mode, cx));
+            }
             let (title, content) = match mode {
                 "model-settings" => self.model_editor(cx),
                 "agent-settings" | "agent-edit" => self.agent_dialog(mode, cx),
                 "new-branch" | "discard" | "switch-branch" | "undo-commit" => self.git_dialog(mode, cx),
                 "share-port" | "share-regenerate" => self.share_dialog(mode, cx),
-                #[cfg(target_os = "macos")]
-                "bench-result" => self.card_dialog(cx),
-                m if m.starts_with("bench-") => self.bench_dialog(mode, cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
                 _ => self.server_dialog(mode, cx),
@@ -253,7 +257,7 @@ impl Desktop {
             root = root.child(
                 row().absolute().inset_0().occlude().bg(rgba(0x00000085)).justify_center().child(
                     col()
-                        .w(px(if matches!(mode, "model-settings" | "bench-result") { 920. } else { 680. }))
+                        .w(px(if mode == "model-settings" { 920. } else { 680. }))
                         .max_w(relative(0.95))
                         .max_h(relative(0.85))
                         .p(px(22.))
@@ -267,10 +271,6 @@ impl Desktop {
                             "close-modal",
                             control("x", ""),
                             |s| {
-                                if s.modal.as_deref().is_some_and(|m| m.starts_with("bench-")) {
-                                    s.close_benchmark();
-                                    return;
-                                }
                                 if s.modal.as_deref() == Some("model-settings") {
                                     s.close_model();
                                     return;
@@ -297,7 +297,45 @@ pub fn page_heading(title: &'static str, subtitle: String, cx: &Cx) -> Div {
         .child(label(title, 30., 0xe9eaec).line_height(px(33.)).font_family("BasaltDisplay").measure("page-title", cx))
         .child(label(subtitle, 15., SOFT).line_height(px(23.25)).measure("page-sub", cx))
 }
+pub(super) fn dialog_layer(card: Div) -> Div {
+    row()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .justify_center()
+        .bg(rgba(0x070708b8))
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(card)
+}
+
+pub(super) fn dialog_card() -> Div {
+    col().w(px(520.)).max_w(relative(0.9)).p(px(24.)).rounded(px(12.)).gap(px(10.)).bg(rgb(CARD)).occlude()
+}
+
+pub(super) fn dialog_heading(title: &'static str) -> Div {
+    label(title, 17., 0xe9eaec).line_height(px(22.1)).font_family("BasaltSemibold")
+}
+
+pub(super) fn dialog_actions() -> Div {
+    row().justify_end().mt(px(12.)).gap(px(8.))
+}
+
+pub(super) fn dialog_accept(title: &'static str) -> Div {
+    page_button(title, 0x111111)
+        .bg(rgb(ACCENT))
+        .border_color(rgb(ACCENT))
+        .hover(|d| d.bg(rgb(0xff8643)).border_color(rgb(0xff8643)))
+}
+
+pub(super) fn dialog_cancel() -> Div {
+    page_button("Cancel", 0xe9eaec).hover(|d| d.border_color(rgb(0x404146)))
+}
+
 pub(super) fn page_button(title: impl Into<SharedString>, ink: u32) -> Div {
+    page_button_frame(ink).child(title.into())
+}
+
+pub(super) fn page_button_frame(ink: u32) -> Div {
     row()
         .flex_none()
         .justify_center()
@@ -310,7 +348,6 @@ pub(super) fn page_button(title: impl Into<SharedString>, ink: u32) -> Div {
         .font_family("BasaltMedium")
         .text_size(px(15.))
         .line_height(px(23.25))
-        .child(title.into())
 }
 
 pub(super) fn quiet_button(title: impl Into<SharedString>) -> Div {
@@ -443,4 +480,16 @@ fn counted_panel_tool(
         }))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .tooltip(move |_, cx| cx.new(|_| Tip(title.into())).into())
+}
+
+pub(super) fn grouped(n: f64) -> String {
+    let digits = (n.round() as u64).to_string();
+    let mut s = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            s.push(',');
+        }
+        s.push(d);
+    }
+    s
 }

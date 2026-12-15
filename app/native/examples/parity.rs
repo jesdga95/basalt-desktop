@@ -6,6 +6,9 @@ mod desktop;
 mod scenes;
 use gpui::{px, size};
 use serde_json::Value;
+#[cfg(target_os = "macos")]
+static CARD_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::var_os("PARITY_DIR").unwrap());
     let [scene, width, height]: [String; 3] = std::env::args().skip(1).collect::<Vec<_>>().try_into().unwrap();
@@ -13,6 +16,10 @@ fn main() {
     desktop::launch(size(px(width.parse().unwrap()), px(height.parse().unwrap())), false, move |w, cx| {
         #[cfg(debug_assertions)]
         cx.set_global(desktop::LayoutObserver(|name, b| {
+            #[cfg(target_os = "macos")]
+            if name == "bench-png" {
+                CARD_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             println!(
                 "{}",
                 serde_json::json!([
@@ -23,6 +30,7 @@ fn main() {
         }));
         let mut ui = desktop::Desktop::build(w, cx);
         let initial = match scene.as_str() {
+            "bench-style" => "bench-result",
             "hover-release" => "engine-versions",
             "multiline" => "long",
             "reset" => "reply",
@@ -47,14 +55,9 @@ fn main() {
             let height = height.parse::<f64>().unwrap();
             cx.spawn(async move |_, _| {
                 gpui::Timer::after(std::time::Duration::from_millis(120)).await;
-                let win = hover(x, y, height);
+                let win = mouse(x, y, height, false);
                 gpui::Timer::after(std::time::Duration::from_millis(80)).await;
-                let view = win.contentView().unwrap();
-                for child in view.subviews().iter() {
-                    child.setNeedsDisplay(true);
-                    child.displayIfNeeded();
-                }
-                win.display();
+                display(&win);
             })
             .detach();
         }
@@ -84,6 +87,33 @@ fn main() {
                 w.refresh();
             });
         }
+        #[cfg(target_os = "macos")]
+        if initial == "bench-result" {
+            let mut switch = (scene == "bench-style").then(|| {
+                let data: Value = serde_json::from_slice(
+                    &std::fs::read(dir.join(format!("{width}-bench-result-electron.json"))).unwrap(),
+                )
+                .unwrap();
+                let rect = &data["anchors"]["card-style"];
+                let center = |i: usize| rect[i].as_f64().unwrap() + rect[i + 2].as_f64().unwrap() / 2.;
+                (center(0), center(1))
+            });
+            // An occluded test window can keep presenting its first frame even
+            // after its asynchronous card render. Ask AppKit to present it.
+            let height = height.parse::<f64>().unwrap();
+            cx.spawn(async move |_, _| {
+                for _ in 0..15 {
+                    gpui::Timer::after(std::time::Duration::from_millis(300)).await;
+                    if CARD_READY.load(std::sync::atomic::Ordering::Relaxed)
+                        && let Some((x, y)) = switch.take()
+                    {
+                        mouse(x, y, height, true);
+                    }
+                    display(&fixture_window(height));
+                }
+            })
+            .detach();
+        }
         if scene.starts_with("chat-end") {
             ui.transcripts[0].scroll_to_bottom();
         }
@@ -93,25 +123,46 @@ fn main() {
     });
 }
 
+#[cfg(target_os = "macos")]
+fn display(win: &objc2_app_kit::NSWindow) {
+    for child in win.contentView().unwrap().subviews().iter() {
+        child.setNeedsDisplay(true);
+        child.displayIfNeeded();
+    }
+    win.display();
+}
+
+#[cfg(target_os = "macos")]
+fn fixture_window(height: f64) -> objc2::rc::Retained<objc2_app_kit::NSWindow> {
+    let app = objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
+    app.windows().iter().find(|w| w.frame().size.height == height).unwrap()
+}
+
 // Dispatch only to this fixture's content view. The system pointer and other windows stay untouched.
 #[cfg(target_os = "macos")]
-fn hover(x: f64, y: f64, height: f64) -> objc2::rc::Retained<objc2_app_kit::NSWindow> {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+fn mouse(x: f64, y: f64, height: f64, click: bool) -> objc2::rc::Retained<objc2_app_kit::NSWindow> {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
     use objc2_foundation::NSPoint;
-    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
-    let win = app.windows().iter().find(|w| w.frame().size.height == height).unwrap();
-    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-        NSEventType::MouseMoved,
+    let win = fixture_window(height);
+    let event = |kind| {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
         NSPoint::new(x,height-y),
         NSEventModifierFlags::empty(),
         0.,
         win.windowNumber(),
         None,
         0,
-        0,
+        if click {1} else {0},
         0.,
-    ).unwrap();
-    win.contentView().unwrap().hitTest(event.locationInWindow()).unwrap().mouseMoved(&event);
+    ).unwrap()
+    };
+    let moved = event(NSEventType::MouseMoved);
+    let target = win.contentView().unwrap().hitTest(moved.locationInWindow()).unwrap();
+    target.mouseMoved(&moved);
+    if click {
+        target.mouseDown(&event(NSEventType::LeftMouseDown));
+        target.mouseUp(&event(NSEventType::LeftMouseUp));
+    }
     win
 }

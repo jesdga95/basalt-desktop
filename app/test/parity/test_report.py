@@ -47,6 +47,16 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"model-cancel-2.*model-pause-2"):
             report.check_server_page(case)
 
+    def test_benchmark_requires_every_button_and_icon(self):
+        case = dict(scene="bench-result",path="test",
+                    icons=[dict(name="card-"+key,blank=False) for key in ("close","swap","copy","down")],
+                    anchors={key:{"delta":0} for key in report.ANCHORS})
+        report.check_benchmark(case)
+        case["icons"][1]["blank"]=True
+        del case["anchors"]["copy-card"]
+        with self.assertRaisesRegex(ValueError, "card-swap.*copy-card"):
+            report.check_benchmark(case)
+
     def test_colors_and_dimensions(self):
         a = Image.new("RGB", (2, 1), "red")
         b = a.copy()

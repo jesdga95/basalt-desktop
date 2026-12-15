@@ -14,7 +14,13 @@ ipcRenderer.on("turns",(_,turns,streaming)=>{
     f({type:"status",chat:"salty",streaming})
   }
 })
+let measured=0, stopBenchmark
 async function request(method,path,body) {
+  if(method==="POST" && path==="/v1/chat/completions" && page){
+    const row=Object.values(fixture.benchmark.rows)[measured++]
+    if(measured===3)return new Promise((_,reject)=>{stopBenchmark=()=>reject(Error("Cancelled"))})
+    return {timings:{predicted_n:row.n,predicted_per_second:row.tps,prompt_n:64,prompt_per_second:512}}
+  }
   if(method==="POST" && path==="/m/v1/models/fit" && page)return page.fits[body.model]
   if(method==="POST" && path==="/a/v1/folders") return answers[path].folders.find(f=>f.path===body.path)
   if(method==="POST" && path==="/a/v1/chats/demo/title") return {title:answers["/a/v1/chats/demo"].title}
@@ -35,7 +41,7 @@ contextBridge.exposeInMainWorld("basalt",{
   preview:{put:async html=>ipcRenderer.invoke("preview",html)},
   pair:{gpu:async()=>false},
   machines:{current:async()=>machine,list:async()=>machines,peek:async id=>peeks[id]},
-  manager:{request,abort:async()=>{},onStream:(f,g)=>{g({state:"open"}); if(frame)f({type:"state",data:frame})
+  manager:{request,abort:async()=>stopBenchmark?.(),onStream:(f,g)=>{g({state:"open"}); if(frame)f({type:"state",data:frame})
     if(page?.logs)f({type:"log",lines:page.logs})
     if(page?.transfer)f(page.transfer)
     return ()=>{}}},

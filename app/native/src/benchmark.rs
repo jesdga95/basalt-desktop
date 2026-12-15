@@ -10,6 +10,7 @@ pub struct Benchmark {
     pub result: V,
     pub saved: V,
     pub started: Option<Instant>,
+    pub failure_title: Option<&'static str>,
     pub file: Option<PathBuf>,
     serial: i64,
     pending: bool,
@@ -73,6 +74,7 @@ impl State {
         }
         self.error.clear();
         self.modal = Some("bench-check".into());
+        self.bench.failure_title = None;
         self.bench.result = V::Null;
         self.benchmark_plan(false);
     }
@@ -102,11 +104,15 @@ impl State {
                 }
             };
             if rig["ready"] != true || s.model().is_empty() {
-                s.bench_fail("Load a model before running the benchmark.".into());
+                s.bench.failure_title = Some("No model to measure");
+                s.bench_fail("Load a model first; the benchmark runs against it.".into());
                 return;
             }
             if rig["busy"] == true {
-                s.bench_fail("The engine is busy. Let the current reply finish before measuring.".into());
+                s.bench.failure_title = Some("The engine is busy");
+                s.bench_fail(
+                    "Let the current reply finish, then run the benchmark: it measures the engine alone.".into(),
+                );
                 return;
             }
             if rig["model"] != s.model() || (confirmed && rig["model"] != s.bench.result["model"]) {

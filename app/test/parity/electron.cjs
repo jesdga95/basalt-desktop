@@ -46,12 +46,28 @@ async function capture(width,height) {
     console.log(width,name,data.nodes.length)
   }
   for(const scene of Object.keys(fixture.pages)){
+    if(process.env.PARITY_BENCH_ONLY && scene!=="models-catalog")continue
     events.length=0
     await win.loadFile(path.join(root,"dist/index.html"),{query:{scene}})
     await click(scene.startsWith("models-")?"[data-go=models]":"[data-go=engine]")
     if(scene==="engine-versions")await click("[data-versions]")
     await shot(scene)
     if(scene==="models-catalog"){
+      await run("localStorage.removeItem('basalt.bench')")
+      await click("[data-bench]")
+      await shot("bench-confirm")
+      await click("[data-dyes]")
+      await shot("bench-running")
+      await click("[data-bstop]")
+      await run("window.originalRandom=Math.random;Math.random=()=>0.375;true")
+      await run("localStorage.setItem('basalt.bench',"+JSON.stringify(JSON.stringify(fixture.benchmark))+")")
+      await click("[data-bench]")
+      await wait("document.querySelector('.shr canvas')?.getContext('2d').getImageData(10,10,1,1).data[3] > 0")
+      await shot("bench-result")
+      await click("[data-bx]")
+      await run("Math.random=window.originalRandom;delete window.originalRandom")
+      await run("localStorage.removeItem('basalt.bench')")
+      if(process.env.PARITY_BENCH_ONLY)continue
       await click(".msearch input")
       for(const [input,name] of [["gemma","models-filter"],["zzz","models-empty"]]){
         await wc.insertText(input)
@@ -60,6 +76,7 @@ async function capture(width,height) {
       }
     }
   }
+  if(process.env.PARITY_BENCH_ONLY){win.destroy();return}
   events.length=0
   await win.loadFile(path.join(root,"dist/index.html"))
   await click("[data-chat]")

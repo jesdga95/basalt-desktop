@@ -34,9 +34,9 @@ def screenshot(directory, scene, width, height):
             time.sleep(.1)
         else:
             raise RuntimeError(f"No window for {scene}")
-        image_key = {"svg":"project-image", "raster":"project-image", "zoom":"zoom-image"}.get(scene)
+        image_key = {"svg":"project-image", "raster":"project-image", "zoom":"zoom-image", "bench-result":"bench-png", "bench-style":"bench-png"}.get(scene)
         path = directory / f"{width}-{scene}-gpui.png"
-        time.sleep(1.6 if scene in ("html","hover-release","bench-result") else .65)
+        time.sleep(1.6 if scene in ("html","hover-release") else .65)
         for _ in range(40):
             if image_key:
                 # Image decoding and Metal presentation can finish on different frames.
@@ -53,9 +53,20 @@ def screenshot(directory, scene, width, height):
                 break
             with Image.open(path) as frame:
                 x,y,w,h = frames[image_key]
+                if scene == "bench-result":
+                    # The controls appear first. Check the actual artwork above them.
+                    x, y, w, h = x + .06*w, y + .08*h, .4*w, .26*h
+                elif scene == "bench-style":
+                    # Salty's trading card is bright on the right, where the
+                    # original card has only dark contours and orange lines.
+                    x, y, w, h = x + .62*w, y + .1*h, .34*w, .65*h
                 scale = round(frame.width / width)
                 area = frame.crop(tuple(round(v*scale) for v in (x,y,x+w,y+h)))
-                if any(hi-lo > 64 for lo,hi in area.convert("RGB").getextrema()):
+                extrema = area.convert("RGB").getextrema()
+                if scene == "bench-style":
+                    if extrema[2][1] > 180:
+                        break
+                elif any(hi-lo > 64 for lo,hi in extrema):
                     break
             time.sleep(.15)
         else:
@@ -155,6 +166,8 @@ def capture(reference, directory, cases):
         screenshot(directory, scene, width, height)
         if scene == "config-entry":
             capture_config_review(directory, width, height)
+        if scene == "bench-result":
+            screenshot(directory, "bench-style", width, height)
         if scene == "engine-versions":
             capture_release_tooltip(directory, width, height)
         if scene == "thinking":

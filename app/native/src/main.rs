@@ -317,7 +317,12 @@ impl Desktop {
         self.sync_sidebar(w);
         if self.focused_modal != self.s.modal {
             self.focused_modal = self.s.modal.clone();
-            if self.s.focus.is_none() && !matches!(self.s.modal.as_deref(), Some("delete-chat" | "chat-options")) {
+            if self.s.focus.is_none()
+                && !matches!(
+                    self.s.modal.as_deref(),
+                    Some("delete-chat" | "chat-options" | "bench-confirm" | "bench-failed" | "bench-running")
+                )
+            {
                 self.focus.focus(w)
             }
         }
@@ -336,7 +341,7 @@ impl Desktop {
         } else if self.bench_clock.is_none() {
             self.bench_clock = Some(cx.spawn(async move |this, cx| {
                 loop {
-                    Timer::after(std::time::Duration::from_millis(500)).await;
+                    Timer::after(std::time::Duration::from_millis(200)).await;
                     if this.update(cx, |_, cx| cx.notify()).is_err() {
                         break;
                     }

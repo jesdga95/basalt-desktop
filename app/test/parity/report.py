@@ -38,7 +38,11 @@ def artwork(svg):
 def icon_names():
     source = (HERE.parents[1] / "src/renderer/dom.ts").read_text()
     paths = re.findall(r"^  (\w+): '(.+)',\s*$", source, re.M)
-    return {artwork("<svg>" + markup + "</svg>"): name for name, markup in paths}
+    names = {artwork("<svg>" + markup + "</svg>"): name for name, markup in paths}
+    cards = (HERE.parents[1] / "src/renderer/benchdialog.ts").read_text()
+    for name, markup in re.findall(r"^  (\w+): '(<svg .+</svg>)',", cards, re.M):
+        names[artwork(markup)] = "card-" + name
+    return names
 
 
 SERVER_SCREENS = ("engine", "models", "doctor", "versions")
@@ -48,6 +52,9 @@ def screen_box(screen, ref):
     a = ref["anchors"]
     if "zoom-image" in a:
         return (0, 0, ref["width"], ref["height"])
+    if screen == "benchmark":
+        x,y,w,h = a.get("bench-dialog") or a["bench-card"]
+        return (x-24,y-24,x+w+24,y+h+(54 if "bench-card" in a else 24))
     if screen == "top":
         return (a["top"][0], 0, ref["width"], a["top"][3])
     if screen in ("mode", "think", "composer"):
@@ -191,6 +198,13 @@ def inspect(folder, scene, width, height):
     icons, controls = [], []
     zoom = "zoom-image" in ref["anchors"]
     for node in ref["nodes"]:
+        if screen == "benchmark":
+            # The dimmed page underneath still has buttons and icons in the DOM.
+            ancestor = node
+            while ancestor.get("parent") is not None and ancestor["attrs"].get("role") != "dialog":
+                ancestor = ref["nodes"][ancestor["parent"]]
+            if ancestor["attrs"].get("role") != "dialog":
+                continue
         if zoom and node["box"] != ref["anchors"]["zoom-image"]:
             continue
         x, y, w, h = node["box"]
@@ -210,6 +224,8 @@ def inspect(folder, scene, width, height):
                           difference=error, blank=contrast(l)>24 and contrast(r)<12))
     comparisons = {}
     for name in ANCHORS:
+        if (screen == "benchmark") != (name.startswith(("bench-", "card-")) or name.endswith("-card")):
+            continue
         if screen in SERVER_SCREENS and name not in ("top","Salty","add-file") and not name.startswith(("page-","engine-","models-","model-")):
             continue
         if zoom and name != "zoom-image":
@@ -269,6 +285,8 @@ def report(folder, cases):
     for screen in ("sidebar","servers"):
         for entry in by_screen.get(screen, []):
             check_sidebar(entry)
+    for entry in by_screen.get("benchmark", []):
+        check_benchmark(entry)
     for screen in SERVER_SCREENS:
         for entry in by_screen.get(screen, []):
             check_server_page(entry)
@@ -283,6 +301,23 @@ def paint_errors(case):
         if not pair or any(abs(a-b)>2 for a,b in zip(*pair)):
             errors.add(f"{control} fill")
     return errors
+
+
+def check_benchmark(case):
+    required = {"bench-dialog", "bench-heading", "bench-summary", "bench-cancel"}
+    errors = set()
+    if case["scene"] == "bench-result":
+        required = {"bench-card", "close-card", "again-card", "card-style", "copy-card", "save-card", "card-note"}
+        expected = {"card-close","card-swap","card-copy","card-down"}
+        errors.update(expected.difference(icon["name"] for icon in case["icons"] if not icon["blank"]))
+    elif case["scene"] == "bench-running":
+        required.update(f"bench-step-{i}" for i in range(4))
+    else:
+        required.add("bench-confirm")
+    errors.update(required.difference(case["anchors"]))
+    errors.update(key for key, a in case["anchors"].items() if a["delta"] is None or a["delta"] > 1)
+    if errors:
+        raise ValueError(f"{case['path']} differs at {sorted(errors)}")
 
 
 def check_server_page(case):

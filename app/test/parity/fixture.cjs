@@ -57,5 +57,10 @@ const activity = [
 const configReply = value => [exchange[0],{role:"assistant",content:"~~~json\n"+JSON.stringify(value,null,2)+"\n~~~"}]
 const entryReply = configReply({alias:"demo",context:8192})
 const wholeReply = configReply({models:[]})
-module.exports = {pages:require("./server-pages.cjs"),entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"},reasoning:{supported_efforts:["max","xhigh","high","medium","low","minimal","none"]}}]},exchange,
+const benchmark = {
+  model:"qwen4",gpu:"RTX 5090 + RTX 5060 Ti",cpu:"",build:"",at:1797076800000,
+  rows:{conv:{tps:92.5,n:1150,est:false},struct:{tps:120.2,n:7100,est:false},
+    prose:{tps:84.6,n:1200,est:false},prefill:{tps:12345,n:16700,est:false}}
+}
+module.exports = {benchmark,pages:require("./server-pages.cjs"),entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"},reasoning:{supported_efforts:["max","xhigh","high","medium","low","minimal","none"]}}]},exchange,
   long:Array.from({length:12},(_,i)=>[{role:"user",content:question+" "+(i+1)},exchange[1]]).flat()}

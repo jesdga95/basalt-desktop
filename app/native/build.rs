@@ -14,6 +14,19 @@ fn main() {
         );
         icons.push_str(&format!("{name:?}=>Some({svg:?}),\n"));
     }
+    // The dashboard card uses a separate 16-point icon set.
+    let source = "../src/renderer/benchdialog.ts";
+    println!("cargo:rerun-if-changed={source}");
+    let card = std::fs::read_to_string(source).unwrap();
+    let paths = card.split_once("const ICONS = {").unwrap().1.split_once("\n};").unwrap().0;
+    for line in paths.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let (name, svg) = line.split_once(": '").expect("card icon");
+        let svg = svg.strip_suffix("',").unwrap().replace(
+            "class=\"ic\"",
+            r#"width="16" height="16" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="white" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round""#,
+        );
+        icons.push_str(&format!("\"card-{name}\"=>Some({svg:?}),\n"));
+    }
     icons.push_str("_=>None}");
     std::fs::write(std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("icons.rs"), icons).unwrap();
 }

@@ -81,7 +81,7 @@ fn slots(s: &State, cx: &Cx) -> Div {
         }
         let mut detail = vec![];
         if number(&x["ctx_used"]) > 0. {
-            detail.push(format!("{} tokens", readouts::grouped(number(&x["ctx_used"]))));
+            detail.push(format!("{} tokens", grouped(number(&x["ctx_used"]))));
         }
         if number(&x["tok_s"]) > 0. {
             detail.push(format!("{:.0} tok/s", number(&x["tok_s"])));

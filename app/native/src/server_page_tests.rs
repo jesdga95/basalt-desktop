@@ -58,6 +58,20 @@ fn replay_server_pages(cx: &mut TestAppContext) {
                 win.update(|_, app| assert!(view.read(app).s.outbox.is_empty(), "{width} {name}"));
             }
         }
+        for (scene, target) in
+            [("bench-confirm", "bench-confirm"), ("bench-confirm", "bench-cancel"), ("bench-running", "bench-cancel")]
+        {
+            load(win, scene);
+            click(win, scene, target);
+            let run = target == "bench-confirm";
+            expect_modal(win, target, run.then_some("bench-check"));
+            win.update(|_, app| {
+                let state = &view.read(app).s;
+                let plans = state.outbox.iter().filter(|p| p["channel"] == "benchmark:plan").count();
+                assert_eq!(plans, usize::from(run), "{scene} {target}");
+                assert!(!state.outbox.iter().any(|p| p["channel"] == "benchmark:step"));
+            });
+        }
         for (scene, name, page) in
             [("engine-empty", "engine-models", Page::Models), ("engine-stopped", "engine-config", Page::Settings)]
         {
