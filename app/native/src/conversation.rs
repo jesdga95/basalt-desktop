@@ -265,6 +265,9 @@ impl Desktop {
                     .border_1()
                     .border_color(rgb(0x303136))
                     .p(px(12.))
+                    .when(c.reading_files > 0, |d| {
+                        d.child(label(format!("Reading {} remaining…", c.reading_files), 13., SOFT))
+                    })
                     .when(!c.files.is_empty(), |d| d.child(attachments::draft(&c.files, cx)))
                     .child(self.inputs[key].clone())
                     .child(
@@ -314,13 +317,12 @@ impl Desktop {
                 if ui.s.modal.is_some() {
                     return;
                 }
-                for path in paths.paths() {
-                    if let Some(file) = path.to_str() {
-                        ui.s.attach(file)
-                    } else {
-                        ui.s.error = "The file path is not valid UTF-8.".into()
-                    }
+                let files =
+                    paths.paths().iter().filter_map(|path| path.to_str().map(str::to_owned)).collect::<Vec<_>>();
+                if files.len() != paths.paths().len() {
+                    ui.s.error = "The file path is not valid UTF-8.".into();
                 }
+                ui.s.attach_many(files);
                 ui.sync(w, cx)
             }))
         })

@@ -1,5 +1,5 @@
 use super::{shell::*, *};
-use basalt_desktop::project::join;
+
 impl Desktop {
     pub fn picker_view(&self, mode: &str, cx: &Cx) -> (String, Div) {
         let s = &self.s;
@@ -23,25 +23,83 @@ impl Desktop {
         }
         let path = text(&listing["path"]).to_owned();
         let parent = text(&listing["parent"]).to_owned();
-        let query = s.field("filter").to_lowercase();
-        let entries = scroll("listing").h_full().children(
-            list(&listing["entries"])
-                .iter()
-                .filter(|e| text(&e["name"]).to_lowercase().contains(&query))
-                .enumerate()
-                .map(|(i, e)| {
-                    let name = text(&e["name"]);
-                    let next = join(&path, name);
-                    let dir = e["kind"] == "dir";
-                    let d = control(if dir { "folder" } else { "file" }, name.to_owned()).flex_none();
-                    if !dir && !attach {
-                        d.opacity(0.45).into_any_element()
+        let rows = s.picker_entries();
+        let empty = rows.is_empty();
+        let entries = scroll("listing")
+            .h_full()
+            .when(empty, |d| {
+                d.child(label(
+                    if listing.is_null() && s.error.is_empty() {
+                        "Opening folder…"
+                    } else if !s.field("filter").is_empty() {
+                        "No matching files or folders"
                     } else {
-                        action(cx, ("entry", i), d, move |s| if dir { s.browse(next.clone()) } else { s.attach(&next) })
-                            .into_any_element()
-                    }
-                }),
-        );
+                        "No items"
+                    },
+                    14.,
+                    SOFT,
+                ))
+            })
+            .children(rows.into_iter().enumerate().map(|(i, e)| {
+                let name = text(&e["name"]);
+                let dir = e["kind"] == "dir";
+                let selected = s.picks.chosen.contains(name);
+                let title =
+                    if let Some(model) = e["model"].as_str() { format!("{model} · {name}") } else { name.to_owned() };
+                let line = row()
+                    .flex_none()
+                    .rounded_md()
+                    .when(selected, |d| d.bg(rgb(HOVER)))
+                    .when(s.picks.cursor == Some(i), |d| d.border_1().border_color(rgb(SOFT)))
+                    .child(
+                        control(
+                            if dir {
+                                "folder"
+                            } else if selected {
+                                "check"
+                            } else {
+                                "file"
+                            },
+                            title,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .when(!dir && e["size"].is_number(), |d| {
+                        d.child(label(attachments::size(number(&e["size"])), 12., SOFT))
+                    });
+                if !dir && !attach {
+                    return line.opacity(0.45).into_any_element();
+                }
+                line.id(("entry", i))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |ui, ev: &ClickEvent, w, cx| {
+                        let m = ev.modifiers();
+                        ui.s.pick_row(i, m.shift, m.platform || m.control, ev.click_count() > 1);
+                        ui.sync(w, cx);
+                    }))
+                    .into_any_element()
+            }));
+        let count = s.picks.chosen.len();
+        let ready = path == s.field("path")
+            && !path.is_empty()
+            && !s.picks.checking
+            && if attach { count > 0 } else { listing["writable"] == true };
+        let hint = if attach {
+            let size: f64 = list(&listing["entries"])
+                .iter()
+                .filter(|e| s.picks.chosen.contains(text(&e["name"])))
+                .map(|e| number(&e["size"]))
+                .sum();
+            if count == 0 { "Pick files".into() } else { format!("{count} selected · {}", attachments::size(size)) }
+        } else if listing["writable"] == false {
+            "Read only".into()
+        } else if let Some(free) = listing["free_bytes"].as_f64() {
+            format!("{} free", bytes(free))
+        } else {
+            String::new()
+        };
+        let title = if attach { "Attach" } else { "Use this folder" };
         let form = col()
             .gap(px(10.))
             .child(
@@ -53,23 +111,30 @@ impl Desktop {
                     .child(self.field("path"))
                     .child(div().w(px(156.)).flex_none().child(self.field("filter"))),
             )
+            .when(!list(&listing["crumbs"]).is_empty(), |d| {
+                d.child(row().id("crumbs").w_full().overflow_x_scroll().children(
+                    list(&listing["crumbs"]).iter().enumerate().map(|(i, v)| {
+                        let path = text(&v["path"]).to_owned();
+                        action(
+                            cx,
+                            ("crumb", i),
+                            control(if i == 0 { "folder" } else { "chev" }, text(&v["name"]).to_owned()).flex_none(),
+                            move |s| s.browse(path.clone()),
+                        )
+                    }),
+                ))
+            })
             .child(row().h(px(320.)).items_start().gap(px(12.)).child(shortcuts).child(entries))
-            .when(!attach && !path.is_empty() && path == s.field("path"), |d| {
-                d.child(row().justify_end().child(button(cx, "Use this folder", move |s| {
-                    if server {
-                        s.call("manager:request", json!(["PATCH","/m/v1/settings",{"model_dir":path}]), |s, _| {
-                            s.modal = None;
-                            s.go(s.page)
-                        })
-                    } else {
-                        s.modal = None;
-                        s.folder(path.clone())
-                    }
-                })))
-            });
+            .child(
+                row()
+                    .justify_between()
+                    .child(label(hint, 13., SOFT))
+                    .when(ready, |d| d.child(button(cx, title, State::confirm_picker)))
+                    .when(!ready, |d| d.child(label(title, 14., SOFT))),
+            );
         (
             if attach {
-                "Attach a file"
+                "Pick files to attach"
             } else if server {
                 "Choose a models folder"
             } else {

@@ -25,32 +25,6 @@ fn attachment(v: &V) -> Result<V, String> {
     }
 }
 impl State {
-    pub fn picker(&mut self, mode: &'static str) {
-        self.modal = Some(mode.into());
-        self.cache.remove("listing");
-        self.fields.remove("filter");
-        let api = if mode == "server-folder" { "/m" } else { "/a" };
-        self.get(&format!("{api}/v1/fs/places"), move |s, v| {
-            if s.modal.as_deref() != Some(mode) {
-                return;
-            }
-            let home =
-                if mode == "server-folder" && v["models"].is_string() { text(&v["models"]) } else { text(&v["home"]) };
-            s.browse(home.to_owned());
-            s.cache.insert("places".into(), v);
-        });
-    }
-    pub fn browse(&mut self, path: String) {
-        self.fields.remove("filter");
-        self.fields.insert("path", path.clone());
-        let mode = self.modal.clone();
-        let api = if mode.as_deref() == Some("server-folder") { "/m" } else { "/a" };
-        self.get(&format!("{api}/v1/fs/list?path={}", encode(&path)), move |s, v| {
-            if mode == s.modal && s.field("path") == path {
-                s.cache.insert("listing".into(), v);
-            }
-        })
-    }
     pub fn paste_image(&mut self, mime: &str, data: &[u8]) {
         if data.len() > 10 * 1024 * 1024 {
             self.error = "Images up to 10 MB go with a question.".into();
@@ -67,21 +41,29 @@ impl State {
             return;
         }
         self.chat.files.push(file);
-        if self.modal.as_deref() == Some("attach") {
-            self.modal = None
+        if self.modal.is_none() {
+            self.focus = Some("message");
         }
-        self.focus = Some("message");
     }
-    pub fn attach(&mut self, path: &str) {
+    pub fn attach_many(&mut self, paths: Vec<String>) {
+        self.chat.reading_files += paths.len();
+        self.attach_next(paths.into_iter());
+    }
+    fn attach_next(&mut self, mut paths: std::vec::IntoIter<String>) {
+        let Some(path) = paths.next() else {
+            return;
+        };
         let generation = self.chat.generation;
-        self.request("agent:request", json!(["GET", format!("/a/v1/fs/read?path={}", encode(path))]), move |s, r| {
+        self.request("agent:request", json!(["GET", format!("/a/v1/fs/read?path={}", encode(&path))]), move |s, r| {
             if s.chat.generation != generation {
                 return;
             }
+            s.chat.reading_files -= 1;
             match r.and_then(|v| attachment(&v)) {
                 Ok(file) => s.add_attachment(file),
                 Err(e) => s.error = e,
             }
+            s.attach_next(paths);
         });
     }
     pub fn attach_viewer(&mut self) {
@@ -132,7 +114,7 @@ mod tests {
     #[test]
     fn late_attachments_do_not_leak_to_another_chat() {
         let mut s = State::default();
-        s.attach("/file");
+        s.attach_many(vec!["/file".into()]);
         s.open_chat(String::new());
         s.receive(json!({"id":1,"reply":{"ok":true,"value":{"name":"file","base64":"aGk="}}}));
         assert!(s.chat.files.is_empty());

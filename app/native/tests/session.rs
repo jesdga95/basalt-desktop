@@ -93,7 +93,10 @@ fn local_machine_to_approval() {
     });
     wait(&mut s, "demo hidden from history", |s| s.data("after-demo")["chats"].is_array());
     assert!(list(&s.data("after-demo")["chats"]).is_empty());
-    s.folder(env("E2E_WORK_DIR"));
+    s.modal = Some("folder".into());
+    s.browse(env("E2E_WORK_DIR"));
+    wait(&mut s, "writable folder listing", |s| s.data("listing")["writable"] == true);
+    s.confirm_picker();
     wait(&mut s, "local workspace", |s| s.chat.folder.is_object());
     s.show_panel(Panel::Files);
     wait(&mut s, "file tree", |s| !list(&s.data("tree")["entries"]).is_empty());
@@ -102,7 +105,12 @@ fn local_machine_to_approval() {
     assert_eq!(s.field("view-path"), "greet.txt");
     s.attach_viewer();
     assert_eq!(s.chat.files.pop().unwrap()["name"], "greet.txt");
-    s.attach(&format!("{}/greet.txt", env("E2E_WORK_DIR")));
+    s.modal = Some("attach".into());
+    s.browse(env("E2E_WORK_DIR"));
+    wait(&mut s, "attachment picker", |s| !s.picker_entries().is_empty());
+    s.fields.insert("filter", "greet.txt".into());
+    s.pick_row(0, false, false, false);
+    s.confirm_picker();
     wait(&mut s, "text attachment", |s| s.chat.files.first().is_some_and(|v| v["text"] == "Hello world\n"));
     s.fields.insert("message", "hello".into());
     s.send(false);

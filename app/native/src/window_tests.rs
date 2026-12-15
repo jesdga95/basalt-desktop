@@ -273,3 +273,28 @@ fn grouped_reply_renders_nested_steps_and_a_live_thought(cx: &mut TestAppContext
         })
     });
 }
+
+#[gpui::test]
+fn keyboard_picker_filters_and_attaches_the_matching_file(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.modal = Some("attach".into());
+            ui.s.fields.insert("path", "/demo".into());
+            ui.s.cache.insert(
+                "listing".into(),
+                json!({"path":"/demo","entries":[{"kind":"file","name":"first"},{"kind":"file","name":"second"}]}),
+            );
+            ui.s.focus = Some("filter");
+            ui.sync(w, cx)
+        })
+    });
+    cx.simulate_keystrokes("s e c down");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.picks.cursor, Some(0));
+        assert_eq!(s.picker_entries()[0]["name"], "second");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.update(|_, app| assert!(view.read(app).s.modal.is_none()));
+}

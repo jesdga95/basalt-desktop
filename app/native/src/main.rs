@@ -149,6 +149,9 @@ impl Desktop {
                             ui.s.edit_host(value)
                         } else {
                             ui.s.fields.insert(key, value);
+                            if key == "filter" {
+                                ui.s.reset_filter_cursor();
+                            }
                             if key == "query" {
                                 ui.s.find_chats()
                             }
@@ -159,6 +162,7 @@ impl Desktop {
                         "message" | "salty" => ui.s.send(key == "salty"),
                         "reason" | "prefix" | "salty-reason" | "salty-prefix" => ui.s.submit_approval_field(key),
                         "query" => ui.s.open_result(ui.s.search.selected),
+                        "filter" => ui.s.picker_enter(),
                         "path" => ui.s.browse(ui.s.field(key).into()),
                         "config" => ui.s.check_config(),
                         _ => ui.s.advance(),
@@ -168,6 +172,9 @@ impl Desktop {
                     }
                     InputEvent::Escape => ui.back(),
                     InputEvent::Navigate(down) => {
+                        if key == "filter" {
+                            ui.s.picker_step(*down);
+                        }
                         if key == "query" {
                             ui.s.search.step(*down)
                         }

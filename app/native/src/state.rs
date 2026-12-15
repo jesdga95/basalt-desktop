@@ -80,6 +80,7 @@ pub struct State {
     pub downloads: HashMap<String, V>,
     pub setup: Setup,
     pub chat: Conversation,
+    pub picks: crate::picker::Picker,
     pub project: crate::tree::Project,
     pub search: crate::search::Search,
     pub salty: Conversation,

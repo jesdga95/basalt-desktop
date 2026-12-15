@@ -7,7 +7,7 @@ fn image_data(url: &str) -> Option<Arc<Image>> {
     let data = STANDARD.decode(bytes).ok()?;
     Some(Arc::new(Image::from_bytes(format, data)))
 }
-fn size(n: f64) -> String {
+pub fn size(n: f64) -> String {
     if n < 1024. {
         format!("{n} B")
     } else if n < 1048576. {

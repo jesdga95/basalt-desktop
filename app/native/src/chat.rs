@@ -10,6 +10,7 @@ pub struct Conversation {
     pub streaming: bool,
     pub queued: Option<V>,
     pub files: Vec<V>,
+    pub reading_files: usize,
     pub edit: Option<usize>,
     pub approval: crate::approvals::Approval,
     pub generation: u64,
@@ -152,6 +153,9 @@ impl State {
         }
     }
     pub fn send(&mut self, salty: bool) {
+        if self.conv(salty).reading_files > 0 {
+            return;
+        }
         let key = if salty { "salty" } else { "message" };
         self.enqueue(salty, self.field(key).trim().into(), None);
     }

@@ -6,6 +6,7 @@ pub mod demo;
 pub mod entry;
 pub mod machines;
 pub mod onboarding;
+pub mod picker;
 pub mod progress;
 pub mod project;
 pub mod recommendation;
