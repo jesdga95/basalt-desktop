@@ -7,7 +7,7 @@ import { cardSegs, ctxWord, gbs, hostSegs, longest, type CardPlan, type FitAnswe
 import { esc } from "./dom";
 
 /** What the fit preview needs of the engine, said when it has none. */
-export const FIT_ENGINE = "v0.7.4";
+export const FIT_ENGINE = "v0.8.0";
 
 /** One item of a menu: its value, its words, a short grey hint, and why it cannot be picked (then it is disabled). */
 export interface Choice { value: string; label: string; hint: string; why?: string }

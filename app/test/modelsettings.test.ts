@@ -43,7 +43,7 @@ describe("a model's settings", () => {
     expect(m).toContain("ms-pulse");
     expect(m).not.toMatch(/sk\b|spin/);
     const u = planHtml({ kind: "update" });
-    expect(u).toMatch(/Fit preview[\s\S]*Needs v0\.7\.4[\s\S]*Update<\/button>/);
+    expect(u).toMatch(/Fit preview[\s\S]*Needs v0\.8\.0[\s\S]*Update<\/button>/);
   });
 
   it("draws a bar per card with its legend up to two cards, and compact rows with one legend from three", () => {
