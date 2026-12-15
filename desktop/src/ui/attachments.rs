@@ -1,6 +1,8 @@
 use super::{shell::*, *};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+pub(super) const THUMBNAIL_FIT: ObjectFit = ObjectFit::Contain;
+
 pub(super) fn image_data(url: &str) -> Option<Arc<Image>> {
     let (mime, bytes) = url.strip_prefix("data:")?.split_once(";base64,")?;
     let format = ImageFormat::from_mime_type(mime)?;
@@ -64,7 +66,13 @@ pub fn sent(files: &[V], key: &str, cx: &Cx) -> Div {
 pub fn draft(files: &[V], salty: bool, cx: &Cx) -> Div {
     row().flex_wrap().gap(px(6.)).children(files.iter().enumerate().map(|(i, f)| {
         let thumb = if let Some(image) = image_data(text(&f["image"])) {
-            img(image).size(px(28.)).rounded_sm().object_fit(ObjectFit::Cover).into_any_element()
+            img(image)
+                .size(px(28.))
+                .flex_none()
+                .rounded_sm()
+                .object_fit(THUMBNAIL_FIT)
+                .debug_selector(|| format!("draft-image-{salty}-{i}"))
+                .into_any_element()
         } else {
             icon("file").into_any_element()
         };
@@ -75,10 +83,20 @@ pub fn draft(files: &[V], salty: bool, cx: &Cx) -> Div {
             .gap(px(6.))
             .max_w(px(220.))
             .child(thumb)
-            .child(label(text(&f["name"]).to_owned(), 13., FG).min_w_0().truncate())
-            .child(action(cx, (if salty { "remove-salty" } else { "remove" }, i), control("x", ""), move |s| {
-                s.remove_draft_file(salty, i);
-            }))
+            .child(
+                label(text(&f["name"]).to_owned(), 13., FG)
+                    .min_w_0()
+                    .truncate()
+                    .debug_selector(|| format!("draft-name-{salty}-{i}")),
+            )
+            .child(action(
+                cx,
+                (if salty { "remove-salty" } else { "remove" }, i),
+                control("x", "").flex_none(),
+                move |s| {
+                    s.remove_draft_file(salty, i);
+                },
+            ))
     }))
 }
 #[cfg(test)]

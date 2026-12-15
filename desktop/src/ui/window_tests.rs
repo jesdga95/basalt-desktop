@@ -169,7 +169,7 @@ fn markdown_and_code_render_without_applying_a_suggestion(cx: &mut TestAppContex
 #[gpui::test]
 fn paste_image_in_composer_keeps_draft_text(cx: &mut TestAppContext) {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use gpui::{ClipboardItem, Image, ImageFormat};
+    use gpui::{ClipboardItem, Image, ImageFormat, px, size};
     let (view, cx) = window(cx, Page::Chat);
     let png = STANDARD
         .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
@@ -189,6 +189,16 @@ fn paste_image_in_composer_keeps_draft_text(cx: &mut TestAppContext) {
         assert_eq!(s.chat.files.len(), 1);
         assert_eq!(s.chat.files[0]["name"], "pasted image");
     });
+    let slot = cx.debug_bounds("draft-image-false-0").unwrap();
+    let name = cx.debug_bounds("draft-name-false-0").unwrap();
+    assert_eq!(slot.size, size(px(28.), px(28.)));
+    assert!(slot.right() < name.left());
+    // GPUI can paint outside the layout bounds even when the slot itself fits.
+    for (w, h) in [(1200, 400), (400, 1200), (400, 400)] {
+        let painted = super::attachments::THUMBNAIL_FIT.get_bounds(slot, size(w.into(), h.into()));
+        assert!(painted.left() >= slot.left() && painted.right() <= slot.right());
+        assert!(painted.top() >= slot.top() && painted.bottom() <= slot.bottom());
+    }
 }
 
 #[gpui::test]
