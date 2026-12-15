@@ -396,3 +396,22 @@ fn live_engine_draws_metrics_and_cancel_leaves_the_model_loaded(cx: &mut TestApp
         assert!(s.data("engine-busy").is_null());
     });
 }
+
+#[gpui::test]
+fn model_context_validation_and_cancel(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.models=json!({"local":[{"model":"tiny","path":"/tiny"}],"catalog":{"models":[{"id":"tiny","maxContext":8192,"name":"Tiny"}]}});
+        ui.s.config=json!({"text":"{}"});
+        ui.s.open_model("tiny");
+        ui.sync(w,cx)
+    }));
+    cx.simulate_keystrokes("9 9 enter");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.error.contains("1,024"));
+        assert!(!s.editor.saving);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| assert!(view.read(app).s.modal.is_none()));
+}

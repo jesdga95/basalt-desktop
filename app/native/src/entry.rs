@@ -88,7 +88,7 @@ fn slug(name: &str) -> String {
     }
     if base.is_empty() { "model".into() } else { base }
 }
-fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
+pub(crate) fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
     let mut cfg = config(source)?;
     let path = text(&file["path"]);
     if path.is_empty() {

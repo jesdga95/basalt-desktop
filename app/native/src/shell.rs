@@ -216,6 +216,7 @@ impl Desktop {
         if let Some(mode) = s.modal.as_deref() {
             let (title, content) = match mode {
                 "server-folder" | "server-pack" | "folder" | "attach" => self.picker_view(mode, cx),
+                "model-settings" => self.model_editor(cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
                 "chat-options" | "delete-chat" | "think" | "mode" => self.chat_dialog(mode, cx),
@@ -224,7 +225,8 @@ impl Desktop {
             root = root.child(
                 row().absolute().inset_0().occlude().bg(rgba(0x00000085)).justify_center().child(
                     col()
-                        .w(px(680.))
+                        .w(px(if mode == "model-settings" { 920. } else { 680. }))
+                        .max_w(relative(0.95))
                         .max_h(relative(0.85))
                         .p(px(22.))
                         .bg(rgb(CARD))
@@ -237,6 +239,10 @@ impl Desktop {
                             "close-modal",
                             control("x", ""),
                             |s| {
+                                if s.modal.as_deref() == Some("model-settings") {
+                                    s.close_model();
+                                    return;
+                                }
                                 s.cache.remove("picture");
                                 s.modal = None;
                                 s.error.clear()

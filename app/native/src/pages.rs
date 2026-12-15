@@ -87,7 +87,15 @@ impl Desktop {
             let show = !id.is_empty() && s.local_pack(id).is_some_and(|first| first["path"] == p["path"]);
             body = body.child(
                 line(name.to_owned(), format!("{} · {}", bytes(number(&p["size"])), text(&p["dir"])))
-                    .when(show, |d| d.child(self.fit_cell(id, cx)))
+                    .when(show, |d| {
+                        let model = id.to_owned();
+                        d.child(self.fit_cell(id, cx)).child(action(
+                            cx,
+                            ("model-settings", i),
+                            control("gear", "Settings"),
+                            move |s| s.open_model(&model),
+                        ))
+                    })
                     .child(action(cx, ("use", i), control("use", "Use"), move |s| {
                         s.go(Page::Settings);
                         s.add_pack(&pack)

@@ -82,6 +82,15 @@ fn local_machine_to_approval() {
     assert_eq!(plan["from"], "here", "{plan}");
     assert!(plan["memory"]["cards"].is_array(), "{plan}");
     assert_eq!(plan["entry"]["alias"], "fake");
+    s.open_model("fake");
+    s.choose_setting("max-context", "4096");
+    wait(&mut s, "model draft plan", |s| !s.editor.plan.is_null());
+    assert!(s.editor.plan["memory"]["cards"].is_array(), "{}", s.editor.plan);
+    assert_eq!(s.editor.plan["entry"]["max-context"], 4096);
+    s.save_model();
+    wait(&mut s, "saved draft in isolated config", |s| {
+        s.modal.is_none() && s.plans.answers.get("fake").is_some_and(|a| a["entry"]["max-context"] == 4096)
+    });
     assert!(s.paused("fake.basalt"));
     s.ask_cancel_pack("fake.basalt");
     assert_eq!(s.modal.as_deref(), Some("cancel-pack"));

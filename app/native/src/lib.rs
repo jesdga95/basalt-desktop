@@ -9,6 +9,7 @@ pub mod entry;
 pub mod fit;
 pub mod html;
 pub mod machines;
+pub mod model_settings;
 pub mod onboarding;
 pub mod picker;
 pub mod progress;

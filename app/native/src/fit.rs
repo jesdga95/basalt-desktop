@@ -5,8 +5,8 @@ use std::collections::{HashMap, VecDeque};
 pub struct Plans {
     pub answers: HashMap<String, V>,
     queue: VecDeque<String>,
-    serial: u64,
-    pending: bool,
+    pub(crate) serial: u64,
+    pub(crate) pending: bool,
     pub(crate) config_ready: bool,
     pub(crate) inventory_ready: bool,
 }
@@ -47,7 +47,11 @@ impl State {
         self.plans.queue.clear();
     }
     pub(crate) fn plan_models(&mut self) {
-        if self.page != Page::Models || !self.plans.inventory_ready || !self.plans.config_ready {
+        if self.modal.as_deref() == Some("model-settings")
+            || self.page != Page::Models
+            || !self.plans.inventory_ready
+            || !self.plans.config_ready
+        {
             return;
         }
         self.stop_plans();

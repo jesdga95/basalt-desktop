@@ -73,8 +73,11 @@ impl Desktop {
         let s = &self.s;
         let id = text(s.data("fit-model"));
         let plan = s.plans.answers.get(id).unwrap_or(&V::Null);
-        let m = &plan["memory"];
         let title = s.catalog(id)["name"].as_str().unwrap_or(id).to_owned();
+        (title, Self::plan_panel(plan))
+    }
+    pub fn plan_panel(plan: &V) -> Div {
+        let m = &plan["memory"];
         let mut body = scroll("fit-plans").flex_initial().max_h(px(410.)).gap(px(14.)).child(label(
             verdict(plan),
             16.,
@@ -86,7 +89,7 @@ impl Desktop {
                 .map(|key| text(&plan[key]))
                 .find(|v| !v.is_empty())
                 .unwrap_or("No memory plan is available for this pack.");
-            return (title, col().child(body.child(label(reason.to_owned(), 14., SOFT))));
+            return col().child(body.child(label(reason.to_owned(), 14., SOFT)));
         }
         if !text(&m["why"]).is_empty() {
             body = body.child(label(text(&m["why"]).to_owned(), 14., SOFT));
@@ -139,16 +142,13 @@ impl Desktop {
         } else {
             "the installed pack"
         };
-        (
-            title,
-            col().child(body.child(label(
-                format!(
-                    "The engine planned this start from {source} with {} KV. No model memory was allocated.",
-                    text(&m["kv"])
-                ),
-                13.,
-                SOFT,
-            ))),
-        )
+        col().child(body.child(label(
+            format!(
+                "The engine planned this start from {source} with {} KV. No model memory was allocated.",
+                text(&m["kv"])
+            ),
+            13.,
+            SOFT,
+        )))
     }
 }

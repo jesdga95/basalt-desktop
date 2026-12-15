@@ -4,6 +4,7 @@ mod conversation;
 mod engine_view;
 mod fit_view;
 mod markdown;
+mod model_editor;
 mod pages;
 mod panels;
 #[cfg(target_os = "macos")]
@@ -43,6 +44,7 @@ struct Desktop {
     inputs: HashMap<&'static str, Entity<Input>>,
 }
 const FIELDS: &[(&str, &str)] = &[
+    ("model-context", "Default"),
     ("address", "192.168.1.40 or server.local"),
     ("host", "server.local"),
     ("user", "admin"),
@@ -161,6 +163,9 @@ impl Desktop {
                             ui.s.edit_host(value)
                         } else {
                             ui.s.fields.insert(key, value);
+                            if key == "model-context" {
+                                ui.s.preview_model();
+                            }
                             if key == "filter" {
                                 ui.s.reset_filter_cursor();
                             }
@@ -176,6 +181,7 @@ impl Desktop {
                         "query" => ui.s.open_result(ui.s.search.selected),
                         "filter" => ui.s.picker_enter(),
                         "path" => ui.s.browse(ui.s.field(key).into()),
+                        "model-context" => ui.s.save_model(),
                         "config" => ui.s.check_config(),
                         _ => ui.s.advance(),
                     },
@@ -262,6 +268,10 @@ impl Desktop {
     fn back(&mut self) {
         use Page::*;
         let s = &mut self.s;
+        if s.modal.as_deref() == Some("model-settings") {
+            s.close_model();
+            return;
+        }
         if s.modal.take().is_some() {
             s.cache.remove("picture");
             s.error.clear();

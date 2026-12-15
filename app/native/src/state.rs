@@ -77,6 +77,7 @@ pub struct State {
     pub config: V,
     pub models: V,
     pub logs: VecDeque<V>,
+    pub editor: crate::model_settings::Editor,
     pub plans: crate::fit::Plans,
     pub transfers: crate::downloads::Transfers,
     pub setup: Setup,
@@ -291,6 +292,7 @@ impl State {
         self.logs.clear();
         self.transfers = Default::default();
         self.plans = Default::default();
+        self.editor = Default::default();
         self.error.clear();
         self.modal = None;
         self.panel = Panel::Closed;
