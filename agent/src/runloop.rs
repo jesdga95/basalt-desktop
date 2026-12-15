@@ -46,8 +46,7 @@ pub enum Think {
     Effort(String),
 }
 
-/// The request fields of a thinking level (Basalt's docs/configuration/sampling.md); none before the user picks one,
-/// so the template's default holds.
+/// The engine defines effort semantics, including "none". Legacy Off is a separate switch.
 pub fn think_fields(body: &mut Value, think: Option<&Think>) {
     match think {
         None => {}
@@ -56,10 +55,7 @@ pub fn think_fields(body: &mut Value, think: Option<&Think>) {
             body["chat_template_kwargs"] = json!({"enable_thinking": false});
         }
         Some(Think::On) => body["chat_template_kwargs"] = json!({"enable_thinking": true}),
-        Some(Think::Effort(e)) => {
-            body["reasoning_effort"] = json!(e);
-            body["chat_template_kwargs"] = json!({"enable_thinking": true});
-        }
+        Some(Think::Effort(e)) => body["reasoning_effort"] = json!(e),
     }
 }
 
