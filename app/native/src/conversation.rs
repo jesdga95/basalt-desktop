@@ -283,6 +283,7 @@ impl Desktop {
                                     })
                             })
                             .child(div().flex_1())
+                            .when_some(s.context_usage(salty), |d, usage| d.child(context_ring(usage, salty)))
                             .when(c.streaming, |d| {
                                 d.child(action(
                                     cx,
@@ -499,4 +500,50 @@ impl Desktop {
                 d.child(label(e.to_owned(), 13., SOFT)).child(button(cx, "Retry", State::greet_salty))
             })
     }
+}
+
+struct ContextTip(basalt_desktop::context_usage::Usage);
+impl Render for ContextTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        col()
+            .w(px(285.))
+            .gap(px(5.))
+            .rounded_md()
+            .p(px(12.))
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(LINE))
+            .child(label(self.0.description(), 14., FG))
+            .child(label(self.0.detail(), 13., SOFT))
+    }
+}
+fn context_ring(usage: basalt_desktop::context_usage::Usage, salty: bool) -> impl IntoElement {
+    let fraction = usage.fraction();
+    let color = if fraction > 0.8 { 0xd9a35a } else { SOFT };
+    let ring = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let arc = |portion: f64| {
+                (0..=48)
+                    .map(|i| {
+                        let angle = std::f64::consts::TAU * portion * i as f64 / 48.;
+                        bounds.center() + point(px(6. * angle.sin() as f32), px(-6. * angle.cos() as f32))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            steps::stroke(window, &arc(1.), 1.6, rgb(0x3a3d42), true);
+            if fraction > 0. {
+                steps::stroke(window, &arc(fraction), 1.6, rgb(color), false)
+            }
+        },
+    )
+    .size(px(16.))
+    .flex_none();
+    row()
+        .id(if salty { "salty-context" } else { "chat-context" })
+        .gap(px(4.))
+        .mr(px(8.))
+        .child(ring)
+        .child(label(format!("{:.0}%", (fraction * 100.).round()), 12., color))
+        .tooltip(move |_, cx| cx.new(|_| ContextTip(usage)).into())
 }

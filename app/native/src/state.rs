@@ -329,6 +329,7 @@ impl State {
         }
         self.call("stream:subscribe", json!([]), |_, _| {});
         self.load_chats();
+        self.fetch("/a/v1/hello");
         self.connecting = 4;
         for key in ["engine", "server", "config", "setup"] {
             self.request("manager:request", json!(["GET", format!("/m/v1/{key}")]), move |s, r| {

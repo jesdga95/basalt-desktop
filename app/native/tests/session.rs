@@ -55,6 +55,7 @@ fn local_machine_to_approval() {
     // No network fetch is allowed in the fixture. Both dependencies must already be present.
     assert_eq!(s.engine["cuda"], true);
     assert_eq!(s.engine["active"], "v9.0.1");
+    wait(&mut s, "agent compaction threshold", |s| number(&s.data("/a/v1/hello")["compact_at"]) > 0.);
     s.go(Page::Welcome);
     s.start_setup(true);
     wait(&mut s, "cached engine-only setup", |s| {

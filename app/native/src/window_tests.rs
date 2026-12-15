@@ -567,3 +567,25 @@ fn agent_rounds_reject_invalid_values_and_escape_returns_to_settings(cx: &mut Te
     cx.simulate_keystrokes("escape");
     cx.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("agent-settings")));
 }
+
+#[gpui::test]
+fn context_indicators_use_each_conversations_token_count(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.frame = json!({"engine":{"max_context":1000}});
+            ui.s.cache.insert("/a/v1/hello".into(), json!({"compact_at":0.8}));
+            ui.s.chat.turns =
+                vec![json!({"role":"assistant","content":"reply","usage":{"prompt":700,"completion":100}})];
+            ui.s.salty.turns = vec![json!({"role":"assistant","content":"hi"})];
+            ui.s.show_panel(basalt_desktop::state::Panel::Salty);
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.context_usage(false).unwrap().fraction(), 1.);
+        assert!(!s.context_usage(true).unwrap().counted);
+    })
+}
