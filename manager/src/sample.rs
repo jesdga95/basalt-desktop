@@ -4,13 +4,14 @@
 //! and Salty's live state (GET /m/v1/hardware).
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
 use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+use crate::hw::nvidia_smi;
 
 /// How often the hardware is read.
 pub const EVERY: Duration = Duration::from_secs(2);
@@ -111,11 +112,6 @@ pub fn mark_engine(gpus: Vec<(GpuNow, String)>, apps: &[(u32, String, u64)], pid
         .collect()
 }
 
-fn run(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(cmd).args(args).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 pub struct Sampler {
     sys: Mutex<System>,
     last: RwLock<Option<Hardware>>,
@@ -140,8 +136,8 @@ impl Sampler {
     pub fn sample(&self, engines: &Path, engine_pid: Option<u32>, models: Option<&Path>) -> Hardware {
         let mut problems = Vec::new();
         let (gpus_csv, apps_csv) = (
-            run("nvidia-smi", &[GPU_QUERY, "--format=csv,noheader,nounits"]),
-            run("nvidia-smi", &["--query-compute-apps=pid,gpu_uuid,used_memory", "--format=csv,noheader,nounits"]),
+            nvidia_smi(&[GPU_QUERY, "--format=csv,noheader,nounits"]),
+            nvidia_smi(&["--query-compute-apps=pid,gpu_uuid,used_memory", "--format=csv,noheader,nounits"]),
         );
         if gpus_csv.is_none() {
             problems.push("nvidia-smi did not run: no NVIDIA driver, or no NVIDIA GPU".into());

@@ -1,22 +1,21 @@
 use super::{shell::*, *};
 
+pub(super) fn line_card() -> Div {
+    row().w_full().gap(px(20.)).min_h(px(71.4)).px(px(18.)).py(px(14.)).bg(rgb(CARD)).rounded(px(10.)).flex_none()
+}
+
+pub(super) fn line_name(name: impl Into<SharedString>) -> Div {
+    label(name, 15., 0xe9eaec).line_height(px(23.25)).font_family("BasaltMedium").truncate()
+}
+
 pub(crate) fn line(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
-    row()
-        .w_full()
-        .gap(px(20.))
-        .min_h(px(71.4))
-        .px(px(18.))
-        .py(px(14.))
-        .bg(rgb(CARD))
-        .rounded(px(10.))
-        .flex_none()
-        .child(
-            col()
-                .flex_1()
-                .min_w_0()
-                .child(label(name, 15., 0xe9eaec).line_height(px(23.25)).font_family("BasaltMedium").truncate())
-                .child(label(detail, 13., SOFT).line_height(px(20.15)).truncate()),
-        )
+    line_card().child(
+        col()
+            .flex_1()
+            .min_w_0()
+            .child(line_name(name))
+            .child(label(detail, 13., SOFT).line_height(px(20.15)).truncate()),
+    )
 }
 impl Desktop {
     pub fn server_page(&self, window: &Window, cx: &Cx) -> Div {

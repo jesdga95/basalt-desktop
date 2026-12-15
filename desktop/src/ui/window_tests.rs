@@ -1,5 +1,15 @@
 use super::{CODES, Desktop, Page, input, json};
 use gpui::{Entity, TestAppContext, VisualTestContext};
+#[test]
+fn main_window_keeps_native_caption_controls_on_windows() {
+    let titlebar = super::main_titlebar();
+    assert_eq!(titlebar.title.as_ref().map(|title| title.as_str()), Some("Basalt"));
+    #[cfg(windows)]
+    assert!(!titlebar.appears_transparent);
+    #[cfg(not(windows))]
+    assert!(titlebar.appears_transparent);
+}
+
 pub(super) fn window(cx: &mut TestAppContext, page: Page) -> (Entity<Desktop>, &mut VisualTestContext) {
     cx.update(input::bindings);
     let (view, cx) = cx.add_window_view(|w, cx| {
@@ -191,6 +201,9 @@ fn paste_image_in_composer_keeps_draft_text(cx: &mut TestAppContext) {
     });
     let slot = cx.debug_bounds("draft-image-false-0").unwrap();
     let name = cx.debug_bounds("draft-name-false-0").unwrap();
+    let attachments = cx.debug_bounds("chat-attachments").unwrap();
+    let input = cx.debug_bounds("chat-input").unwrap();
+    assert_eq!(input.top() - attachments.bottom(), px(8.));
     assert_eq!(slot.size, size(px(28.), px(28.)));
     assert!(slot.right() < name.left());
     // GPUI can paint outside the layout bounds even when the slot itself fits.

@@ -1,5 +1,31 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn windows_fit_stubs_are_sparse_before_writing_distant_sections() {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::windows::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.basalt");
+    std::fs::write(&path, [1, 2]).unwrap();
+    assert!(!reusable_stub(&path, 2));
+    let size = 64 * 1024 * 1024;
+    write_sparse(&path, size, &[(0, vec![1]), (size - 1, vec![2])]).unwrap();
+    let mut file = std::fs::File::open(&path).unwrap();
+    assert!(reusable_stub(&path, size));
+    assert!(!reusable_stub(&path, size - 1));
+    let meta = file.metadata().unwrap();
+    assert_eq!(meta.len(), size);
+    const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+    assert_ne!(meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE, 0);
+    for (offset, value) in [(0, 1), (size / 2, 0), (size - 1, 2)] {
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        let mut byte = [0];
+        file.read_exact(&mut byte).unwrap();
+        assert_eq!(byte[0], value);
+    }
+}
+
 /// A pack of `size` bytes with these sections, each `(name, offset, bytes)` holding `fill` bytes of its first letter.
 pub(crate) fn pack(secs: &[(&str, u64, u64)], size: u64) -> Vec<u8> {
     let mut f = vec![0u8; size as usize];

@@ -329,7 +329,7 @@ impl Desktop {
             let effect = if s.server["state"] == "running" { " and restarts the engine" } else { "" };
             d = d.child(label(
                 format!(
-                    "This removes {} of cached conversations{effect}. Chats are kept. Their next answer starts cold.",
+                    "This clears {} from the managed cache{effect}. Chats and custom cache folders are kept.",
                     bytes(s.cache_size().max(0.))
                 ),
                 14.,

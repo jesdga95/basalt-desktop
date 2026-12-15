@@ -30,6 +30,8 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(report.icon_shift([220,640,18,18], ref), 0)
         self.assertEqual(ref["server-menu"], [10,300,300,200])
         self.assertEqual(report.design_bounds("sidebar", ref), ref["sidebar"])
+        switch = {"engine-switch-1":[124,20,86,38]}
+        self.assertEqual(report.design_bounds("engine-switch-1", switch), [174,23,36,32])
 
     def test_server_pages_require_actions_and_readable_card_text(self):
         case = dict(scene="engine-running",path="test",icons=[],lines=[],

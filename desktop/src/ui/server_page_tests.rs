@@ -216,3 +216,59 @@ fn wheel_over_log_does_not_move_the_engine_page(cx: &mut TestAppContext) {
     wheel(win, 500., 150., 0., 80.);
     assert!(win.debug_bounds("engine-log").unwrap().top() > log.top());
 }
+
+#[gpui::test]
+fn version_rows_and_hexagons_share_the_switch_confirmation(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.simulate_resize(size(px(1280.), px(800.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.engine = json!({"active":"v0.8.0","installed":[{"tag":"v0.8.0","verified":true}]});
+            ui.s.cache.insert("show-versions".into(), json!(true));
+            ui.s.cache.insert(
+                "/m/v1/engine/releases".into(),
+                json!([
+                    {"tag":"v0.8.0"}, {"tag":"v0.7.3","unverified":true,"pick":{"size":1024}},
+                    {"tag":"v0.7.2","problems":["No build for this platform"]}
+                ]),
+            );
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    let click = |win: &mut VisualTestContext, name: &'static str| {
+        let bounds = win.debug_bounds(name).expect(name);
+        win.simulate_click(bounds.center(), Default::default());
+        win.run_until_parked();
+    };
+    for id in ["engine-version-0", "engine-version-2"] {
+        click(win, id);
+        win.update(|_, app| assert!(view.read(app).s.modal.is_none()));
+    }
+    let hex = win.debug_bounds("engine-switch-1").unwrap();
+    assert_eq!(hex.size, size(px(36.), px(32.)));
+    assert_eq!(hex.right(), win.debug_bounds("engine-version-1").unwrap().right() - px(18.));
+    for id in ["engine-version-1", "engine-switch-1"] {
+        click(win, id);
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert_eq!(s.modal.as_deref(), Some("switch"));
+            assert_eq!(s.data("switch-tag"), "v0.7.3");
+            assert!(s.outbox.is_empty());
+        });
+        win.simulate_keystrokes("escape");
+    }
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.engine["switching"] = json!(true);
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    click(win, "engine-version-1");
+    win.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert!(s.outbox.is_empty());
+    });
+}

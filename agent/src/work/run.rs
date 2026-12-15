@@ -41,6 +41,7 @@ pub fn clip(s: &str, max: usize) -> String {
 }
 
 /// How long the command's processes get to leave after the polite signal before they are killed.
+#[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(2);
 
 /// Run `command` in `dir` with the user's shell. Output, stdout and stderr as they come, goes to `out` piece by piece

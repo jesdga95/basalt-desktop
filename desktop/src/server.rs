@@ -102,7 +102,6 @@ impl State {
         if self.switching() {
             return;
         }
-        self.cache.remove(&format!("job/switch-{tag}"));
         let installed = list(&self.engine["installed"]).iter().any(|v| v["tag"] == tag);
         self.cache.insert("switch-tag".into(), json!(tag));
         self.cache.remove("fit-version");
