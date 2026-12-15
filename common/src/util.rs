@@ -25,7 +25,9 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     #[cfg(windows)]
     {
         let user = std::env::var("USERNAME").map_err(|_| "USERNAME is not set".to_string())?;
+        use std::os::windows::process::CommandExt;
         let out = std::process::Command::new("icacls")
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .arg(path)
             .args(["/inheritance:r", "/grant:r"])
             .arg(format!("{user}:F"))
