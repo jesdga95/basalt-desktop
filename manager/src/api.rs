@@ -39,7 +39,7 @@ pub struct App {
     /// Set while an engine switch runs; a second one is refused.
     pub switching: std::sync::atomic::AtomicBool,
     /// The last answer about engine releases, and when it came.
-    pub releases: std::sync::Mutex<Option<(std::time::Instant, Vec<source::Release>)>>,
+    pub releases: crate::engine::releases::Cache,
     pub setup: crate::setup::Progress,
     /// The speeds from the community runs, and when they were read (an empty answer is asked again after ten minutes).
     pub speeds: std::sync::Mutex<Option<(std::time::Instant, Arc<Vec<crate::runs::Speed>>)>>,
@@ -458,23 +458,28 @@ async fn engine_doc(State(app): S, axum::extract::Path(path): axum::extract::Pat
     Ok(Json(json!({"path": path, "content": content})))
 }
 
-const RELEASES_FRESH: std::time::Duration = std::time::Duration::from_secs(600);
-
-/// The engine's releases for this machine, asked of GitHub at most every ten minutes (its anonymous limit is 60 an hour).
 pub(crate) async fn release_list(app: &App) -> Result<Vec<source::Release>, ApiError> {
-    if let Some((at, list)) = &*app.releases.lock().unwrap() {
-        if at.elapsed() < RELEASES_FRESH {
-            return Ok(list.clone());
-        }
-    }
-    let repo = app.settings.read().unwrap().engine_repo.clone();
-    let list = source::releases(&app.http, &repo, &probe().await).await.map_err(fail)?;
-    *app.releases.lock().unwrap() = Some((std::time::Instant::now(), list.clone()));
-    Ok(list)
+    published(app, false).await
 }
 
-async fn releases(State(app): S) -> R {
-    Ok(Json(json!(release_list(&app).await?)))
+async fn published(app: &App, refresh: bool) -> Result<Vec<source::Release>, ApiError> {
+    app.releases
+        .get(refresh, async {
+            let repo = app.settings.read().unwrap().engine_repo.clone();
+            source::releases(&app.http, &repo, &probe().await).await
+        })
+        .await
+        .map_err(fail)
+}
+
+#[derive(Deserialize)]
+struct ReleaseQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn releases(State(app): S, Query(q): Query<ReleaseQuery>) -> R {
+    Ok(Json(json!(published(&app, q.refresh).await?)))
 }
 
 #[derive(Deserialize)]
