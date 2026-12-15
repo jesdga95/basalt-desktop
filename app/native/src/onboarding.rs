@@ -5,6 +5,8 @@ use serde_json::{Value as V, json};
 #[derive(Default)]
 pub struct Setup {
     pub found: V,
+    pub return_page: Option<Page>,
+    discovery_revision: u64,
     pub searching: bool,
     pub busy: bool,
     pub host: String,
@@ -88,11 +90,17 @@ impl State {
     pub fn discover(&mut self) {
         self.page = Machines;
         self.setup.searching = true;
-        self.request("machines:discover", json!([]), |s, r| {
+        self.setup.discovery_revision += 1;
+        let revision = self.setup.discovery_revision;
+        self.request("machines:discover", json!([]), move |s, r| {
+            if s.setup.discovery_revision != revision {
+                return;
+            }
             s.setup.searching = false;
             match r {
                 Ok(v) => s.setup.found = v,
-                Err(e) => s.error = format!("Could not look: {e}"),
+                Err(e) if s.page == Machines => s.error = format!("Could not look: {e}"),
+                Err(_) => {}
             }
         });
     }
@@ -102,8 +110,11 @@ impl State {
             self.error = "Type the PC's address.".into();
             return;
         }
-        let (host, port) =
-            addr.rsplit_once(':').and_then(|(h, p)| p.parse::<u16>().ok().map(|n| (h, n))).unwrap_or((addr, 7443));
+        let (host, port) = addr
+            .rsplit_once(':')
+            .filter(|(h, _)| !h.is_empty() && (!h.contains(':') || h.ends_with(']')))
+            .and_then(|(h, p)| p.parse::<u16>().ok().filter(|n| *n != 0).map(|n| (h, n)))
+            .unwrap_or((addr, 7443));
         self.setup.host = host.to_owned();
         self.setup.port = port;
         self.setup.name = self.setup.host.clone();

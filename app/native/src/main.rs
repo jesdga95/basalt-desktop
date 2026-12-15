@@ -109,7 +109,9 @@ impl Desktop {
                 if CODES.contains(&key) {
                     input.replace_on_paste();
                 }
-                input.set_mono(matches!(key, "address" | "config" | "path" | "options") || CODES.contains(&key));
+                input.set_mono(
+                    matches!(key, "user" | "host" | "address" | "config" | "path" | "options") || CODES.contains(&key),
+                );
                 input.set_font_size(if CODES.contains(&key) {
                     22.
                 } else if key == "config" {
@@ -126,6 +128,8 @@ impl Desktop {
                         let value = field.read(cx).text().to_owned();
                         if let Some(i) = CODES.iter().position(|k| *k == key) {
                             ui.s.code(i, &value)
+                        } else if key == "host" {
+                            ui.s.edit_host(value)
                         } else {
                             ui.s.fields.insert(key, value);
                             if key == "query" {
@@ -223,6 +227,7 @@ impl Desktop {
             return;
         }
         match s.page {
+            Machines => s.leave_machines(),
             Ssh | Address => s.go(Machines),
             Pair => s.go(if s.setup.manual { Address } else { Machines }),
             Choose => s.go(Welcome),

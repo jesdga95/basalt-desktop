@@ -65,6 +65,7 @@ pub struct State {
     pub parked: Panel,
     pub side_off: bool,
     pub menu: bool,
+    selecting: bool,
     pub machines: V,
     pub machine: V,
     pub gpu_here: bool,
@@ -225,6 +226,10 @@ impl State {
         });
     }
     pub fn local(&mut self) {
+        self.menu = false;
+        if !self.can_switch() {
+            return;
+        }
         self.page = Page::Checking;
         self.request("pair:local", json!([]), |s, r| match r {
             Ok(m) => s.connect(m),
@@ -236,7 +241,20 @@ impl State {
     }
     pub fn select(&mut self, m: V) {
         self.menu = false;
-        self.call("machines:select", json!([m["id"]]), move |s, _| s.connect(m));
+        if self.selecting || self.machine["id"] == m["id"] && self.page.shell() {
+            return;
+        }
+        if !self.can_switch() {
+            return;
+        }
+        self.selecting = true;
+        self.request("machines:select", json!([m["id"]]), move |s, r| {
+            s.selecting = false;
+            match r {
+                Ok(_) => s.connect(m),
+                Err(e) => s.error = e,
+            }
+        });
     }
     fn connect(&mut self, m: V) {
         // Late replies from the previous server cannot populate the new view.
@@ -246,7 +264,14 @@ impl State {
         self.connected = false;
         self.started = false;
         self.setup = Setup::default();
+        if !self.salty.id.is_empty() {
+            self.call("agent:request", json!(["DELETE", format!("/a/v1/chats/{}", encode(&self.salty.id))]), |_, _| {});
+        }
         self.salty = Conversation::default();
+        self.fields.remove("salty");
+        self.fields.remove("config");
+        self.parked = Panel::Closed;
+        self.menu = false;
         self.frame = V::Null;
         self.hardware = V::Null;
         self.server = V::Null;
@@ -313,6 +338,13 @@ impl State {
             self.panel = std::mem::take(&mut self.parked)
         }
         let previous = self.page;
+        if page == Page::Machines {
+            if previous.shell() {
+                self.setup.return_page = Some(Page::Chat)
+            } else if matches!(previous, Page::Welcome | Page::Choose | Page::Progress) {
+                self.setup.return_page = Some(previous)
+            }
+        }
         self.page = page;
         match page {
             Page::Models => self.refresh_models(),

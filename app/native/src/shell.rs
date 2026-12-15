@@ -119,21 +119,34 @@ impl Desktop {
                         .bg(rgb(CARD))
                         .rounded_md()
                         .p(px(6.))
+                        .child(label("Servers", 12., SOFT).px(px(9.)).py(px(4.)))
                         .children(list(&s.machines).iter().enumerate().map(|(i, m)| {
+                            let current = m["id"] == s.machine["id"];
+                            let status = s.server_status(m);
+                            let kind = if m["kind"] == "local" { "laptop" } else { "server" };
+                            let body = control(kind, text(&m["name"]).to_owned())
+                                .child(label(status.to_owned(), 12., SOFT).min_w_0().truncate())
+                                .when(current, |d| d.child(icon("check")));
                             let m = m.clone();
-                            action(cx, ("machine", i), control("server", text(&m["name"]).to_owned()), move |s| {
-                                s.select(m.clone())
-                            })
+                            action(cx, ("machine", i), body, move |s| s.select(m.clone()))
                         }))
-                        .child(action(cx, "add", control("plus", "Add a server"), |s| s.go(Machines))),
+                        .when(s.can_add_local(), |d| {
+                            d.child(action(cx, "local", control("laptop", "Use this PC"), State::local))
+                        })
+                        .child(action(cx, "add", control("plus", "Add server"), State::add_server)),
                 )
             })
             .child(
                 row()
                     .py(px(10.))
-                    .child(action(cx, "machines", control("server", s.name().to_owned()).min_w_0().flex_1(), |s| {
-                        s.menu = !s.menu
-                    }))
+                    .child(action(
+                        cx,
+                        "machines",
+                        control(if s.machine["kind"] == "local" { "laptop" } else { "server" }, s.name().to_owned())
+                            .min_w_0()
+                            .flex_1(),
+                        State::toggle_servers,
+                    ))
                     .child(action(cx, "settings", control("gear", ""), |s| s.go(Settings))),
             )
     }

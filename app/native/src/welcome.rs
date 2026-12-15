@@ -1,6 +1,9 @@
 use super::*;
 use Page::*;
 use basalt_desktop::checks::Blocker;
+fn client() -> &'static str {
+    if cfg!(target_os = "macos") { "Mac" } else { "PC" }
+}
 fn link(cx: &Cx, s: &'static str, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(
         cx,
@@ -81,7 +84,8 @@ impl Desktop {
     fn content(&self, l: &Layout, cx: &Cx) -> Div {
         let s = &self.s;
         let t = &s.setup;
-        let name = if t.paired.is_object() { text(&t.paired["name"]) } else { &t.name };
+        let name =
+            if matches!(s.page, Paired | Install) && t.paired.is_object() { text(&t.paired["name"]) } else { &t.name };
         let form = |d: Div, button, back| {
             d.child(l.actions().child(primary(cx, button, State::advance)).child(link(cx, "Back", move |s| s.go(back))))
         };
@@ -89,7 +93,7 @@ impl Desktop {
             col().gap(px(6.)).mb(px(14.)).max_w(px(440.)).child(label(title, 14., SECOND)).child(self.field(k))
         };
         let ssh = || {
-            l.intro("Set up Basalt on a PC over SSH.","Basalt signs in with your SSH keys, installs itself on the PC and pairs with this Mac. No code needed.")
+            l.intro("Set up Basalt on a PC over SSH.",format!("Basalt signs in with your SSH keys, installs itself on the PC and pairs with this {}. No code needed.",client()))
         };
         match s.page {
             Machines => self.machines(l, cx),
@@ -121,8 +125,10 @@ impl Desktop {
             }
             Paired => {
                 let title = format!("Paired with “{name}”.");
-                let lead =
-                    format!("This Mac and “{name}” trust each other now. Next, Basalt checks what that PC can run.");
+                let lead = format!(
+                    "This {} and “{name}” trust each other now. Next, Basalt checks what that PC can run.",
+                    client()
+                );
                 l.intro(title, lead).child(l.actions().child(primary(cx, "Continue", State::advance)))
             }
             Install => {
@@ -130,7 +136,7 @@ impl Desktop {
                 let header = if done {
                     l.intro(
                         "Basalt is installed.",
-                        format!("Basalt is installed on “{name}” and paired with this Mac."),
+                        format!("Basalt is installed on “{name}” and paired with this {}.", client()),
                     )
                 } else {
                     ssh()
@@ -141,8 +147,10 @@ impl Desktop {
                     .when(t.busy, |d| d.child(steps::installing(elapsed)))
                     .when(done, |d| d.child(primary(cx, "Continue", State::advance)))
                     .when(!t.busy && !done, |d| {
-                        d.child(primary(cx, "Try again", State::install))
-                            .child(link(cx, "Change the address", |s| s.go(Ssh)))
+                        d.child(primary(cx, "Try again", State::install)).child(link(cx, "Change the address", |s| {
+                            s.go(Ssh);
+                            s.focus = Some("host")
+                        }))
                     })
                     .when(!done, |d| d.child(link(cx, "Back", |s| s.go(Machines))));
                 header.child(steps::checklist(&t.steps, elapsed)).child(actions)
@@ -310,8 +318,8 @@ impl Desktop {
             cards = cards.child(l.option(cx, count, text(&m["name"]).to_owned(), detail, move |s| s.found(&v)));
         }
         l.intro(
-            "Connect to the PC\nwith your NVIDIA GPU.",
-            "Basalt runs on NVIDIA GPUs, so this Mac drives one on your network. Pick it below.",
+            "Connect to the PC with your NVIDIA GPU.",
+            format!("Basalt runs on NVIDIA GPUs, so this {} drives one on your network. Pick it below.", client()),
         )
         .child(label("On your network", 14., SECOND).mb(px(10.)))
         .child(
@@ -337,7 +345,7 @@ impl Desktop {
                 .gap(px(24.))
                 .child(link(cx, "Connect by address", |s| s.go(Address)))
                 .when(!t.searching, |d| d.child(link(cx, "Look again", |s| s.go(Machines))))
-                .when(!s.machine.is_null(), |d| d.child(link(cx, "Back", |s| s.go(Settings)))),
+                .when(t.return_page.is_some(), |d| d.child(link(cx, "Back", State::leave_machines))),
         )
     }
     fn recommendation(&self, l: &Layout, cx: &Cx) -> Div {

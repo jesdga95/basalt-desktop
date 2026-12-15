@@ -162,7 +162,7 @@ impl Desktop {
             .child(line(s.name().to_owned(), if s.connected { "Connected" } else { "Disconnected" }).child(button(
                 cx,
                 "Add a server",
-                |s| s.go(Page::Machines),
+                State::add_server,
             )))
             .child(head("Models"))
             .children(list(&settings["model_dirs"]).iter().map(|v| {
