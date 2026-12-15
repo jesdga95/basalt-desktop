@@ -4,12 +4,12 @@ use std::{fs, path::PathBuf};
 
 type Level = (&'static str, &'static str, &'static str);
 const TIERS: [Level; 6] = [
-    ("minimal", "Minimal", "Thinks briefly"),
+    ("minimal", "Minimal", "Makes a quick check"),
     ("low", "Low", "Thinks briefly"),
-    ("medium", "Medium", "Thinks it through"),
-    ("high", "High", "Thinks hard"),
-    ("xhigh", "Extra high", "Thinks longest"),
-    ("max", "Max", "Thinks longest"),
+    ("medium", "Medium", "Balances speed and depth"),
+    ("high", "High", "Works through more steps"),
+    ("xhigh", "Extra high", "Explores more possibilities"),
+    ("max", "Max", "Thinks the longest"),
 ];
 
 #[derive(Default)]
@@ -171,6 +171,15 @@ mod tests {
         s.chat.folder = json!({"id":"f"});
         s
     }
+    #[test]
+    fn thinking_levels_have_distinct_descriptions() {
+        let mut s = ready();
+        s.frame["models"][0]["reasoning"]["supported_efforts"] = json!(TIERS.map(|tier| tier.0));
+        let levels = s.levels();
+        let descriptions = levels.iter().map(|level| level.2).collect::<std::collections::HashSet<_>>();
+        assert_eq!(descriptions.len(), TIERS.len() + 1);
+    }
+
     #[test]
     fn selected_model_controls_effort_and_vision_without_affecting_salty() {
         let mut s = ready();

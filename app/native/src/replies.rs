@@ -492,10 +492,19 @@ impl Desktop {
                             .group_hover("activity", |d| d.text_color(rgb(0xe9eaec))),
                     );
                 }
-                let header = row()
-                    .gap(px(16.))
-                    .child(toggle(cx, key.clone(), line, open))
-                    .when(reply.thinking && !salty, |d| d.child(button(cx, "Answer now", State::answer_now)));
+                let header =
+                    row().gap(px(16.)).child(toggle(cx, key.clone(), line, open)).when(reply.thinking && !salty, |d| {
+                        let link = div().py(px(2.)).flex_none().measure("answer-now", cx).child(underlined_label(
+                            "Answer now",
+                            13.,
+                            SOFT,
+                        ));
+                        if c.answering {
+                            d.child(link.opacity(0.5))
+                        } else {
+                            d.child(action(cx, "answer-now", link, State::answer_now))
+                        }
+                    });
                 d = d.child(
                     col()
                         .w_full()

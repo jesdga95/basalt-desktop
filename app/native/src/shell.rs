@@ -72,6 +72,13 @@ pub fn compact_button(title: &'static str, primary: bool) -> Div {
             .hover(|d| d.border_color(rgb(0x404146)).text_color(rgb(0xffffff)))
     }
 }
+pub(super) fn underlined_label(title: &'static str, size: f32, color: u32) -> Div {
+    label(title, size, color)
+        .border_b_1()
+        .border_color(rgb(0x343e48))
+        .hover(|d| d.text_color(rgb(FG)).border_color(rgb(MUTED)))
+}
+
 pub fn head(s: impl Into<SharedString>) -> Div {
     label(s, 19., FG).font_family("BasaltSemibold")
 }

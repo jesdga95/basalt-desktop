@@ -82,6 +82,25 @@ def screenshot(directory, scene, width, height):
     (directory / f"{width}-{scene}-gpui.json").write_text(json.dumps(bounds))
 
 
+def capture_chat_controls(directory, width, height):
+    screenshot(directory, "answer-now", width, height)
+    bounds = json.loads((directory / f"{width}-answer-now-gpui.json").read_text())
+    _,y,_,h = bounds["answer-now"]
+    if not 0 < y < y+h < bounds["chat-composer"][1]:
+        raise ValueError(f"Answer now is clipped at {width}")
+
+    screenshot(directory, "dual-submit", width, height)
+    bounds = json.loads((directory / f"{width}-dual-submit-gpui.json").read_text())
+    with Image.open(directory / f"{width}-dual-submit-gpui.png") as image:
+        scale = image.width / width
+        for name in ("send", "salty-submit"):
+            x,y,w,h = bounds[name]
+            corner = image.getpixel((round((x+3.5)*scale),round((y+3.5)*scale)))
+            face = image.getpixel((round((x+5)*scale),round((y+16)*scale)))
+            if (w,h) != (32,32) or corner[0] > 80 or face[0] < 200:
+                raise ValueError(f"Expected a round active button at {width}-{name}")
+
+
 def capture_config_review(directory, width, height):
     # The single-diff review deliberately differs from the Electron editor.
     for scene in ("review-config", "invalid-config", "long-config"):
@@ -112,6 +131,8 @@ def capture(reference, directory, cases):
         screenshot(directory, scene, width, height)
         if scene == "config-entry":
             capture_config_review(directory, width, height)
+        if scene == "thinking":
+            capture_chat_controls(directory, width, height)
 
 
 if __name__ == "__main__":

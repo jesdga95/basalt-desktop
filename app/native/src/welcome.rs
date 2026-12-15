@@ -5,17 +5,7 @@ fn client() -> &'static str {
     if cfg!(target_os = "macos") { "Mac" } else { "PC" }
 }
 fn link(cx: &Cx, s: &'static str, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
-    action(
-        cx,
-        s,
-        div().py(px(10.)).child(
-            label(s, 15., SECOND)
-                .border_b_1()
-                .border_color(rgb(0x343e48))
-                .hover(|d| d.text_color(rgb(FG)).border_color(rgb(MUTED))),
-        ),
-        a,
-    )
+    action(cx, s, div().py(px(10.)).child(shell::underlined_label(s, 15., SECOND)), a)
 }
 fn primary(cx: &Cx, s: impl Into<SharedString>, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(cx, "primary", primary_face(s).hover(|d| d.bg(rgb(0xff8a52))), a)

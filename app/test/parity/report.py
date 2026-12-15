@@ -128,13 +128,39 @@ def sample_color(image, point):
     return list(ImageCms.applyTransform(swatch, to_srgb(profile)).getpixel((0,0)))
 
 
+def design_bounds(name, anchors):
+    """Keep the Electron evidence intact and derive only the requested changes."""
+    rect = anchors.get(name)
+    if not rect:
+        return None
+    x,y,w,h = rect
+    if name in ("send", "salty-submit"):
+        return [x+(w-32)/2, y+(h-32)/2, 32, 32]
+    if name.startswith("server-") and "server-menu" in anchors:
+        left,_,width,_ = anchors["sidebar"]
+        menu,_,old_width,_ = anchors["server-menu"]
+        return [left+x-menu, y, w+width-old_width, h]
+    return rect
+
+
+def icon_shift(box, anchors):
+    # Server glyphs stay pinned to the left, status marks to the right.
+    if "server-menu" not in anchors:
+        return 0
+    x,y,w,h = box
+    left,top,width,height = anchors["server-menu"]
+    if not (left <= x+w/2 < left+width and top <= y+h/2 < top+height):
+        return 0
+    new_left,_,new_width,_ = design_bounds("server-menu", anchors)
+    return new_left-left + (new_width-width if x+w/2 > left+width/2 else 0)
+
+
 def control_paint(scene, anchors, left, right, scale):
-    paint = {}
-    for name in CONTROL_PAINT.get(scene, []):
-        x,y,_,h = anchors[name]
-        point = (round((x+4)*scale),round((y+h/2)*scale))
-        paint[name] = [sample_color(image,point) for image in (left,right)]
-    return paint
+    def sample(image, rect):
+        x,y,_,h = rect
+        return sample_color(image, (round((x+4)*scale), round((y+h/2)*scale)))
+    return {name:[sample(left, anchors[name]), sample(right, design_bounds(name, anchors))]
+            for name in CONTROL_PAINT.get(scene, [])}
 
 
 def inspect(folder, scene, width, height):
@@ -169,7 +195,8 @@ def inspect(folder, scene, width, height):
         if "svg" not in node or not node["visible"]:
             continue
         box = tuple(round(n*scale) for n in (x,y,x+w,y+h))
-        l, r = left.crop(box), right.crop(box)
+        dx = round(icon_shift(node["box"], ref["anchors"]) * scale)
+        l, r = left.crop(box), right.crop((box[0]+dx, box[1], box[2]+dx, box[3]))
         _, error = pixel_delta(l,r)
         name = names.get(artwork(node["svg"]),node["attrs"].get("class","svg"))
         contrast = lambda im: max(hi-lo for lo,hi in im.getextrema())
@@ -190,8 +217,11 @@ def inspect(folder, scene, width, height):
             continue
         if screen in ("top", "composer", "mode", "think","sidebar") and name != "top" and not rect[1] <= y+h/2 < rect[3]:
             continue
-        error = max(abs(u-v) for u,v in zip(first,second)) if first and second else None
+        target = design_bounds(name, ref["anchors"])
+        error = max(abs(u-v) for u,v in zip(target,second)) if target and second else None
         comparisons[name] = dict(electron=first,gpui=second,delta=error)
+        if target != first:
+            comparisons[name]["target"] = target
     lines = text_extents(left, right, ref, scale) if screen in ("source","image","html","history","salty") else []
     paint = control_paint(scene,ref["anchors"],left,right,scale)
     details = dict(anchors=comparisons,icons=icons,controls=controls,events=ref["events"],lines=lines)

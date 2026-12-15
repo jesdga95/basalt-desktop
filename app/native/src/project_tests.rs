@@ -372,3 +372,51 @@ fn composer_stays_docked_when_growing_and_when_a_reply_starts(cx: &mut TestAppCo
     assert_eq!(win.debug_bounds("send").unwrap(), send);
     assert_eq!(win.debug_bounds("chat-composer").unwrap().bottom(), px(658.));
 }
+
+#[gpui::test]
+fn composer_controls_match_and_target_their_own_chat(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Chat);
+    win.simulate_resize(size(px(1280.), px(800.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({"models":[{"id":"demo","status":{"value":"loaded"}}]});
+            ui.s.chat.id = "main".into();
+            ui.s.chat.folder = json!({"name":"demo","path":"/work/demo"});
+            ui.s.salty.id = "salty".into();
+            ui.s.panel = Panel::Salty;
+            ui.sync(w, cx);
+            ui.s.outbox.clear();
+        })
+    });
+    win.run_until_parked();
+    for (id, field, chat) in [("send", "message", "main"), ("salty-submit", "salty", "salty")] {
+        let button = win.debug_bounds(id).unwrap();
+        assert_eq!(button.size, size(px(32.), px(32.)));
+        win.simulate_click(button.center(), Default::default());
+        win.run_until_parked();
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                assert!(ui.s.outbox.is_empty());
+                ui.s.fields.insert(field, chat.into());
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+        for action in ["send", "stop"] {
+            assert_eq!(win.debug_bounds(id).unwrap(), button);
+            win.simulate_click(button.center(), Default::default());
+            win.run_until_parked();
+            win.update(|_, app| {
+                view.update(app, |ui, _| {
+                    assert_eq!(ui.s.outbox.len(), 1);
+                    let request = ui.s.outbox.pop().unwrap();
+                    assert_eq!(request["args"][1], format!("/a/v1/chats/{chat}/{action}"));
+                    if action == "send" {
+                        assert_eq!(request["args"][2]["text"], chat);
+                    }
+                })
+            });
+        }
+    }
+}

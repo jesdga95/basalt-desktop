@@ -57,5 +57,5 @@ const activity = [
 const configReply = value => [exchange[0],{role:"assistant",content:"~~~json\n"+JSON.stringify(value,null,2)+"\n~~~"}]
 const entryReply = configReply({alias:"demo",context:8192})
 const wholeReply = configReply({models:[]})
-module.exports = {entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"}}]},exchange,
+module.exports = {entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"},reasoning:{supported_efforts:["max","xhigh","high","medium","low","minimal","none"]}}]},exchange,
   long:Array.from({length:12},(_,i)=>[{role:"user",content:question+" "+(i+1)},exchange[1]]).flat()}

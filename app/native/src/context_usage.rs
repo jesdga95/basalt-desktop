@@ -7,17 +7,34 @@ pub struct Usage {
     pub context: u64,
     pub compact_at: f64,
 }
+fn token_count(n: u64) -> String {
+    let (unit, suffix, precision) = match n {
+        0..1_000 => return n.to_string(),
+        1_000..100_000 => (1_000., "k", 1),
+        100_000..999_500 => (1_000., "k", 0),
+        _ => (1_000_000., "M", 2),
+    };
+    let digits = format!("{:.*}", precision, n as f64 / unit);
+    let compact = if digits.contains('.') { digits.trim_end_matches('0').trim_end_matches('.') } else { &digits };
+    format!("{compact}{suffix}")
+}
+
 impl Usage {
     pub fn fraction(self) -> f64 {
         (self.used as f64 / (self.context as f64 * self.compact_at)).min(1.)
     }
     pub fn description(self) -> String {
-        format!("{}{} of {} tokens", if self.counted { "" } else { "About " }, self.used, self.context)
+        format!(
+            "{}{} of {} tokens",
+            if self.counted { "" } else { "About " },
+            token_count(self.used),
+            token_count(self.context)
+        )
     }
     pub fn detail(self) -> String {
         format!(
-            "Past {:.0} tokens ({:.0}%), the agent shortens old tool results to make room. The ring shows the way to that point.",
-            self.context as f64 * self.compact_at,
+            "Past {} tokens ({:.0}%), the agent shortens old tool results to make room. The ring shows the way to that point.",
+            token_count((self.context as f64 * self.compact_at).round() as u64),
             100. * self.compact_at
         )
     }
@@ -52,6 +69,27 @@ impl State {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn compact_tooltip_preserves_the_exact_ring_fraction() {
+        let usage = Usage { used: 6_222, counted: true, context: 1_048_576, compact_at: 0.7 };
+        assert_eq!(usage.description(), "6.2k of 1.05M tokens");
+        assert!(usage.detail().starts_with("Past 734k tokens (70%),"));
+        assert_eq!(usage.fraction(), 6_222. / (1_048_576. * 0.7));
+        assert_eq!(Usage { counted: false, ..usage }.description(), "About 6.2k of 1.05M tokens");
+        for (n, expected) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1k"),
+            (700_000, "700k"),
+            (999_499, "999k"),
+            (999_500, "1M"),
+            (1_000_000, "1M"),
+            (1_500_000, "1.5M"),
+        ] {
+            assert_eq!(token_count(n), expected);
+        }
+    }
+
     #[test]
     fn context_uses_the_last_reported_usage_and_agent_threshold() {
         let mut s = State::default();

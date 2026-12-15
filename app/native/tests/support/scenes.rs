@@ -39,6 +39,20 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
         "recent" | "chat-title" | "hover-new" | "hover-hide" | "hover-models" | "hover-engine" | "hover-chat"
         | "hover-dots" | "hover-settings" | "hover-machine" => (),
         "compact-sidebar" => s.panel = Panel::Salty,
+        "answer-now" => {
+            s.chat.streaming = true;
+            s.chat.turns = vec![
+                json!({"role":"user","content":"Can this model use both GPUs?"}),
+                json!({"role":"assistant","content":"<think>Checking","usage":{"prompt":6202,"completion":20}}),
+            ];
+            s.cache.insert("/a/v1/hello".into(), json!({"compact_at":0.7}));
+            s.frame["engine"]["max_context"] = json!(1_048_576);
+        }
+        "dual-submit" => {
+            s.panel = Panel::Salty;
+            s.fields.insert("message", "Explain this change".into());
+            s.fields.insert("salty", "Check the engine".into());
+        }
         "models-active" | "hover-current" => s.page = Page::Models,
         "engine-active" => s.page = Page::Engine,
         "hidden-sidebar" | "hover-expand" => s.side_off = true,

@@ -54,6 +54,13 @@ Salty checks require exact panel and composer geometry, up to one logical pixel 
 rounding and no blank reference icon positions. Neither the pixel metric nor these checks
 establishes full parity.
 
+The dashboard keeps the original captures and shows a separate target for deliberate
+changes. Both round send controls are 32 px and keep their original centers. The Servers
+menu spans the sidebar and keeps its row insets. Layout deltas use those targets. Icon
+and hover samples follow the controls. The pixel comparison still uses the original
+images. The thinking menu fixture includes all six effort levels so each description
+can be reviewed. Check the underlined Answer now action while the main chat is thinking.
+
 The Salty reference replays a documentation search, a read and two thoughts. Check the
 closed summary, expanded rows, thought and result separately. Label checks compare the
 painted text ends so a clipped target cannot pass on row geometry alone. The chat checks

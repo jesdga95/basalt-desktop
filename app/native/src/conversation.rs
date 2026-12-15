@@ -48,6 +48,33 @@ fn folder_row(symbol: &'static str, title: &str, selected: bool) -> Div {
                 .truncate(),
         )
 }
+fn composer_submit(cx: &Cx, salty: bool, ready: bool, streaming: bool) -> AnyElement {
+    let id = if salty { "salty-submit" } else { "send" };
+    let (symbol, ink, fill) = if streaming {
+        ("stop", 0xe9eaec, 0x1e1f23)
+    } else if ready {
+        ("up", 0x111111, ACCENT)
+    } else {
+        ("up", 0x74777e, 0x1e1f23)
+    };
+    let face = row()
+        .size(px(32.))
+        // Keep each composer’s original input bounds and button center.
+        .m(px(if salty { -2. } else { 2. }))
+        .flex_none()
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(fill))
+        .child(icon(symbol).size(px(16.)).text_color(rgb(ink)))
+        .measure(id, cx);
+    if ready || streaming {
+        action(cx, id, face, move |s| if s.conv(salty).streaming { s.stop(salty) } else { s.send(salty) })
+            .into_any_element()
+    } else {
+        face.into_any_element()
+    }
+}
+
 fn composer_trigger(symbol: &'static str, title: &'static str) -> Div {
     let add = title.is_empty();
     let ink = if add { 0x5f6268 } else { SOFT };
@@ -362,25 +389,7 @@ impl Desktop {
                                         .py(px(4.))
                                         .child(self.inputs["salty"].clone()),
                                 )
-                                .child(action(
-                                    cx,
-                                    "salty-submit",
-                                    row()
-                                        .size(px(28.))
-                                        .justify_center()
-                                        .rounded_full()
-                                        .bg(rgb(if ready { ACCENT } else { 0x1e1f23 }))
-                                        .child(icon(if c.streaming { "stop" } else { "up" }).size(px(15.)).text_color(
-                                            rgb(if c.streaming {
-                                                0xe9eaec
-                                            } else if ready {
-                                                0x111111
-                                            } else {
-                                                0x74777e
-                                            }),
-                                        )),
-                                    |s| if s.salty.streaming { s.stop(true) } else { s.send(true) },
-                                )),
+                                .child(composer_submit(cx, true, ready, c.streaming)),
                         ),
                 )
             })
@@ -391,21 +400,6 @@ impl Desktop {
                     && (!s.chat_model().is_empty() || s.model_coming())
                     && (!s.field(key).trim().is_empty() || !c.files.is_empty());
                 let auto = s.field("mode") == "auto";
-                let submit = row()
-                    .size(px(36.))
-                    .flex_none()
-                    .justify_center()
-                    .rounded(px(10.))
-                    .bg(rgb(if ready && !c.streaming { ACCENT } else { 0x1e1f23 }))
-                    .child(icon(if c.streaming { "stop" } else { "up" }).size(px(17.)).text_color(rgb(
-                        if c.streaming {
-                            0xe9eaec
-                        } else if ready {
-                            0x111111
-                        } else {
-                            0x74777e
-                        },
-                    )));
                 let controls = row()
                     .gap(px(2.))
                     .flex_none()
@@ -457,14 +451,7 @@ impl Desktop {
                                 .child(controls)
                                 .child(div().flex_1())
                                 .when_some(s.context_usage(false), |d, usage| d.child(context_ring(usage, false)))
-                                .child(if ready || c.streaming {
-                                    action(cx, "send", submit, |s| {
-                                        if s.chat.streaming { s.stop(false) } else { s.send(false) }
-                                    })
-                                    .into_any_element()
-                                } else {
-                                    submit.measure("send", cx).into_any_element()
-                                }),
+                                .child(composer_submit(cx, false, ready, c.streaming)),
                         ),
                 )
             });

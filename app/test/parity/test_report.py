@@ -18,6 +18,19 @@ class ReviewTests(unittest.TestCase):
         for scene in report.SCENES.values():
             self.assertIn(scene[0], keys)
 
+    def test_designed_controls_keep_their_centers_and_insets(self):
+        ref = {"send":[100,20,36,36], "salty-submit":[104,24,28,28], "sidebar":[0,0,220,680],
+               "server-menu":[10,300,300,200], "server-local":[15,335,290,36]}
+        for name in ("send", "salty-submit"):
+            self.assertEqual(report.design_bounds(name, ref), [102,22,32,32])
+        self.assertEqual(report.design_bounds("server-menu", ref), [0,300,220,200])
+        self.assertEqual(report.design_bounds("server-local", ref), [5,335,210,36])
+        self.assertEqual(report.icon_shift([49,345,16,16], ref), -10)
+        self.assertEqual(report.icon_shift([287,345,10,11], ref), -90)
+        self.assertEqual(report.icon_shift([220,640,18,18], ref), 0)
+        self.assertEqual(ref["server-menu"], [10,300,300,200])
+        self.assertEqual(report.design_bounds("sidebar", ref), ref["sidebar"])
+
     def test_colors_and_dimensions(self):
         a = Image.new("RGB", (2, 1), "red")
         b = a.copy()

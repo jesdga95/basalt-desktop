@@ -267,11 +267,15 @@ fn grouped_reply_renders_nested_steps_and_a_live_thought(cx: &mut TestAppContext
         ui.sync(w,cx)
     }));
     cx.run_until_parked();
+    let answer = cx.debug_bounds("answer-now").unwrap().center();
+    for _ in 0..2 {
+        cx.simulate_click(answer, Default::default());
+        cx.run_until_parked();
+    }
     cx.update(|_, app| {
         view.update(app, |ui, cx| {
             assert_eq!(ui.transcript(false, cx).len(), 2);
-            ui.s.answer_now();
-            ui.s.answer_now();
+            assert!(ui.s.chat.answering);
             assert_eq!(ui.s.outbox.len(), 1);
             assert_eq!(ui.s.outbox[0]["args"][1], "/a/v1/chats/c/answer_now");
         })
