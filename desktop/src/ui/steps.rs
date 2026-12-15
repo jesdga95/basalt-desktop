@@ -123,31 +123,34 @@ pub fn loading(elapsed: f32) -> impl IntoElement {
 }
 
 pub fn outline_hexagon(width: f32, height: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let pts = HEX.map(|(x, y)| bounds.origin + point(px(x * width / 10.), px(y * height / 11.)));
-            stroke(window, &pts, width / 10., rgb(0x5f6268), true);
-        },
-    )
-    .w(px(width))
-    .h(px(height))
-    .flex_none()
+    draw_hexagon(width, height, true, Some(0x5f6268))
 }
 pub fn hexagon(color: u32) -> impl IntoElement {
     status_hexagon(color, 10., 11.)
 }
 pub fn status_hexagon(color: u32, width: f32, height: f32) -> impl IntoElement {
+    draw_hexagon(width, height, false, Some(color))
+}
+// Follow the surrounding control's color, including its hover state.
+pub(super) fn control_hexagon(width: f32, height: f32, outline: bool) -> impl IntoElement {
+    draw_hexagon(width, height, outline, None)
+}
+fn draw_hexagon(width: f32, height: f32, outline: bool, color: Option<u32>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
+            let color = color.map(rgb).unwrap_or_else(|| w.text_style().color.into());
+            let points = HEX.map(|(x, y)| b.origin + point(px(x * width / 10.), px(y * height / 11.)));
+            if outline {
+                stroke(w, &points, width / 10., color, true);
+                return;
+            }
             let mut path = PathBuilder::fill();
-            for (i, (x, y)) in HEX.iter().enumerate() {
-                let p = b.origin + point(px(*x * width / 10.), px(*y * height / 11.));
+            for (i, p) in points.into_iter().enumerate() {
                 if i == 0 { path.move_to(p) } else { path.line_to(p) }
             }
             path.close();
-            w.paint_path(path.build().expect("hexagon"), rgb(color));
+            w.paint_path(path.build().expect("hexagon"), color);
         },
     )
     .w(px(width))
