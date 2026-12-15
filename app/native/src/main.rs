@@ -14,6 +14,7 @@ mod replies;
 use basalt_desktop::state::list;
 mod input;
 mod settings_view;
+mod share_view;
 mod shell;
 mod steps;
 mod welcome;
@@ -51,6 +52,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("branch-name", "topic"),
     ("agent-rounds", "0 for no limit"),
     ("agent-prompt", "Instructions for the agent"),
+    ("share-port", "Port"),
     ("cache-limit", "MiB"),
     ("engine-keep", "0 to 50"),
     ("model-context", "Default"),
@@ -198,6 +200,7 @@ impl Desktop {
                         "path" => ui.s.browse(ui.s.field(key).into()),
                         "branch-name" => ui.s.create_branch(),
                         "agent-rounds" | "agent-prompt" => ui.s.save_agent_edit(),
+                        "share-port" => ui.s.save_share_port(),
                         "cache-limit" => ui.s.review_limit(),
                         "engine-keep" => ui.s.save_keep(),
                         "model-context" => ui.s.save_model(),

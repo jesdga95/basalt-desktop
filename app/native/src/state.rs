@@ -370,6 +370,9 @@ impl State {
         }
     }
     pub fn go(&mut self, page: Page) {
+        if self.page == Page::Settings {
+            self.reset_share_view();
+        }
         self.menu = false;
         self.modal = None;
         self.error.clear();

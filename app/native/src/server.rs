@@ -26,7 +26,8 @@ impl State {
     }
     pub fn refresh_settings(&mut self) {
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
-        for route in ["settings", "devices", "storage", "machine", "share", "config/history"] {
+        self.refresh_share();
+        for route in ["settings", "devices", "storage", "machine", "config/history"] {
             self.fetch(&format!("/m/v1/{route}"))
         }
         self.inventory();

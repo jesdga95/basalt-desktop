@@ -619,3 +619,31 @@ fn git_dialog_validates_branch_and_escape_cancels_discard(cx: &mut TestAppContex
         assert!(!s.project.changes.busy);
     });
 }
+
+#[gpui::test]
+fn sharing_port_and_key_confirmation_can_be_cancelled(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Settings);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.cache.insert("/m/v1/share".into(),json!({"share_api":true,"share_port":8080,"share_key":true,"key":"fixture","models":["tiny"],"addresses":[{"address":"127.0.0.1"}]}));
+        ui.s.cache.insert("share-examples".into(),json!(true));
+        ui.s.share_port();
+        ui.sync(w,cx)
+    }));
+    cx.simulate_keystrokes("cmd-a 8 0 enter");
+    cx.update(|_, app| assert!(view.read(app).s.error.contains("1024")));
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.ask_regenerate();
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert!(s.data("share-saving").is_null());
+        assert!(s.data("share-visible").is_null());
+    });
+}

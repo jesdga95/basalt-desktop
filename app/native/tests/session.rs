@@ -73,6 +73,10 @@ fn local_machine_to_approval() {
             && s.data("/m/v1/storage").is_object()
             && s.data("/m/v1/devices").is_array()
     });
+    wait(&mut s, "private API sharing defaults", |s| s.sharing()["share_api"].is_boolean());
+    assert_eq!(s.sharing()["share_api"], false);
+    assert!(s.sharing()["share_port"].is_number());
+    assert!(s.data("share-visible").is_null());
     s.edit_keep();
     s.fields.insert("engine-keep", "5".into());
     s.save_keep();

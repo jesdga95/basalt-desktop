@@ -64,6 +64,7 @@ impl Desktop {
             }))
             .child(self.model_files(cx))
             .child(self.server_details(cx))
+            .child(self.share_section(cx))
             .child(head("Versions"))
             .child(line("App", env!("CARGO_PKG_VERSION")))
             .when_some(settings["engine_keep"].as_u64(), |d, n| {

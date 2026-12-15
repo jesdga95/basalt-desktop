@@ -24,6 +24,7 @@ pub mod recommendation;
 pub mod salty;
 pub mod search;
 pub mod server;
+pub mod sharing;
 pub mod state;
 pub mod tree;
 #[cfg(target_os = "macos")]

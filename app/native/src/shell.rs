@@ -221,6 +221,7 @@ impl Desktop {
                 "branches" | "git-menu" | "new-branch" | "discard" | "switch-branch" | "undo-commit" => {
                     self.git_dialog(mode, cx)
                 }
+                "share-port" | "share-regenerate" => self.share_dialog(mode, cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
                 "plus" | "chat-options" | "delete-chat" | "think" | "mode" => self.chat_dialog(mode, cx),
