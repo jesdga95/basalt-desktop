@@ -198,6 +198,13 @@ impl State {
         {
             // A failed switch may leave its nested download without a terminal event.
             self.cache.remove(&format!("job/engine-{tag}"));
+            if v["state"] == "done" {
+                // Switching a stopped engine changes the planner without a PID or live state event.
+                self.invalidate_fit(false);
+                if self.page == Page::Models {
+                    self.refresh_models();
+                }
+            }
             if v["state"] == "failed" {
                 self.error = text(&v["error"]).into();
             }
@@ -235,6 +242,16 @@ mod tests {
         assert_eq!(s.notice, "Versions refreshed.");
     }
 
+    #[test]
+    fn switching_a_stopped_engine_discards_the_previous_builds_checks() {
+        let mut s = State::default();
+        s.page = Page::Models;
+        s.plans.answers.insert("a".into(), json!({"memory":{"verdict":"fits"}}));
+        s.job_event(&json!({"id":"switch-v1","state":"done"}));
+        assert!(s.plans.answers.is_empty());
+        assert!(s.outbox.iter().any(|q| q["args"][1] == "/m/v1/models"));
+        assert!(!s.outbox.iter().any(|q| q["args"][1] == "/m/v1/models/fit"));
+    }
     #[test]
     fn rates_ignore_cache_hits_and_short_prompts() {
         let mut f = json!({"requests":[{"prompt_tokens":1024,"reused":1000,"prompt_ms":10,"decode_tok_s":42},{"prompt_tokens":2048,"reused":1024,"prompt_ms":500,"decode_tok_s":40}]});

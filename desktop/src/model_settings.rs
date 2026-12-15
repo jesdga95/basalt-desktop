@@ -293,7 +293,6 @@ impl State {
         self.modal = None;
         self.error.clear();
         self.editor = Default::default();
-        self.plan_models();
     }
     pub fn selected_cards(&self) -> Vec<String> {
         let gpu = &self.editor.draft["gpu"];

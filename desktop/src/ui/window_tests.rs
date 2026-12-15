@@ -375,6 +375,77 @@ fn cancelling_a_partial_requires_confirmation_and_escape_keeps_it(cx: &mut TestA
 }
 
 #[gpui::test]
+fn select_check_and_cancel_never_start_a_catalog_sweep(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.refresh_models();
+            for (endpoint, value) in [
+                ("/m/v1/config", json!({"text":"{}"})),
+                ("/m/v1/models", json!({"catalog":{"models":[{"id":"a","repo":"org/a"},{"id":"b","repo":"org/b"}]}})),
+            ] {
+                let id = ui.s.outbox.iter().rev().find(|v| v["args"][1] == endpoint).unwrap()["id"].clone();
+                ui.s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}));
+            }
+            ui.sync(w, cx);
+        })
+    });
+    cx.run_until_parked();
+    let click = |cx: &mut VisualTestContext, name: &'static str| {
+        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("missing {name}")).center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    };
+    assert!(cx.debug_bounds("check-fit-0").is_some());
+    click(cx, "pick-fit-0");
+    click(cx, "pick-fit-1");
+    cx.update(|_, app| assert!(view.read(app).s.outbox.iter().all(|q| q["args"][1] != "/m/v1/models/fit")));
+    click(cx, "compare-models");
+    assert!(cx.debug_bounds("measuring-0").is_some());
+    assert!(cx.debug_bounds("queued-1").is_some());
+    click(cx, "cancel-checks");
+    cx.update(|_, app| assert_eq!(view.read(app).s.outbox.last().unwrap()["channel"], "manager:abort"));
+    assert!(cx.debug_bounds("check-fit-0").is_some());
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(!s.queued_fit("b") && s.plans.checking.is_none());
+    });
+    click(cx, "check-fit-1");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.plans.checking.as_deref(), Some("b"));
+        assert_eq!(s.outbox.iter().filter(|q| q["args"][1] == "/m/v1/models/fit").count(), 2);
+    });
+}
+
+#[gpui::test]
+fn opening_live_details_does_not_require_a_restart_estimate(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.server=json!({"state":"running","pid":3,"launched_packs":{"demo":"/model"}});
+        ui.s.frame=json!({"models":[{"id":"demo","status":{"value":"loaded"}}],"hardware":{"ram_total":100,"ram_used":60}});
+        ui.s.models=json!({"catalog":{"models":[{"id":"demo","name":"Fixture"}]},"local":[{"model":"demo","path":"/model"}]});
+        ui.sync(w,cx);
+    }));
+    cx.run_until_parked();
+    let at = cx.debug_bounds("model-fit-0").unwrap().center();
+    cx.simulate_click(at, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fit-live-memory").is_some());
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            assert!(ui.s.outbox.is_empty());
+            ui.s.plans.answers.insert("demo".into(), json!({"memory":{"verdict":"fits","context":4096,"kv":"int8"}}));
+            ui.sync(w, cx);
+        })
+    });
+    cx.run_until_parked();
+    for id in ["fit-verdict", "fit-live-memory", "fit-running"] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+}
+
+#[gpui::test]
 fn running_with_unknown_reclaim_never_presents_failed_context_limits(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Models);
     cx.update(|w,app|view.update(app,|ui,cx|{

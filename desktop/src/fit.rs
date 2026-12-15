@@ -1,10 +1,13 @@
 use crate::{entry::config, state::*};
 use serde_json::{Value as V, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 #[derive(Default)]
 pub struct Plans {
     pub answers: HashMap<String, V>,
     queue: VecDeque<String>,
+    pub checking: Option<String>,
+    pub selected: BTreeSet<String>,
+    pub checked_at: HashMap<String, String>,
     pub(crate) serial: u64,
     pub(crate) pending: bool,
     pub(crate) config_ready: bool,
@@ -129,6 +132,8 @@ impl State {
     }
     pub(crate) fn invalidate_fit(&mut self, refresh: bool) {
         self.plans.answers.clear();
+        self.plans.checked_at.clear();
+        self.plans.selected.clear();
         self.stop_plans();
         if self.modal.as_deref() == Some("model-fit") {
             self.modal = None;
@@ -138,8 +143,6 @@ impl State {
             if refresh {
                 self.preview_model();
             }
-        } else if refresh {
-            self.plan_models();
         }
     }
     pub(crate) fn stop_plans(&mut self) {
@@ -149,34 +152,46 @@ impl State {
         self.plans.serial += 1;
         self.plans.pending = false;
         self.plans.queue.clear();
+        self.plans.checking = None;
     }
     pub(crate) fn ambiguous_legacy_pack(&self, id: &str) -> bool {
         !self.models["configured"].is_object()
             && list(&self.models["local"]).iter().filter(|p| p["model"] == id).nth(1).is_some()
     }
-    pub(crate) fn plan_models(&mut self) {
-        if self.bench.started.is_some()
-            || self.modal.as_deref() == Some("model-settings")
-            || self.page != Page::Models
-            || self.plans.waiting_frame
-            || !self.plans.inventory_ready
-            || !self.plans.config_ready
-        {
+    pub fn can_check_fit(&self) -> bool {
+        self.page == Page::Models
+            && self.bench.started.is_none()
+            && self.modal.as_deref().is_none_or(|m| m == "model-fit")
+            && !self.plans.waiting_frame
+            && self.plans.inventory_ready
+            && self.plans.config_ready
+    }
+    pub fn queued_fit(&self, id: &str) -> bool {
+        self.plans.queue.iter().any(|item| item == id)
+    }
+    pub fn cancel_checks(&mut self) {
+        if self.plans.checking.is_some() {
+            self.stop_plans();
+        }
+    }
+    /// Only explicit actions start a list check. Editor previews share the serial
+    /// and preempt this queue, but closing the editor never starts another batch.
+    pub fn check_fit(&mut self, ids: impl IntoIterator<Item = String>) {
+        if !self.can_check_fit() || self.plans.pending {
             return;
         }
-        self.stop_plans();
-        let mut ids: Vec<_> = list(&self.models["catalog"]["models"])
-            .iter()
-            .filter_map(|m| {
-                let id = m["id"].as_str()?;
-                (m["repo"].is_string() || self.local_pack(id).is_some()).then(|| id.to_owned())
-            })
-            .collect();
-        ids.sort_by_key(|id| self.local_pack(id).is_none());
-        self.plans.queue = ids.into();
-        self.next_plan();
+        for id in ids {
+            if !id.is_empty()
+                && !self.queued_fit(&id)
+                && !self.catalog(&id).is_null()
+                && (!text(&self.catalog(&id)["repo"]).is_empty() || self.local_pack(&id).is_some())
+            {
+                self.plans.queue.push_back(id);
+            }
+        }
+        self.next_plan(self.modal.as_deref() != Some("model-fit"));
     }
-    fn next_plan(&mut self) {
+    fn next_plan(&mut self, background: bool) {
         let id = loop {
             let Some(id) = self.plans.queue.pop_front() else {
                 return;
@@ -186,7 +201,8 @@ impl State {
             }
             self.plans.answers.insert(id, json!({"update":"Update the Manager to check a specific model file."}));
         };
-        let mut body = json!({"model":id,"background":true});
+        self.plans.checking = Some(id.clone());
+        let mut body = json!({"model":id,"background":background});
         if let Some(path) = self.local_pack(&id).and_then(|p| p["path"].as_str()) {
             body["pack"] = json!(path);
             if let Ok(cfg) = config(text(&self.config["text"]))
@@ -206,14 +222,18 @@ impl State {
                 return;
             }
             s.plans.pending = false;
-            s.plans.answers.insert(id, r.unwrap_or_else(|e| json!({"error":e})));
-            s.next_plan();
+            s.plans.checking = None;
+            let answer = r.unwrap_or_else(|e| json!({"error":e}));
+            if answer["memory"].is_object() {
+                s.plans.checked_at.insert(id.clone(), chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+            } else {
+                s.plans.checked_at.remove(&id);
+            }
+            s.plans.answers.insert(id, answer);
+            s.next_plan(true);
         });
     }
     pub fn model_speed(&self, id: &str) -> f64 {
-        if self.plans.answers.get(id).is_some_and(|a| a["memory"]["verdict"] == "no") {
-            return 0.;
-        }
         list(&self.data("/m/v1/speeds")["speeds"])
             .iter()
             .find(|v| {
@@ -222,7 +242,8 @@ impl State {
             .map_or(0., |v| number(&v["tps"]))
     }
     pub fn show_fit(&mut self, id: &str) {
-        if self.plans.answers.contains_key(id) {
+        let running = self.running_pack().is_some_and(|path| self.local_pack(id).is_some_and(|p| p["path"] == path));
+        if running || self.plans.answers.contains_key(id) {
             self.cache.insert("fit-model".into(), json!(id));
             self.modal = Some("model-fit".into());
         }
@@ -231,6 +252,63 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn navigation_and_telemetry_never_schedule_checks_or_erase_unchanged_history() {
+        let mut s = State::default();
+        let populate = |s: &mut State, path: &str| {
+            s.go(Page::Models);
+            for (endpoint, value) in [
+                ("/m/v1/config", json!({"text":"{}"})),
+                (
+                    "/m/v1/models",
+                    json!({"catalog":{"models":[{"id":"a"},{"id":"b","repo":"lab/b"}]},"local":[{"model":"a","path":path}]}),
+                ),
+            ] {
+                let id = s.outbox.iter().rev().find(|v| v["args"][1] == endpoint).unwrap()["id"].clone();
+                s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}));
+            }
+        };
+        let count = |s: &State| s.outbox.iter().filter(|q| q["args"][1] == "/m/v1/models/fit").count();
+        populate(&mut s, "/a");
+        assert_eq!(count(&s), 0);
+        s.check_fit(["a".into()]);
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":{"memory":{"verdict":"fits"}}}}));
+        s.go(Page::Chat);
+        populate(&mut s, "/a");
+        s.receive(json!({"event":"stream:message","data":{"type":"hardware","data":{"ram_used_mib":42}}}));
+        assert!(s.plans.checked_at.contains_key("a") && s.plans.answers.contains_key("a"));
+        s.modal = Some("model-settings".into());
+        s.close_model();
+        s.modal = Some("bench-start".into());
+        s.close_benchmark();
+        assert_eq!(count(&s), 1);
+        populate(&mut s, "/replacement");
+        assert!(s.plans.checked_at.is_empty() && s.plans.answers.is_empty());
+        assert_eq!(count(&s), 1);
+    }
+    #[test]
+    fn batch_skips_duplicates_advances_after_failure_and_discards_cancelled_replies() {
+        let mut s = State::default();
+        s.page = Page::Models;
+        s.plans.config_ready = true;
+        s.plans.inventory_ready = true;
+        s.models = json!({"catalog":{"models":[{"id":"a","repo":"org/a"},{"id":"b","repo":"org/b"},{"id":"hidden"}]}});
+        s.check_fit(["a", "a", "hidden", "b", "unknown"].map(str::to_owned));
+        s.check_fit(["b".into()]);
+        assert_eq!(s.outbox.len(), 1);
+        assert!(s.queued_fit("b"));
+        assert_eq!(s.plans.queue.len(), 1);
+        s.receive(json!({"id":1,"reply":{"ok":false,"error":"offline"}}));
+        assert_eq!(s.plans.answers["a"]["error"], "offline");
+        assert_eq!(s.plans.checking.as_deref(), Some("b"));
+        s.cancel_checks();
+        assert_eq!(s.outbox.last().unwrap()["channel"], "manager:abort");
+        s.receive(json!({"id":2,"reply":{"ok":true,"value":{"memory":{"verdict":"fits"}}}}));
+        assert!(!s.plans.answers.contains_key("b"));
+        assert!(s.plans.checking.is_none());
+        assert_eq!(s.outbox.len(), 3);
+    }
     #[test]
     fn older_managers_cannot_measure_an_ambiguous_file() {
         let mut s = State::default();
@@ -249,7 +327,7 @@ mod tests {
         s.config = json!({"text":json!({"models":[{"alias":"other","model":"/b"},{"alias":"active","model":"/b"}]}).to_string()});
         s.plans.inventory_ready = true;
         s.plans.config_ready = true;
-        s.plan_models();
+        s.check_fit(["m".into()]);
         let sent = &s.outbox[0]["args"][2];
         assert_eq!(sent["pack"], "/b");
         assert_eq!(sent["entry"]["alias"], "active");
@@ -262,7 +340,7 @@ mod tests {
         s.config = json!({"text":"{\"models\":[{\"alias\":\"mine\",\"model\":\"/p\",\"kv\":\"int8\"}]}"});
         s.plans.inventory_ready = true;
         s.plans.config_ready = true;
-        s.plan_models();
+        s.check_fit(["here".into(), "remote".into()]);
         assert_eq!(s.outbox.len(), 1);
         assert_eq!(s.outbox[0]["args"][2]["entry"]["kv"], "int8");
         s.receive(json!({"id":1,"reply":{"ok":true,"value":{"memory":{"verdict":"fits"}}}}));

@@ -33,10 +33,7 @@ impl Model<'_> {
         self.active.map_or_else(|| self.paused.map_or("", |p| text(&p["file"])), |(file, _)| file)
     }
     fn score(&self, s: &State) -> f64 {
-        let no = s.plans.answers.get(self.id()).is_some_and(|p| p["memory"]["verdict"] == "no");
-        (if self.loaded { 1e9 } else { 0. }) + (if self.local.is_some() { 1e8 } else { 0. })
-            - (if no { 1e8 } else { 0. })
-            + s.model_speed(self.id())
+        (if self.loaded { 1e9 } else { 0. }) + (if self.local.is_some() { 1e8 } else { 0. }) + s.model_speed(self.id())
     }
 
     fn matches(&self, q: &str) -> bool {
@@ -183,41 +180,66 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     (verdict(plan), title, color)
 }
 
-fn fit_cell(i: usize, plan: Option<&V>, plannable: bool, running: bool, cx: &Cx) -> AnyElement {
+fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
+    let id = r.id();
+    let plan = s.plans.answers.get(id);
     let cell = row().min_w_0().flex_none().w(px(230.)).gap(px(10.)).measure(format!("model-fit-{i}"), cx);
-    if running {
+    if r.loaded {
         return cell
             .child(steps::hexagon(GREEN))
-            .child(label("Running", 13., SOFT).line_height(px(20.15)))
+            .child(label("Running", 13., SOFT))
             .id(("fit-cell", i))
-            .tooltip(|_, cx| cx.new(|_| Tip("Loaded now. The preview estimates a restart.".into())).into())
+            .tooltip(|_, cx| cx.new(|_| Tip("View live usage or estimate a restart.".into())).into())
             .into_any_element();
     }
-    let Some(plan) = plan else {
-        if !plannable {
-            return cell.into_any_element();
-        }
+    if s.plans.checking.as_deref() == Some(id) {
         return cell
             .child(steps::pulsing_hexagon(WARN, 10., 11.))
-            .child(label("Measuring…", 13., SOFT).line_height(px(20.15)))
-            .id(("measuring", i))
-            .tooltip(|_, cx| cx.new(|_| Tip("Measuring on your hardware".into())).into())
+            .child(label("Measuring…", 13., SOFT))
+            .measure(format!("measuring-{i}"), cx)
             .into_any_element();
-    };
-    let (word, title, color) = fit_description(plan);
-    let can = plan["memory"].is_object();
-    cell.group("model-fit")
-        .child(steps::hexagon(color))
-        .child(
-            label(word, 13., SOFT)
-                .line_height(px(20.15))
-                .min_w_0()
-                .truncate()
-                .when(can, |d| d.group_hover("model-fit", |d| d.text_color(rgb(INK)))),
+    }
+    if s.queued_fit(id) {
+        return cell.child(label("Queued", 13., SOFT)).measure(format!("queued-{i}"), cx).into_any_element();
+    }
+    if !r.published() && r.local.is_none() {
+        return cell.into_any_element();
+    }
+    if let Some(plan) = plan.filter(|p| p["memory"].is_object()) {
+        let (word, title, color) = fit_description(plan);
+        let stamp = s.plans.checked_at.get(id);
+        return cell
+            .group("model-fit")
+            .child(steps::hexagon(color))
+            .child(
+                col()
+                    .min_w_0()
+                    .child(label(word, 13., SOFT).truncate().group_hover("model-fit", |d| d.text_color(rgb(INK))))
+                    .when_some(stamp, |d, t| d.child(label(format!("Checked {t}"), 11., DIM))),
+            )
+            .id(("fit-cell", i))
+            .tooltip(move |_, cx| cx.new(|_| Tip(title.clone().into())).into())
+            .into_any_element();
+    }
+    if !s.can_check_fit() || s.plans.checking.is_some() {
+        return cell
+            .child(label(if plan.is_none() { "Not checked" } else { "Check failed" }, 13., DIM))
+            .into_any_element();
+    }
+    let model = id.to_owned();
+    let title = plan.map_or_else(|| "Estimate memory without loading the model".to_owned(), |p| fit_description(p).1);
+    let caption = if plan.is_some() { "Retry check" } else { "Check fit" };
+    cell.child(
+        action(
+            cx,
+            ("check", i),
+            page_button(caption, INK).h(px(30.)).text_size(px(13.)).hover(|d| d.border_color(rgb(SOFT))),
+            move |s| s.check_fit([model.clone()]),
         )
-        .id(("fit-cell", i))
-        .tooltip(move |_, cx| cx.new(|_| Tip(title.clone().into())).into())
-        .into_any_element()
+        .debug_selector(move || format!("check-fit-{i}"))
+        .tooltip(move |_, cx| cx.new(|_| Tip(title.clone().into())).into()),
+    )
+    .into_any_element()
 }
 
 fn row_button(
@@ -236,7 +258,7 @@ fn row_button(
 }
 
 impl Desktop {
-    pub fn models(&self, cx: &Cx) -> Div {
+    pub fn models(&self, width: f32, cx: &Cx) -> Div {
         let s = &self.s;
         let rows = inventory(s);
         let server = s.machine["name"].as_str().unwrap_or("this server");
@@ -269,9 +291,53 @@ impl Desktop {
                     .debug_selector(|| "add-model-file".into())
                     .tooltip(|_, cx| cx.new(|_| Tip("Add a model file".into())).into()),
             );
-        let subtitle =
-            if s.models.is_null() { String::new() } else { format!("What runs on {server}, fastest first.") };
-        col().child(page_heading("Models", subtitle, cx)).child(search).child(
+        let subtitle = if s.models.is_null() {
+            String::new()
+        } else {
+            format!("Models on {server} and in the catalog. Check memory before downloading.")
+        };
+        let selected = s.plans.selected.len();
+        let installed = list(&s.models["catalog"]["models"])
+            .iter()
+            .filter_map(|m| {
+                let id = m["id"].as_str()?;
+                s.local_pack(id).map(|_| id.to_owned())
+            })
+            .collect::<Vec<_>>();
+        let controls = row().mt(px(10.)).gap(px(8.)).flex_wrap();
+        let controls = if let Some(id) = &s.plans.checking {
+            controls
+                .child(
+                    action(cx, "cancel-checks", page_button("Cancel checks", INK), State::cancel_checks)
+                        .debug_selector(|| "cancel-checks".into()),
+                )
+                .child(ellipsized(
+                    format!("Checking {}", s.catalog(id)["name"].as_str().unwrap_or(id)),
+                    "Geist",
+                    13.,
+                    SOFT,
+                ))
+        } else if !s.can_check_fit() {
+            controls.child(label("Checks need the model list and server configuration.", 13., SOFT))
+        } else if selected > 0 {
+            controls
+                .child(
+                    action(cx, "compare-models", page_button(format!("Compare selected ({selected})"), INK), |s| {
+                        s.check_fit(s.plans.selected.clone())
+                    })
+                    .debug_selector(|| "compare-models".into()),
+                )
+                .child(action(cx, "clear-selection", quiet_button("Clear selection"), |s| s.plans.selected.clear()))
+        } else {
+            controls
+                .when(!installed.is_empty(), |d| {
+                    d.child(action(cx, "check-installed", page_button("Check installed", INK), move |s| {
+                        s.check_fit(installed.clone())
+                    }))
+                })
+                .child(label("Select models to compare memory estimates.", 13., SOFT))
+        };
+        col().child(page_heading("Models", subtitle, cx)).child(search).child(controls).child(
             col()
                 .measure("models-list", cx)
                 .mt(px(12.))
@@ -286,7 +352,7 @@ impl Desktop {
                             .measure("models-empty", cx),
                     )
                 })
-                .children(rows.iter().enumerate().map(|(i, r)| self.model_row(i, r, server, cx))),
+                .children(rows.iter().enumerate().map(|(i, r)| self.model_row(i, r, server, width, cx))),
         )
     }
 
@@ -422,7 +488,7 @@ impl Desktop {
         acts
     }
 
-    fn model_row(&self, i: usize, r: &Model, server: &str, cx: &Cx) -> AnyElement {
+    fn model_row(&self, i: usize, r: &Model, server: &str, width: f32, cx: &Cx) -> AnyElement {
         let s = &self.s;
         let id = r.id();
         let setup = list(&s.setup.choices["setups"]).iter().find(|v| v["model"] == id);
@@ -435,21 +501,56 @@ impl Desktop {
             .child(row().child(ellipsized(r.name().to_owned(), "BasaltMedium", 15., INK)))
             .when(!details.is_empty(), |d| d.child(row().child(ellipsized(details, "Geist", 13., SOFT))));
         let plan = s.plans.answers.get(id);
-        let body = row()
+        let compact = width < 790.;
+        let identity = row()
+            .min_w_0()
+            .gap(px(12.))
+            .when(!compact, |d| d.flex_1())
+            .when(r.catalog.is_some() && (r.published() || r.local.is_some()), |d| {
+                let picked = s.plans.selected.contains(id);
+                let key = id.to_owned();
+                let tick = row()
+                    .size(px(18.))
+                    .flex_none()
+                    .border_1()
+                    .border_color(rgb(if picked { INK } else { DIM }))
+                    .rounded(px(4.))
+                    .justify_center()
+                    .when(picked, |d| d.child(icon("check").size(px(14.)).text_color(rgb(INK))));
+                if s.plans.checking.is_some() {
+                    return d.child(tick.opacity(0.5));
+                }
+                d.child(
+                    action(cx, ("pick-fit", i), tick, move |s| {
+                        if !s.plans.selected.remove(&key) {
+                            s.plans.selected.insert(key.clone());
+                        }
+                    })
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .debug_selector(move || format!("pick-fit-{i}"))
+                    .tooltip(|_, cx| cx.new(|_| Tip("Select for comparison".into())).into()),
+                )
+            })
+            .child(info);
+        let actions = row()
+            .gap(px(if compact { 10. } else { 20. }))
+            .when(compact, |d| d.flex_wrap().justify_between())
+            .when(r.catalog.is_some(), |d| d.child(fit_cell(i, s, r, cx)))
+            .child(self.model_speed_cell(i, r, size, cx))
+            .child(self.model_actions(i, r, setup, cx));
+        let body = (if compact { col() } else { row() })
             .w_full()
             .min_h(px(68.))
             .flex_none()
-            .gap(px(20.))
+            .gap(px(if compact { 10. } else { 20. }))
             .px(px(18.))
             .py(px(14.))
             .rounded(px(10.))
             .bg(rgb(if r.loaded { SELECTED } else { CARD }))
             .measure(format!("model-{i}"), cx)
-            .child(info)
-            .when(r.catalog.is_some(), |d| d.child(fit_cell(i, plan, r.published() || r.local.is_some(), r.loaded, cx)))
-            .child(self.model_speed_cell(i, r, size, cx))
-            .child(self.model_actions(i, r, setup, cx));
-        if plan.is_some_and(|p| p["memory"].is_object()) {
+            .child(identity)
+            .child(actions);
+        if r.catalog.is_some() && (r.loaded || plan.is_some_and(|p| p["memory"].is_object())) {
             let model = id.to_owned();
             action(cx, ("fit", i), body, move |s| s.show_fit(&model)).into_any_element()
         } else {
@@ -463,7 +564,7 @@ mod tests {
     use super::{GREEN, ICON, RED, State, WARN, fit_description, inventory, json, paused_word};
 
     #[test]
-    fn installed_and_available_models_rank_by_fit_and_use_separate_speed_sources() {
+    fn historical_estimates_do_not_hide_reference_speeds_or_reorder_models() {
         let mut s = State::default();
         s.server = json!({"state":"running"});
         s.frame = json!({"engine":{"model":"one"},"best":{"decode":{"tok_s":43.6}}});
@@ -487,13 +588,13 @@ mod tests {
         );
         s.plans.answers.insert("too-big".into(), json!({"memory":{"verdict":"no"}}));
         let rows = inventory(&s);
-        assert_eq!(rows.iter().map(|r| r.id()).collect::<Vec<_>>(), ["one", "two", "three", "too-big"]);
+        assert_eq!(rows.iter().map(|r| r.id()).collect::<Vec<_>>(), ["one", "two", "too-big", "three"]);
         assert_eq!(rows[0].speed(&s), Some((44., true)));
         assert_eq!(rows[1].speed(&s), None);
-        assert_eq!(rows[2].speed(&s), Some((80., false)));
-        assert_eq!(rows[3].speed(&s), None);
+        assert_eq!(rows[2].speed(&s), Some((100., false)));
+        assert_eq!(rows[3].speed(&s), Some((80., false)));
         assert_eq!(rows[1].details("Lab", 3e9), "Text and images · 64K context · on Lab");
-        assert_eq!(rows[2].details("Lab", 3e9), "Text · 1M context · 3.0 GB");
+        assert_eq!(rows[3].details("Lab", 3e9), "Text · 1M context · 3.0 GB");
     }
 
     #[test]

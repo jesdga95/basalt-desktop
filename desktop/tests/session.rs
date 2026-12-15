@@ -114,6 +114,9 @@ fn local_machine_to_approval() {
     wait(&mut s, "config validation", |s| s.data("check")["valid"] == true);
     s.go(Page::Models);
     wait(&mut s, "model inventory", |s| list(&s.models["local"]).iter().any(|p| p["file"] == "fake.basalt"));
+    wait(&mut s, "checks ready", |s| s.can_check_fit());
+    assert!(s.plans.answers.is_empty() && s.plans.checking.is_none());
+    s.check_fit(["fake".into()]);
     wait(&mut s, "installed pack plan", |s| s.plans.answers.contains_key("fake"));
     let plan = &s.plans.answers["fake"];
     let original_entry = plan["entry"].clone();
@@ -126,6 +129,9 @@ fn local_machine_to_approval() {
     assert!(s.editor.plan["memory"]["cards"].is_array(), "{}", s.editor.plan);
     assert_eq!(s.editor.plan["entry"]["max-context"], 4096);
     s.save_model();
+    wait(&mut s, "saved config ready", |s| s.modal.is_none() && s.can_check_fit());
+    assert!(s.plans.checking.is_none());
+    s.check_fit(["fake".into()]);
     wait(&mut s, "saved draft in isolated config", |s| {
         s.modal.is_none() && s.plans.answers.get("fake").is_some_and(|a| a["entry"]["max-context"] == 4096)
     });
@@ -145,6 +151,9 @@ fn local_machine_to_approval() {
             && list(s.data("/m/v1/config/history")).len() >= 2
     });
     s.go(Page::Models);
+    wait(&mut s, "rollback ready", |s| s.can_check_fit());
+    assert!(s.plans.answers.is_empty() && s.plans.checking.is_none());
+    s.check_fit(["fake".into()]);
     wait(&mut s, "fit after rollback", |s| s.plans.answers.contains_key("fake"));
     assert_eq!(s.plans.answers["fake"]["entry"], original_entry);
     assert!(s.paused("fake.basalt"));

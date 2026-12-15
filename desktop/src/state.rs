@@ -473,10 +473,16 @@ mod tests {
         let frame = |alias: &str| json!({"type":"state","data":{"models":[{"id":alias,"status":{"value":"loaded"}}]}});
         let request = |s: &State| s.outbox.iter().rev().find(|q| q["args"][1] == "/m/v1/models/fit").unwrap().clone();
         s.stream(&json!({"type":"server","state":"running","pid":1}));
+        s.connected = true;
+        s.check_fit(["m".into()]);
         s.stream(&frame("first"));
+        assert!(!s.outbox.iter().any(|q| q["args"][1] == "/m/v1/models/fit"));
+        s.check_fit(["m".into()]);
         let old = request(&s);
         assert_eq!(old["args"][2]["pack"], "/a");
         s.stream(&frame("second"));
+        assert_eq!(request(&s)["id"], old["id"]);
+        s.check_fit(["m".into()]);
         assert_eq!(request(&s)["args"][2]["pack"], "/b");
         s.receive(json!({"id":old["id"],"reply":{"ok":true,"value":{"memory":{"verdict":"no"}}}}));
         assert!(s.plans.answers.is_empty());
@@ -498,6 +504,8 @@ mod tests {
         s.stream(&frame("first"));
         s.receive(json!({"id":current["id"],"reply":{"ok":true,"value":{"memory":{"verdict":"ram"}}}}));
         assert!(s.plans.answers.is_empty());
+        assert_eq!(request(&s)["id"], current["id"]);
+        s.check_fit(["m".into()]);
         assert_eq!(request(&s)["args"][2]["pack"], "/a");
     }
     #[test]

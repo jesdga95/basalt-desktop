@@ -46,11 +46,12 @@ impl State {
                         || s.models["catalog"] != v["catalog"]
                         || s.models["configured"] != v["configured"];
                     s.models = v;
-                    if changed || !s.plans.inventory_ready {
-                        s.plans.inventory_ready = true;
-                        if s.plans.config_ready {
-                            s.invalidate_fit(true);
-                        }
+                    let first = !s.plans.inventory_ready;
+                    s.plans.inventory_ready = true;
+                    if changed {
+                        s.invalidate_fit(s.plans.config_ready);
+                    } else if first && s.plans.config_ready && s.modal.as_deref() == Some("model-settings") {
+                        s.preview_model();
                     }
                 }
                 Err(e) => s.error = e,

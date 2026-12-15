@@ -207,7 +207,6 @@ impl State {
         self.bench.reset_run();
         self.modal = None;
         self.error.clear();
-        self.plan_models();
     }
 }
 

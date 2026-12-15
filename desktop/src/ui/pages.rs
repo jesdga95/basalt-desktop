@@ -22,7 +22,7 @@ impl Desktop {
         let s = &self.s;
         let width = (workspace_width(s, window) - 56.).clamp(1., 844.);
         let (id, body) = match s.page {
-            Page::Models => ("models-page", self.models(cx)),
+            Page::Models => ("models-page", self.models(width, cx)),
             Page::Engine => ("engine-page", self.engine(width, window, cx)),
             Page::Settings => ("settings-page", self.settings(width, window, cx)),
             _ => unreachable!(),

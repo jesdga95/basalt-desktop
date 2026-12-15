@@ -5,7 +5,10 @@ use serde_json::json;
 mod settings_config;
 impl State {
     pub fn refresh_models(&mut self) {
-        self.invalidate_fit(false);
+        self.stop_plans();
+        if self.modal.as_deref() == Some("model-settings") {
+            self.editor.invalidate_preview();
+        }
         self.plans.config_request += 1;
         let request = self.plans.config_request;
         self.plans.inventory_ready = false;
@@ -18,15 +21,20 @@ impl State {
                 return;
             }
             match r {
-                Ok(v) => s.config = v,
+                Ok(v) => {
+                    if s.config["text"] != v["text"] {
+                        s.invalidate_fit(false);
+                    }
+                    s.config = v;
+                }
                 Err(e) => {
                     s.error = e;
                     return;
                 }
             }
             s.plans.config_ready = true;
-            if s.plans.inventory_ready {
-                s.invalidate_fit(true);
+            if s.plans.inventory_ready && s.modal.as_deref() == Some("model-settings") {
+                s.preview_model();
             }
         });
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
@@ -212,7 +220,7 @@ impl State {
                 s.error = e;
                 return;
             }
-            s.plans.answers.clear();
+            s.invalidate_fit(false);
             if s.modal == modal {
                 s.modal = None;
             }

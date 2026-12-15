@@ -71,7 +71,7 @@ impl State {
             }
             s.cache.insert(SETTINGS.into(), v);
             if patch["model_dir"].is_string() {
-                s.plans.answers.clear();
+                s.invalidate_fit(false);
                 s.inventory();
                 s.fetch("/m/v1/storage");
                 s.notice = "Models folder changed.".into();

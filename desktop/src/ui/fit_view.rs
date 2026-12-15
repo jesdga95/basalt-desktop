@@ -552,8 +552,39 @@ impl Desktop {
                         .child(word(live_summary(&s.frame), 15., FG).font_family("BasaltSemibold")),
                 )
             });
+        let model = id.to_owned();
+        let controls = row()
+            .flex_none()
+            .gap(px(12.))
+            .flex_wrap()
+            .when_some(s.plans.checked_at.get(id), |d, t| d.child(word(format!("Checked {t}"), 13., SOFT)));
+        let controls = if let Some(active) = &s.plans.checking {
+            let caption = if active == id { "Checking…" } else { "Another check is running" };
+            controls.child(word(caption, 13., SOFT)).child(action(
+                cx,
+                "cancel-fit-dialog",
+                quiet_button("Cancel checks"),
+                State::cancel_checks,
+            ))
+        } else if s.can_check_fit() {
+            let caption = if running { "Estimate restart" } else { "Check again" };
+            controls.child(
+                action(cx, "fit-refresh", page_button(caption, FG), move |s| s.check_fit([model.clone()]))
+                    .debug_selector(|| "fit-refresh".into()),
+            )
+        } else {
+            controls
+        };
+        let mut card = card.when(running, |d| d.child(live_usage(&s.frame, cx))).child(controls);
+        if !m.is_object() {
+            if !a.is_null() {
+                card = card.child(note(model_list::fit_description(a).1));
+            }
+            return dialog_layer(div().occlude().child(card));
+        }
         if let Some(reason) = restart_warning(a) {
-            let body = card.child(live_usage(&s.frame, cx)).child(uncertain_restart(a, reason, cx));
+            let body =
+                card.when(!running, |d| d.child(live_usage(&s.frame, cx))).child(uncertain_restart(a, reason, cx));
             return dialog_layer(div().occlude().child(body));
         }
         let rows = devices(a, false);
