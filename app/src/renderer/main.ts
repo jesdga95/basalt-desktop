@@ -3,9 +3,10 @@
 import type { MachineInfo, MachinePeek } from "../shared/api";
 import { Convo } from "./convo";
 import { $, errText, esc, hs, html, ic, type Status } from "./dom";
-import { api, emit, handle, loadedModel, modelComing, onChange, req, resetMachine, S, type ServerStatus } from "./store";
+import { api, emit, handle, loadedModel, modelComing, onChange, req, resetMachine, S, type ServerStatus, type SetupState } from "./store";
 import { chat, chatView, dayGroups } from "./views/chat";
 import { engineView } from "./views/engine";
+import { startPage } from "./startpage";
 import { firstView } from "./views/first";
 import { machinesView } from "./views/machines";
 import { modelsView } from "./views/models";
@@ -334,14 +335,14 @@ async function connect(): Promise<void> {
   }
   unsubscribe = api.manager.onStream(handle, (st) => { S.connected = st.state === "open"; S.streamError = st.error || ""; emit("stream"); });
   // a machine with no engine or no model in its config starts at the setup page; the three calls go out together
-  const [, engine, config] = await Promise.all([
+  const [, engine, config, setup] = await Promise.all([
     refreshServer(),
     req<{ active: string | null }>("GET", "/m/v1/engine").catch(() => null),
     req<{ text: string }>("GET", "/m/v1/config").catch(() => null),
+    req<SetupState>("GET", "/m/v1/setup").catch(() => null),
   ]);
   const configured = !!config && /"model"\s*:/.test(config.text);
-  if (!engine?.active || !configured) go("first");
-  else go(S.server.state === "running" ? "chat" : "engine");
+  go(startPage(engine?.active, configured, setup, S.server.state === "running"));
   void chat().loadList();
 }
 
