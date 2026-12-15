@@ -98,3 +98,27 @@ fn chat_switcher_uses_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.update(|_, app| assert!(view.read(app).s.modal.is_none()));
 }
+
+#[gpui::test]
+fn no_fit_and_completed_setups_require_an_explicit_choice(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Checking);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.setup.choices = json!({"setups":[{"model":"large","fit":"no","fit_note":"Too large"}]});
+            ui.s.choose(0);
+            assert_eq!(ui.s.page, Page::Choose);
+            ui.sync(w, cx);
+        })
+    });
+    cx.simulate_keystrokes("escape enter");
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        assert_eq!(ui.s.page,Page::Welcome);
+        assert!(!ui.s.setup.busy);
+        ui.s.setup_update(json!({"state":"done","engine_only":true,"lanes":[{"label":"CUDA libraries","state":"done","detail":"Already installed"}]}));
+        ui.sync(w,cx);
+    }));
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.page, Page::Progress));
+    cx.simulate_keystrokes("enter");
+    cx.update(|_, app| assert_eq!(view.read(app).s.page, Page::Models));
+}

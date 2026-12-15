@@ -29,6 +29,8 @@ pub struct Setup {
     pub first_token: Option<Instant>,
     pub demo_turns: Vec<V>,
     pub ready: bool,
+    pub rechecking: bool,
+    choice_revision: u64,
 }
 pub const ASK: &str = "Explain why basalt forms hexagonal columns, in two short sentences.";
 pub const CODES: [&str; 3] = ["code0", "code1", "code2"];
@@ -198,6 +200,7 @@ impl State {
     }
     pub fn inspect_machine(&mut self) {
         self.go(Checking);
+        self.setup.choice_revision += 1;
         self.setup.ready = false;
         self.setup.choices = V::Null;
         self.setup.release = V::Null;
@@ -246,12 +249,15 @@ impl State {
         let choice = &self.setup.choices["setups"][index];
         if choice["fit"] == "no" {
             if self.page == Checking {
+                self.setup.ready = true;
                 self.go(Choose);
                 return;
             }
             self.error = format!("{} does not fit: {}", text(&choice["model"]), text(&choice["fit_note"]));
             return;
         }
+        self.setup.choice_revision += 1;
+        let revision = self.setup.choice_revision;
         self.setup.pick = index;
         self.setup.files = V::Null;
         self.go(Welcome);
@@ -263,10 +269,16 @@ impl State {
         }
         let path = format!("/m/v1/models/files?repo={}", encode(repo));
         self.setup.ready = false;
-        self.get(&path, move |s, v| {
-            if s.setup.pick == index {
-                s.setup.files = v;
-                s.setup.ready = true;
+        self.request("manager:request", json!(["GET", path]), move |s, r| {
+            if revision != s.setup.choice_revision || !matches!(s.page, Welcome | Choose) {
+                return;
+            }
+            match r {
+                Ok(v) => {
+                    s.setup.files = v;
+                    s.setup.ready = true
+                }
+                Err(e) => s.error = e,
             }
         });
     }
@@ -316,7 +328,12 @@ impl State {
             Ssh => self.install(),
             Pair => self.pair(),
             Paired | Install if self.setup.paired.is_object() => self.select(self.setup.paired.clone()),
-            Welcome if self.setup.ready && self.blocker().is_none() && !self.setup.choice().is_null() => {
+            Welcome
+                if self.setup.ready
+                    && self.blocker().is_none()
+                    && !self.setup.choice().is_null()
+                    && self.setup.choice()["fit"] != "no" =>
+            {
                 self.start_setup(false)
             }
             Progress if self.setup.progress["state"] == "done" => {

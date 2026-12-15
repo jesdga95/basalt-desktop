@@ -26,6 +26,7 @@ struct Desktop {
     s: State,
     focus: FocusHandle,
     transcripts: [ScrollHandle; 2],
+    recheck: Option<Task<()>>,
     art: Arc<Image>,
     started: Instant,
     inputs: HashMap<&'static str, Entity<Input>>,
@@ -172,6 +173,7 @@ impl Desktop {
             s: State::default(),
             inputs,
             transcripts: Default::default(),
+            recheck: None,
             focus,
             started: Instant::now(),
             art: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/contours.png").to_vec())),
@@ -188,6 +190,17 @@ impl Desktop {
             && let Some(e) = self.inputs.get(k)
         {
             e.focus_handle(cx).focus(w);
+        }
+        if !self.s.needs_recheck() {
+            self.recheck = None;
+        } else if self.recheck.is_none() {
+            self.recheck = Some(cx.spawn_in(w, async move |this, cx| {
+                Timer::after(std::time::Duration::from_secs(5)).await;
+                let _ = this.update_in(cx, |ui, w, cx| {
+                    ui.s.recheck();
+                    ui.sync(w, cx)
+                });
+            }));
         }
         let out = &mut self.out;
         for packet in self.s.outbox.drain(..) {

@@ -73,7 +73,7 @@ impl Layout {
         )
     }
     fn actions(&self) -> Div {
-        row().gap(px(20.)).mt(px((self.h * 0.034).clamp(16., 28.)))
+        row().flex_wrap().gap(px(20.)).mt(px((self.h * 0.034).clamp(16., 28.)))
     }
 }
 
@@ -147,9 +147,20 @@ impl Desktop {
                     .when(!done, |d| d.child(link(cx, "Back", |s| s.go(Machines))));
                 header.child(steps::checklist(&t.steps, elapsed)).child(actions)
             }
-            Checking => l.intro("Reading the machine.", "").when(!s.error.is_empty(), |d| {
-                d.child(link(cx, "Try again", State::inspect_machine)).child(link(cx, "Back", |s| s.go(Machines)))
-            }),
+            Checking => l
+                .intro(
+                    if s.machine.is_null() && s.gpu_here {
+                        "Setting up this PC.".into()
+                    } else if t.machine.is_null() {
+                        "Reading the machine.".into()
+                    } else {
+                        format!("Finding the fastest model for your {}.", t.card())
+                    },
+                    "",
+                )
+                .when(!s.error.is_empty(), |d| {
+                    d.child(link(cx, "Try again", State::inspect_machine)).child(link(cx, "Back", |s| s.go(Machines)))
+                }),
             Welcome | Choose => self.recommendation(l, cx),
             Progress => self.progress(l, cx),
             Ready => {
@@ -168,7 +179,18 @@ impl Desktop {
                         }))
                     });
                 col()
-                    .child(label(format!("{} is ready on “{}”", s.model(), s.name()), 14., SECOND))
+                    .child(label(
+                        format!(
+                            "{} is ready on {}",
+                            s.catalog(text(&t.progress["model"]))["name"]
+                                .as_str()
+                                .or(t.progress["model"].as_str())
+                                .unwrap_or_else(|| s.model()),
+                            s.location()
+                        ),
+                        14.,
+                        SECOND,
+                    ))
                     .child(rate.font_family("BasaltDisplay"))
                     .child(demo)
                     .child(actions)
@@ -317,7 +339,11 @@ impl Desktop {
         let s = &self.s;
         let t = &s.setup;
         let choices = list(&t.choices["setups"]);
-        let other = link(cx, "Set up without a model", |s| s.start_setup(true));
+        let other = if t.busy || (!t.ready && s.error.is_empty()) {
+            label("Set up without a model", 15., MUTED).into_any_element()
+        } else {
+            link(cx, "Set up without a model", |s| s.start_setup(true)).into_any_element()
+        };
         if s.page == Welcome
             && let Some(block) = s.blocker()
         {
@@ -359,13 +385,18 @@ impl Desktop {
                 }
             };
         }
-        if choices.is_empty() {
+        if choices.is_empty() || (s.page == Welcome && t.choice()["fit"] == "no") {
             return l
                 .intro(
                     format!("No measured model fits “{}” yet.", s.name()),
                     "Another PC with a bigger card can run a model for this one.",
                 )
-                .child(l.actions().child(other).child(link(cx, "Connect to another PC", |s| s.go(Machines))));
+                .child(
+                    l.actions()
+                        .when(!choices.is_empty(), |d| d.child(primary(cx, "See the models", |s| s.go(Choose))))
+                        .child(other)
+                        .child(link(cx, "Connect to another PC", |s| s.go(Machines))),
+                );
         }
         let model = |v: &V| {
             let id = text(&v["model"]);
@@ -403,42 +434,37 @@ impl Desktop {
                 .child(col().gap(px(8.)).children(rows))
                 .child(l.actions().child(link(cx, "Back", |s| s.go(Welcome))).child(other));
         }
-        let v = t.choice();
-        let title = model(v);
-        let speed = v["speed_tps"].as_f64().map(|n| format!(" at up to {n} tok/s")).unwrap_or_default();
-        l.intro(
-            format!("Your {} can run {title}{speed}.", t.card()),
-            format!(
-                "{} your {}. One click gets the engine, NVIDIA’s libraries and the model, each file checked.",
-                if t.pick == 0 { "The fastest model that fits".into() } else { format!("{title} fits") },
-                t.card()
-            ),
-        )
-        .child(
-            card()
-                .px(px(24.))
-                .py(px(20.))
-                .child(col().child(label(title.clone(), 22., FG).font_weight(FontWeight::SEMIBOLD)).child(label(
-                    text(&v["title"]).to_owned(),
-                    14.,
-                    SECOND,
-                )))
-                .child(
-                    col()
-                        .items_end()
-                        .child(
-                            label(if t.ready { bytes(s.download_bytes()) } else { "Checking".into() }, 30., FG)
-                                .font_family("BasaltDisplay"),
-                        )
-                        .child(label("to download", 14., SECOND)),
-                ),
-        )
-        .child(l.actions().child(primary(cx, format!("Get {title} and start"), State::advance)).child(link(
-            cx,
-            "Choose another model",
-            |s| s.go(Choose),
-        )))
-        .child(row().child(other))
+        let model = s.recommendation();
+        let facts = col()
+            .min_w_0()
+            .flex_1()
+            .child(label(model.title, 22., FG).font_weight(FontWeight::SEMIBOLD))
+            .child(label(model.facts, 14., SECOND));
+        let size = col()
+            .items_end()
+            .child(label(model.size, 30., FG).font_family("BasaltDisplay"))
+            .when(!model.installed, |d| d.child(label("to download", 14., SECOND)));
+        let title = if t.busy { "Starting".into() } else { format!("Get {} and start", model.short) };
+        let actions = l
+            .actions()
+            .when(t.ready && !t.busy, |d| d.child(primary(cx, title.clone(), State::advance)))
+            .when(!t.ready || t.busy, |d| {
+                d.child(
+                    row()
+                        .h(px(46.))
+                        .px(px(22.))
+                        .rounded(px(8.))
+                        .bg(rgb(ACCENT))
+                        .opacity(0.55)
+                        .child(label(title, 15., BG)),
+                )
+            })
+            .when(!t.ready && !s.error.is_empty(), |d| d.child(link(cx, "Try again", |s| s.choose(s.setup.pick))))
+            .child(link(cx, "Choose another model", |s| s.go(Choose)))
+            .child(other);
+        l.intro(model.headline, model.lead)
+            .child(card().gap(px(12.)).px(px(24.)).py(px(20.)).child(facts).child(size))
+            .child(actions)
     }
     fn progress(&self, l: &Layout, cx: &Cx) -> Div {
         let s = &self.s;
