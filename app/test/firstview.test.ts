@@ -13,18 +13,19 @@ const setup = { title: "Qwen4 35B A3B", measured: true, model: "qwen4-35b-a3b", 
 const catalog = { models: [{ id: "qwen4-35b-a3b", name: "Qwen4 35B A3B", type: "moe", input: ["text", "image", "video"], maxContext: 262144, repo: "basalt/qwen4" }] };
 
 let routes: Record<string, unknown>;
-const api = { manager: { request: vi.fn(async (_m: string, p: string) => routes[p.split("?")[0]]), abort: async () => {} }, window: { platform: "darwin" }, agent: { request: async () => ({}), onEvent: () => () => {} } };
+const api = { manager: { request: vi.fn(async (_m: string, p: string, _b?: unknown) => routes[p.split("?")[0]]), abort: async () => {} }, window: { platform: "darwin" }, agent: { request: async () => ({}), onEvent: () => () => {} } };
 (globalThis as unknown as { basalt: unknown }).basalt = api;
 
 const { S } = await import("../src/renderer/store");
 const { firstView } = await import("../src/renderer/views/first");
 const { bindShell } = await import("../src/renderer/views/view");
-bindShell({ go: () => {}, toast: () => {} } as never);
+const go = vi.fn();
+bindShell({ go, toast: () => {} } as never);
 
 const tick = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); };
-async function open(name: string, kind: "local" | "ssh" = "ssh", m = machine) {
+async function open(name: string, kind: "local" | "ssh" = "ssh", m = machine, setups: unknown[] = [setup]) {
   routes = {
-    "/m/v1/machine": m, "/m/v1/recommend": { setups: [setup] }, "/m/v1/setup": { state: "idle", lanes: [] },
+    "/m/v1/machine": m, "/m/v1/recommend": { setups }, "/m/v1/setup": { state: "idle", lanes: [] },
     "/m/v1/models": { dirs: [{ path: "/models", writable: true }], local: [], catalog, downloading: [], paused: [] },
     "/m/v1/engine": { active: null, cuda: false }, "/m/v1/engine/releases": [{ tag: "v1", pick: { name: "engine", size: 400e6 } }],
     "/m/v1/models/files": [{ file: "qwen4-35b-a3b-nvfp4.bpk", size: 20e9, sha256: "x" }],
@@ -188,5 +189,73 @@ describe("the first-run styles", () => {
     const h1 = /\.onb h1 \{[^}]*font: 700 clamp\((\d+)px, min\(([\d.]+)vw, ([\d.]+)vh\), (\d+)px\)/.exec(css)!;
     expect(Number(h1[4])).toBeLessThanOrEqual(44);
     expect(Number(h1[1])).toBeGreaterThanOrEqual(26);
+  });
+});
+
+describe("the full list inside onboarding", () => {
+  const other = { ...setup, title: "Gemma 4 12B", model: "gemma-4-12b", fit: "vram", speed_tps: 120, recommended: false, pack_gib: 8 };
+  const big = { ...setup, title: "Big", model: "big-1t", fit: "no", fit_note: "needs a card of about 96 GB; the RTX 5090 has 32", speed_tps: null, recommended: false, pack_gib: 500 };
+  const cat2 = { models: [...catalog.models, { id: "gemma-4-12b", name: "Gemma 4 12B", type: "dense", input: ["text"], maxContext: 131072, repo: "basalt/gemma" }, { id: "big-1t", name: "Big 1T", type: "moe", input: ["text"], maxContext: 1024, repo: "basalt/big" }] };
+  const posts = (): unknown[] => api.manager.request.mock.calls.filter((c) => c[0] === "POST" && String(c[1]).startsWith("/m/v1/setup")).map((c) => c[2]);
+  async function openAll() {
+    const v = await open("server", "ssh", machine, [setup, other, big]);
+    (routes["/m/v1/models"] as { catalog: unknown }).catalog = cat2;
+    v.unmount?.();
+    const w = firstView(); document.body.innerHTML = ""; document.body.append(w.el); w.mount?.(); await tick();
+    return w;
+  }
+  const click = async (v: { el: Element }, sel: string) => { (v.el.querySelector(sel) as HTMLElement).click(); await tick(); };
+
+  it("opens from All packs and quants without leaving onboarding, and Back returns to the short list", async () => {
+    go.mockClear();
+    const v = await openAll();
+    await click(v, "[data-models]");
+    await click(v, "[data-allpacks]");
+    expect(go).not.toHaveBeenCalled();
+    expect(text(v.el, "h1")).toBe("All packs and quants.");
+    expect(v.el.querySelectorAll(".row").length).toBe(3);
+    expect(v.el.querySelector(".row.off")?.textContent).toContain("Does not fit");
+    await click(v, "[data-back]");
+    expect(text(v.el, "h1")).toBe("Choose a model.");
+    v.unmount?.();
+  });
+
+  it("picking a non-recommended pack starts the setup with it and stays in onboarding", async () => {
+    go.mockClear(); api.manager.request.mockClear();
+    const v = await openAll();
+    await click(v, "[data-models]");
+    await click(v, "[data-allpacks]");
+    await click(v, '[data-get="1"]');
+    await tick();
+    expect(posts()).toEqual([{ setup: 1 }]);
+    expect(go).not.toHaveBeenCalled();
+    v.unmount?.();
+  });
+
+  it("a pack that does not fit says so and starts nothing", async () => {
+    go.mockClear(); api.manager.request.mockClear();
+    const v = await openAll();
+    await click(v, "[data-models]");
+    await click(v, "[data-allpacks]");
+    await click(v, '[data-get="2"]');
+    expect(text(v.el, ".err")).toContain("does not fit");
+    expect(posts()).toEqual([]);
+    expect(go).not.toHaveBeenCalled();
+    v.unmount?.();
+  });
+
+  it("the no-measured-setup screen's Choose a model opens the list in onboarding", async () => {
+    go.mockClear();
+    const v = await open("server", "ssh", machine, []);
+    await click(v, "[data-allpacks]");
+    expect(go).not.toHaveBeenCalled();
+    expect(text(v.el, "h1")).toBe("All packs and quants.");
+    v.unmount?.();
+  });
+
+  it("no first-run link goes to a main page before the setup finishes", () => {
+    const src = readFileSync("src/renderer/views/first.ts", "utf8");
+    const dest = [...src.matchAll(/shell\.go\(([^)]*)\)/g)].map((m) => m[1]);
+    expect(dest).toEqual(['"machines", "remote"', '"chat"']);
   });
 });

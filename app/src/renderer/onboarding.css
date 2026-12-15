@@ -38,6 +38,8 @@
 .onb .row .mono { font-size: 14px; }
 .onb .row .go { color: var(--o-fg3); font-size: 18px; }
 .onb .row:hover .go { color: var(--o-accent); }
+.onb .row.off { opacity: .6; }
+.onb .row.off:hover { border-color: var(--o-line); background: rgba(21, 26, 31, .82); }
 .onb .quiet { background: none; border: 0; padding: 10px 0; color: var(--o-fg2); font-size: 15px; cursor: pointer; text-decoration: underline; text-decoration-color: var(--o-line2); text-underline-offset: 4px; }
 .onb .quiet:hover { color: var(--o-fg); text-decoration-color: var(--o-fg3); }
 .onb .links { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 10px; }

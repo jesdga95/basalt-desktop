@@ -110,7 +110,8 @@ export function firstView(): View {
   let machine: Machine | null = null, setups: Setup[] = [], models: ModelsAnswer | null = null;
   let release: Release | null = null, engineTag: string | null = null, cudaReady = false;
   let files: RemoteFile[] = [], loaded = false, starting = false, pick = 0;
-  let stage: "welcome" | "models" | "ready" = "welcome";
+  let stage: "welcome" | "models" | "all" | "ready" = "welcome";
+  let nofit = "";
   let readyName = "";
   let timer: ReturnType<typeof setInterval> | null = null;
   // the Ready demo
@@ -224,19 +225,24 @@ export function firstView(): View {
       + `<button type="button" class="quiet" data-models>Choose another model</button></div></section>`;
   }
 
-  /** Every model this machine's card can run, fastest first; each row starts its setup. */
-  function modelList(): string {
-    const order = setups.map((s, i) => ({ s, i })).filter((x) => x.s.fit !== "no")
-      .sort((a, b) => (b.s.speed_tps ?? -1) - (a.s.speed_tps ?? -1) || Number(b.s.recommended) - Number(a.s.recommended));
+  /** Every model this machine's card can run, fastest first; each row starts its setup. With `all`, the models that do
+   * not fit follow with the reason, and a click on one says so instead of starting. */
+  function modelList(all = false): string {
+    const order = setups.map((s, i) => ({ s, i })).filter((x) => all || x.s.fit !== "no")
+      .sort((a, b) => Number(a.s.fit === "no") - Number(b.s.fit === "no") || (b.s.speed_tps ?? -1) - (a.s.speed_tps ?? -1) || Number(b.s.recommended) - Number(a.s.recommended));
     const rows = order.map(({ s, i }) => {
       const c = catOf(s.model), peer = s.title.includes("peer expert tier");
       const name = peer ? `${c?.name || s.model} with a second card` : c?.name || s.model;
-      const fx = [s.speed_tps ? `up to ${s.speed_tps} tok/s` : "", s.pack_gib ? size(s.pack_gib * 1073741824) : "", s.fit === "ram" ? "experts in RAM" : ""].filter(Boolean).join(" · ");
-      return `<button type="button" class="row" data-get="${i}"><div><b>${esc(name)}</b><span>${esc(fx)}</span></div><div class="go">→</div></button>`;
+      const no = s.fit === "no";
+      const fx = no ? `Does not fit: ${s.fit_note}` : [s.speed_tps ? `up to ${s.speed_tps} tok/s` : "", s.pack_gib ? size(s.pack_gib * 1073741824) : "", s.fit === "ram" ? "experts in RAM" : ""].filter(Boolean).join(" \u00b7 ");
+      return `<button type="button" class="row${no ? " off" : ""}" data-get="${i}"><div><b>${esc(name)}</b><span>${esc(fx)}</span></div><div class="go">${no ? "" : "\u2192"}</div></button>`;
     }).join("");
-    return `<section class="screen${order.length > 4 ? " wide" : ""}"><h1>Choose a model.</h1><p class="lede">Every model that runs on ${esc(where())}, fastest first.</p>`
-      + `<div class="rows${order.length > 4 ? " two" : ""}">${rows || `<p class="note">No model is listed for this card.</p>`}</div>`
-      + `<div class="links"><button type="button" class="quiet" data-back>Back</button><button type="button" class="quiet" data-allpacks>All packs and quants</button></div></section>`;
+    const wide = order.length > 4;
+    const links = all ? `<button type="button" class="quiet" data-back>Back</button>` : `<button type="button" class="quiet" data-back>Back</button><button type="button" class="quiet" data-allpacks>All packs and quants</button>`;
+    return `<section class="screen${wide ? " wide" : ""}"${all ? " data-all" : ""}><h1>${all ? "All packs and quants." : "Choose a model."}</h1><p class="lede">${all ? `Every pack Basalt can download, for ${esc(where())}.` : `Every model that runs on ${esc(where())}, fastest first.`}</p>`
+      + `<div class="rows${wide ? " two" : ""}">${rows || `<p class="note">No model is listed for this card.</p>`}</div>`
+      + (nofit ? `<p class="err">${esc(nofit)}</p>` : "")
+      + `<div class="links">${links}</div></section>`;
   }
 
   interface PartView { id: string; label: string; right: string; done: boolean; pct: number; wait: boolean; busy: boolean }
@@ -377,7 +383,7 @@ export function firstView(): View {
     const st = S.setup;
     const busy = !!st && (st.state === "running" || st.state === "failed" || (st.state === "done" && stage !== "ready"));
     if (busy) { if (!patchProgress(st!)) html(el, progress(st!)); return; }
-    show(stage === "ready" ? "ready" : stage === "models" ? "models" : "welcome", stage === "ready" ? ready() : stage === "models" ? modelList() : welcome());
+    show(stage, stage === "ready" ? ready() : stage === "models" ? modelList() : stage === "all" ? modelList(true) : welcome());
   }
 
   // A screen fades in once: redrawn with new facts (a size, a speed) it keeps still, and only a different screen fades.
@@ -404,13 +410,15 @@ export function firstView(): View {
   };
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
-    if (t.closest("[data-models]")) { stage = "models"; draw(); }
-    if (t.closest("[data-back]")) { stage = "welcome"; draw(); }
-    if (t.closest("[data-allpacks]")) shell.go("models");
+    if (t.closest("[data-models]")) { stage = "models"; nofit = ""; draw(); }
+    if (t.closest("[data-back]")) { stage = stage === "all" && setup() ? "models" : "welcome"; nofit = ""; draw(); }
+    if (t.closest("[data-allpacks]")) { stage = "all"; nofit = ""; draw(); }
     if (t.closest("[data-remote]")) shell.go("machines", "remote");
     const get = t.closest<HTMLElement>("[data-get]");
     if (get) {
-      pick = Number(get.dataset.get); stage = "welcome";
+      const i = Number(get.dataset.get), s = setups[i];
+      if (s?.fit === "no") { nofit = `${catOf(s.model)?.name || s.model} does not fit ${where()}: ${s.fit_note}.`; draw(); return; }
+      pick = i; stage = "welcome"; nofit = "";
       void act(async () => { await fetchFiles(); await begin(); });
     }
     if (t.closest("[data-setup]")) void begin();
