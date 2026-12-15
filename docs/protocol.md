@@ -22,9 +22,9 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | POST /m/v1/pair/code | | `{code, expires}`: a new pairing code |
 | GET /m/v1/pair/code | | `{code, expires}`: the code that is open now, or a new one (`basalt-manager pair`) |
 | GET /m/v1/machine | | hardware: `{os, arch, glibc, cpu, cores, ram_mib, disks[], gpus[{index,name,sm,vram_mib,used_mib}], driver, cuda, problems, blockers}`: `blockers` are the checks that stop the engine here, each with its fix |
-| GET /m/v1/engine | | `{installed[{tag, path, python}], active, previous, running, keep, switching, uv, repo, cuda}`: `cuda` is true once the Manager has fetched cuBLAS from NVIDIA |
-| GET /m/v1/engine/releases | | `[{tag, date, assets[{name,os,arch,size,sha256,url}], pick}]`: `pick` is this machine's asset |
-| POST /m/v1/engine/install | `{tag}` | starts a job; progress on the stream (`job`) |
+| GET /m/v1/engine | | `{installed[{tag, path, python, verified}], active, previous, running, keep, switching, uv, repo, cuda}`: `cuda` is true once the Manager has fetched cuBLAS from NVIDIA |
+| GET /m/v1/engine/releases | Optional `?refresh=true` checks GitHub now. Other reads reuse a successful response for ten minutes. | `[{tag, date, unverified, assets[{name,os,arch,size,sha256,url}], pick}]`: `pick` is this machine's asset |
+| POST /m/v1/engine/install | `{tag}` | starts a job with progress on the stream (`job`). Since v0.8.0 the Manager verifies the signed schema 1 manifest, tag and driver requirement before fetching the archive, then checks its size and SHA-256 before extraction. Older releases have `unverified: true`. Installed builds have `verified: true` only after a signed install |
 | POST /m/v1/engine/switch | `{tag, config?: "ask"\|"copy"}` | a `switch-{tag}` job: install if needed, check the config against the target, stop, swap, start, wait for health; a failed start rolls back and the job's error says why. 409 with `{keys}` when the installed target cannot read the config and `config` is not `copy` |
 | POST /m/v1/engine/previous | | the same switch, to the previous version |
 | GET /m/v1/engine/fit?tag= | | `{kind: reads\|migrate\|unreadable\|unknown, keys?, from?, to?}`: what the current config means to an installed version |

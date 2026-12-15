@@ -20,26 +20,30 @@ pub struct Installed {
     pub tag: String,
     pub path: PathBuf,
     pub python: bool,
+    pub verified: bool,
 }
 
-fn valid_tag(tag: &str) -> bool {
+pub(super) fn valid_tag(tag: &str) -> bool {
     !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 pub fn installed(paths: &Paths) -> Vec<Installed> {
-    let mut out: Vec<Installed> =
-        std::fs::read_dir(paths.engines())
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-            .filter_map(|e| {
-                let tag = e.file_name().to_string_lossy().into_owned();
-                let path = e.path();
-                (valid_tag(&tag) && !tag.ends_with(".unpack") && source::engine_binary(&path).exists())
-                    .then(|| Installed { python: source::python(&path).exists(), tag, path })
+    let mut out: Vec<Installed> = std::fs::read_dir(paths.engines())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| {
+            let tag = e.file_name().to_string_lossy().into_owned();
+            let path = e.path();
+            (valid_tag(&tag) && !tag.ends_with(".unpack") && source::engine_binary(&path).exists()).then(|| Installed {
+                python: source::python(&path).exists(),
+                verified: !super::manifest::legacy(&tag) && path.join(".manifest-verified").is_file(),
+                tag,
+                path,
             })
-            .collect();
+        })
+        .collect();
     out.sort_by(|a, b| b.tag.cmp(&a.tag));
     out
 }
@@ -224,9 +228,31 @@ pub async fn install(
                "done": done, "total": total, "state": state, "error": error})
     };
     let dest = paths.engines().join(&tag);
+    // Check the signature, release identity and minimum driver before starting
+    // either the engine archive or the concurrent CUDA installation.
+    let archive = if source::engine_binary(&dest).exists() {
+        None
+    } else {
+        hub.send(job("check", 0, 0, "running", None));
+        let file = super::manifest::prepare(&http, &tag, &asset, &paths.engines()).await?;
+        if !file.verified {
+            hub.log("manager", &format!("Engine {tag} is unverified. It predates signed releases."));
+        }
+        Some(file)
+    };
     let engine = async {
-        if !source::engine_binary(&dest).exists() {
-            fetch_and_unpack(&paths, &http, &hub, &tag, &asset, &dest, &job).await?;
+        if let Some(file) = archive {
+            let mut last = std::time::Instant::now();
+            let path = paths.engines().join(&asset.name);
+            file.download(&http, &asset.url, &path, |done, total| {
+                if last.elapsed().as_millis() > 250 {
+                    last = std::time::Instant::now();
+                    hub.send(job("download", done, total, "running", None));
+                }
+            })
+            .await?;
+            hub.send(job("unpack", 0, 0, "running", None));
+            unpack_engine(&paths, &tag, &asset, &dest, file.verified).await?;
         }
         hub.send(job("python", 0, 0, "running", None));
         uv_sync(&paths, &http, &hub, &dest).await
@@ -242,39 +268,29 @@ pub async fn install(
     Ok(dest)
 }
 
-/// Builds one `job` event: step, bytes done, total, state, error.
-type JobEvent<'a> = dyn Fn(&str, u64, u64, &str, Option<&str>) -> serde_json::Value + Sync + 'a;
-
-async fn fetch_and_unpack(
+pub(super) async fn unpack_engine(
     paths: &Paths,
-    http: &reqwest::Client,
-    hub: &Hub,
     tag: &str,
     asset: &Asset,
     dest: &Path,
-    job: &JobEvent<'_>,
+    verified: bool,
 ) -> Result<(), String> {
     let archive = paths.engines().join(&asset.name);
-    let mut last = std::time::Instant::now();
-    fetch::download(http, &asset.url, &archive, &asset.sha256, &AtomicBool::new(false), |d, t| {
-        if last.elapsed().as_millis() > 250 {
-            last = std::time::Instant::now();
-            hub.send(job("download", d, t.unwrap_or(asset.size), "running", None));
-        }
-    })
-    .await?;
-    hub.send(job("unpack", 0, 0, "running", None));
     let unpack_dir = paths.engines().join(format!("{tag}.unpack"));
     let _ = std::fs::remove_dir_all(&unpack_dir);
     let (a, u) = (archive.clone(), unpack_dir.clone());
     tokio::task::spawn_blocking(move || unpack(&a, &u)).await.map_err(|e| e.to_string())??;
-    let _ = std::fs::remove_dir_all(dest);
-    std::fs::rename(engine_root(&unpack_dir), dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let _ = std::fs::remove_dir_all(&unpack_dir);
-    let _ = std::fs::remove_file(&archive);
-    if !source::engine_binary(dest).exists() {
+    let root = engine_root(&unpack_dir);
+    if !source::engine_binary(&root).is_file() {
         return Err(format!("{} has no {}", asset.name, source::engine_binary(Path::new("")).display()));
     }
+    if verified {
+        write_atomic(&root.join(".manifest-verified"), tag.as_bytes())?;
+    }
+    let _ = std::fs::remove_dir_all(dest);
+    std::fs::rename(root, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let _ = std::fs::remove_dir_all(&unpack_dir);
+    let _ = std::fs::remove_file(&archive);
     Ok(())
 }
 
