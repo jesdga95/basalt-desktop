@@ -31,7 +31,7 @@ fn fixture(root: &Path, bin: &Path) -> Result<u16> {
         .to_string(),
     )?;
     fs::write(data.join("cuda/13.1.0.3/.complete"), "")?;
-    fs::write(&model, "")?;
+    fs::write(&model, b"fixture pack")?;
     fs::write(data.join("models/fake.basalt.part"), "fixture")?;
     fs::write(data.join("models/fake.basalt.part.ranges"), "fixture\n0 7 7\n")?;
     fs::write(data.join("basalt_config.json"), json!({"models":[{"alias":"fake","model":model}]}).to_string())?;
