@@ -1,0 +1,328 @@
+// Text measurement, selection, hit testing and IME bounds share one set of wrapped rows.
+use super::Input;
+use gpui::*;
+use std::ops::Range;
+
+const LINE: Pixels = px(24.);
+const CARET: Pixels = px(1.5);
+
+pub(super) struct Field(pub Entity<Input>);
+
+struct Row {
+    line: usize,
+    offset: usize,
+    bytes: Range<usize>,
+    x: Pixels,
+}
+
+pub(super) struct Layout {
+    bounds: Bounds<Pixels>,
+    lines: Vec<WrappedLine>,
+    rows: Vec<Row>,
+    pub scroll: Point<Pixels>,
+    max_scroll: Point<Pixels>,
+}
+
+impl Layout {
+    fn new(lines: Vec<WrappedLine>, bounds: Bounds<Pixels>, previous: Point<Pixels>) -> Self {
+        let mut rows = vec![];
+        let mut width = Pixels::ZERO;
+        let mut offset = 0;
+        for (i, line) in lines.iter().enumerate() {
+            let mut start = 0;
+            let mut x = Pixels::ZERO;
+            for b in line.wrap_boundaries() {
+                let glyph = &line.runs()[b.run_ix].glyphs[b.glyph_ix];
+                rows.push(Row { line: i, offset, bytes: offset + start..offset + glyph.index, x });
+                start = glyph.index;
+                x = glyph.position.x;
+            }
+            rows.push(Row { line: i, offset, bytes: offset + start..offset + line.len(), x });
+            offset += line.len() + 1;
+            width = width.max(line.width());
+        }
+        let max_scroll = point(
+            (width + CARET - bounds.size.width).max(px(0.)),
+            (LINE * rows.len() - bounds.size.height).max(px(0.)),
+        );
+        let scroll = point(previous.x.min(max_scroll.x), previous.y.min(max_scroll.y));
+        Self { bounds, lines, rows, scroll, max_scroll }
+    }
+
+    pub fn scroll_by(&mut self, delta: Point<Pixels>) -> bool {
+        let old = self.scroll;
+        self.scroll.x = (old.x - delta.x).clamp(px(0.), self.max_scroll.x);
+        self.scroll.y = (old.y - delta.y).clamp(px(0.), self.max_scroll.y);
+        old != self.scroll
+    }
+
+    fn row_for(&self, index: usize) -> usize {
+        self.rows.partition_point(|row| row.bytes.start <= index).saturating_sub(1)
+    }
+
+    fn x(&self, row: &Row, index: usize) -> Pixels {
+        let line = &self.lines[row.line].unwrapped_layout;
+        line.x_for_index(index.saturating_sub(row.offset)) - row.x
+    }
+
+    fn position(&self, index: usize) -> Point<Pixels> {
+        let i = self.row_for(index);
+        point(self.x(&self.rows[i], index), LINE * i)
+    }
+
+    fn reveal(&mut self, index: usize) {
+        let p = self.position(index);
+        self.scroll.x = follow(self.scroll.x, p.x, CARET, self.bounds.size.width).min(self.max_scroll.x);
+        self.scroll.y = follow(self.scroll.y, p.y, LINE, self.bounds.size.height).min(self.max_scroll.y);
+    }
+
+    pub fn range_bounds(&self, range: Range<usize>) -> Bounds<Pixels> {
+        let start = self.position(range.start);
+        let end = self.position(range.end);
+        let right = if start.y == end.y { end.x } else { self.bounds.size.width };
+        Bounds::new(self.bounds.origin + start - self.scroll, size((right - start.x).max(CARET), LINE))
+    }
+
+    fn index_at(&self, i: usize, x: Pixels) -> usize {
+        let row = &self.rows[i];
+        let line = &self.lines[row.line].unwrapped_layout;
+        let local = line.closest_index_for_x(row.x + x);
+        (row.offset + local).clamp(row.bytes.start, row.bytes.end)
+    }
+
+    pub fn hit(&self, position: Point<Pixels>) -> usize {
+        let p = position - self.bounds.origin + self.scroll;
+        if p.y < px(0.) {
+            return 0;
+        }
+        let i = (p.y / LINE) as usize;
+        if i >= self.rows.len() {
+            return self.rows.last().map_or(0, |r| r.bytes.end);
+        }
+        self.index_at(i, p.x)
+    }
+
+    pub fn vertical(&self, caret: usize, down: bool, goal: &mut Option<Pixels>) -> usize {
+        let i = self.row_for(caret);
+        let x = *goal.get_or_insert_with(|| self.x(&self.rows[i], caret));
+        if down {
+            if i + 1 == self.rows.len() { self.rows[i].bytes.end } else { self.index_at(i + 1, x) }
+        } else if i == 0 {
+            0
+        } else {
+            self.index_at(i - 1, x)
+        }
+    }
+
+    pub fn edge(&self, caret: usize, end: bool) -> usize {
+        let row = &self.rows[self.row_for(caret)];
+        if end { row.bytes.end } else { row.bytes.start }
+    }
+
+    fn draw(&self, input: &Input, window: &mut Window, cx: &mut App) {
+        let focused = input.focus.is_focused(window);
+        let range = input.buffer.selection();
+        let origin = self.bounds.origin - self.scroll;
+        if !range.is_empty() {
+            for (i, r) in self.rows.iter().enumerate() {
+                if range.start > r.bytes.end || range.end <= r.bytes.start {
+                    continue;
+                }
+                let left = self.x(r, range.start.max(r.bytes.start));
+                let right = self.x(r, range.end.min(r.bytes.end));
+                let pos = origin + point(left, LINE * i);
+                let selection = Bounds::new(pos, size((right - left).max(px(3.)), LINE));
+                window.paint_quad(fill(selection, rgba(if focused { 0xff7a3d59 } else { 0x59616b85 })));
+            }
+        }
+        let mut pos = origin;
+        for line in &self.lines {
+            let height = line.size(LINE).height;
+            if pos.y > self.bounds.bottom() {
+                break;
+            }
+            if pos.y + height >= self.bounds.top()
+                && let Err(e) = line.paint(pos, LINE, TextAlign::Left, None, window, cx)
+            {
+                eprintln!("Could not paint input: {e}");
+            }
+            pos.y += height;
+        }
+        if focused && range.is_empty() && input.caret_visible {
+            let pos = origin + self.position(input.buffer.caret());
+            window
+                .paint_quad(fill(Bounds::new(pos + point(px(0.), px(1.)), size(CARET, LINE - px(2.))), rgb(0xe9eaec)));
+        }
+    }
+}
+
+fn follow(scroll: Pixels, position: Pixels, extent: Pixels, viewport: Pixels) -> Pixels {
+    scroll.min(position).max(position + extent - viewport)
+}
+
+#[derive(Clone)]
+pub(super) struct DisplayText {
+    value: SharedString,
+    runs: Vec<TextRun>,
+    size: Pixels,
+    multiline: bool,
+}
+
+impl DisplayText {
+    fn new(input: &Input, window: &Window) -> Self {
+        let placeholder = input.text().is_empty();
+        let value = if placeholder { input.placeholder.clone() } else { input.text().to_owned().into() };
+        let mut run = window.text_style().to_run(value.len());
+        if placeholder {
+            run.color = rgb(0x7d8790).into();
+        }
+        let mut runs = vec![];
+        if let Some(marked) = &input.buffer.marked {
+            if marked.start != 0 {
+                runs.push(TextRun { len: marked.start, ..run.clone() });
+            }
+            let underline = UnderlineStyle { thickness: px(1.), color: Some(run.color), wavy: false };
+            runs.push(TextRun { len: marked.len(), underline: Some(underline), ..run.clone() });
+            run.len = value.len() - marked.end;
+        }
+        runs.push(run);
+        Self { value, runs, size: px(input.font_size), multiline: input.buffer.multiline }
+    }
+
+    fn shape(&self, width: Pixels, window: &Window) -> Vec<WrappedLine> {
+        let wrap = self.multiline.then_some((width - CARET).max(self.size));
+        window
+            .text_system()
+            .shape_text(self.value.clone(), self.size, &self.runs, wrap, None)
+            .expect("valid UTF-8 input text and runs")
+            .into_vec()
+    }
+}
+
+impl IntoElement for Field {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Field {
+    type RequestLayoutState = DisplayText;
+    type PrepaintState = Option<Layout>;
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, DisplayText) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        let text = DisplayText::new(self.0.read(cx), window);
+        if !text.multiline {
+            style.size.height = LINE.into();
+            return (window.request_layout(style, [], cx), text);
+        }
+        let measure = text.clone();
+        let id = window.request_measured_layout(style, move |known, available, w, _| {
+            let width = known.width.unwrap_or(match available.width {
+                AvailableSpace::Definite(width) => width,
+                _ => Pixels::MAX,
+            });
+            let lines = measure.shape(width, w);
+            let rows: usize = lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum();
+            let preferred = lines.iter().map(|l| l.width()).max().unwrap_or_default();
+            size(known.width.unwrap_or(preferred), LINE * rows.clamp(2, 8))
+        });
+        (id, text)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        text: &mut DisplayText,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Layout> {
+        let input = self.0.read(cx);
+        let previous = input.layout.as_ref().map_or(Point::default(), |l| l.scroll);
+        let mut layout = Layout::new(text.shape(bounds.size.width, window), bounds, previous);
+        if input.follow || input.layout.as_ref().is_none_or(|l| l.bounds.size != bounds.size) {
+            layout.reveal(input.buffer.caret());
+        }
+        Some(layout)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut DisplayText,
+        layout: &mut Option<Layout>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(layout) = layout.take() else { return };
+        let focus = self.0.read(cx).focus.clone();
+        // A selection drag must keep working outside the input's hitbox.
+        if self.0.read(cx).dragging {
+            let entity = self.0.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && e.pressed_button == Some(MouseButton::Left) {
+                    entity.update(cx, |input, cx| {
+                        if input.dragging {
+                            input.buffer.move_to(input.hit(e.position), true);
+                            input.reveal(cx);
+                        }
+                    });
+                }
+            });
+        }
+        window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.0.update(cx, |input, cx| {
+                layout.draw(input, window, cx);
+                input.layout = Some(layout);
+                input.follow = false;
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bounds, LINE, Layout, Point, WrappedLine, follow, point, px, size};
+
+    #[test]
+    fn empty_paragraphs_preserve_newline_offsets_and_scrolled_ime_coordinates() {
+        let bounds = Bounds::new(point(px(10.), px(20.)), size(px(180.), LINE * 2));
+        let mut layout = Layout::new(vec![WrappedLine::default(); 4], bounds, Point::default());
+        assert_eq!(layout.hit(point(px(25.), px(45.))), 1);
+        layout.reveal(3);
+        assert_eq!(layout.scroll.y, LINE * 2);
+        assert_eq!(layout.range_bounds(3..3).origin, point(px(10.), px(44.)));
+        assert_eq!(layout.hit(point(px(25.), px(21.))), 2);
+        assert_eq!(layout.vertical(2, false, &mut None), 1);
+        assert_eq!(layout.vertical(2, true, &mut None), 3);
+        assert!(!layout.scroll_by(point(px(0.), -LINE)));
+        assert!(layout.scroll_by(point(px(0.), LINE * 5)));
+        assert_eq!(layout.scroll.y, px(0.));
+    }
+
+    #[test]
+    fn caret_scrolls_only_at_edges() {
+        assert_eq!(follow(px(0.), px(140.), px(2.), px(100.)), px(42.));
+        assert_eq!(follow(px(42.), px(87.), px(2.), px(100.)), px(42.));
+        assert_eq!(follow(px(42.), px(8.), px(2.), px(100.)), px(8.));
+    }
+}

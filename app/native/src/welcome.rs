@@ -1,0 +1,440 @@
+use super::*;
+use Page::*;
+fn link(cx: &Cx, s: &'static str, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+    action(
+        cx,
+        s,
+        div().py(px(10.)).child(
+            label(s, 15., SECOND)
+                .border_b_1()
+                .border_color(rgb(0x343e48))
+                .hover(|d| d.text_color(rgb(FG)).border_color(rgb(MUTED))),
+        ),
+        a,
+    )
+}
+fn primary(cx: &Cx, s: impl Into<SharedString>, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+    action(
+        cx,
+        "primary",
+        row()
+            .h(px(46.))
+            .px(px(22.))
+            .rounded(px(8.))
+            .bg(rgb(ACCENT))
+            .hover(|d| d.bg(rgb(0xff8a52)))
+            .child(label(s, 15., BG).font_weight(FontWeight::MEDIUM)),
+        a,
+    )
+}
+struct Layout {
+    w: f32,
+    h: f32,
+}
+impl Layout {
+    fn intro(&self, title: impl Into<SharedString>, lede: impl Into<SharedString>) -> Div {
+        let sz = (self.w * 0.036).min(self.h * 0.062).clamp(28., 44.);
+        let body = (self.h * 0.022).clamp(16., 18.);
+        col()
+            .w_full()
+            .child(
+                label(title, sz, FG)
+                    .font_family("BasaltDisplay")
+                    .line_height(px(sz * 1.06))
+                    .mb(px((self.h * 0.02).clamp(10., 18.))),
+            )
+            .child(label(lede, body, 0xaab3ba).max_w(px(body * 32.)).mb(px((self.h * 0.036).clamp(16., 32.))))
+    }
+    fn option(
+        &self,
+        cx: &Cx,
+        id: usize,
+        title: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        a: impl Fn(&mut State) + 'static,
+    ) -> Stateful<Div> {
+        action(
+            cx,
+            ("choice", id),
+            card()
+                .group("choice")
+                .px(px(18.))
+                .py(px((self.h * 0.019).clamp(10., 16.)))
+                .hover(|d| d.bg(rgba(0xff7a3d0d)).border_color(rgba(0xff7a3d73)))
+                .child(
+                    col()
+                        .gap(px(2.))
+                        .child(label(title, 16., FG).font_weight(FontWeight::SEMIBOLD))
+                        .child(label(detail, 14., SECOND)),
+                )
+                .child(label("→", 18., MUTED).group_hover("choice", |d| d.text_color(rgb(ACCENT)))),
+            a,
+        )
+    }
+    fn actions(&self) -> Div {
+        row().gap(px(20.)).mt(px((self.h * 0.034).clamp(16., 28.)))
+    }
+}
+
+impl Desktop {
+    fn content(&self, l: &Layout, cx: &Cx) -> Div {
+        let s = &self.s;
+        let t = &s.setup;
+        let name = if t.paired.is_object() { text(&t.paired["name"]) } else { &t.name };
+        let form = |d: Div, button, back| {
+            d.child(l.actions().child(primary(cx, button, State::advance)).child(link(cx, "Back", move |s| s.go(back))))
+        };
+        let field = |k, title: &'static str| {
+            col().gap(px(6.)).mb(px(14.)).max_w(px(440.)).child(label(title, 14., SECOND)).child(self.field(k))
+        };
+        let ssh = || {
+            l.intro("Set up Basalt on a PC over SSH.","Basalt signs in with your SSH keys, installs itself on the PC and pairs with this Mac. No code needed.")
+        };
+        match s.page {
+            Machines => self.machines(l, cx),
+            Address => {
+                let d = l.intro("Connect by address.", "For a PC that isn't on this network, or doesn't show up.");
+                form(d.child(field("address", "Address")), "Continue", Machines)
+            }
+            Ssh => {
+                let d = ssh()
+                    .child(field("user", "User"))
+                    .child(field("host", "Host"))
+                    .child(field("options", "SSH options, if you need any"));
+                form(d, "Install and connect", Machines)
+            }
+            Pair => {
+                let d=l.intro(format!("Enter the code from {name}."),
+                    "On that PC, run basalt-manager pair and type the code it prints. Or pair over SSH, which needs no code.");
+                let codes = row().gap(px(10.)).children(CODES.iter().enumerate().map(|(i, k)| {
+                    row()
+                        .gap(px(10.))
+                        .when(i > 0, |d| d.child(label("–", 16., MUTED)))
+                        .child(div().w(px(92.)).child(self.field(k)))
+                }));
+                form(
+                    d.child(codes),
+                    if t.busy { "Connecting" } else { "Connect" },
+                    if t.manual { Address } else { Machines },
+                )
+            }
+            Paired => {
+                let title = format!("Paired with “{name}”.");
+                let lead =
+                    format!("This Mac and “{name}” trust each other now. Next, Basalt checks what that PC can run.");
+                l.intro(title, lead).child(l.actions().child(primary(cx, "Continue", State::advance)))
+            }
+            Install => {
+                let done = t.paired.is_object();
+                let header = if done {
+                    l.intro(
+                        "Basalt is installed.",
+                        format!("Basalt is installed on “{name}” and paired with this Mac."),
+                    )
+                } else {
+                    ssh()
+                };
+                let elapsed = self.started.elapsed().as_secs_f32();
+                let actions = l
+                    .actions()
+                    .when(t.busy, |d| d.child(steps::installing(elapsed)))
+                    .when(done, |d| d.child(primary(cx, "Continue", State::advance)))
+                    .when(!t.busy && !done, |d| {
+                        d.child(primary(cx, "Try again", State::install))
+                            .child(link(cx, "Change the address", |s| s.go(Ssh)))
+                    })
+                    .when(!done, |d| d.child(link(cx, "Back", |s| s.go(Machines))));
+                header.child(steps::checklist(&t.steps, elapsed)).child(actions)
+            }
+            Checking => l.intro("Reading the machine.", "").when(!s.error.is_empty(), |d| {
+                d.child(link(cx, "Try again", State::inspect_machine)).child(link(cx, "Back", |s| s.go(Machines)))
+            }),
+            Welcome | Choose => self.recommendation(l, cx),
+            Progress => self.progress(l, cx),
+            Ready => {
+                let rate = label(format!("{:.0} tok/s", t.demo_rate), (l.w * 0.074).clamp(44., 96.), FG);
+                let demo = card()
+                    .flex_col()
+                    .items_start()
+                    .p(px(22.))
+                    .child(label(ASK, 15., SECOND).mb(px(12.)))
+                    .child(label(t.demo_text.clone(), 17., FG));
+                let actions =
+                    l.actions().child(primary(cx, "Start chatting", State::advance)).when(!t.demo_active, |d| {
+                        d.child(link(cx, "Run it again", |s| {
+                            s.stop_demo();
+                            s.demo()
+                        }))
+                    });
+                col()
+                    .child(label(format!("{} is ready on “{}”", s.model(), s.name()), 14., SECOND))
+                    .child(rate.font_family("BasaltDisplay"))
+                    .child(demo)
+                    .child(actions)
+            }
+            _ => unreachable!(),
+        }
+    }
+    pub fn welcome(&self, window: &mut Window, cx: &Cx) -> Div {
+        let size = window.viewport_size();
+        let l = Layout { w: size.width.into(), h: size.height.into() };
+        if self.s.page == Install && self.s.setup.busy {
+            window.request_animation_frame()
+        }
+        let cover = (l.w / 1600.).max(l.h / 900.);
+        let skip = matches!(self.s.page, Checking | Welcome | Progress | Choose | Ready);
+        let fade = |left: f32, width: f32, alpha: u32, beta: u32| {
+            div().absolute().top_0().left(relative(left)).w(relative(width)).h_full().bg(linear_gradient(
+                90.,
+                linear_color_stop(rgba((BG << 8) | alpha), 0.),
+                linear_color_stop(rgba((BG << 8) | beta), 1.),
+            ))
+        };
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(BG))
+            .font_family("Geist")
+            .text_color(rgb(FG))
+            .child(img(self.art.clone()).absolute().right_0().bottom_0().w(px(1600. * cover)).h(px(900. * cover)))
+            .child(fade(0., 0.38, 255, 230))
+            .child(fade(0.38, 0.4, 230, 38))
+            .child(fade(0.78, 0.22, 38, 38))
+            .child(
+                row()
+                    .id("onboarding")
+                    .overflow_y_scroll()
+                    .size_full()
+                    .pt(px(52.))
+                    .px(px((l.w * 0.07).clamp(24., 96.)))
+                    .pb(px((l.h * 0.04).clamp(12., 40.)))
+                    .child(
+                        col()
+                            .w_full()
+                            .max_w(px(if self.s.page == Ready { 820. } else { 700. }))
+                            .flex_none()
+                            .child(self.content(&l, cx))
+                            .when(!self.s.error.is_empty(), |d| d.child(label(self.s.error.clone(), 15., 0xff9b78))),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(52.))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+            )
+            .when(skip, |d| {
+                d.child(action(
+                    cx,
+                    "skip",
+                    div()
+                        .absolute()
+                        .right(px(20.))
+                        .top(px(12.))
+                        .p(px(8.))
+                        .rounded_md()
+                        .hover(|d| d.bg(rgb(LINE)))
+                        .child(label("Skip for now", 14., SECOND)),
+                    |s| {
+                        s.stop_demo();
+                        s.go(Chat)
+                    },
+                ))
+            })
+    }
+    fn machines(&self, l: &Layout, cx: &Cx) -> Div {
+        let s = &self.s;
+        let t = &s.setup;
+        let mut cards = col().gap(px(8.));
+        let mut count = 0;
+        for m in list(&s.machines).iter().filter(|m| m["kind"] != "local") {
+            let v = m.clone();
+            count += 1;
+            cards = cards.child(l.option(
+                cx,
+                count,
+                text(&m["name"]).to_owned(),
+                format!(
+                    "Paired · {}",
+                    if m["kind"] == "ssh" {
+                        format!("ssh {}", text(&m["sshTarget"]))
+                    } else {
+                        text(&m["host"]).to_owned()
+                    }
+                ),
+                move |s| s.select(v.clone()),
+            ));
+        }
+        let mut fresh = false;
+        for m in
+            list(&t.found).iter().filter(|m| !list(&s.machines).iter().any(|p| p["fingerprint"] == m["fingerprint"]))
+        {
+            let v = m.clone();
+            count += 1;
+            fresh = true;
+            let gpus = list(&m["gpus"]).iter().map(text).collect::<Vec<_>>().join(" and ");
+            let detail =
+                [gpus.as_str(), text(&m["host"])].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            cards = cards.child(l.option(cx, count, text(&m["name"]).to_owned(), detail, move |s| s.found(&v)));
+        }
+        l.intro(
+            "Connect to the PC\nwith your NVIDIA GPU.",
+            "Basalt runs on NVIDIA GPUs, so this Mac drives one on your network. Pick it below.",
+        )
+        .child(label("On your network", 14., SECOND).mb(px(10.)))
+        .child(
+            cards.child(l.option(cx, 0, "A PC without Basalt yet", "Set it up over SSH with your keys", |s| s.go(Ssh))),
+        )
+        .when(t.searching || !fresh, |d| {
+            d.child(
+                label(
+                    if t.searching {
+                        "Looking for PCs on your network."
+                    } else {
+                        "No PC with Basalt found on your network yet."
+                    },
+                    14.,
+                    MUTED,
+                )
+                .mt(px(16.)),
+            )
+        })
+        .child(
+            row()
+                .mt(px(10.))
+                .gap(px(24.))
+                .child(link(cx, "Connect by address", |s| s.go(Address)))
+                .when(!t.searching, |d| d.child(link(cx, "Look again", |s| s.go(Machines))))
+                .when(!s.machine.is_null(), |d| d.child(link(cx, "Back", |s| s.go(Settings)))),
+        )
+    }
+    fn recommendation(&self, l: &Layout, cx: &Cx) -> Div {
+        let s = &self.s;
+        let t = &s.setup;
+        let choices = list(&t.choices["setups"]);
+        let other = link(cx, "Set up without a model", |s| s.start_setup(true));
+        if choices.is_empty() {
+            let blockers = list(&t.machine["blockers"])
+                .iter()
+                .map(|x| x.as_str().unwrap_or_else(|| text(&x["message"])))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return l
+                .intro(
+                    "Check the machine.",
+                    if blockers.is_empty() { "No model is listed for this card.".into() } else { blockers },
+                )
+                .child(
+                    l.actions()
+                        .when(!list(&t.machine["gpus"]).is_empty() && list(&t.machine["blockers"]).is_empty(), |d| {
+                            d.child(other)
+                        })
+                        .child(link(cx, "Check again", State::inspect_machine))
+                        .child(link(cx, "Choose another PC", |s| s.go(Machines))),
+                );
+        }
+        let model = |v: &V| {
+            let id = text(&v["model"]);
+            s.catalog(id)["name"].as_str().unwrap_or(id).to_string()
+        };
+        if s.page == Choose {
+            let mut options = choices.iter().enumerate().collect::<Vec<_>>();
+            options.sort_by_key(|(_, v)| {
+                (v["fit"] == "no", std::cmp::Reverse(v["speed_tps"].as_u64()), v["recommended"] != true)
+            });
+            return l.intro("Choose a model.","Fastest first, the ones that do not fit at the end. Pick one to start. You can download more models any time later.")
+        .child(col().gap(px(8.)).children(options.into_iter().map(|(i,v)|{
+            let detail=if v["fit"]=="no"{format!("Does not fit: {}",text(&v["fit_note"]))}else{format!("up to {} tok/s · {}",v["speed_tps"],bytes(number(&v["pack_gib"])*1073741824.))};
+            l.option(cx,i,model(v),detail,move|s|s.choose(i))
+        }))).child(l.actions().child(link(cx,"Back",|s|s.go(Welcome))).child(other));
+        }
+        let v = t.choice();
+        let title = model(v);
+        let speed = v["speed_tps"].as_f64().map(|n| format!(" at up to {n} tok/s")).unwrap_or_default();
+        l.intro(
+            format!("Your {} can run {title}{speed}.", t.card()),
+            format!(
+                "{} your {}. One click gets the engine, NVIDIA’s libraries and the model, each file checked.",
+                if t.pick == 0 { "The fastest model that fits".into() } else { format!("{title} fits") },
+                t.card()
+            ),
+        )
+        .child(
+            card()
+                .px(px(24.))
+                .py(px(20.))
+                .child(col().child(label(title.clone(), 22., FG).font_weight(FontWeight::SEMIBOLD)).child(label(
+                    text(&v["title"]).to_owned(),
+                    14.,
+                    SECOND,
+                )))
+                .child(
+                    col()
+                        .items_end()
+                        .child(
+                            label(if t.ready { bytes(s.download_bytes()) } else { "Checking".into() }, 30., FG)
+                                .font_family("BasaltDisplay"),
+                        )
+                        .child(label("to download", 14., SECOND)),
+                ),
+        )
+        .child(l.actions().child(primary(cx, format!("Get {title} and start"), State::advance)).child(link(
+            cx,
+            "Choose another model",
+            |s| s.go(Choose),
+        )))
+        .child(row().child(other))
+    }
+    fn progress(&self, l: &Layout, cx: &Cx) -> Div {
+        let s = &self.s;
+        let t = &s.setup;
+        let p = &t.progress;
+        let done = p["state"] == "done";
+        let failed = p["state"] == "failed";
+        let engine = p["engine_only"] == true;
+        let title = if !done {
+            "Setting up"
+        } else if engine {
+            "The engine is ready on"
+        } else {
+            "Basalt is set up on"
+        };
+        l.intro(
+            format!("{title} “{}”.", s.name()),
+            if !done {
+                "You can close this window. Setup keeps going on the PC."
+            } else if engine {
+                "Add a folder with your packs or download a model on the Models page."
+            } else {
+                "Everything is downloaded, checked and loaded. Continue when you are ready."
+            },
+        )
+        .child(col().gap(px(20.)).children(list(&p["lanes"]).iter().map(|lane| {
+            let n = number(&lane["done"]);
+            let total = number(&lane["total"]);
+            let ready = lane["state"] == "done";
+            let fraction = if ready { 1. } else { (n / total.max(1.)).clamp(0., 1.) as f32 };
+            col()
+                .gap(px(6.))
+                .child(row().justify_between().child(label(text(&lane["label"]).to_owned(), 15., FG)).child(label(
+                    if ready { "Done".to_string() } else { format!("{} of {}", bytes(n), bytes(total)) },
+                    14.,
+                    SECOND,
+                )))
+                .child(
+                    div()
+                        .bg(rgb(LINE))
+                        .h(px(4.))
+                        .child(div().bg(rgb(if ready { 0x8fc79a } else { ACCENT })).h_full().w(relative(fraction))),
+                )
+        })))
+        .when(failed, |d| d.child(label(text(&p["error"]).to_owned(), 15., 0xff9b78)))
+        .when(failed || done, |d| {
+            d.child(l.actions().child(primary(cx, if done { "Continue" } else { "Try again" }, State::advance)))
+        })
+    }
+}

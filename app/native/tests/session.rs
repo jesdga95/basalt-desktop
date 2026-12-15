@@ -1,0 +1,114 @@
+use basalt_desktop::{chat::held, state::*};
+use serde_json::Value as V;
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+#[test]
+#[ignore = "run with node scripts/test-native.mjs from app"]
+fn local_machine_to_approval() {
+    let env = |key| std::env::var(key).unwrap();
+    let mut host =
+        Command::new("node").arg(env("E2E_HOST")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = host.stdin.take().unwrap();
+    let output = host.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            let v: V = serde_json::from_str(&line.unwrap()).unwrap();
+            if tx.send(v).is_err() {
+                return;
+            }
+        }
+    });
+    let wait = |s: &mut State, tag: &str, done: fn(&State) -> bool| {
+        let until = std::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            for request in s.outbox.drain(..) {
+                writeln!(input, "{request}").unwrap()
+            }
+            assert!(s.error.is_empty(), "{tag}: {}", s.error);
+            if done(s) {
+                eprintln!("Passed {tag}");
+                break;
+            }
+            let packet = rx
+                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_else(|_| panic!("{tag} timed out on {:?}", s.page));
+            s.receive(packet);
+        }
+    };
+    let mut wait = wait;
+    let mut s = State::default();
+    s.begin();
+    wait(&mut s, "discovery", |s| s.setup.found.is_array());
+    s.go(Page::Address);
+    s.fields.insert("address", format!("127.0.0.1:{}", env("E2E_BOX_PORT")));
+    s.advance();
+    s.code(0, &env("E2E_BOX_CODE"));
+    s.advance();
+    wait(&mut s, "pairing", |s| s.page == Page::Paired);
+    s.advance();
+    wait(&mut s, "routing", |s| s.page == Page::Engine && s.connected);
+    s.go(Page::Settings);
+    wait(&mut s, "server settings", |s| {
+        s.data("/m/v1/settings")["name"] == "Test server"
+            && s.data("/m/v1/storage").is_object()
+            && s.data("/m/v1/devices").is_array()
+    });
+    s.edit_config(text(&s.config["text"]).to_owned());
+    s.check_config();
+    wait(&mut s, "config validation", |s| s.data("check")["valid"] == true);
+    s.go(Page::Models);
+    wait(&mut s, "model inventory", |s| list(&s.models["local"]).iter().any(|p| p["file"] == "fake.basalt"));
+    s.server_op("start");
+    wait(&mut s, "fake engine", |s| !s.model().is_empty());
+    s.go(Page::Chat);
+    s.folder(env("E2E_WORK_DIR"));
+    wait(&mut s, "local workspace", |s| s.chat.folder.is_object());
+    s.show_panel(Panel::Files);
+    wait(&mut s, "file tree", |s| !list(&s.data("tree")["entries"]).is_empty());
+    s.project_get("file?path=greet.txt", "viewer");
+    wait(&mut s, "file viewer", |s| s.data("viewer")["text"] == "Hello world\n");
+    s.attach(&format!("{}/greet.txt", env("E2E_WORK_DIR")));
+    wait(&mut s, "text attachment", |s| s.chat.files.first().is_some_and(|v| v["text"] == "Hello world\n"));
+    s.fields.insert("message", "hello".into());
+    s.send(false);
+    wait(&mut s, "streamed greeting", |s| {
+        !s.chat.streaming && s.chat.turns.iter().any(|v| text(&v["content"]).contains("Hello from the fake engine"))
+    });
+    s.fields.insert("message", "[edit] greet".into());
+    s.send(false);
+    wait(&mut s, "edit approval", |s| !held(&s.chat.turns).is_empty());
+    let read = || std::fs::read_to_string(std::path::Path::new(&env("E2E_WORK_DIR")).join("greet.txt")).unwrap();
+    assert_eq!(read(), "Hello world\n");
+    let id = text(&held(&s.chat.turns)[0]["id"]).to_owned();
+    s.decide(false, id, true, None);
+    wait(&mut s, "approved edit", |s| !s.chat.streaming && held(&s.chat.turns).is_empty());
+    assert_eq!(read(), "Hi world\n");
+    s.show_panel(Panel::Changes);
+    wait(&mut s, "git status and history", |s| {
+        !list(&s.data("git")["unstaged"]).is_empty() && !list(&s.data("history")["commits"]).is_empty()
+    });
+    s.project_get("git/diff?path=greet.txt&staged=false", "diff");
+    wait(&mut s, "edit diff", |s| text(&s.data("diff")["diff"]).contains("+Hi world"));
+    s.git("stage", serde_json::json!({"paths":["greet.txt"]}));
+    wait(&mut s, "stage file", |s| !list(&s.data("git")["staged"]).is_empty());
+    s.git("unstage", serde_json::json!({"paths":["greet.txt"]}));
+    wait(&mut s, "unstage file", |s| list(&s.data("git")["staged"]).is_empty());
+    let id = s.chat.id.clone();
+    s.open_chat(String::new());
+    s.open_chat(id);
+    wait(&mut s, "reopen history", |s| !s.chat.turns.is_empty() && s.chat.folder.is_object());
+    s.fields.insert("message", "[slow]".into());
+    s.send(false);
+    wait(&mut s, "stream in progress", |s| s.chat.turns.iter().any(|t| t["content"] == "[slow]"));
+    s.stop(false);
+    wait(&mut s, "stop reply", |s| !s.chat.streaming);
+    s.server_op("stop");
+    wait(&mut s, "engine stopped", |s| s.server["state"] == "stopped");
+    drop(input);
+    assert!(host.wait().unwrap().success());
+}

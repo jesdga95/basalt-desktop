@@ -1,0 +1,84 @@
+use super::{CODES, Desktop, Page, input, io, json};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+fn window(cx: &mut TestAppContext, page: Page) -> (Entity<Desktop>, &mut VisualTestContext) {
+    cx.update(input::bindings);
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let mut ui = Desktop::build(w, cx, Box::new(io::sink()));
+        ui.s.go(page);
+        ui.sync(w, cx);
+        ui
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+#[gpui::test]
+fn ssh_focus_order_and_clipboard(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Ssh);
+    cx.simulate_keystrokes("a b c tab b o x");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.field("user"), "abc");
+        assert_eq!(s.field("host"), "box");
+    });
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a cmd-c shift-tab cmd-a cmd-v"
+    } else {
+        "ctrl-a ctrl-c shift-tab ctrl-a ctrl-v"
+    });
+    cx.update(|_, app| assert_eq!(view.read(app).s.field("user"), "box"));
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| assert_eq!(view.read(app).s.page, Page::Machines));
+}
+#[gpui::test]
+fn pairing_moves_between_groups(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Pair);
+    cx.simulate_keystrokes("a b 3 d e 6 f g 9");
+    cx.update(|_, app| assert_eq!(CODES.map(|k| view.read(app).s.field(k)), ["AB3", "DE6", "FG9"]));
+}
+#[gpui::test]
+fn composer_accepts_newlines_and_toggles_sidebar(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.focus = Some("message");
+            ui.sync(w, cx)
+        })
+    });
+    cx.simulate_keystrokes("a shift-enter b");
+    cx.update(|_, app| assert_eq!(view.read(app).s.field("message"), "a\nb"));
+    cx.simulate_keystrokes("cmd-b");
+    cx.update(|_, app| assert!(view.read(app).s.side_off));
+}
+#[gpui::test]
+fn render_every_route(cx: &mut TestAppContext) {
+    use Page::*;
+    let (view, cx) = window(cx, Machines);
+    for page in [
+        Address, Ssh, Pair, Paired, Install, Checking, Welcome, Choose, Progress, Ready, Chat, Models, Engine, Settings,
+    ] {
+        cx.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.setup.choices = json!({"setups":[{"model":"test","speed_tps":50}]});
+                ui.s.go(page);
+                ui.sync(w, cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+}
+#[gpui::test]
+fn back_from_pairing_keeps_the_address(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Address);
+    cx.simulate_keystrokes("b o x enter a b c backspace backspace");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.page, Page::Pair);
+        assert_eq!(s.field("code0"), "AB");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.page, Page::Address);
+        assert_eq!(s.field("address"), "box")
+    });
+}

@@ -1,0 +1,304 @@
+mod conversation;
+mod pages;
+mod panels;
+use basalt_desktop::state::list;
+mod input;
+mod shell;
+mod steps;
+mod welcome;
+use basalt_desktop::{
+    onboarding::{ASK, CODES},
+    state::*,
+};
+use gpui::{prelude::*, *};
+use input::{Input, InputEvent};
+use serde_json::{Value as V, json};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    io::{self, BufRead, Write},
+    sync::Arc,
+    time::Instant,
+};
+type Cx<'a> = Context<'a, Desktop>;
+struct Desktop {
+    out: Box<dyn Write>,
+    s: State,
+    focus: FocusHandle,
+    art: Arc<Image>,
+    started: Instant,
+    inputs: HashMap<&'static str, Entity<Input>>,
+}
+const FIELDS: &[(&str, &str)] = &[
+    ("address", "192.168.1.40 or server.local"),
+    ("host", "server.local"),
+    ("user", "admin"),
+    ("options", "-p 2222 -i ~/.ssh/server"),
+    ("code0", ""),
+    ("code1", ""),
+    ("code2", ""),
+    ("message", "Message Basalt"),
+    ("salty", "Ask Salty"),
+    ("config", ""),
+    ("reason", "Tell Basalt why"),
+    ("commit", "Commit message"),
+    ("path", "Path"),
+    ("search", "Search"),
+    ("filter", "Filter"),
+    ("rename", "Name"),
+];
+impl Desktop {
+    fn new(window: &mut Window, cx: &mut Cx) -> Self {
+        let (tx, rx) = async_channel::bounded::<V>(256);
+        std::thread::spawn(move || {
+            for line in io::stdin().lock().lines().map_while(Result::ok) {
+                match serde_json::from_str(&line) {
+                    Ok(packet) => {
+                        if tx.send_blocking(packet).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Service message: {e}");
+                        break;
+                    }
+                }
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(packet) = rx.recv().await {
+                if this
+                    .update_in(cx, |ui, w, cx| {
+                        ui.s.receive(packet);
+                        ui.sync(w, cx)
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+        let mut ui = Self::build(window, cx, Box::new(io::stdout()));
+        ui.s.begin();
+        ui.sync(window, cx);
+        ui
+    }
+    fn build(window: &mut Window, cx: &mut Cx, out: Box<dyn Write>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window);
+        let mut inputs = HashMap::new();
+        for &(key, hint) in FIELDS {
+            let field = cx.new(|cx| {
+                let mut input = Input::new(cx);
+                input.set_multiline(matches!(key, "message" | "salty" | "config"));
+                if CODES.contains(&key) {
+                    input.replace_on_paste();
+                }
+                input.set_mono(matches!(key, "address" | "config" | "path" | "options") || CODES.contains(&key));
+                input.set_font_size(if CODES.contains(&key) {
+                    22.
+                } else if key == "config" {
+                    13.
+                } else {
+                    15.
+                });
+                input.placeholder(hint, cx);
+                input
+            });
+            cx.subscribe_in(&field, window, move |ui, field, ev: &InputEvent, w, cx| {
+                match ev {
+                    InputEvent::Changed => {
+                        let value = field.read(cx).text().to_owned();
+                        if let Some(i) = CODES.iter().position(|k| *k == key) {
+                            ui.s.code(i, &value)
+                        } else {
+                            ui.s.fields.insert(key, value);
+                        }
+                    }
+                    InputEvent::Submit => match key {
+                        "message" | "salty" => ui.s.send(key == "salty"),
+                        "path" => ui.s.browse(ui.s.field(key).into()),
+                        "config" => ui.s.check_config(),
+                        _ => ui.s.advance(),
+                    },
+                    InputEvent::Escape => ui.back(),
+                    InputEvent::EmptyBackspace => {
+                        if let Some(i) = CODES.iter().position(|k| *k == key)
+                            && i > 0
+                        {
+                            ui.s.focus = Some(CODES[i - 1])
+                        }
+                    }
+                    InputEvent::Tab(reverse) => {
+                        let keys = match key {
+                            "user" | "host" | "options" => &["user", "host", "options"],
+                            _ => &CODES,
+                        };
+                        if let Some(i) = keys.iter().position(|k| *k == key) {
+                            ui.s.focus = Some(keys[(i + if *reverse { 2 } else { 1 }) % 3])
+                        }
+                    }
+                }
+                ui.sync(w, cx)
+            })
+            .detach();
+            inputs.insert(key, field);
+        }
+        Self {
+            out,
+            s: State::default(),
+            inputs,
+            focus,
+            started: Instant::now(),
+            art: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/contours.png").to_vec())),
+        }
+    }
+    fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
+        for (&k, e) in &self.inputs {
+            let val = self.s.field(k);
+            if e.read(cx).text() != val {
+                e.update(cx, |i, cx| i.set_text(val, cx));
+            }
+        }
+        if let Some(k) = self.s.focus.take()
+            && let Some(e) = self.inputs.get(k)
+        {
+            e.focus_handle(cx).focus(w);
+        }
+        let out = &mut self.out;
+        for packet in self.s.outbox.drain(..) {
+            if writeln!(out, "{packet}").is_err() {
+                cx.quit();
+                break;
+            }
+        }
+        cx.notify()
+    }
+    fn back(&mut self) {
+        use Page::*;
+        let s = &mut self.s;
+        if s.modal.take().is_some() {
+            s.error.clear();
+            return;
+        }
+        if s.menu {
+            s.menu = false;
+            return;
+        }
+        match s.page {
+            Ssh | Address => s.go(Machines),
+            Pair => s.go(if s.setup.manual { Address } else { Machines }),
+            Choose => s.go(Welcome),
+            Install if !s.setup.busy => s.go(Ssh),
+            _ if s.page.shell() => s.show_panel(Panel::Closed),
+            _ => {}
+        }
+    }
+    fn keyboard(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        match e.keystroke.key.as_str() {
+            "q" if e.keystroke.modifiers.platform => cx.quit(),
+            "b" if e.keystroke.modifiers.platform && self.s.page.shell() => self.s.side_off = !self.s.side_off,
+            "escape" => self.back(),
+            "enter" if !self.s.page.shell() => self.s.advance(),
+            _ => return,
+        }
+        self.sync(w, cx)
+    }
+    fn field(&self, key: &'static str) -> Div {
+        div()
+            .w_full()
+            .min_w_0()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .px(px(13.))
+            .py(px(10.))
+            .bg(rgba(0x151a1fd1))
+            .child(self.inputs[key].clone())
+    }
+}
+impl Render for Desktop {
+    fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let body = if self.s.page.shell() { self.shell(cx) } else { self.welcome(w, cx) };
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .font_family("Geist")
+            .text_color(rgb(FG))
+            .bg(rgb(BG))
+            .on_key_down(cx.listener(Self::keyboard))
+            .child(body)
+    }
+}
+fn action(cx: &Cx, id: impl Into<ElementId>, d: Div, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+    d.id(id).cursor_pointer().on_click(cx.listener(move |ui, _, w, cx| {
+        a(&mut ui.s);
+        ui.sync(w, cx)
+    }))
+}
+const BG: u32 = 0x0e1114;
+const FG: u32 = 0xe9ecee;
+const SECOND: u32 = 0x9aa4ad;
+const MUTED: u32 = 0x7d8790;
+const ACCENT: u32 = 0xff7a3d;
+const LINE: u32 = 0x28313a;
+fn col() -> Div {
+    div().flex().flex_col()
+}
+fn row() -> Div {
+    div().flex().items_center()
+}
+fn label(s: impl Into<SharedString>, size: f32, c: u32) -> Div {
+    div().text_size(px(size)).line_height(px(size * 1.5)).text_color(rgb(c)).child(s.into())
+}
+fn card() -> Div {
+    row().w_full().justify_between().bg(rgba(0x151a1fd1)).rounded(px(8.)).border_1().border_color(rgb(LINE))
+}
+fn main() {
+    Application::new().with_assets(Icons).run(|cx: &mut App| {
+        input::bindings(cx);
+        cx.text_system()
+            .add_fonts(vec![
+                Cow::Borrowed(include_bytes!("../assets/geist.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/geist-mono.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/display.ttf")),
+            ])
+            .expect("Embedded Geist fonts");
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(960.), px(640.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Basalt".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(18.), px(20.))),
+                }),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| Desktop::new(window, cx)),
+        )
+        .expect("Could not open Basalt");
+        cx.activate(true);
+    });
+}
+struct Icons;
+impl AssetSource for Icons {
+    fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(vec![])
+    }
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        let data: Option<&'static str> = include!(concat!(env!("OUT_DIR"), "/icons.rs"));
+        Ok(data.map(|s| Cow::Borrowed(s.as_bytes())))
+    }
+}
+#[cfg(test)]
+mod window_tests;

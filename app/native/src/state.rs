@@ -1,0 +1,369 @@
+// The renderer owns presentation state. Only the service host can resolve a machine endpoint.
+use crate::{chat::Conversation, onboarding::Setup};
+use serde_json::{Value as V, json};
+use std::collections::{HashMap, VecDeque};
+
+pub fn text(v: &V) -> &str {
+    v.as_str().unwrap_or_default()
+}
+pub fn list(v: &V) -> &[V] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+pub fn number(v: &V) -> f64 {
+    v.as_f64().unwrap_or_default()
+}
+pub fn encode(s: &str) -> String {
+    urlencoding::encode(s).into_owned()
+}
+pub fn bytes(n: f64) -> String {
+    if n >= 1e12 {
+        format!("{:.2} TB", n / 1e12)
+    } else if n >= 1e9 {
+        format!("{:.1} GB", n / 1e9)
+    } else {
+        format!("{:.0} MB", n / 1e6)
+    }
+}
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    #[default]
+    Machines,
+    Address,
+    Ssh,
+    Pair,
+    Paired,
+    Install,
+    Checking,
+    Welcome,
+    Choose,
+    Progress,
+    Ready,
+    Chat,
+    Models,
+    Engine,
+    Settings,
+}
+impl Page {
+    pub fn shell(self) -> bool {
+        matches!(self, Self::Chat | Self::Engine | Self::Models | Self::Settings)
+    }
+}
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Panel {
+    #[default]
+    Closed,
+    Files,
+    Changes,
+    Salty,
+}
+
+type Reply = Box<dyn FnOnce(&mut State, Result<V, String>)>;
+#[derive(Default)]
+pub struct State {
+    pub page: Page,
+    pub panel: Panel,
+    pub parked: Panel,
+    pub side_off: bool,
+    pub menu: bool,
+    pub machines: V,
+    pub machine: V,
+    pub gpu_here: bool,
+    pub connected: bool,
+    pub server: V,
+    pub frame: V,
+    pub hardware: V,
+    pub engine: V,
+    pub config: V,
+    pub models: V,
+    pub logs: VecDeque<String>,
+    pub downloads: HashMap<String, V>,
+    pub setup: Setup,
+    pub chat: Conversation,
+    pub salty: Conversation,
+    pub chats: V,
+    pub folders: V,
+    pub error: String,
+    pub notice: String,
+    pub fields: HashMap<&'static str, String>,
+    pub cache: HashMap<String, V>,
+    pub modal: Option<String>,
+    pub focus: Option<&'static str>,
+    pub outbox: Vec<V>,
+    next: u64,
+    pending: HashMap<u64, Reply>,
+    connecting: usize,
+    started: bool,
+}
+impl State {
+    pub fn field(&self, key: &str) -> &str {
+        self.fields.get(key).map(String::as_str).unwrap_or_default()
+    }
+    pub fn data(&self, key: &str) -> &V {
+        self.cache.get(key).unwrap_or(&V::Null)
+    }
+    pub fn name(&self) -> &str {
+        text(&self.machine["name"])
+    }
+    pub fn model(&self) -> &str {
+        if self.server["state"] != "running" {
+            return "";
+        }
+        if let Some(m) = list(&self.frame["models"]).iter().find(|m| m["status"]["value"] == "loaded") {
+            return text(&m["id"]);
+        }
+        if matches!(text(&self.frame["live"]["state"]), "starting" | "loading") {
+            return "";
+        }
+        text(&self.frame["engine"]["model"])
+    }
+    pub fn configured(&self) -> bool {
+        text(&self.config["text"]).split("\"model\"").skip(1).any(|s| s.trim_start().starts_with(':'))
+    }
+    pub fn request(
+        &mut self,
+        channel: &str,
+        args: V,
+        reply: impl FnOnce(&mut State, Result<V, String>) + 'static,
+    ) -> u64 {
+        self.next += 1;
+        self.pending.insert(self.next, Box::new(reply));
+        self.outbox.push(json!({"id":self.next,"channel":channel,"args":args}));
+        self.next
+    }
+    pub fn call(&mut self, channel: &str, args: V, ok: impl FnOnce(&mut State, V) + 'static) {
+        self.request(channel, args, move |s, r| match r {
+            Ok(v) => ok(s, v),
+            Err(e) => s.error = e,
+        });
+    }
+    pub fn get(&mut self, route: &str, ok: impl FnOnce(&mut State, V) + 'static) {
+        let channel = if route.starts_with("/a/") { "agent:request" } else { "manager:request" };
+        self.call(channel, json!(["GET", route]), ok);
+    }
+    pub fn fetch(&mut self, route: &str) {
+        let key = route.to_owned();
+        self.get(route, move |s, v| {
+            s.cache.insert(key, v);
+        });
+    }
+    pub fn post(&mut self, path: &str, body: V, ok: impl FnOnce(&mut State, V) + 'static) {
+        let channel = if path.starts_with("/a/") { "agent:request" } else { "manager:request" };
+        self.call(channel, json!(["POST", path, body]), ok);
+    }
+    pub fn receive(&mut self, packet: V) {
+        if let Some(id) = packet["id"].as_u64() {
+            if let Some(cb) = self.pending.remove(&id) {
+                let r = &packet["reply"];
+                cb(self, if r["ok"] == true { Ok(r["value"].clone()) } else { Err(text(&r["error"]).to_owned()) });
+            }
+            return;
+        }
+        let v = &packet["data"];
+        match text(&packet["event"]) {
+            "stream:status" => {
+                self.connected = v["state"] == "open";
+                if !self.connected {
+                    self.error = text(&v["error"]).into()
+                }
+            }
+            "stream:message" => self.stream(v),
+            "agent:event" => self.agent_event(v),
+            "pair:progress" => self.setup.report(v),
+            _ => self.error = "Unknown service message.".into(),
+        }
+    }
+    fn stream(&mut self, v: &V) {
+        match text(&v["type"]) {
+            "state" => self.frame = v["data"].clone(),
+            "hardware" => self.hardware = v["data"].clone(),
+            "server" => {
+                self.server = v.clone();
+                if v["state"] != "running" {
+                    self.frame = V::Null;
+                }
+                self.send_queued();
+            }
+            "setup" => self.setup_update(v.clone()),
+            "config" => self.get("/m/v1/config", |s, v| s.config = v),
+            "log" => {
+                for l in list(&v["lines"]) {
+                    self.logs.push_back(text(&l["text"]).into());
+                    if self.logs.len() > 2000 {
+                        self.logs.pop_front();
+                    }
+                }
+            }
+            "download" | "job" => {
+                self.downloads.insert(text(&v["id"]).into(), v.clone());
+                if self.page == Page::Models && v["state"] == "done" {
+                    self.refresh_models()
+                }
+            }
+            _ => {}
+        }
+        if v["type"] == "state" {
+            self.send_queued()
+        }
+    }
+    pub fn begin(&mut self) {
+        self.call("agent:subscribe", json!([]), |_, _| {});
+        self.call("pair:gpu", json!([]), |s, v| {
+            s.gpu_here = v == true;
+            s.call("machines:list", json!([]), |s, v| {
+                s.machines = v;
+                s.call("machines:current", json!([]), |s, m| {
+                    if !m.is_null() {
+                        s.connect(m)
+                    } else if s.gpu_here && list(&s.machines).is_empty() {
+                        s.local()
+                    } else {
+                        s.discover()
+                    }
+                });
+            });
+        });
+    }
+    pub fn local(&mut self) {
+        self.page = Page::Checking;
+        self.request("pair:local", json!([]), |s, r| match r {
+            Ok(m) => s.connect(m),
+            Err(e) => {
+                s.discover();
+                s.error = e;
+            }
+        });
+    }
+    pub fn select(&mut self, m: V) {
+        self.menu = false;
+        self.call("machines:select", json!([m["id"]]), move |s, _| s.connect(m));
+    }
+    fn connect(&mut self, m: V) {
+        // Late replies from the previous server cannot populate the new view.
+        self.pending.clear();
+        self.machine = m;
+        self.page = Page::Checking;
+        self.connected = false;
+        self.started = false;
+        self.setup = Setup::default();
+        self.salty = Conversation::default();
+        self.frame = V::Null;
+        self.hardware = V::Null;
+        self.server = V::Null;
+        self.engine = V::Null;
+        self.config = V::Null;
+        self.models = V::Null;
+        self.cache.clear();
+        self.logs.clear();
+        self.downloads.clear();
+        self.error.clear();
+        self.modal = None;
+        self.panel = Panel::Closed;
+        self.call("machines:list", json!([]), |s, v| s.machines = v);
+        self.call("stream:subscribe", json!([]), |_, _| {});
+        self.load_chats();
+        self.connecting = 4;
+        for key in ["engine", "server", "config", "setup"] {
+            self.request("manager:request", json!(["GET", format!("/m/v1/{key}")]), move |s, r| {
+                match r {
+                    Ok(v) => match key {
+                        "engine" => s.engine = v,
+                        "server" => s.server = v,
+                        "config" => s.config = v,
+                        _ => s.setup.progress = v,
+                    },
+                    Err(e) => s.error = e,
+                }
+                s.connecting -= 1;
+                if s.connecting == 0 && !s.started {
+                    s.started = true;
+                    if !s.error.is_empty() {
+                        s.page = Page::Checking;
+                        return;
+                    }
+                    let start = s.start_page();
+                    if start == Page::Checking { s.inspect_machine() } else { s.go(start) }
+                }
+            });
+        }
+    }
+    pub fn start_page(&self) -> Page {
+        if text(&self.engine["active"]).is_empty() {
+            return Page::Checking;
+        }
+        if self.configured() {
+            return if self.server["state"] == "running" { Page::Chat } else { Page::Engine };
+        }
+        let p = &self.setup.progress;
+        if matches!(text(&p["state"]), "idle" | "") || p["state"] == "done" && p["engine_only"] == true {
+            Page::Models
+        } else {
+            Page::Checking
+        }
+    }
+    pub fn go(&mut self, page: Page) {
+        self.menu = false;
+        self.modal = None;
+        self.error.clear();
+        self.notice.clear();
+        if page != Page::Chat && matches!(self.panel, Panel::Files | Panel::Changes) {
+            self.parked = self.panel;
+            self.panel = Panel::Closed;
+        } else if page == Page::Chat && self.panel == Panel::Closed {
+            self.panel = std::mem::take(&mut self.parked)
+        }
+        let previous = self.page;
+        self.page = page;
+        match page {
+            Page::Models => self.refresh_models(),
+            Page::Engine => self.refresh_engine(),
+            Page::Settings => self.refresh_settings(),
+            Page::Machines => self.discover(),
+            Page::Chat => self.load_chats(),
+            Page::Address => {
+                if previous != Page::Pair {
+                    self.fields.remove("address");
+                }
+                self.focus = Some("address")
+            }
+            Page::Ssh => self.focus = Some("user"),
+            Page::Pair => {
+                self.setup.paired = V::Null;
+                for key in ["code0", "code1", "code2"] {
+                    self.fields.remove(key);
+                }
+                self.focus = Some("code0")
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn opening_route_matches_the_machine() {
+        let mut s = State::default();
+        assert_eq!(s.start_page(), Page::Checking);
+        s.engine = json!({"active":"v1"});
+        assert_eq!(s.start_page(), Page::Models);
+        for state in ["running", "failed", "done"] {
+            s.setup.progress = json!({"state":state});
+            assert_eq!(s.start_page(), Page::Checking);
+        }
+        s.setup.progress["engine_only"] = json!(true);
+        assert_eq!(s.start_page(), Page::Models);
+        s.config = json!({"text":"{ \"models\":[{\"model\" : \"abc\"}]}"});
+        assert_eq!(s.start_page(), Page::Engine);
+        s.server = json!({"state":"running"});
+        assert_eq!(s.start_page(), Page::Chat);
+    }
+    #[test]
+    fn switching_discards_outdated_requests() {
+        let mut s = State::default();
+        s.get("/m/v1/server", |s, r| s.server = r);
+        s.connect(json!({"name":"other"}));
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"state":"running"}}}));
+        assert!(s.server.is_null());
+    }
+}

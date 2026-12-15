@@ -1,0 +1,116 @@
+// Native equivalents of the onboarding SVG paths in dom.ts and steps.ts.
+use super::*;
+use lyon_tessellation::{LineCap, LineJoin};
+
+const HEX: [(f32, f32); 6] = [(5., 0.3), (9.5, 2.9), (9.5, 8.1), (5., 10.7), (0.5, 8.1), (0.5, 2.9)];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Pending,
+    Failed,
+    Running(f32),
+    Done,
+}
+
+fn stroke(window: &mut Window, points: &[Point<Pixels>], width: f32, color: Rgba, closed: bool) {
+    let style =
+        StrokeOptions::default().with_line_width(width).with_line_cap(LineCap::Round).with_line_join(LineJoin::Round);
+    let mut path = PathBuilder::default().with_style(PathStyle::Stroke(style));
+    path.move_to(points[0]);
+    for &p in &points[1..] {
+        path.line_to(p);
+    }
+    if closed {
+        path.close();
+    }
+    window.paint_path(path.build().expect("valid step icon path"), color);
+}
+
+fn mark(state: Mark) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            if state == Mark::Failed {
+                for sign in [-1., 1.] {
+                    let offset = point(px(3.5), px(3.5 * sign));
+                    stroke(window, &[center - offset, center + offset], 1.35, rgb(0xe0786c), false);
+                }
+                return;
+            }
+            if state == Mark::Done {
+                // Electron uses a 24-unit viewBox displayed at 16px.
+                let scale = 16. / 24.;
+                let check = [(5., 12.5), (9.5, 17.), (19., 7.5)]
+                    .map(|(x, y)| center + point(px((x - 12.) * scale), px((y - 12.) * scale)));
+                stroke(window, &check, 2. * scale, rgb(0x8fc79a), false);
+                return;
+            }
+            let scale = 14. / 12.;
+            let hex = HEX.map(|(x, y)| center + point(px((x - 5.) * scale), px((y - 5.5) * scale)));
+            stroke(window, &hex, scale, rgb(if state == Mark::Pending { 0x3a3d42 } else { 0x4a4c52 }), true);
+            if let Mark::Running(seconds) = state {
+                // The 22% dash traverses the outline once every 1.4 seconds.
+                let start = (seconds / 1.4).fract() * 6.;
+                let end = start + 0.22 * 6.;
+                let at = |pos: f32| {
+                    let i = pos.floor() as usize % 6;
+                    hex[i] + (hex[(i + 1) % 6] - hex[i]) * pos.fract()
+                };
+                let mut dash = vec![at(start)];
+                for i in start.floor() as usize + 1..end.ceil() as usize {
+                    dash.push(hex[i % 6])
+                }
+                dash.push(at(end));
+                for (width, alpha) in [(4.6, 22), (2.6, 60), (1.1, 255)] {
+                    stroke(window, &dash, width * scale, rgba(0xffffff00 | alpha), false);
+                }
+            }
+        },
+    )
+    .size(px(16.))
+    .flex_none()
+}
+pub fn installing(elapsed: f32) -> Div {
+    row()
+        .h(px(46.))
+        .px(px(22.))
+        .gap(px(12.))
+        .rounded(px(8.))
+        .bg(rgb(ACCENT))
+        .opacity(0.55)
+        .child(mark(Mark::Running(elapsed)))
+        .child(label("Installing", 15., BG).font_weight(FontWeight::MEDIUM))
+}
+pub fn checklist(steps: &[V], elapsed: f32) -> Div {
+    col().mt(px(4.)).gap(px(7.)).children(steps.iter().map(|step| {
+        let state = if step["done"] == true {
+            Mark::Done
+        } else if step["failed"] == true {
+            Mark::Failed
+        } else if step["done"] == false {
+            Mark::Running(elapsed)
+        } else {
+            Mark::Pending
+        };
+        row()
+            .gap(px(10.))
+            .h(px(22.5))
+            .child(mark(state))
+            .child(
+                label(
+                    text(&step["step"]).to_owned(),
+                    15.,
+                    if step["failed"] == true {
+                        0xe0786c
+                    } else if state == Mark::Pending {
+                        MUTED
+                    } else {
+                        FG
+                    },
+                )
+                .flex_none(),
+            )
+            .child(label(text(&step["output"]).to_owned(), 13., MUTED).font_family("Geist Mono").min_w_0().truncate())
+    }))
+}
