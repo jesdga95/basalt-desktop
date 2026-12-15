@@ -249,7 +249,7 @@ impl Desktop {
                     })),
             )
             .when(!viewing, |d| {
-                d.child(
+                d.child(div().flex_1()).child(
                     action(cx, "settings-salty", icon("hex").measure("settings-salty", cx), |s| ask(s, ""))
                         .tooltip(|_, cx| cx.new(|_| Tip("Ask Salty about this file".into())).into()),
                 )

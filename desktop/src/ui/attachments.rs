@@ -64,7 +64,9 @@ pub fn sent(files: &[V], key: &str, cx: &Cx) -> Div {
     }))
 }
 pub fn draft(files: &[V], salty: bool, cx: &Cx) -> Div {
-    row().flex_wrap().gap(px(6.)).children(files.iter().enumerate().map(|(i, f)| {
+    let section = if salty { "salty-attachments" } else { "chat-attachments" };
+    let list = row().flex_wrap().gap(px(6.)).mb(px(8.)).measure(section, cx);
+    list.children(files.iter().enumerate().map(|(i, f)| {
         let thumb = if let Some(image) = image_data(text(&f["image"])) {
             img(image)
                 .size(px(28.))

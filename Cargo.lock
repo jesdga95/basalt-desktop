@@ -753,6 +753,7 @@ dependencies = [
  "chrono",
  "curve25519-dalek",
  "dirs 6.0.0",
+ "embed-resource",
  "futures-util",
  "gpui",
  "hex",
@@ -829,6 +830,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

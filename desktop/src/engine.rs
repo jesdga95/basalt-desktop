@@ -48,21 +48,23 @@ pub fn tiers(f: &V) -> Option<[f64; 4]> {
 pub fn version(tag: &str) -> Vec<u64> {
     tag.trim_start_matches('v').split(['.', '-']).map(|x| x.parse().unwrap_or_default()).collect()
 }
+pub fn download_fraction(job: &V) -> Option<f64> {
+    let total = number(&job["total"]);
+    (job["step"] == "download" && total > 0.).then(|| (number(&job["done"]) / total).clamp(0., 1.))
+}
 pub fn job_label(job: &V) -> String {
+    if let Some(fraction) = download_fraction(job) {
+        return format!("Downloading {}%", (100. * fraction).floor());
+    }
     match text(&job["step"]) {
-        "download" if number(&job["total"]) > 0. => {
-            return format!(
-                "Downloading {}%",
-                (100. * number(&job["done"]) / number(&job["total"])).clamp(0., 100.).floor()
-            );
-        }
         "download" => "Downloading",
         "python" => "Setting up Python",
         "unpack" => "Unpacking",
-        "check" => "Checking the download",
+        "check" if job["kind"] == "switch" => "Checking the configuration",
+        "check" => "Checking the release",
         "stop" => "Stopping the engine",
-        "swap" => "Switching",
-        "start" => "Starting",
+        "swap" => "Switching versions",
+        "start" => "Starting the engine",
         "health" => "Waiting for the engine",
         _ => "Working",
     }
@@ -97,7 +99,7 @@ impl State {
     }
     pub fn switching(&self) -> bool {
         self.engine["switching"] == true
-            || self.data("switch-busy") == true
+            || self.data("switch-busy").is_string()
             || self.cache.iter().any(|(k, v)| k.starts_with("job/switch-") && v["state"] == "running")
     }
     pub fn switch_info(&self) -> String {
@@ -132,7 +134,8 @@ impl State {
         if self.switching() || self.engine["previous"].as_str().is_none_or(str::is_empty) {
             return;
         }
-        self.cache.insert("switch-busy".into(), json!(true));
+        let tag = text(&self.engine["previous"]).to_owned();
+        self.begin_switch(&tag);
         self.request("manager:request", json!(["POST", "/m/v1/engine/previous"]), |s, r| {
             s.cache.remove("switch-busy");
             if let Err(e) = r {
@@ -140,6 +143,11 @@ impl State {
             }
             s.refresh_engine();
         });
+    }
+    fn begin_switch(&mut self, tag: &str) {
+        self.cache.remove(&format!("job/switch-{tag}"));
+        self.cache.remove(&format!("job/engine-{tag}"));
+        self.cache.insert("switch-busy".into(), json!(tag));
     }
     pub fn confirm_switch(&mut self) {
         if self.modal.as_deref() != Some("switch") || self.switching() {
@@ -151,7 +159,7 @@ impl State {
             return;
         }
         let copy = self.data("fit-version")["kind"] == "unreadable";
-        self.cache.insert("switch-busy".into(), json!(true));
+        self.begin_switch(&tag);
         self.request(
             "manager:request",
             json!(["POST","/m/v1/engine/switch",{"tag":tag,"config":if copy{"copy"}else{"ask"}}]),
@@ -185,7 +193,11 @@ impl State {
     pub(crate) fn job_event(&mut self, v: &V) {
         let id = text(&v["id"]);
         self.cache.insert(format!("job/{id}"), v.clone());
-        if id.starts_with("switch-") && matches!(text(&v["state"]), "done" | "failed") {
+        if let Some(tag) = id.strip_prefix("switch-")
+            && matches!(text(&v["state"]), "done" | "failed")
+        {
+            // A failed switch may leave its nested download without a terminal event.
+            self.cache.remove(&format!("job/engine-{tag}"));
             if v["state"] == "failed" {
                 self.error = text(&v["error"]).into();
             }

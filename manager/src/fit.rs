@@ -160,7 +160,7 @@ pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache:
     }
     let path = cache.join(format!("{hash}.basalt"));
     let done = cache.join(format!("{hash}.ready3")); // Includes GGUF heads and the MTP dense index.
-    if done.exists() && std::fs::metadata(&path).is_ok_and(|m| m.len() == remote.size) {
+    if done.exists() && reusable_stub(&path, remote.size) {
         return Ok(path);
     }
     std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
@@ -192,11 +192,49 @@ pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache:
     Ok(path)
 }
 
+fn reusable_stub(path: &Path, size: u64) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Rebuild older fully allocated stubs on use, preserving them until replacement succeeds.
+        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+        if meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE == 0 {
+            return false;
+        }
+    }
+    meta.is_file() && meta.len() == size
+}
+
 /// A file of `size` bytes that holds `parts` at their offsets and holes everywhere else.
 fn write_sparse(path: &Path, size: u64, parts: &[(u64, Vec<u8>)]) -> Result<(), String> {
     use std::io::{Seek, SeekFrom, Write};
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut f = std::fs::File::create(path).map_err(err)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::{Ioctl::FSCTL_SET_SPARSE, IO::DeviceIoControl};
+
+        // NTFS reserves the full file on extension unless it is marked sparse first.
+        let mut returned = 0;
+        // SAFETY: the file owns this synchronous handle and the operation needs no buffers.
+        let ok = unsafe {
+            DeviceIoControl(
+                f.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(err(std::io::Error::last_os_error()));
+        }
+    }
     f.set_len(size).map_err(err)?;
     for (at, bytes) in parts {
         f.seek(SeekFrom::Start(*at)).map_err(err)?;
@@ -446,7 +484,7 @@ where
         return Ok(v);
     }
     let reclaim = cards.reclaim_flag();
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = crate::engine::command(bin);
     cmd.arg("--model").arg(pack).arg("--serve").args(&args);
     if let Some(r) = &reclaim {
         cmd.arg("--plan-reclaim-mib").arg(r);

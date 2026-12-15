@@ -3,6 +3,14 @@ use std::{env, fs, path::Path};
 fn main() {
     bundle();
     icons();
+    #[cfg(windows)]
+    {
+        println!("cargo:rerun-if-changed=app.rc");
+        println!("cargo:rerun-if-changed=assets/app-icon/icon.ico");
+        embed_resource::compile_for("app.rc", ["basalt-desktop"], embed_resource::NONE)
+            .manifest_required()
+            .expect("Could not embed the Windows application icon");
+    }
 }
 
 fn icons() {

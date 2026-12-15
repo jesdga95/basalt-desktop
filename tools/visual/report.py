@@ -154,6 +154,9 @@ def design_bounds(name, anchors):
     x,y,w,h = rect
     if name in ("send", "salty-submit"):
         return [x+(w-32)/2, y+(h-32)/2, 32, 32]
+    if name.startswith("engine-switch-"):
+        # The hexagon keeps the right inset of the original Switch control.
+        return [x+w-36, y+(h-32)/2, 36, 32]
     if name.startswith("server-") and "server-menu" in anchors:
         left,_,width,_ = anchors["machine-row"]
         menu,_,old_width,_ = anchors["server-menu"]

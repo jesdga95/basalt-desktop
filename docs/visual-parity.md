@@ -93,7 +93,11 @@ The renderer stores decisions against a fingerprint of the measured evidence.
 Engine and Models share recorded states from `fixture.json`. Match the responsive
 request columns, visible card descriptions, hardware, version controls and diagnostics.
 Replay version choices relative to the list because the test font can wrap the text above
-it. The screenshot checks use absolute positions. Check import, settings, search, fit and
+it. The screenshot checks use absolute positions. The version hexagon keeps the right
+inset of the original Switch button. Check the whole row opens the same confirmation,
+the progress track stays inside the card and the hexagon tooltip names the current step.
+Only an installed copy with a verification record earns a VERIFIED chip.
+Check import, settings, search, fit and
 transfer controls independently from their rows. The fixtures cover both memory plans
 and the older engine's unavailable fit preview. Test real fit results, downloads and
 version changes separately on an isolated Manager before marking these flows complete.
