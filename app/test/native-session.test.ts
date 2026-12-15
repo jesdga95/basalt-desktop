@@ -48,3 +48,17 @@ it("cancels an in-flight Manager request when the UI aborts it",async () => {
   await pending;
   expect(service.request).toHaveBeenCalledWith("GET","/m/v1/server",null,expect.objectContaining({aborted:true}));
 });
+
+it("uses the shared benchmark payload and cancels only the requested measurement",async () => {
+  const {service,send,packets}=fixture();
+  await send("benchmark:plan",{models:[{id:"tiny",status:{value:"loaded"}}],live:{state:"idle"}});
+  expect(packets[0]).toMatchObject({reply:{ok:true,value:{ready:true,model:"tiny",busy:false}}});
+  service.request.mockResolvedValueOnce({state:"idle",timings:{predicted_n:42,predicted_per_second:7,prompt_per_second:90}} as {state:string});
+  const step=send("benchmark:step","conv","tiny",-1);
+  await send("manager:abort",-1);
+  await step;
+  expect(service.request).toHaveBeenCalledWith("POST","/v1/chat/completions",expect.objectContaining({model:"tiny",max_tokens:1200}),expect.objectContaining({aborted:true}));
+  expect(packets).toContainEqual(expect.objectContaining({id:2,reply:{ok:true,value:expect.objectContaining({tps:7,n:42})}}));
+  await send("benchmark:step","unknown","tiny",-2);
+  expect(service.request).toHaveBeenCalledTimes(1);
+});

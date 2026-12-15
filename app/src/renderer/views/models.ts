@@ -7,7 +7,7 @@
 // full split (a bar per card, then system RAM) and every KV format's longest context. The list shows at once: the rows'
 // plans run in the background (rowplans.ts), the rows on screen first, and each answer fills its own row. The settings
 // open at once from what the page holds; their plans run ahead of the list's.
-import { benchmark } from "../bench";
+import { benchmark } from "../benchdialog";
 import { confirmDialog, panelDialog } from "../dialog";
 import { esc, hexLoad, ic, size } from "../dom";
 import { alternatives, ctxWord, fixes, kvTable, mark, measuringCell, rowFit, runsMode, split, verdict, whyLine, type Draft, type FitAnswer, type Offered } from "../fit";
