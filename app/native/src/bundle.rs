@@ -47,10 +47,11 @@ impl Asset {
         Ok(path)
     }
 }
-fn executable(path: &Path) -> Result<()> {
+fn executable(_path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let path = _path;
         if path.metadata()?.permissions().mode() & 0o777 != 0o700 {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
         }

@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod agent_view;
 mod attachments;
 mod bench_view;
@@ -28,18 +29,12 @@ use basalt_desktop::{
 use gpui::{prelude::*, *};
 use input::{Input, InputEvent};
 use serde_json::{Value as V, json};
-use std::{
-    borrow::Cow,
-    collections::HashMap,
-    io::{self, BufRead, Write},
-    sync::Arc,
-    time::Instant,
-};
+use std::{borrow::Cow, collections::HashMap, sync::Arc, time::Instant};
 type Cx<'a> = Context<'a, Desktop>;
 struct Desktop {
     #[cfg(target_os = "macos")]
     preview: preview::Slot,
-    out: Box<dyn Write>,
+    host: Option<basalt_desktop::host::Session>,
     s: State,
     focus: FocusHandle,
     focused_modal: Option<String>,
@@ -87,22 +82,23 @@ const FIELDS: &[(&str, &str)] = &[
 ];
 impl Desktop {
     fn new(window: &mut Window, cx: &mut Cx) -> Self {
-        let (tx, rx) = async_channel::bounded::<V>(256);
-        std::thread::spawn(move || {
-            for line in io::stdin().lock().lines().map_while(Result::ok) {
-                match serde_json::from_str(&line) {
-                    Ok(packet) => {
-                        if tx.send_blocking(packet).is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Service message: {e}");
-                        break;
-                    }
-                }
+        let mut ui = Self::build(window, cx);
+        let profile = std::env::var_os("BASALT_NATIVE_PROFILE")
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::data_dir().map(|dir| dir.join("Basalt GPUI")));
+        let Some(profile) = profile else {
+            ui.s.error = "Could not locate the desktop data folder.".into();
+            return ui;
+        };
+        let host = match basalt_desktop::host::Session::start(profile.clone(), Box::new(basalt_desktop::host::System)) {
+            Ok(h) => h,
+            Err(e) => {
+                ui.s.error = format!("Could not start desktop services. {e:#}");
+                return ui;
             }
-        });
+        };
+        let rx = host.events.clone();
+        ui.host = Some(host);
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(packet) = rx.recv().await {
                 if this
@@ -133,19 +129,15 @@ impl Desktop {
             let _ = cx.update(|_, cx| cx.quit());
         })
         .detach();
-        let mut ui = Self::build(window, cx, Box::new(io::stdout()));
-        if let Some(profile) = std::env::var_os("BASALT_NATIVE_PROFILE") {
-            let profile = std::path::PathBuf::from(profile);
-            ui.s.load_composer(profile.join("composer.json"));
-            if let Err(e) = ui.s.bench.load(profile.join("benchmark.json")) {
-                ui.s.error = e
-            }
+        ui.s.load_composer(profile.join("composer.json"));
+        if let Err(e) = ui.s.bench.load(profile.join("benchmark.json")) {
+            ui.s.error = e;
         }
         ui.s.begin();
         ui.sync(window, cx);
         ui
     }
-    fn build(window: &mut Window, cx: &mut Cx, out: Box<dyn Write>) -> Self {
+    fn build(window: &mut Window, cx: &mut Cx) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
         let mut inputs = HashMap::new();
@@ -254,7 +246,7 @@ impl Desktop {
         Self {
             #[cfg(target_os = "macos")]
             preview: Default::default(),
-            out,
+            host: None,
             s: State::default(),
             inputs,
             transcripts: Default::default(),
@@ -319,10 +311,11 @@ impl Desktop {
                 });
             }));
         }
-        let out = &mut self.out;
         for packet in self.s.outbox.drain(..) {
-            if writeln!(out, "{packet}").is_err() {
-                cx.quit();
+            if let Some(host) = &self.host
+                && host.requests.try_send(packet).is_err()
+            {
+                self.s.error = "Desktop services stopped. Restart Basalt.".into();
                 break;
             }
         }

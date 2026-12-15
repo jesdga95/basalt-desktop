@@ -1,33 +1,38 @@
-use basalt_desktop::{chat::held, state::*};
+mod support;
+use basalt_desktop::{chat::held, host::Session, state::*};
 use serde_json::Value as V;
-use std::{
-    io::{BufRead, BufReader, Write},
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::time::Duration;
+use support::Memory;
 
 #[test]
 #[ignore = "run with node scripts/test-native.mjs from app"]
 fn local_machine_to_approval() {
     let env = |key| std::env::var(key).unwrap();
-    let mut host =
-        Command::new("node").arg(env("E2E_HOST")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    let mut input = host.stdin.take().unwrap();
-    let output = host.stdout.take().unwrap();
+    let host = Session::start(env("BASALT_E2E_USER_DATA").into(), Box::<Memory>::default()).unwrap();
+    let output = host.events.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in BufReader::new(output).lines() {
-            let v: V = serde_json::from_str(&line.unwrap()).unwrap();
+        while let Ok(v) = output.recv_blocking() {
             if tx.send(v).is_err() {
-                return;
+                break;
             }
         }
     });
     let wait = |s: &mut State, tag: &str, done: fn(&State) -> bool| {
         let until = std::time::Instant::now() + Duration::from_secs(45);
         loop {
+            let mut fake_gpu = None;
             for request in s.outbox.drain(..) {
-                writeln!(input, "{request}").unwrap()
+                if request["channel"] == "pair:gpu" {
+                    // Keep the test on its isolated loopback Manager even on a GPU workstation.
+                    fake_gpu = Some(request["id"].clone());
+                } else {
+                    host.requests.send_blocking(request).unwrap()
+                }
+            }
+            if let Some(id) = fake_gpu {
+                s.receive(serde_json::json!({"id":id,"reply":{"ok":true,"value":false}}));
+                continue;
             }
             assert!(s.error.is_empty(), "{tag}: {}", s.error);
             if done(s) {
@@ -40,7 +45,7 @@ fn local_machine_to_approval() {
             s.receive(packet);
         }
     };
-    let mut wait = wait;
+
     let mut s = State::default();
     s.begin();
     wait(&mut s, "discovery", |s| s.setup.found.is_array());
@@ -351,6 +356,5 @@ fn local_machine_to_approval() {
     assert!(s.outbox.is_empty());
     s.confirm_engine();
     wait(&mut s, "engine stopped", |s| s.server["state"] == "stopped");
-    drop(input);
-    assert!(host.wait().unwrap().success());
+    drop(host);
 }

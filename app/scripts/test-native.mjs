@@ -1,5 +1,4 @@
 // Always use an isolated loopback Manager, empty pack and stand-in engine.
-import { build } from "esbuild";
 import { spawn,execFileSync } from "node:child_process";
 import { realpathSync,mkdtempSync,mkdirSync,writeFileSync,cpSync,rmSync } from "node:fs";
 import { createServer } from "node:net";
@@ -10,18 +9,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 process.chdir(fileURLToPath(new URL("../",import.meta.url)));
-execFileSync("cargo",["build","--locked","-p","basalt-manager","-p","basalt-agent","-p","basalt-fake-engine"],{stdio:"inherit"});
+execFileSync("cargo",["build","--locked","-p","basalt-manager","-p","basalt-fake-engine"],{stdio:"inherit"});
 const bin = name => resolve("../target/debug",name+(process.platform==="win32"?".exe":""));
 const root=mkdtempSync(join(realpathSync(tmpdir()),"basalt-native-"));
 const path=(...parts)=>join(root,...parts);
 const manager=bin("basalt-manager");
-const env={...process.env, BASALT_AGENT_BIN:bin("basalt-agent"), BASALT_E2E_USER_DATA:path("profile"), E2E_HOST:path("host.cjs"), E2E_WORK_DIR:path("work"),BASALT_E2E_FOUND:"[]"};
+const env={...process.env, BASALT_E2E_USER_DATA:path("profile"), E2E_WORK_DIR:path("work")};
 const slots=await Promise.all([0,1].map(async()=>{const s=createServer();s.listen(0,"127.0.0.1");await once(s,"listening");return s}));
 const [port,engine_port]=slots.map(s=>s.address().port);
 for(const s of slots)s.close();
 let child;
 try {
-  await build({entryPoints:["test/e2e/native-session.ts"],outfile:env.E2E_HOST,bundle:true,platform:"node",format:"cjs"});
   for(const folder of ["profile","work","data/engines/v9.0.1/bin","data/models","data/cuda/13.1.0.3"]) mkdirSync(path(folder),{recursive:true});
   cpSync(bin("basalt"),path("data/engines/v9.0.1/bin",process.platform==="win32"?"basalt.exe":"basalt"));
   writeFileSync(path("data/engines/active"),"v9.0.1");

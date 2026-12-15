@@ -39,7 +39,7 @@ fn mark(state: Mark) -> impl IntoElement {
                 return;
             }
             if state == Mark::Done {
-                // Electron uses a 24-unit viewBox displayed at 16px.
+                // Scale the 24-unit icon to the checklist.
                 let scale = 16. / 24.;
                 let check = [(5., 12.5), (9.5, 17.), (19., 7.5)]
                     .map(|(x, y)| center + point(px((x - 12.) * scale), px((y - 12.) * scale)));

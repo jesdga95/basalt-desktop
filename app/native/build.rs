@@ -56,7 +56,14 @@ fn bundle() {
                 bytes.starts_with(b"\x7fELF\x02\x01")
                     && bytes.get(18..20) == Some(&[if target == "linux-x64" { 62 } else { 183 }, 0])
             }
-            "windows-x64" => bytes.starts_with(b"MZ"),
+            "windows-x64" => {
+                bytes.starts_with(b"MZ")
+                    && bytes
+                        .get(60..64)
+                        .map(|offset| u32::from_le_bytes(offset.try_into().unwrap()) as usize)
+                        .and_then(|pos| bytes.get(pos..pos + 6))
+                        == Some(b"PE\0\0\x64\x86")
+            }
             _ => false,
         };
         assert!(valid, "Wrong target format for {key}");

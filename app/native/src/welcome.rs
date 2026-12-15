@@ -303,14 +303,25 @@ impl Desktop {
                 count,
                 text(&m["name"]).to_owned(),
                 format!(
-                    "Paired · {}",
+                    "{} · {}",
+                    if m["needsPairing"] == true { "Pair again" } else { "Paired" },
                     if m["kind"] == "ssh" {
                         format!("ssh {}", text(&m["sshTarget"]))
                     } else {
                         text(&m["host"]).to_owned()
                     }
                 ),
-                move |s| s.select(v.clone()),
+                move |s| {
+                    if v["needsPairing"] != true {
+                        s.select(v.clone());
+                    } else if v["kind"] == "ssh" {
+                        s.edit_host(text(&v["sshTarget"]).to_owned());
+                        s.fields.insert("options", list(&v["sshArgs"]).iter().map(text).collect::<Vec<_>>().join(" "));
+                        s.go(Ssh);
+                    } else {
+                        s.found(&v)
+                    }
+                },
             ));
         }
         let mut fresh = false;
