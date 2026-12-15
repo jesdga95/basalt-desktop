@@ -86,6 +86,10 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
             s.cache.insert("/a/v1/hello".into(), json!({"compact_at":0.7}));
             s.frame["engine"]["max_context"] = json!(1_048_576);
         }
+        "chat-end" | "chat-end-files" => {
+            s.panel = if scene == "chat-end-files" { Panel::Files } else { Panel::Closed };
+            s.chat.turns = long_chat();
+        }
         "dual-submit" => {
             s.panel = Panel::Salty;
             s.fields.insert("message", "Explain this change".into());
@@ -258,4 +262,14 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
         }
         _ => panic!("Undefined scene {scene}"),
     }
+}
+
+pub fn long_chat() -> Vec<Value> {
+    let mut turns = Vec::new();
+    for n in 0..6 {
+        turns.push(json!({"role":"user","content":format!("Check the illustration, pass {n}.")}));
+        turns.push(json!({"role":"assistant","reasoning":"Checking the illustration.","content":
+        "The pelican is gripping the handlebars. You can see it in `pelican-bicycle.svg` in the Files panel.\n\nWhat changed?\n\n- Extended the wing so the tip travels all the way to the grip and rests over the handlebar instead of stopping short of it.\n- Redrew the grip end on top of the wing with a small highlight to make the point of contact clear.\n- Added a contact shadow where the feathers wrap around the grip to give the wing depth.\n- Extended the warm rim light along the wing all the way to the handlebars.\n\nThe rest of the picture is unchanged, including the sunset, feather texture and asphalt. This is the final line."}));
+    }
+    turns
 }

@@ -196,11 +196,21 @@ impl Desktop {
                         .when(salty && i == 0, |d| d.measure("salty-question", cx))
                         .when(salty, |d| d.line_height(px(21.7)))
                 } else {
-                    markdown::message(&content, &format!("reply-{}-{i}", c.id), salty, cx)
+                    let live = c.streaming && i + 1 == c.turns.len();
+                    self.streams[usize::from(salty)].replies.borrow_mut().entry(i).or_default().message(
+                        &content,
+                        &format!("reply-{}-{i}", c.id),
+                        salty,
+                        live,
+                        cx,
+                    )
                 })
+                // Keep previous replies and the final line stationary when actions reappear.
+                .when(!mine && !salty && c.streaming, |d| d.child(div().h(px(32.)).flex_none()))
                 .when(mine || (!salty && !c.streaming), |d| {
                     d.child(
                         row()
+                            .when(!mine && i + 1 == c.turns.len(), |d| d.measure("chat-last-actions", cx))
                             .opacity(0.)
                             .group_hover("turn", |d| d.opacity(1.))
                             .gap(px(2.))
@@ -241,7 +251,8 @@ impl Desktop {
                     )
                 });
         }
-        d.when(t["error"].is_string(), |d| d.child(label(text(&t["error"]).to_owned(), 14., RED)))
+        d.when(!mine && i + 1 == c.turns.len(), |d| d.measure(if salty { "salty-last" } else { "chat-last" }, cx))
+            .when(t["error"].is_string(), |d| d.child(label(text(&t["error"]).to_owned(), 14., RED)))
             .when(t["stopped"] == true, |d| d.child(label("Stopped", 13., SOFT)))
     }
     fn approval(&self, pending: &[&V], salty: bool, cx: &Cx) -> Div {
@@ -326,17 +337,22 @@ impl Desktop {
             ))
         })
     }
-    pub fn conversation(&self, salty: bool, height: f32, cx: &Cx) -> Div {
+    pub fn conversation(&self, salty: bool, window: &Window, cx: &Cx) -> Div {
+        let height = f32::from(window.viewport_size().height);
+        let inset = if salty { 20. } else { 28. };
         let s = &self.s;
         let c = s.conv(salty);
         let key = "message";
         let pending = held(&c.turns);
         let empty = c.turns.is_empty();
+        let handle = &self.transcripts[usize::from(salty)];
+        let width = if salty { panels::panel_width(compact_panel(s, window)) } else { workspace_width(s, window) };
+        self.streams[usize::from(salty)].follow(handle, size(px(width), px(height)), c.streaming);
         let mut messages = scroll(if salty { "salty-turns" } else { "turns" })
-            .track_scroll(&self.transcripts[usize::from(salty)])
+            .track_scroll(handle)
             .w_full()
             .items_center()
-            .px(px(if salty { 20. } else { 28. }))
+            .px(px(inset))
             .py(px(12.))
             .when(salty, |d| d.pt(px(20.)));
         if empty {
@@ -346,10 +362,12 @@ impl Desktop {
         } else {
             messages = messages.child(
                 col()
-                    .w_full()
-                    .max_w(px(704.))
+                    // The scroll range comes from the first layout pass. Wrap text at
+                    // its final column width there, before measuring the stack height.
+                    .w(px((width - 2. * inset).clamp(1., 704.)))
                     .gap(px(if salty { 16. } else { 15. }))
                     .flex_none()
+                    .measure(if salty { "salty-stack" } else { "chat-stack" }, cx)
                     .children(self.transcript(salty, cx)),
             );
         }

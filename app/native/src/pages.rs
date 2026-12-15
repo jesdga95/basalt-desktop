@@ -21,9 +21,7 @@ pub(crate) fn line(name: impl Into<SharedString>, detail: impl Into<SharedString
 impl Desktop {
     pub fn server_page(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
-        let side = if s.side_off { 0. } else { f32::from(sidebar::sidebar_width(s, window)) };
-        let panel = if s.panel == Panel::Closed { 0. } else { panels::panel_width(compact_panel(s, window)) };
-        let width = (f32::from(window.viewport_size().width) - side - panel - 56.).clamp(1., 844.);
+        let width = (workspace_width(s, window) - 56.).clamp(1., 844.);
         let (id, body) = match s.page {
             Page::Models => ("models-page", self.models(cx)),
             Page::Engine => ("engine-page", self.engine(width, window, cx)),

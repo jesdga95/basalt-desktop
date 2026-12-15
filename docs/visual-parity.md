@@ -97,3 +97,8 @@ it. The screenshot checks use absolute positions. Check import, settings, search
 transfer controls independently from their rows. The fixtures cover both memory plans
 and the older engine's unavailable fit preview. Test real fit results, downloads and
 version changes separately on an isolated Manager before marking these flows complete.
+
+The chat checks scroll a long Markdown reply to its final action row with Files both
+open and closed. They compare the row, stack and composer bounds in real windows.
+The window tests also resize the transcript, change sidebars and replay bursts of
+patches, short tool preambles and terminal events without contacting a model.

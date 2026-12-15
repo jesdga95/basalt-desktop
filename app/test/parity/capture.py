@@ -82,7 +82,23 @@ def screenshot(directory, scene, width, height):
     (directory / f"{width}-{scene}-gpui.json").write_text(json.dumps(bounds))
 
 
+def capture_chat_end(directory, width, height):
+    # A max-width transcript can be measured before it wraps. Its outer bounds
+    # can look right even when several paragraphs extend beyond the scroll range.
+    for name in ("chat-end", "chat-end-files"):
+        screenshot(directory, name, width, height)
+        b = json.loads((directory / f"{width}-{name}-gpui.json").read_text())
+        def bottom(key):
+            _, y, _, h = b[key]
+            return y + h
+        last = bottom("chat-last-actions")
+        gap = b["chat-composer"][1] - last
+        if abs(gap - 12) > 1 or any(abs(bottom(k)-last) > 1 for k in ("chat-stack","chat-last")):
+            raise ValueError(f"Unreachable end of chat in {width}-{name}, gap {gap}")
+
+
 def capture_chat_controls(directory, width, height):
+    capture_chat_end(directory, width, height)
     screenshot(directory, "answer-now", width, height)
     bounds = json.loads((directory / f"{width}-answer-now-gpui.json").read_text())
     _,y,_,h = bounds["answer-now"]

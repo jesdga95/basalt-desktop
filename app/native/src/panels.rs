@@ -67,7 +67,9 @@ fn save_file(s: &State, cx: &mut Cx) {
 }
 
 impl Desktop {
-    pub fn panel(&self, height: f32, compact: bool, cx: &Cx) -> Div {
+    pub fn panel(&self, window: &Window, cx: &Cx) -> Div {
+        let height = window.viewport_size().height.into();
+        let compact = compact_panel(&self.s, window);
         let s = &self.s;
         let width = panel_width(compact);
         let header = row()
@@ -83,7 +85,7 @@ impl Desktop {
                 header.justify_end().when(!s.salty.turns.is_empty(), |d| {
                     d.child(panel_button(cx, "new-salty", "plus", "New conversation", false, State::reset_salty))
                 }),
-                self.conversation(true, height, cx),
+                self.conversation(true, window, cx),
             ),
             Panel::Files if !s.data("viewer").is_null() => {
                 (self.file_header(header, cx), self.viewer(compact, height, cx))

@@ -435,7 +435,16 @@ impl Desktop {
                 continue;
             }
             let live = c.streaming && range.end == c.turns.len();
-            let reply = plan(group, live);
+            let mut reply = plan(group, live);
+            if live && let Some(i) = reply.answer {
+                let t = &group[i];
+                let empty = markdown::split(text(&t["reasoning"]), text(&t["content"])).1.is_empty();
+                if self.streams[usize::from(salty)].waiting(first + i)
+                    || (empty && !t["error"].is_string() && t["stopped"] != true)
+                {
+                    reply.answer = None;
+                }
+            }
             let key = format!("work/{salty}/{}/{first}", c.id);
             let activity = Activity { key: key.clone(), first, salty, live, items: &reply.fold };
             let mut d = col().w_full().min_w_0().flex_none().gap(px(20.));

@@ -27,6 +27,7 @@ mod share_view;
 mod shell;
 mod sidebar;
 mod steps;
+mod streaming;
 mod welcome;
 use basalt_desktop::{
     onboarding::{ASK, CODES},
@@ -45,6 +46,8 @@ pub(crate) struct Desktop {
     source: Entity<Input>,
     file_image: file_image::Slot,
     thought_clocks: [replies::ThoughtClock; 2],
+    streams: [streaming::Stream; 2],
+    frame_pending: bool,
     focus: FocusHandle,
     focused_modal: Option<String>,
     sidebar_keys: sidebar::Keys,
@@ -113,28 +116,7 @@ impl Desktop {
         ui.host = Some(host);
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(packet) = rx.recv().await {
-                if this
-                    .update_in(cx, |ui, w, cx| {
-                        let event = &packet["data"];
-                        if packet["event"] == "agent:event" && event["type"] == "turns" {
-                            let salty = event["chat"] == ui.s.salty.id;
-                            let scroll = &ui.transcripts[usize::from(salty)];
-                            if event["chat"] == ui.s.conv(salty).id
-                                && scroll.max_offset().height + scroll.offset().y < px(60.)
-                            {
-                                scroll.scroll_to_bottom();
-                            }
-                        }
-                        if event["type"] == "log"
-                            && ui.engine_log.max_offset().height + ui.engine_log.offset().y < px(30.)
-                        {
-                            ui.engine_log.scroll_to_bottom();
-                        }
-                        ui.s.receive(packet);
-                        ui.sync(w, cx)
-                    })
-                    .is_err()
-                {
+                if this.update_in(cx, |ui, w, cx| ui.receive_packet(packet, w, cx)).is_err() {
                     return;
                 }
             }
@@ -294,6 +276,8 @@ impl Desktop {
             source,
             file_image: Default::default(),
             thought_clocks: Default::default(),
+            streams: Default::default(),
+            frame_pending: false,
             host: None,
             s: State::default(),
             inputs,
@@ -314,6 +298,8 @@ impl Desktop {
         }
     }
     pub(crate) fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.frame_pending = false;
+        self.observe_streams(cx);
         for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
             clock.observe(&mut self.s, index == 1);
         }
@@ -590,5 +576,7 @@ mod project_tests;
 mod server_page_tests;
 #[cfg(test)]
 mod sidebar_tests;
+#[cfg(test)]
+mod stream_tests;
 #[cfg(test)]
 mod window_tests;

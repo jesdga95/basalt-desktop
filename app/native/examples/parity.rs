@@ -77,6 +77,9 @@ fn main() {
                 w.refresh();
             });
         }
+        if scene.starts_with("chat-end") {
+            ui.transcripts[0].scroll_to_bottom();
+        }
         ui.transcripts[1].scroll_to_bottom();
         ui.sync(w, cx);
         ui

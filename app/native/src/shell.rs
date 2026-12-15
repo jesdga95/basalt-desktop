@@ -199,21 +199,21 @@ impl Desktop {
                     }),
                 ),
             );
-        let body = if s.page == Chat {
-            self.conversation(false, window.viewport_size().height.into(), cx)
-        } else {
-            self.server_page(window, cx)
-        };
+        let body = if s.page == Chat { self.conversation(false, window, cx) } else { self.server_page(window, cx) };
         let mut root = row()
             .size_full()
             .relative()
             .bg(rgb(0x0f1011))
             .when(!s.side_off, |d| d.child(self.sidebar(window, cx)))
-            .child(col().size_full().min_w_0().child(bar).child(
-                row().flex_1().min_h_0().child(body).when(s.panel != Panel::Closed, |d| {
-                    d.child(self.panel(window.viewport_size().height.into(), compact_panel(s, window), cx))
-                }),
-            ));
+            .child(
+                col().size_full().min_w_0().child(bar).child(
+                    row()
+                        .flex_1()
+                        .min_h_0()
+                        .child(body)
+                        .when(s.panel != Panel::Closed, |d| d.child(self.panel(window, cx))),
+                ),
+            );
         if s.menu && !s.side_off {
             root = root.child(self.servers(window, cx));
         }
@@ -360,6 +360,11 @@ pub fn icon_button(
     .tooltip(move |_, cx| cx.new(|_| Tip(title.clone())).into())
 }
 
+pub(super) fn workspace_width(s: &State, window: &Window) -> f32 {
+    let side = if s.side_off { 0. } else { f32::from(sidebar::sidebar_width(s, window)) };
+    let panel = if s.panel == Panel::Closed { 0. } else { panels::panel_width(compact_panel(s, window)) };
+    f32::from(window.viewport_size().width) - side - panel
+}
 pub(super) fn compact_panel(s: &State, window: &Window) -> bool {
     s.panel != Panel::Closed && window.viewport_size().width <= px(1100.)
 }

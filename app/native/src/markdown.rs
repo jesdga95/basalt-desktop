@@ -27,7 +27,7 @@ struct Format {
     link: Option<String>,
     image: usize,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Paragraph {
     body: String,
     runs: Vec<TextRun>,
@@ -327,6 +327,7 @@ impl Element for InlineParagraph {
     }
 }
 
+#[derive(Clone)]
 enum Block {
     Text(Paragraph),
     Code { lang: String, raw: String },
@@ -340,19 +341,34 @@ fn flush(out: &mut Vec<Block>, line: &mut Paragraph) {
 }
 fn blocks(source: &str) -> Vec<Block> {
     let mut out = Vec::new();
+    parse_into(source, &mut out);
+    out
+}
+
+// A blank line inside an unfinished list or code fence is still part of that
+// block. Use the parser's top-level boundaries instead of matching delimiters.
+fn parse_into(source: &str, out: &mut Vec<Block>) -> (usize, usize) {
+    let mut settled = (0, out.len());
+    let mut depth = 0usize;
     let mut fmt = Format::default();
     let mut line = Paragraph::default();
     let mut code: Option<(String, String)> = None;
     let mut cells = Vec::new();
     let opt = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    for event in Parser::new_ext(source, opt) {
+    for (event, range) in Parser::new_ext(source, opt).into_offset_iter() {
+        match &event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+        let boundary = depth == 0 && matches!(event, Event::End(_) | Event::Rule);
         match event {
             Event::Start(tag) => match tag {
                 Tag::Strong | Tag::Heading { .. } => fmt.bold += 1,
                 Tag::Emphasis => fmt.italic += 1,
                 Tag::Strikethrough => fmt.strike += 1,
                 Tag::BlockQuote(_) => {
-                    flush(&mut out, &mut line);
+                    flush(out, &mut line);
                     fmt.quote += 1
                 }
                 Tag::Link { dest_url, .. } => {
@@ -363,7 +379,7 @@ fn blocks(source: &str) -> Vec<Block> {
                 }
                 Tag::Image { .. } => fmt.image += 1,
                 Tag::CodeBlock(kind) => {
-                    flush(&mut out, &mut line);
+                    flush(out, &mut line);
                     let lang = match kind {
                         CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or_default().to_string(),
                         _ => String::new(),
@@ -371,7 +387,7 @@ fn blocks(source: &str) -> Vec<Block> {
                     code = Some((lang, String::new()));
                 }
                 Tag::List(start) => {
-                    flush(&mut out, &mut line);
+                    flush(out, &mut line);
                     fmt.lists.push(start)
                 }
                 Tag::Item => {
@@ -391,13 +407,13 @@ fn blocks(source: &str) -> Vec<Block> {
             Event::End(tag) => match tag {
                 TagEnd::Heading(_) => {
                     fmt.bold -= 1;
-                    flush(&mut out, &mut line)
+                    flush(out, &mut line)
                 }
                 TagEnd::Strong => fmt.bold -= 1,
                 TagEnd::Emphasis => fmt.italic -= 1,
                 TagEnd::Strikethrough => fmt.strike -= 1,
                 TagEnd::BlockQuote(_) => {
-                    flush(&mut out, &mut line);
+                    flush(out, &mut line);
                     fmt.quote -= 1
                 }
                 TagEnd::List(_) => {
@@ -405,7 +421,7 @@ fn blocks(source: &str) -> Vec<Block> {
                 }
                 TagEnd::Link => fmt.link = None,
                 TagEnd::Image => fmt.image -= 1,
-                TagEnd::Paragraph | TagEnd::Item | TagEnd::HtmlBlock => flush(&mut out, &mut line),
+                TagEnd::Paragraph | TagEnd::Item | TagEnd::HtmlBlock => flush(out, &mut line),
                 TagEnd::TableCell => cells.push(std::mem::take(&mut line)),
                 TagEnd::TableHead | TagEnd::TableRow => {
                     let header = tag == TagEnd::TableHead;
@@ -438,15 +454,61 @@ fn blocks(source: &str) -> Vec<Block> {
             }
             Event::SoftBreak | Event::HardBreak => line.add("\n", &fmt, false),
             Event::Rule => {
-                flush(&mut out, &mut line);
+                flush(out, &mut line);
                 out.push(Block::Rule)
             }
             Event::TaskListMarker(done) => line.add(if done { "[x] " } else { "[ ] " }, &fmt, true),
             _ => {}
         }
+        if boundary {
+            let tail = &source[range.end..];
+            let rest = if source[..range.end].ends_with('\n') {
+                tail
+            } else {
+                let Some((end, rest)) = tail.split_once('\n') else { continue };
+                if !end.trim().is_empty() {
+                    continue;
+                }
+                rest
+            };
+            if let Some((blank, after)) = rest.split_once('\n')
+                && blank.trim().is_empty()
+            {
+                settled = (source.len() - after.len(), out.len());
+            }
+        }
     }
-    flush(&mut out, &mut line);
-    out
+    flush(out, &mut line);
+    settled
+}
+
+#[derive(Default)]
+pub(super) struct Parsed {
+    source: String,
+    content: Vec<Block>,
+    settled: (usize, usize),
+    live: bool,
+}
+
+impl Parsed {
+    fn update(&mut self, source: &str, live: bool) {
+        if self.live == live && self.source == source {
+            return;
+        }
+        // A complete parse at the end resolves references defined later in the
+        // document. A replacement patch must never keep stale blocks.
+        let (start, count) = if live && self.live && source.starts_with(&self.source) { self.settled } else { (0, 0) };
+        self.content.truncate(count);
+        let (bytes, blocks) = parse_into(&source[start..], &mut self.content);
+        self.settled = (start + bytes, blocks);
+        self.live = live;
+        self.source.clear();
+        self.source.push_str(source);
+    }
+    pub(super) fn message(&mut self, source: &str, turn: &str, compact: bool, live: bool, cx: &Cx) -> Div {
+        self.update(source, live);
+        render(self.content.clone(), turn, compact, cx)
+    }
 }
 fn fence(id: String, lang: String, raw: String, cx: &Cx) -> Div {
     let config = suggestion(&raw);
@@ -482,7 +544,9 @@ fn fence(id: String, lang: String, raw: String, cx: &Cx) -> Div {
     col().flex_none().overflow_hidden().rounded(px(8.)).bg(rgb(CARD)).child(code).child(bar)
 }
 pub fn message(source: &str, turn: &str, compact: bool, cx: &Cx) -> Div {
-    let content = blocks(source);
+    render(blocks(source), turn, compact, cx)
+}
+fn render(content: Vec<Block>, turn: &str, compact: bool, cx: &Cx) -> Div {
     let mixed = compact && content.iter().any(|b| matches!(b,Block::Text(p) if !p.inline_code.is_empty()));
     col().w_full().min_w_0().gap(px(if mixed { 12. } else { 8. })).children(content.into_iter().enumerate().map(
         |(i, b)| {
@@ -585,5 +649,36 @@ mod tests {
         assert_eq!(split("", "  <think> x"), ("x", "", false));
         assert_eq!(split("", "<think> x </think>\nY"), ("x", "Y", true));
         assert_eq!(split("explicit", ""), ("explicit", "", false));
+    }
+    #[test]
+    fn streaming_reuses_complete_blocks_but_keeps_code_and_lists_together() {
+        let mut parsed = super::Parsed::default();
+        let first = "**Ready** to go.\n\n";
+        parsed.update(&format!("{first}~~~rust\nlet x = 1;\n\n"), true);
+        assert_eq!(parsed.settled, (first.len(), 1));
+        let Block::Text(p) = &parsed.content[0] else { panic!() };
+        let storage = p.body.as_ptr();
+        let code = format!("{first}~~~rust\nlet x = 1;\n\nlet y = 2;\n~~~\n\n");
+        parsed.update(&format!("{code}1. one\n\n2. two"), true);
+        assert_eq!(parsed.settled, (code.len(), 2));
+        let Block::Text(p) = &parsed.content[0] else { panic!() };
+        assert_eq!(p.body.as_ptr(), storage);
+        assert!(matches!(&parsed.content[1],Block::Code{raw,..} if raw=="let x = 1;\n\nlet y = 2;"));
+        assert!(matches!(&parsed.content[3],Block::Text(p) if p.body.starts_with("2.")));
+        parsed.update("A new **answer**", true);
+        assert_eq!(parsed.content.len(), 1);
+        assert!(matches!(&parsed.content[0],Block::Text(p) if p.body=="A new answer"));
+    }
+
+    #[test]
+    fn finishing_markdown_resolves_references_in_earlier_paragraphs() {
+        let mut parsed = super::Parsed::default();
+        let first = "A [link][ref] and a 🚲.\n\n";
+        parsed.update(first, true);
+        assert_eq!(parsed.settled, (first.len(), 1));
+        let source = format!("{first}[ref]: https://example.org\n");
+        parsed.update(&source, true);
+        parsed.update(&source, false);
+        assert!(matches!(&parsed.content[0], Block::Text(p) if p.links.len()==1 && p.body=="A link and a 🚲."));
     }
 }
