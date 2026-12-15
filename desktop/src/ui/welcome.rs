@@ -563,7 +563,11 @@ impl Desktop {
                         .child(primary(cx, if done { "Continue" } else { "Try again" }, State::advance))
                         .when(failed, |d| {
                             d.child(label(
-                                "Finished parts are kept, and downloads resume where they stopped.",
+                                if list(&p["lanes"]).iter().any(|lane| lane["damaged"] == true) {
+                                    "The damaged file will download again."
+                                } else {
+                                    "Finished parts are kept, and downloads resume where they stopped."
+                                },
                                 14.,
                                 MUTED,
                             ))

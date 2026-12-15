@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+basalt-common = { path = "../common" }
 gpui = { version = "0.2.2", features = ["runtime_shaders", "font-kit"] }
 image = { version = "0.25", default-features = false, features = ["ico", "bmp"] }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }

@@ -66,10 +66,14 @@ struct Range {
     safe: AtomicU64,
 }
 
-fn read_ranges(dest: &Path, total: u64) -> Option<Vec<Range>> {
+fn read_ranges(dest: &Path, total: u64, sha256: &str) -> Option<Vec<Range>> {
     let text = std::fs::read_to_string(ranges_path(dest)).ok()?;
     let mut lines = text.lines();
-    if lines.next()?.parse::<u64>().ok()? != total {
+    // Older downloads recorded just the length. Keep their progress and still verify the final digest.
+    let mut header = lines.next()?.split_whitespace();
+    if header.next()?.parse::<u64>().ok()? != total
+        || header.next().is_some_and(|old| !old.eq_ignore_ascii_case(sha256))
+    {
         return None;
     }
     let ranges: Vec<Range> = lines
@@ -88,8 +92,8 @@ fn read_ranges(dest: &Path, total: u64) -> Option<Vec<Range>> {
     joined.then_some(ranges)
 }
 
-fn write_ranges(dest: &Path, total: u64, ranges: &[Range]) -> Result<(), String> {
-    let mut text = format!("{total}\n");
+fn write_ranges(dest: &Path, total: u64, sha256: &str, ranges: &[Range]) -> Result<(), String> {
+    let mut text = format!("{total} {sha256}\n");
     for r in ranges {
         text.push_str(&format!("{} {} {}\n", r.start, r.safe.load(Ordering::Relaxed), r.end));
     }
@@ -174,8 +178,8 @@ async fn download_split(
     };
     drop(first);
     let part = part_path(dest);
-    let ranges = match read_ranges(dest, total) {
-        Some(r) if part.exists() => r,
+    let ranges = match read_ranges(dest, total, sha256) {
+        Some(r) if part.metadata().is_ok_and(|m| m.len() == total) => r,
         _ => {
             let n = if total >= split_min { CONNECTIONS } else { 1 };
             let step = total.div_ceil(n).max(1);
@@ -186,7 +190,7 @@ async fn download_split(
                 .collect();
             let f = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
             f.set_len(total).map_err(|e| format!("{}: {e}", part.display()))?;
-            write_ranges(dest, total, &ranges)?;
+            write_ranges(dest, total, sha256, &ranges)?;
             ranges
         }
     };
@@ -228,9 +232,9 @@ async fn download_split(
         if workers.is_empty() {
             break;
         }
-        write_ranges(dest, total, &ranges)?;
+        write_ranges(dest, total, sha256, &ranges)?;
     }
-    write_ranges(dest, total, &ranges)?;
+    write_ranges(dest, total, sha256, &ranges)?;
     if let Some(e) = failure {
         return Err(e);
     }
@@ -635,6 +639,17 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), data());
         assert_eq!(ranged.load(Ordering::Relaxed), 1 + CONNECTIONS as usize);
         assert!(!part_path(&dest).exists() && !ranges_path(&dest).exists());
+    }
+
+    #[test]
+    fn same_length_different_digest_starts_new_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pack");
+        let ranges = [Range { start: 0, at: 4.into(), safe: 4.into(), end: 8 }];
+        write_ranges(&dest, 8, "aaa", &ranges).unwrap();
+        assert_eq!(have(&dest), 4);
+        assert!(read_ranges(&dest, 8, "aaa").is_some());
+        assert!(read_ranges(&dest, 8, "bbb").is_none());
     }
 
     #[tokio::test]
