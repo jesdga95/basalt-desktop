@@ -4,7 +4,6 @@ set -eu
 out=${1:?usage: scripts/release-local.sh OUT_DIR}
 mkdir -p "$out/files"
 out=$(realpath "$out")
-cd "$(dirname "$0")/../app"
-npm run dist
-npm run verify:native -- --release
-cp release/Basalt-linux-*.tar.gz "$out/files/"
+cd "$(dirname "$0")/.."
+cargo xtask dist
+cp target/dist/Basalt-linux-*.tar.gz "$out/files/"

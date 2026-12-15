@@ -1,14 +1,13 @@
 # Building Basalt Desktop
 
 Three pieces: the Basalt agent (Rust, `agent/`, runs beside the app on every OS), the Basalt Manager (Rust, `manager/`, runs
-on the GPU box) and the desktop (Rust and GPUI, `app/native/`). `common/` holds what the two Rust binaries
+on the GPU box) and the desktop (Rust and GPUI, `desktop/`). `common/` holds what the two Rust binaries
 share. `tools/fake-engine` is a stand-in engine for the end-to-end tests, never released; `tools/sign` builds
 `basalt-sign`, kept for the signed manifests the update work will use.
 
 ## Prerequisites
 
 - Rust stable through rustup (`cargo`, `rustfmt`, `clippy`).
-- Node 24 and npm.
 - For the static Linux Manager: the `x86_64-unknown-linux-musl` target (`rustup target add x86_64-unknown-linux-musl`)
   and a C compiler for it. `musl-tools` (package, needs root) provides `musl-gcc`. Without it, any gcc works:
   set `CC_x86_64_unknown_linux_musl=gcc`.
@@ -19,8 +18,8 @@ share. `tools/fake-engine` is a stand-in engine for the end-to-end tests, never 
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --locked --workspace --exclude basalt-desktop --all-targets -- -D warnings
+cargo test --locked --workspace --exclude basalt-desktop
 cargo build --release -p basalt-agent -p basalt-manager                                      # host build
 cargo build --release -p basalt-agent -p basalt-manager --target x86_64-unknown-linux-musl   # static Linux build
 cargo build --release -p basalt-agent -p basalt-manager --target x86_64-pc-windows-msvc      # on Windows
@@ -39,9 +38,9 @@ Each keeps its state in one folder, by the OS's pattern; `--data-dir` picks anot
 | Agent | `$XDG_DATA_HOME/basalt-agent`, else `~/.local/share/basalt-agent` | `~/Library/Application Support/Basalt/Agent` | `%LOCALAPPDATA%\Basalt\Agent` |
 | Manager | `$XDG_DATA_HOME/basalt-manager`, else `~/.local/share/basalt-manager` | `~/Library/Application Support/Basalt/Manager` | `%LOCALAPPDATA%\Basalt\Manager` |
 
-## App
+## Desktop
 
-Stage the trusted build artifacts from the same revision under `app/resources/bin/`. CI creates them
+Stage the trusted build artifacts from the same revision under `desktop/bundle/`. CI creates them
 in the Rust jobs and combines the artifacts before building the desktop. The folders are ignored by Git.
 
 | Folder | Manager | Agent |
@@ -56,40 +55,43 @@ CI requires all four. Only the host Agent is embedded. Generate the manifest onc
 trusted files. The native build rejects mismatched digests and binary formats.
 
 ```sh
-node tools/bin-manifest.mjs
-cd app
-npm ci
-npm run build
-npm start
+cargo xtask manifest
+cargo xtask run
 ```
 
-The build refreshes the local Agent and Manager from source. Launch the resulting executable directly
-from `app/native/target/debug/` or open `Basalt.app` on macOS. It uses the OS data directory under
-`Basalt GPUI`. The desktop extracts the selected helper into a private, checksum-specific cache when
-needed. Pairing uses Keychain on macOS, Credential Manager on Windows and Secret Service on Linux.
-The native pairing file is `paired-machines.json`. Earlier profiles need to pair again.
+Run commands from the workspace root. `cargo xtask stage` rebuilds the host Agent and Manager
+and updates their entries, preserving digests of cross builds. `cargo xtask build` stages
+the host helpers and builds the debug desktop. `cargo xtask run` also launches it.
+The executable is in `target/debug/` with a `Basalt.app` bundle on macOS.
+
+The desktop uses the OS data directory under `Basalt GPUI`. It extracts the selected
+helper into a private checksum-specific cache. Pairing uses Keychain on macOS, Credential
+Manager on Windows and Secret Service on Linux. The pairing file is `paired-machines.json`.
 
 ## Checks
 
 ```sh
-cd app
-npm run lint
-npm test
-cargo fmt --manifest-path native/Cargo.toml --check
-cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
-cargo test --manifest-path native/Cargo.toml --locked
-npm run test:native
-npm run verify:native
+scripts/check.sh
 ```
 
-The integration runs a temporary loopback Manager, the embedded Agent and a stand-in engine.
-The installer test substitutes local SSH and SCP commands. On macOS, add `-- --launch` to the
-verification command to launch an isolated app copy with only system tools on PATH.
+This checks formatting, stages the host helpers, runs Clippy and tests the workspace.
+`cargo xtask integration` runs just the model-free session with a temporary loopback
+Manager, the embedded Agent and a stand-in engine. The installer test uses local SSH and SCP
+stand-ins. [Visual checks](visual-parity.md) use an isolated fixture.
 
 ## Distribution
 
-Run `npm run dist` in `app/`. The release executable is under `native/target/release/`.
-The platform artifact in `release/` is a macOS DMG, a portable Windows executable or a Linux tarball.
-Run `npm run verify:native -- --release --all` to verify all four Manager payloads.
-The Mac bundle is ad-hoc signed. Developer ID signing, notarization and Windows signing are separate release steps.
-A version tag runs CI and collects the desktop artifacts into a draft release.
+```sh
+cargo xtask dist
+cargo xtask verify --launch  # macOS only
+```
+
+The desktop profile in `target/desktop/` keeps the GPUI release settings separate from the
+size-optimized helper binaries. Packaging writes a DMG, Windows executable or Linux tarball
+to `target/dist/` and verifies the embedded binaries. `cargo xtask verify` repeats the checks.
+On macOS, `--launch` tests a temporary app copy with an isolated profile and system tools only.
+
+CI uses `cargo xtask dist --all` with trusted, prebuilt artifacts for every platform.
+This preserves the Linux musl builds and requires all four Manager targets. The Mac bundle
+is ad-hoc signed. Developer ID signing, notarization and Windows signing are separate release
+steps. A version tag collects the desktop artifacts into a draft release.

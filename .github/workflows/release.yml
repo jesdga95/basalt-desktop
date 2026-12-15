@@ -26,7 +26,7 @@ jobs:
           pattern: app-*
           path: release
           merge-multiple: true
-      # the installers carry the agent and the Manager for every OS; nothing else is published
+      # Each package contains the host Agent and all supported Managers.
       - name: Draft release
         run: |
           gh release create "$TAG" --draft --title "Basalt Desktop ${TAG#v}" --generate-notes release/*

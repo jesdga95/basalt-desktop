@@ -12,10 +12,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The Rust side: the agent, the Manager, and what they share, tested on every OS the app runs on and built for every
-  # platform the installers carry.
-  rust:
-    name: rust (${{ matrix.os }})
+  # Build the helpers first so the desktop can embed every supported Manager.
+  helpers:
+    name: helpers (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -43,8 +42,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --locked --workspace --exclude basalt-desktop --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --exclude basalt-desktop
       - name: Release builds, one folder per platform as the installers lay them out
         shell: bash
         run: |
@@ -55,7 +54,7 @@ jobs:
               aarch64-apple-darwin) p=macos-arm64 ;;
               x86_64-apple-darwin) p=macos-x64 ;;
             esac
-            CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p basalt-agent -p basalt-manager --target "$t"
+            CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release -p basalt-agent -p basalt-manager --target "$t"
             mkdir -p "out/$p"
             cp "target/$t/release/basalt-agent${{ matrix.exe }}" "target/$t/release/basalt-manager${{ matrix.exe }}" "out/$p/"
           done
@@ -65,10 +64,9 @@ jobs:
           path: out
           if-no-files-found: error
 
-
-  app:
+  desktop:
     name: GPUI (${{ matrix.os }})
-    needs: rust
+    needs: helpers
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -80,15 +78,6 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            .
-            app/native
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
       - name: Linux GPUI dependencies
         if: runner.os == 'Linux'
         run: |
@@ -97,7 +86,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: bin-*
-          path: app/resources/bin
+          path: desktop/bundle
           merge-multiple: true
       - name: Check all four Manager targets and write the build manifest
         shell: bash
@@ -105,26 +94,18 @@ jobs:
           for target in macos-arm64 macos-x64 linux-x64 windows-x64; do
             suffix=""
             if [ "$target" = windows-x64 ]; then suffix=".exe"; fi
-            test -s "app/resources/bin/$target/basalt-manager$suffix"
+            test -s "desktop/bundle/$target/basalt-manager$suffix"
           done
-          node tools/bin-manifest.mjs
+          cargo xtask manifest
       - name: Check the desktop and run the model-free integration
-        working-directory: app
         run: |
-          npm ci
-          npm run lint
-          npm test
-          cargo fmt --manifest-path native/Cargo.toml --check
-          cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
-          cargo test --manifest-path native/Cargo.toml --locked
-          npm run test:native
-      - name: Build and inspect the native release
-        working-directory: app
-        run: |
-          npm run dist
-          npm run verify:native -- --release --all
+          cargo clippy --locked -p basalt-desktop --all-targets -- -D warnings
+          cargo test --locked -p basalt-desktop
+          cargo xtask integration
+      - name: Package and verify all four Manager payloads
+        run: cargo xtask dist --all
       - uses: actions/upload-artifact@v4
         with:
           name: app-${{ matrix.os }}
-          path: app/release/*
+          path: target/dist/*
           if-no-files-found: error

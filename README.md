@@ -1,9 +1,9 @@
 # Basalt Desktop
 
 Basalt Desktop installs, configures and runs the [Basalt](https://github.com/jesdga95/basalt) engine, either on this
-computer or on a GPU box elsewhere. It has two parts:
+computer or on a GPU box elsewhere. The Rust workspace contains these components.
 
-- **The app** (`app/native/`, Rust and GPUI) for macOS, Windows and Linux. Its pages are first run, models, engine,
+- **The app** (`desktop/`, Rust and GPUI) for macOS, Windows and Linux. Its pages are first run, models, engine,
   chat, Salty, settings and machines. A chat can work in a folder: the model reads and searches it, and its edits
   (shown as a diff) and commands wait for your approval in a card above the composer (allow once, allow a command always, or deny with a reason). The files and git panel sits beside the chat. Chats are kept
   on this computer, grouped by folder. Folders are always on the computer the app runs on; the agent works there while a
@@ -39,12 +39,11 @@ Ways to reach a machine:
 Stage the platform builds as described in [Building and releasing](docs/building.md), then run the following from the repository root.
 
 ```sh
-cd app
-npm ci
-npm start
+cargo xtask run
 ```
 
-The desktop executable runs directly. Node is only needed for build and test tooling.
+Use `cargo xtask dist` to package and verify a release in `target/dist/`. The desktop,
+helper binaries, integration tests and build tooling share a single Cargo workspace.
 Pair machines again when moving from an older desktop profile. The native app stores new device
 tokens in the OS credential store and leaves the previous pairing file intact.
 

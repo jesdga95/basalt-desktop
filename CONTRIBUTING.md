@@ -5,6 +5,10 @@ Basalt Desktop is the app (Rust, GPUI) and Basalt Manager (Rust) that install, c
 
 ## Code structure
 
+The workspace contains the GPUI desktop in `desktop/`, the local Agent in `agent/`, the Manager
+in `manager/` and shared Rust code in `common/`. Build and packaging commands live in `xtask/`.
+Use [the build guide](docs/building.md) to stage helper binaries before checking the desktop.
+
 - **The engine does the inference, the Manager manages it.** Anything about inference stays in `basalt serve`. The Manager
   installs, fetches, writes the config, supervises and pairs; the app shows and asks.
 - **One path.** Local mode is remote mode over loopback: the app always talks to a Manager through the same API.
@@ -31,8 +35,8 @@ Basalt Desktop is the app (Rust, GPUI) and Basalt Manager (Rust) that install, c
 
 ## What every change must include
 
-- Tests for the logic it adds or changes: `cargo test` for the Manager, `npm test` for the app.
-- `cargo fmt`, `cargo clippy -- -D warnings` and `npm run lint` clean.
+- Cover changed logic with Rust tests. Run `cargo test --locked --workspace` and `cargo xtask integration`.
+- Run `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings`.
 - `scripts/check.sh` runs all of these, as CI does. Install it as a pre-commit hook so a red commit never lands:
   `ln -s ../../scripts/check.sh .git/hooks/pre-commit`.
 
