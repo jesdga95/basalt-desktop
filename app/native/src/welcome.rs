@@ -164,20 +164,25 @@ impl Desktop {
             Welcome | Choose => self.recommendation(l, cx),
             Progress => self.progress(l, cx),
             Ready => {
-                let rate = label(format!("{:.0} tok/s", t.demo_rate), (l.w * 0.074).clamp(44., 96.), FG);
+                let size = (l.w * 0.074).min(l.h * 0.14).clamp(44., 96.);
+                let rate = label(format!("{:.0} tok/s", t.demo.rate), size, FG)
+                    .line_height(px(size * 1.06))
+                    .mb(px((l.h * 0.026).clamp(12., 26.)));
                 let demo = card()
                     .flex_col()
                     .items_start()
-                    .p(px(22.))
+                    .justify_start()
+                    .overflow_hidden()
+                    .h(px((l.h * 0.34).clamp(150., 260.)))
+                    .py(px((l.h * 0.026).clamp(14., 22.)))
+                    .px(px(24.))
                     .child(label(ASK, 15., SECOND).mb(px(12.)))
-                    .child(label(t.demo_text.clone(), 17., FG));
-                let actions =
-                    l.actions().child(primary(cx, "Start chatting", State::advance)).when(!t.demo_active, |d| {
-                        d.child(link(cx, "Run it again", |s| {
-                            s.stop_demo();
-                            s.demo()
-                        }))
-                    });
+                    .child(label(t.demo.output.clone(), 17., 0xd6dbdf).line_height(px(27.2)));
+                let actions = l
+                    .actions()
+                    .child(primary(cx, "Start chatting", State::advance))
+                    .when(!t.demo.active, |d| d.child(link(cx, "Run it again", State::demo)))
+                    .when(t.demo.active, |d| d.child(label("Run it again", 15., MUTED)));
                 col()
                     .child(label(
                         format!(

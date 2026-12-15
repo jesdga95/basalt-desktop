@@ -1,7 +1,6 @@
 use crate::state::*;
 use Page::*;
 use serde_json::{Value as V, json};
-use std::time::Instant;
 
 #[derive(Default)]
 pub struct Setup {
@@ -22,12 +21,7 @@ pub struct Setup {
     progress_revision: u64,
     pub release: V,
     pub files: V,
-    pub demo_id: String,
-    pub demo_rate: f64,
-    pub demo_text: String,
-    pub demo_active: bool,
-    pub first_token: Option<Instant>,
-    pub demo_turns: Vec<V>,
+    pub demo: crate::demo::Demo,
     pub ready: bool,
     pub rechecking: bool,
     choice_revision: u64,
@@ -353,51 +347,6 @@ impl State {
             }
             _ => {}
         }
-    }
-    pub fn demo(&mut self) {
-        if self.setup.demo_active {
-            return;
-        }
-        self.setup.demo_active = true;
-        self.setup.demo_text.clear();
-        self.setup.first_token = None;
-        self.setup.demo_rate = 0.;
-        self.setup.demo_turns.clear();
-        self.request("agent:request", json!(["POST","/a/v1/chats",{"ephemeral":true}]), |s, r| match r {
-            Ok(v) => {
-                s.setup.demo_id = text(&v["id"]).into();
-                if s.page != Ready {
-                    s.stop_demo();
-                    return;
-                }
-                let route = format!("/a/v1/chats/{}/send", s.setup.demo_id);
-                let args = json!(["POST",route,{"text":ASK,"agent":"none","think":"off","model":s.model()},true]);
-                s.request("agent:request", args, |s, r| {
-                    if let Err(e) = r {
-                        s.setup.demo_text = e;
-                        s.stop_demo()
-                    }
-                });
-            }
-            Err(e) => {
-                s.setup.demo_active = false;
-                s.setup.demo_text = e
-            }
-        });
-    }
-    pub fn stop_demo(&mut self) {
-        let id = std::mem::take(&mut self.setup.demo_id);
-        if !id.is_empty() {
-            let path = format!("/a/v1/chats/{id}");
-            if self.setup.demo_active {
-                self.post(&format!("{path}/stop"), json!({}), move |s, _| {
-                    s.call("agent:request", json!(["DELETE", path]), |_, _| {})
-                })
-            } else {
-                self.call("agent:request", json!(["DELETE", path]), |_, _| {})
-            }
-        }
-        self.setup.demo_active = false;
     }
 }
 #[cfg(test)]

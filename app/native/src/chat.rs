@@ -1,6 +1,5 @@
 use crate::state::*;
 use serde_json::{Value as V, json};
-use std::time::Instant;
 
 #[derive(Default)]
 pub struct Conversation {
@@ -23,7 +22,7 @@ pub fn held(turns: &[V]) -> Vec<&V> {
         .map(|t| &t["pending"])
         .collect()
 }
-fn patch(turns: &mut Vec<V>, event: &V) -> bool {
+pub(crate) fn patch(turns: &mut Vec<V>, event: &V) -> bool {
     let (Some(from), Some(len), Some(values)) =
         (event["from"].as_u64(), event["len"].as_u64(), event["turns"].as_array())
     else {
@@ -237,28 +236,8 @@ impl State {
         if id.is_empty() {
             return;
         }
-        if id == self.setup.demo_id {
-            if kind == "turns" && patch(&mut self.setup.demo_turns, v) {
-                if let Some(t) = self.setup.demo_turns.iter().rev().find(|t| t["role"] == "assistant") {
-                    self.setup.demo_text = text(&t["content"]).to_owned();
-                    if self.setup.demo_text.is_empty() {
-                        self.setup.demo_text = text(&t["error"]).to_owned()
-                    }
-                    let elapsed = self.setup.first_token.get_or_insert_with(Instant::now).elapsed().as_secs_f64();
-                    if elapsed > 0.05 {
-                        self.setup.demo_rate =
-                            ((self.setup.demo_text.chars().count() as f64 / 4.).round() - 1.).max(0.) / elapsed
-                    }
-                    if let Some((before, _)) = text(&t["stats"]).split_once(" tok/s")
-                        && let Some(rate) = before.split_whitespace().last().and_then(|n| n.parse().ok())
-                    {
-                        self.setup.demo_rate = rate
-                    }
-                }
-            } else if kind == "status" && v["streaming"] == false {
-                self.setup.demo_active = false;
-                self.stop_demo()
-            }
+        if id == self.setup.demo.id {
+            self.demo_event(v);
             return;
         }
         let salty = id == self.salty.id;

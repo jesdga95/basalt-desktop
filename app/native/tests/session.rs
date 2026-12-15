@@ -79,7 +79,20 @@ fn local_machine_to_approval() {
     wait(&mut s, "model inventory", |s| list(&s.models["local"]).iter().any(|p| p["file"] == "fake.basalt"));
     s.server_op("start");
     wait(&mut s, "fake engine", |s| !s.model().is_empty());
-    s.go(Page::Chat);
+    s.go(Page::Ready);
+    s.demo();
+    wait(&mut s, "temporary demo reply", |s| {
+        !s.setup.demo.active && s.setup.demo.output.contains("Hello from the fake engine")
+    });
+    s.demo();
+    wait(&mut s, "repeat demo", |s| !s.setup.demo.active && s.setup.demo.output.contains("Hello from the fake engine"));
+    s.advance();
+    assert_eq!(s.page, Page::Chat);
+    s.get("/a/v1/chats", |s, v| {
+        s.cache.insert("after-demo".into(), v);
+    });
+    wait(&mut s, "demo hidden from history", |s| s.data("after-demo")["chats"].is_array());
+    assert!(list(&s.data("after-demo")["chats"]).is_empty());
     s.folder(env("E2E_WORK_DIR"));
     wait(&mut s, "local workspace", |s| s.chat.folder.is_object());
     s.show_panel(Panel::Files);
