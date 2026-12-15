@@ -1,7 +1,7 @@
 //! The one place the Manager reads what the Basalt engine publishes about itself: its releases, its doctor, its model
 //! list and its config schema. Today these are the GitHub releases API (with GitHub's sha256 digest per asset),
 //! `bin/basalt doctor` text, docs/models/models.json and docs/configuration/basalt_config.schema.json. When Basalt ships
-//! a signed release.json, `doctor --json` and a config check, the bodies here change and nothing else does.
+//! new catalog formats, the bodies here change. Signed archive verification lives in manifest.rs.
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -30,6 +30,7 @@ pub struct Release {
     pub problems: Vec<String>,
     /// What the release is about, in one line from its notes.
     pub notes: String,
+    pub unverified: bool,
 }
 
 /// One line from release notes: the first sentence of the opening paragraph that is not the date or build boilerplate,
@@ -165,7 +166,15 @@ pub fn choose(m: &Machine, tag: String, date: String, assets: Vec<Asset>) -> Rel
     if pick.is_none() && m.os != "macos" {
         problems.push(format!("{tag} has no archive for {}-{}", m.os, m.arch));
     }
-    Release { tag, date, assets, pick: if problems.is_empty() { pick } else { None }, problems, notes: String::new() }
+    Release {
+        unverified: super::manifest::legacy(&tag),
+        tag,
+        date,
+        assets,
+        pick: if problems.is_empty() { pick } else { None },
+        problems,
+        notes: String::new(),
+    }
 }
 
 pub async fn releases(http: &reqwest::Client, repo: &str, m: &Machine) -> Result<Vec<Release>, String> {
@@ -183,7 +192,7 @@ pub async fn releases(http: &reqwest::Client, repo: &str, m: &Machine) -> Result
             return Err(format!("{url}: HTTP {}", resp.status()));
         }
         let api: Value = resp.json().await.map_err(|e| format!("{url}: {e}"))?;
-        let n = api.as_array().map_or(0, Vec::len);
+        let n = api.as_array().ok_or_else(|| format!("{url}: expected a release list"))?.len();
         let notes: std::collections::HashMap<&str, String> = api
             .as_array()
             .into_iter()

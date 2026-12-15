@@ -1,0 +1,211 @@
+use super::*;
+use lyon_tessellation::{LineCap, LineJoin};
+
+const HEX: [(f32, f32); 6] = [(5., 0.3), (9.5, 2.9), (9.5, 8.1), (5., 10.7), (0.5, 8.1), (0.5, 2.9)];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Pending,
+    Failed,
+    Running(f32),
+    Done,
+}
+
+pub(crate) fn stroke(window: &mut Window, points: &[Point<Pixels>], width: f32, color: Rgba, closed: bool) {
+    let style =
+        StrokeOptions::default().with_line_width(width).with_line_cap(LineCap::Round).with_line_join(LineJoin::Round);
+    let mut path = PathBuilder::default().with_style(PathStyle::Stroke(style));
+    path.move_to(points[0]);
+    for &p in &points[1..] {
+        path.line_to(p);
+    }
+    if closed {
+        path.close();
+    }
+    window.paint_path(path.build().expect("valid step icon path"), color);
+}
+
+fn mark(state: Mark, size: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            if state == Mark::Failed {
+                for sign in [-1., 1.] {
+                    let offset = point(px(3.5), px(3.5 * sign));
+                    stroke(window, &[center - offset, center + offset], 1.35, rgb(0xe0786c), false);
+                }
+                return;
+            }
+            if state == Mark::Done {
+                // Scale the 24-unit icon to the checklist.
+                let scale = 16. / 24.;
+                let check = [(5., 12.5), (9.5, 17.), (19., 7.5)]
+                    .map(|(x, y)| center + point(px((x - 12.) * scale), px((y - 12.) * scale)));
+                stroke(window, &check, 2. * scale, rgb(0x8fc79a), false);
+                return;
+            }
+            let scale = (size - 2.) / 12.;
+            let hex = HEX.map(|(x, y)| center + point(px((x - 5.) * scale), px((y - 5.5) * scale)));
+            stroke(window, &hex, scale, rgb(if state == Mark::Pending { 0x3a3d42 } else { 0x4a4c52 }), true);
+            if let Mark::Running(seconds) = state {
+                // The 22% dash traverses the outline once every 1.4 seconds.
+                let start = (seconds / 1.4).fract() * 6.;
+                let end = start + 0.22 * 6.;
+                let at = |pos: f32| {
+                    let i = pos.floor() as usize % 6;
+                    hex[i] + (hex[(i + 1) % 6] - hex[i]) * pos.fract()
+                };
+                let mut dash = vec![at(start)];
+                for i in start.floor() as usize + 1..end.ceil() as usize {
+                    dash.push(hex[i % 6])
+                }
+                dash.push(at(end));
+                for (width, alpha) in [(4.6, 22), (2.6, 60), (1.1, 255)] {
+                    stroke(window, &dash, width * scale, rgba(0xffffff00 | alpha), false);
+                }
+            }
+        },
+    )
+    .size(px(size))
+    .flex_none()
+}
+pub fn installing(elapsed: f32) -> Div {
+    row()
+        .h(px(46.))
+        .px(px(22.))
+        .gap(px(12.))
+        .rounded(px(8.))
+        .bg(rgb(ACCENT))
+        .opacity(0.55)
+        .child(mark(Mark::Running(elapsed), 16.))
+        .child(label("Installing", 15., BG).font_weight(FontWeight::MEDIUM))
+}
+pub fn checklist(steps: &[V], elapsed: f32) -> Div {
+    col().mt(px(4.)).gap(px(7.)).children(steps.iter().map(|step| {
+        let state = if step["done"] == true {
+            Mark::Done
+        } else if step["failed"] == true {
+            Mark::Failed
+        } else if step["done"] == false {
+            Mark::Running(elapsed)
+        } else {
+            Mark::Pending
+        };
+        row()
+            .gap(px(10.))
+            .h(px(22.5))
+            .child(mark(state, 16.))
+            .child(
+                label(
+                    text(&step["step"]).to_owned(),
+                    15.,
+                    if step["failed"] == true {
+                        0xe0786c
+                    } else if state == Mark::Pending {
+                        MUTED
+                    } else {
+                        FG
+                    },
+                )
+                .flex_none(),
+            )
+            .child(label(text(&step["output"]).to_owned(), 13., MUTED).font_family("Geist Mono").min_w_0().truncate())
+    }))
+}
+
+pub fn spinner(elapsed: f32) -> impl IntoElement {
+    mark(Mark::Running(elapsed), 16.)
+}
+
+pub fn loading(elapsed: f32) -> impl IntoElement {
+    mark(Mark::Running(elapsed), 26.)
+}
+
+pub fn outline_hexagon(width: f32, height: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let pts = HEX.map(|(x, y)| bounds.origin + point(px(x * width / 10.), px(y * height / 11.)));
+            stroke(window, &pts, width / 10., rgb(0x5f6268), true);
+        },
+    )
+    .w(px(width))
+    .h(px(height))
+    .flex_none()
+}
+pub fn hexagon(color: u32) -> impl IntoElement {
+    status_hexagon(color, 10., 11.)
+}
+pub fn status_hexagon(color: u32, width: f32, height: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let mut path = PathBuilder::fill();
+            for (i, (x, y)) in HEX.iter().enumerate() {
+                let p = b.origin + point(px(*x * width / 10.), px(*y * height / 11.));
+                if i == 0 { path.move_to(p) } else { path.line_to(p) }
+            }
+            path.close();
+            w.paint_path(path.build().expect("hexagon"), rgb(color));
+        },
+    )
+    .w(px(width))
+    .h(px(height))
+    .flex_none()
+}
+
+fn reduce_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+// Keep the control still for fast saves. Only a pending control owns an animation.
+pub(super) fn save_indicator(color: u32) -> impl IntoElement {
+    use std::time::Duration;
+    let still = reduce_motion();
+    let delay = Animation::new(Duration::from_millis(150));
+    let spin = if still {
+        Animation::new(Duration::from_millis(1))
+    } else {
+        Animation::new(Duration::from_millis(850)).repeat()
+    };
+    div().size(px(14.)).flex_none().with_animations("saving", vec![delay, spin], move |d, stage, phase| {
+        d.when(stage == 1, |d| {
+            let turn = if still { 0. } else { phase };
+            d.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        let arc: [_; 25] = std::array::from_fn(|i| {
+                            let a = std::f32::consts::TAU * (turn + i as f32 / 32.);
+                            bounds.center() + point(px(4. * a.sin()), px(-4. * a.cos()))
+                        });
+                        stroke(w, &arc, 1.5, rgb(color), false);
+                    },
+                )
+                .size_full(),
+            )
+        })
+    })
+}
+
+pub(super) fn pulsing_hexagon(color: u32, width: f32, height: f32) -> AnyElement {
+    let dot = status_hexagon(color, width, height);
+    if reduce_motion() {
+        return dot.into_any_element();
+    }
+    div()
+        .flex_none()
+        .child(dot)
+        .with_animation("starting", Animation::new(std::time::Duration::from_millis(1600)).repeat(), |d, phase| {
+            d.opacity(0.675 - 0.325 * (std::f32::consts::TAU * phase).cos())
+        })
+        .into_any_element()
+}

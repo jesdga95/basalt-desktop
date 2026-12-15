@@ -1,26 +1,28 @@
 # Building Basalt Desktop
 
-Three pieces: the Basalt agent (Rust, `agent/`, runs beside the app on every OS), the Basalt Manager (Rust, `manager/`, runs
-on the GPU box) and the app (Electron and TypeScript, `app/`, the screen only). `common/` holds what the two Rust binaries
-share. `tools/fake-engine` is a stand-in engine for the end-to-end tests, never released; `tools/sign` builds
-`basalt-sign`, kept for the signed manifests the update work will use.
+The Cargo workspace builds the GPUI desktop (`desktop/`), its local Agent (`agent/`) and the
+Manager that runs on a GPU machine (`manager/`). The services share `common/`. The `xtask/`
+crate stages binaries, runs the integration fixture and packages the desktop. The stand-in
+engine in `tools/fake-engine/` runs only during tests.
 
 ## Prerequisites
 
 - Rust stable through rustup (`cargo`, `rustfmt`, `clippy`).
-- Node 24 and npm.
 - For the static Linux Manager: the `x86_64-unknown-linux-musl` target (`rustup target add x86_64-unknown-linux-musl`)
   and a C compiler for it. `musl-tools` (package, needs root) provides `musl-gcc`. Without it, any gcc works:
   set `CC_x86_64_unknown_linux_musl=gcc`.
-- Windows: Visual Studio Build Tools (MSVC) for the Manager.
-- Running Electron as a normal user on Linux may need `--no-sandbox` where the setuid sandbox is not set up.
+- Windows requires Visual Studio Build Tools with MSVC and the Windows SDK.
+- macOS requires Xcode command line tools. Interactive HTML previews and benchmark card
+  export currently use the system WebKit on macOS. Other platforms show HTML source and
+  benchmark results in the native UI.
+- Linux requires the GPUI development libraries listed in CI and `libsecret-tools` with an unlocked keyring for pairing.
 
 ## Agent and Manager
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --locked --workspace --exclude basalt-desktop --all-targets -- -D warnings
+cargo test --locked --workspace --exclude basalt-desktop
 cargo build --release -p basalt-agent -p basalt-manager                                      # host build
 cargo build --release -p basalt-agent -p basalt-manager --target x86_64-unknown-linux-musl   # static Linux build
 cargo build --release -p basalt-agent -p basalt-manager --target x86_64-pc-windows-msvc      # on Windows
@@ -39,70 +41,82 @@ Each keeps its state in one folder, by the OS's pattern; `--data-dir` picks anot
 | Agent | `$XDG_DATA_HOME/basalt-agent`, else `~/.local/share/basalt-agent` | `~/Library/Application Support/Basalt/Agent` | `%LOCALAPPDATA%\Basalt\Agent` |
 | Manager | `$XDG_DATA_HOME/basalt-manager`, else `~/.local/share/basalt-manager` | `~/Library/Application Support/Basalt/Manager` | `%LOCALAPPDATA%\Basalt\Manager` |
 
-## App
+## Desktop
+
+Stage trusted builds from the same revision under `desktop/bundle/`. For a manual build, copy
+the binaries from `target/<rust-target>/release/` into the corresponding folder below.
+For a CI build, extract the three `bin-*` artifacts together into `desktop/bundle/`,
+preserving their platform folders. Git ignores the staged binaries.
+
+| Folder | Manager | Agent |
+|---|---|---|
+| linux-x64 | basalt-manager | basalt-agent |
+| windows-x64 | basalt-manager.exe | basalt-agent.exe |
+| macos-arm64 | basalt-manager | basalt-agent |
+| macos-x64 | basalt-manager | basalt-agent |
+
+Local builds require the Linux x64 and both Mac Managers. The Windows x64 Manager is required on
+Windows and included whenever staged on other hosts. The build embeds only the host Agent.
+Generate the manifest once after staging trusted files. The native build rejects mismatched
+digests and binary formats.
 
 ```sh
-cd app
-npm ci
-npm run lint
-npm test
-npm run build      # bundles src/ into dist/
-npm start          # build and run
+cargo xtask manifest
+cargo xtask run
 ```
 
-## Packaging
+Run commands from the workspace root. `cargo xtask stage` rebuilds the host Agent and Manager
+and updates their entries, preserving digests of cross builds. `cargo xtask build` stages
+the host helpers and builds the debug desktop. `cargo xtask run` also launches it.
+The executable is in `target/debug/` with a `Basalt.app` bundle on macOS.
 
-`app/electron-builder.yml` holds the packaging config. Output goes to `app/release/`, named
-`Basalt-Desktop-<version>-<os>-<arch>.<ext>`. Only `dist/` and `resources/bin/` go into the package: the agent and the Manager for
-windows-x64, linux-x64, macos-arm64 and macos-x64, laid out as `bin/<os>-<arch>/basalt-agent` and `basalt-manager`
-(CI downloads them from the `rust` jobs; `app/resources/bin/` is not in git). The agent of the installer's own OS runs;
-the Managers serve local mode and the SSH install, which copies the box's own build over. Nothing is downloaded at run
-time. For development, `BASALT_AGENT_BIN` and `BASALT_MANAGER_BIN` name builds for this OS. Electron locales are trimmed to en-US, compression is maximum and the
-app code is in an asar archive.
+The desktop uses the OS data directory under `Basalt GPUI`. It extracts the selected
+helper into a private checksum-specific cache. Pairing uses Keychain on macOS, Credential
+Manager on Windows and Secret Service on Linux. The pairing file is `paired-machines.json`.
 
-| OS      | Command            | Output                                         |
-|---------|--------------------|------------------------------------------------|
-| Linux   | `npm run dist:linux` | AppImage, deb (x64)                          |
-| Windows | `npm run dist:win`   | NSIS installer (per-user, no admin), msi (x64) |
-| macOS   | `npm run dist:mac`   | dmg for arm64 and x64                        |
-
-Each OS builds its own packages (the msi needs WiX on Windows, which electron-builder downloads). The macOS build is
-ad-hoc signed (identity `-`) so Apple Silicon will run it; it is not notarized, so Gatekeeper asks the user to
-approve it on first launch.
-
-Installer size is dominated by the Electron runtime (the unpacked app is about 270 MB, of which the Electron binary is
-about 230 MB); the Linux AppImage and deb come to roughly 99 MB each. The app code itself is a few kilobytes.
-
-## CI
-
-`.github/workflows/ci.yml` runs on every push and pull request:
-
-- `rust` on Ubuntu, Windows and macOS: fmt, clippy, tests for the whole workspace, release builds of the agent and the
-  Manager for every platform the installers carry (musl on Linux; arm64 and x64 on the macOS runner), and the
-  stand-in engine.
-- `app` on Ubuntu, Windows and macOS: lays every platform's binaries into `app/resources/bin/`, then `npm ci`, lint,
-  tests, build, electron-builder, artifact upload.
-- `smoke` on Ubuntu, Windows and macOS (no GPU): the built app with the real agent and Manager. `plan-agent.cjs` runs the
-  chat, approvals, stop, subagents and Salty against the stand-in engine; on Linux and Windows `plan-nogpu.cjs` walks every
-  page, and on Linux the older-driver, engine-switch, file-picker and SSH-install plans run too.
-
-Cargo and npm downloads are cached.
-
-## Releasing
-
-Push a tag `vX.Y.Z`. `.github/workflows/release.yml` runs `ci.yml`, then downloads the installers and creates a draft
-GitHub release with them. Review the draft and publish it by hand.
-
-### Local Linux release test
+## Checks
 
 ```sh
-scripts/release-local.sh OUT_DIR
+scripts/check.sh
 ```
 
-Builds the static agent and Manager, then the AppImage and deb into `OUT_DIR/files`.
+This checks formatting, stages the host helpers, runs Clippy and tests the workspace.
+`cargo xtask integration` runs just the model-free session with a temporary loopback
+Manager, the embedded Agent and a stand-in engine. The installer test uses local SSH and SCP
+stand-ins. [Visual checks](visual-parity.md) use an isolated fixture.
 
-## Needs a person or another machine
+## Distribution
 
-- The Windows and macOS jobs run only on GitHub runners; the msi, NSIS and dmg targets are untested elsewhere.
-- Windows code signing and Apple notarization are not set up (installers show SmartScreen and Gatekeeper warnings).
-- Installing `musl-tools` on a machine that lacks a musl-targeting compiler.
+```sh
+cargo xtask dist
+cargo xtask verify --launch  # macOS only
+```
+
+The desktop profile in `target/desktop/` keeps the GPUI release settings separate from the
+size-optimized helper binaries. Packaging writes a DMG, Windows executable or Linux tarball
+to `target/dist/` and verifies the embedded binaries. `cargo xtask verify` repeats the checks.
+On macOS, `--launch` tests a temporary app copy with an isolated profile and system tools only.
+
+The Mac bundle is ad-hoc signed. Developer ID signing, notarization and Windows signing
+are separate release steps.
+
+## GitHub Actions
+
+When enabling automated builds, enable both **ci** and **release** in the repository's
+Actions tab. Use **ci → Run workflow** on `main` to verify the builds without creating a tag.
+CI also runs for pull requests and pushes to `main`.
+
+The helper jobs upload `bin-ubuntu-latest`, `bin-windows-latest` and `bin-macos-latest`.
+The Mac artifact contains both Apple Silicon and Intel helpers. Each desktop job runs
+`cargo xtask dist --all` with the staged binaries, preserving the static Linux build.
+It verifies all four Managers and the host Agent inside the executable, then compares
+that executable with the one in the package.
+
+| Desktop | CI artifact | Release file |
+|---|---|---|
+| Linux x64 | `app-ubuntu-latest` | `Basalt-linux-x64.tar.gz` |
+| Windows x64 | `app-windows-latest` | `Basalt-windows-x64.exe` |
+| macOS Apple Silicon | `app-macos-latest` | `Basalt-macos-arm64.dmg` |
+
+Pushing a `v*` tag runs the same workflow and prepares a draft release with those three
+files. The individual Managers and Agents remain available as CI artifacts.

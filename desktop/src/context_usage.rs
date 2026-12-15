@@ -1,0 +1,109 @@
+use crate::state::*;
+
+#[derive(Clone, Copy)]
+pub struct Usage {
+    pub used: u64,
+    pub counted: bool,
+    pub context: u64,
+    pub compact_at: f64,
+}
+fn token_count(n: u64) -> String {
+    let (unit, suffix, precision) = match n {
+        0..1_000 => return n.to_string(),
+        1_000..100_000 => (1_000., "k", 1),
+        100_000..999_500 => (1_000., "k", 0),
+        _ => (1_000_000., "M", 2),
+    };
+    let digits = format!("{:.*}", precision, n as f64 / unit);
+    let compact = if digits.contains('.') { digits.trim_end_matches('0').trim_end_matches('.') } else { &digits };
+    format!("{compact}{suffix}")
+}
+
+impl Usage {
+    pub fn fraction(self) -> f64 {
+        (self.used as f64 / (self.context as f64 * self.compact_at)).min(1.)
+    }
+    pub fn description(self) -> String {
+        format!(
+            "{}{} of {} tokens",
+            if self.counted { "" } else { "About " },
+            token_count(self.used),
+            token_count(self.context)
+        )
+    }
+    pub fn detail(self) -> String {
+        format!(
+            "Past {} tokens ({:.0}%), the agent shortens old tool results to make room. The ring shows the way to that point.",
+            token_count((self.context as f64 * self.compact_at).round() as u64),
+            100. * self.compact_at
+        )
+    }
+}
+impl State {
+    pub fn context_usage(&self, salty: bool) -> Option<Usage> {
+        let turns = &self.conv(salty).turns;
+        let context = self.frame["engine"]["max_context"].as_u64()?;
+        let compact_at = self.data("/a/v1/hello")["compact_at"].as_f64()?;
+        if turns.is_empty() || context == 0 || compact_at <= 0. || compact_at > 1. {
+            return None;
+        }
+        let usage = turns.iter().rev().find(|t| t["usage"].is_object()).map(|t| &t["usage"]);
+        let count = usage.map_or(0, |u| {
+            u["prompt"].as_u64().unwrap_or_default().saturating_add(u["completion"].as_u64().unwrap_or_default())
+        });
+        let used = if count > 0 {
+            count
+        } else {
+            turns
+                .iter()
+                .flat_map(|t| [text(&t["content"]), text(&t["reasoning"])])
+                .map(|v| v.encode_utf16().count() as u64)
+                .sum::<u64>()
+                .div_ceil(4)
+        };
+        Some(Usage { used, context, compact_at, counted: count > 0 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn compact_tooltip_preserves_the_exact_ring_fraction() {
+        let usage = Usage { used: 6_222, counted: true, context: 1_048_576, compact_at: 0.7 };
+        assert_eq!(usage.description(), "6.2k of 1.05M tokens");
+        assert!(usage.detail().starts_with("Past 734k tokens (70%),"));
+        assert_eq!(usage.fraction(), 6_222. / (1_048_576. * 0.7));
+        assert_eq!(Usage { counted: false, ..usage }.description(), "About 6.2k of 1.05M tokens");
+        for (n, expected) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1k"),
+            (700_000, "700k"),
+            (999_499, "999k"),
+            (999_500, "1M"),
+            (1_000_000, "1M"),
+            (1_500_000, "1.5M"),
+        ] {
+            assert_eq!(token_count(n), expected);
+        }
+    }
+
+    #[test]
+    fn context_uses_the_last_reported_usage_and_agent_threshold() {
+        let mut s = State::default();
+        s.frame = json!({"engine":{"max_context":100}});
+        s.chat.turns = vec![json!({"content":"abcd","reasoning":"x"})];
+        assert!(s.context_usage(false).is_none());
+        s.cache.insert("/a/v1/hello".into(), json!({"compact_at":0.8}));
+        let estimate = s.context_usage(false).unwrap();
+        assert!(!estimate.counted);
+        assert_eq!(estimate.used, 2);
+        assert!(s.context_usage(true).is_none());
+        s.chat.turns.extend([json!({"usage":{"prompt":36,"completion":4}}), json!({"content":"next"})]);
+        assert_eq!(s.context_usage(false).unwrap().fraction(), 0.5);
+        s.chat.turns.push(json!({"usage":{"prompt":86,"completion":8}}));
+        assert_eq!(s.context_usage(false).unwrap().fraction(), 1.);
+    }
+}
