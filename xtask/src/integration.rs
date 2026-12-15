@@ -19,7 +19,7 @@ fn fixture(root: &Path, bin: &Path) -> Result<u16> {
     let engine = listen()?;
     let port = manager.local_addr()?.port();
     let data = root.join("data");
-    let model = data.join("models/fake.basalt");
+    let model = data.join("models").join("fake.basalt");
     let name = format!("basalt{EXE}");
     fs::copy(bin.join(&name), data.join("engines/v9.0.1/bin").join(name))?;
     fs::write(data.join("engines/active"), "v9.0.1")?;
@@ -73,6 +73,12 @@ pub fn test(target: &Path) -> Result<()> {
     let bin = target.join("debug");
     let temp = tempfile::Builder::new().prefix("basalt-session-").tempdir()?;
     let root = temp.path().canonicalize()?;
+    // Expand short names, then match the directory browser's ordinary drive paths.
+    #[cfg(windows)]
+    let root = match root.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(path) if !path.starts_with("UNC") => std::path::PathBuf::from(path),
+        _ => root,
+    };
     let port = fixture(&root, &bin)?;
     let command = || {
         let mut cmd = Command::new(bin.join(format!("basalt-manager{EXE}")));

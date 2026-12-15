@@ -435,8 +435,8 @@ mod tests {
         );
         assert_eq!(l.entries[3].size, Some(5));
         assert!(l.writable);
-        assert_eq!(l.crumbs.last().unwrap().path, std::fs::canonicalize(d.path()).unwrap());
-        assert_eq!(l.parent.as_deref(), std::fs::canonicalize(d.path()).unwrap().parent());
+        assert_eq!(l.crumbs.last().unwrap().path, plain(std::fs::canonicalize(d.path()).unwrap()));
+        assert_eq!(l.parent.as_deref(), plain(std::fs::canonicalize(d.path()).unwrap()).parent());
     }
 
     #[test]
