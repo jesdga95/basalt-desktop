@@ -1,6 +1,7 @@
 mod agent_view;
 mod attachments;
 mod bench_view;
+mod caption;
 #[cfg(target_os = "macos")]
 mod card_view;
 mod changes_panel;
@@ -540,7 +541,14 @@ impl Render for Desktop {
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
             w.request_animation_frame();
         }
-        let body = if self.s.page.shell() { self.shell(w, cx) } else { self.welcome(w, cx) };
+        let shell = self.s.page.shell();
+        let body = if shell { self.shell(w, cx) } else { self.welcome(w, cx) };
+        // Pages with a top bar carry the caption buttons in it; the others get a standalone strip.
+        let body = if cfg!(windows) && !shell {
+            col().size_full().child(caption::strip(w.is_maximized(), BG)).child(body.flex_1().min_h_0().h_auto())
+        } else {
+            body
+        };
         div()
             .size_full()
             .track_focus(&self.focus)
@@ -609,8 +617,8 @@ pub(crate) fn default_window_size() -> Size<Pixels> {
 fn main_titlebar() -> TitlebarOptions {
     TitlebarOptions {
         title: Some("Basalt".into()),
-        // On Windows GPUI hides the native caption buttons with a transparent title bar.
-        appears_transparent: !cfg!(windows),
+        // On Windows the transparent title bar also hides the native caption buttons: `caption` draws them.
+        appears_transparent: true,
         traffic_light_position: Some(point(px(18.), px(20.))),
     }
 }
@@ -667,6 +675,8 @@ impl AssetSource for Icons {
         Ok(data.map(|s| Cow::Borrowed(s.as_bytes())))
     }
 }
+#[cfg(test)]
+mod caption_tests;
 #[cfg(test)]
 #[path = "../../tests/support/scenes.rs"]
 mod parity_scenes;

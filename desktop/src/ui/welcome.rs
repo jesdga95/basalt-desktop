@@ -232,7 +232,10 @@ impl Desktop {
         }
     }
     pub fn welcome(&self, window: &mut Window, cx: &Cx) -> Div {
-        let size = window.viewport_size();
+        let mut size = window.viewport_size();
+        if cfg!(windows) {
+            size.height -= px(caption::STRIP_HEIGHT);
+        }
         let l = Layout { w: size.width.into(), h: size.height.into() };
         if (self.s.page == Checking && self.s.error.is_empty())
             || (self.s.page == Install && self.s.setup.busy)

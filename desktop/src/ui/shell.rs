@@ -174,13 +174,14 @@ impl Desktop {
             .relative()
             .child(div().absolute().bottom_0().w_full().left_0().h(px(1.)).bg(rgb(0x1c1d20)))
             .pl(px(28.))
-            .pr(px(12.))
+            .pr(px(if cfg!(windows) { 0. } else { 12. }))
             .gap(px(12.))
             .when(s.side_off, |d| {
                 d.pl(px(if cfg!(target_os = "macos") && !window.is_fullscreen() { 92. } else { 12. }))
                     .child(self.side_toggle(true, cx))
             })
-            .child(heading)
+            // Full bar height: an empty heading (pages without a title) would otherwise collapse to nothing.
+            .child(heading.when(cfg!(windows), |d| d.h_full().occlude().window_control_area(WindowControlArea::Drag)))
             .child(
                 row().flex_none().gap(px(2.)).measure("chat-tools", cx).children(
                     [
@@ -195,7 +196,8 @@ impl Desktop {
                         counted_panel_tool(cx, t, i, t, s.panel == p, count, move |ui, _| ui.s.show_panel(p))
                     }),
                 ),
-            );
+            )
+            .when(cfg!(windows), |d| d.child(caption::divider()).child(caption::buttons(window.is_maximized(), 52.)));
         let body = if s.page == Chat { self.conversation(false, window, cx) } else { self.server_page(window, cx) };
         let mut root = row()
             .size_full()
