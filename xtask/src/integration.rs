@@ -19,7 +19,7 @@ fn fixture(root: &Path, bin: &Path) -> Result<u16> {
     let engine = listen()?;
     let port = manager.local_addr()?.port();
     let data = root.join("data");
-    let model = data.join("models/fake.basalt");
+    let model = data.join("models").join("fake.basalt");
     let name = format!("basalt{EXE}");
     fs::copy(bin.join(&name), data.join("engines/v9.0.1/bin").join(name))?;
     fs::write(data.join("engines/active"), "v9.0.1")?;
