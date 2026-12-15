@@ -62,5 +62,5 @@ const benchmark = {
   rows:{conv:{tps:92.5,n:1150,est:false},struct:{tps:120.2,n:7100,est:false},
     prose:{tps:84.6,n:1200,est:false},prefill:{tps:12345,n:16700,est:false}}
 }
-module.exports = {benchmark,pages:require("./server-pages.cjs"),entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"},reasoning:{supported_efforts:["max","xhigh","high","medium","low","minimal","none"]}}]},exchange,
+module.exports = {benchmark,pages:require("./server-pages.cjs"),entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"},reasoning:{default_effort:"high",supported_efforts:["max","xhigh","high","medium","low","minimal","none"]}}]},exchange,
   long:Array.from({length:12},(_,i)=>[{role:"user",content:question+" "+(i+1)},exchange[1]]).flat()}

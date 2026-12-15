@@ -272,9 +272,6 @@ impl State {
                     match r {
                         Ok(v) => {
                             s.conv_mut(salty).id = text(&v["id"]).into();
-                            if !salty {
-                                s.remember_chat_level()
-                            }
                             s.transmit(salty);
                         }
                         Err(e) => s.unsent(salty, e),

@@ -224,10 +224,10 @@ fn each_thinking_level_sends_its_fields() {
         body(Some(Think::Off)),
         json!({"enable_thinking": false, "chat_template_kwargs": {"enable_thinking": false}})
     );
-    assert_eq!(
-        body(Some(Think::Effort("minimal".into()))),
-        json!({"reasoning_effort": "minimal", "chat_template_kwargs": {"enable_thinking": true}})
-    );
+    assert_eq!(body(Some(Think::Effort("minimal".into()))), json!({"reasoning_effort": "minimal"}));
+    for effort in ["max", "high", "low", "none"] {
+        assert_eq!(body(Some(Think::Effort(effort.into()))), json!({"reasoning_effort":effort}));
+    }
     assert_eq!(body(Some(Think::On)), json!({"chat_template_kwargs": {"enable_thinking": true}}));
     assert_eq!(body(None), json!({}), "before a pick, and Salty: the template's default");
 }

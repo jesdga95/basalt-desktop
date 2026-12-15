@@ -75,7 +75,7 @@ fn composer_submit(cx: &Cx, salty: bool, ready: bool, streaming: bool) -> AnyEle
     }
 }
 
-fn composer_trigger(symbol: &'static str, title: &'static str) -> Div {
+fn composer_trigger(symbol: &'static str, title: &str) -> Div {
     let add = title.is_empty();
     let ink = if add { 0x5f6268 } else { SOFT };
     row()
@@ -96,7 +96,7 @@ fn composer_trigger(symbol: &'static str, title: &'static str) -> Div {
         )
         .when(!add, |d| {
             d.child(
-                label(title, 13., ink)
+                label(title.to_owned(), 13., ink)
                     .line_height(px(20.15))
                     .whitespace_nowrap()
                     .group_hover("compose-trigger", |d| d.text_color(rgb(0xe9eaec))),
@@ -430,8 +430,23 @@ impl Desktop {
                         ),
                         cx,
                     ))
-                    .when(!s.chat_model().is_empty(), |d| {
-                        d.child(self.composer_menu("think", composer_trigger("bulb", s.level_label()), cx))
+                    .map(|d| {
+                        use basalt_desktop::composer::Thinking;
+                        match s.thinking() {
+                            Thinking::Hidden => d,
+                            Thinking::Switch { on } => d.child(
+                                action(
+                                    cx,
+                                    "think",
+                                    composer_trigger("bulb", "Thinking").child(toggle_switch(on)),
+                                    move |s| s.choose_composer("think", if on { "off" } else { "on" }),
+                                )
+                                .debug_selector(|| "thinking-toggle".into()),
+                            ),
+                            Thinking::Efforts { selected, .. } => {
+                                d.child(self.composer_menu("think", composer_trigger("bulb", selected), cx))
+                            }
+                        }
                     });
                 d.when(c.folder.is_null() && !empty, |d| d.child(self.recent_folders(cx))).child(
                     col()
@@ -551,18 +566,28 @@ impl Desktop {
                 .child(action(cx, "attach", control("clip", "Attach files"), |s| s.picker("attach")))
                 .child(action(cx, "agent-settings", control("sliders", "Agent settings"), State::agent_settings));
         }
-        let (key, current, opts) = if mode == "mode" {
-            (
-                "mode",
-                if s.field("mode") == "auto" { "auto" } else { "ask" },
-                vec![
-                    ("ask", "Ask for edits", "Edits and commands wait for your OK"),
-                    ("auto", "Auto", "Edits and commands run, and git keeps every change"),
-                ],
-            )
-        } else {
-            ("think", s.level(), s.levels())
-        };
+        if mode == "think" {
+            let basalt_desktop::composer::Thinking::Efforts { efforts, selected, default } = s.thinking() else {
+                return col();
+            };
+            return col().gap(px(2.)).children(efforts.into_iter().enumerate().map(|(i, id)| {
+                let choice = id.to_owned();
+                let face = overlays::menu_option(
+                    "bulb",
+                    choice.clone(),
+                    if id == default { "Model default" } else { "" },
+                    id == selected,
+                );
+                action(cx, ("think-choice", i), face, move |s| s.choose_composer("think", &choice))
+                    .debug_selector(move || format!("think-choice-{i}"))
+            }));
+        }
+        let key = "mode";
+        let current = if s.field("mode") == "auto" { "auto" } else { "ask" };
+        let opts = vec![
+            ("ask", "Ask for edits", "Edits and commands wait for your OK"),
+            ("auto", "Auto", "Edits and commands run, and git keeps every change"),
+        ];
         col().gap(px(2.)).children(opts.into_iter().map(|(value, title, hint)| {
             action(
                 cx,
@@ -750,7 +775,7 @@ mod greeting_tests {
                         json!({"event":"stream:message","data":{"type":"state","data":{"engine":{"model":"demo"}}}}),
                     );
                     ui.s.show_panel(Panel::Salty);
-                    assert_eq!(ui.s.outbox.len(), 1);
+                    assert_eq!(ui.s.outbox.iter().filter(|p| p["args"][1] == "/a/v1/salty/suggest").count(), 1);
                     ui.sync(w, cx);
                 })
             });
@@ -759,7 +784,7 @@ mod greeting_tests {
             let before = items.map(|key| win.debug_bounds(key).unwrap());
             assert!(before[2].bottom() < before[3].top());
             win.update(|w,app|view.update(app,|ui,cx| {
-                let id = ui.s.outbox[0]["id"].clone();
+                let id = ui.s.outbox.iter().find(|p|p["args"][1]=="/a/v1/salty/suggest").unwrap()["id"].clone();
                 ui.s.receive(json!({"id":id,"reply":{"ok":true,"value":{"suggestions":["This delayed question is long enough to wrap onto a second line","Next"]}}}));
                 ui.sync(w,cx);
             }));

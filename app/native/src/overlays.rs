@@ -132,7 +132,7 @@ pub fn popover(content: Div, cx: &Cx) -> Div {
         }))
         .child(content)
 }
-pub fn menu_option(symbol: &'static str, title: &'static str, hint: &'static str, selected: bool) -> Div {
+pub fn menu_option(symbol: &'static str, title: impl Into<SharedString>, hint: &'static str, selected: bool) -> Div {
     row()
         .items_start()
         .gap(px(12.))

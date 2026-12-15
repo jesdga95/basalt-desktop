@@ -530,7 +530,7 @@ fn model_menu_and_thinking_level_follow_the_selected_model(cx: &mut TestAppConte
     let (view, cx) = window(cx, Page::Chat);
     cx.update(|w,app|view.update(app,|ui,cx|{
         ui.s.server=json!({"state":"running"});
-        ui.s.frame=json!({"models":[{"id":"first","status":{"value":"loaded"}},{"id":"second","reasoning":{"supported_efforts":["high","none"]}}]});
+        ui.s.frame=json!({"models":[{"id":"first","status":{"value":"loaded"}},{"id":"second","reasoning":{"supported_efforts":["high","none"],"default_effort":"high"}}]});
         ui.s.modal=Some("plus".into());
         ui.sync(w,cx)
     }));
@@ -547,7 +547,7 @@ fn model_menu_and_thinking_level_follow_the_selected_model(cx: &mut TestAppConte
         view.update(app, |ui, cx| {
             ui.s.choose_composer("think", "high");
             ui.sync(w, cx);
-            assert_eq!(ui.s.level_label(), "High");
+            assert!(matches!(ui.s.thinking(), basalt_desktop::composer::Thinking::Efforts { selected: "high", .. }));
             assert_eq!(ui.s.model(), "first");
             assert_eq!(ui.s.chat_model(), "second");
         })

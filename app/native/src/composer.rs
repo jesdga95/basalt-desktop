@@ -2,20 +2,19 @@ use crate::state::*;
 use serde_json::{Value as V, json};
 use std::{fs, path::PathBuf};
 
-type Level = (&'static str, &'static str, &'static str);
-const TIERS: [Level; 6] = [
-    ("minimal", "Minimal", "Makes a quick check"),
-    ("low", "Low", "Thinks briefly"),
-    ("medium", "Medium", "Balances speed and depth"),
-    ("high", "High", "Works through more steps"),
-    ("xhigh", "Extra high", "Explores more possibilities"),
-    ("max", "Max", "Thinks the longest"),
-];
-
+#[derive(Debug, PartialEq)]
+pub enum Thinking<'a> {
+    Hidden,
+    Switch { on: bool },
+    Efforts { efforts: Vec<&'a str>, selected: &'a str, default: &'a str },
+}
 #[derive(Default)]
 pub struct Composer {
     file: Option<PathBuf>,
     choices: V,
+    rows: V,
+    roster: V,
+    generation: u64,
 }
 impl Composer {
     fn store(&self) -> std::io::Result<()> {
@@ -30,7 +29,7 @@ impl State {
     pub fn load_composer(&mut self, file: PathBuf) {
         let v = match fs::read(&file) {
             Ok(b) => match serde_json::from_slice::<V>(&b) {
-                Ok(v) if v.is_object() && (v["chat"].is_null() || v["chat"].is_object()) => v,
+                Ok(v) if v.is_object() && (v["thinking"].is_null() || v["thinking"].is_object()) => v,
                 _ => {
                     self.error = "The saved chat preferences could not be read.".into();
                     return;
@@ -46,7 +45,8 @@ impl State {
             self.fields.insert("mode", "auto".into());
         }
         self.side_off = v["side_off"] == true;
-        self.composer = Composer { file: Some(file), choices: v };
+        self.composer.file = Some(file);
+        self.composer.choices = v;
     }
     pub fn toggle_sidebar(&mut self) {
         self.side_off = !self.side_off;
@@ -100,42 +100,71 @@ impl State {
         let row = list(&self.frame["models"]).iter().find(|m| m["id"] == id)?;
         Some(list(&row["architecture"]["input_modalities"]).iter().any(|v| v == "image"))
     }
-    pub fn levels(&self) -> Vec<Level> {
-        let model = self.chat_model();
-        if model.is_empty() {
-            return Vec::new();
+    // /v1/models is the engine's list. The Manager's /m/v1/models is the pack catalog.
+    // Refresh only on a model/status change or a new connection, never per token.
+    pub(crate) fn sync_engine_models(&mut self) {
+        if self.server["state"] != "running" || self.frame.is_null() {
+            self.clear_engine_models();
+            return;
         }
-        let row = list(&self.frame["models"]).iter().find(|m| m["id"] == model).unwrap_or(&V::Null);
-        let supported = list(&row["reasoning"]["supported_efforts"]);
-        let mut out = vec![("off", "Off", "Answers straight away")];
-        out.extend(TIERS.into_iter().filter(|(id, _, _)| supported.iter().any(|v| v == *id)));
-        if out.len() == 1 {
-            out.push(("on", "On", "Thinks before it answers"))
+        let rows = list(&self.frame["models"]);
+        let roster: Vec<_> = rows.iter().map(|r| (text(&r["id"]), text(&r["status"]["value"]))).collect();
+        let signature = json!([self.server["pid"], self.frame["engine"]["model"], roster]);
+        if self.composer.roster == signature {
+            return;
         }
-        out
+        self.clear_engine_models();
+        self.composer.roster = signature;
+        let request = self.composer.generation;
+        self.request("manager:request", json!(["GET", "/v1/models"]), move |s, result| {
+            if request != s.composer.generation {
+                return;
+            }
+            if let Ok(v) = result
+                && v["data"].is_array()
+            {
+                s.composer.rows = v["data"].clone();
+            }
+            if s.modal.as_deref() == Some("think") && !matches!(s.thinking(), Thinking::Efforts { .. }) {
+                s.modal = None;
+            }
+        });
     }
-    pub fn level(&self) -> &str {
-        let v = &self.composer.choices;
-        v["chat"][&self.chat.id].as_str().unwrap_or_else(|| text(&v["last"]))
+    pub(crate) fn clear_engine_models(&mut self) {
+        self.composer.generation += 1;
+        self.composer.rows = V::Null;
+        self.composer.roster = V::Null;
     }
-    pub fn level_label(&self) -> &'static str {
-        match self.levels().into_iter().find(|v| v.0 == self.level()) {
-            Some(("off", _, _)) => "No thinking",
-            Some(("on", _, _)) => "Thinking on",
-            Some((_, name, _)) => name,
-            None => "Thinking",
+    pub fn thinking(&self) -> Thinking<'_> {
+        let id = self.chat_model();
+        if id.is_empty() {
+            return Thinking::Hidden;
+        }
+        let row = list(&self.composer.rows)
+            .iter()
+            .find(|m| m["id"] == id)
+            .or_else(|| list(&self.frame["models"]).iter().find(|m| m["id"] == id));
+        let saved = text(&self.composer.choices["thinking"][id]);
+        let reasoning = row.map(|m| &m["reasoning"]).unwrap_or(&V::Null);
+        match reasoning.get("default_effort") {
+            None => Thinking::Switch { on: saved != "off" },
+            Some(V::String(default)) => {
+                let efforts: Vec<_> = list(&reasoning["supported_efforts"]).iter().filter_map(V::as_str).collect();
+                if efforts.is_empty() {
+                    return Thinking::Hidden;
+                }
+                let selected = if efforts.contains(&saved) { saved } else { default.as_str() };
+                Thinking::Efforts { efforts, selected, default }
+            }
+            Some(_) => Thinking::Hidden,
         }
     }
     pub(crate) fn think_value(&self) -> Option<V> {
-        let (id, _, _) = self.levels().into_iter().find(|v| v.0 == self.level())?;
-        Some(if matches!(id, "off" | "on") { json!(id) } else { json!({"effort":id}) })
-    }
-    pub(crate) fn remember_chat_level(&mut self) {
-        let value = self.level().to_owned();
-        if !self.chat.id.is_empty() && !value.is_empty() {
-            self.composer.choices["chat"][&self.chat.id] = json!(value);
-            if let Err(e) = self.composer.store() {
-                self.error = e.to_string()
+        match self.thinking() {
+            Thinking::Hidden | Thinking::Switch { on: true } => None,
+            Thinking::Switch { on: false } => Some(json!("off")),
+            Thinking::Efforts { selected, efforts, .. } => {
+                efforts.contains(&selected).then(|| json!({"effort":selected}))
             }
         }
     }
@@ -145,11 +174,17 @@ impl State {
                 self.fields.insert("mode", value.into());
                 self.composer.choices["mode"] = json!(value);
             }
-            "think" if self.levels().iter().any(|v| v.0 == value) => {
-                self.composer.choices["last"] = json!(value);
-                if !self.chat.id.is_empty() {
-                    self.composer.choices["chat"][&self.chat.id] = json!(value);
+            "think" => {
+                let supported = match self.thinking() {
+                    Thinking::Hidden => false,
+                    Thinking::Switch { .. } => matches!(value, "off" | "on"),
+                    Thinking::Efforts { efforts, .. } => efforts.contains(&value),
+                };
+                if !supported {
+                    return;
                 }
+                let id = self.chat_model().to_owned();
+                self.composer.choices["thinking"][id] = json!(value);
             }
             _ => return,
         }
@@ -166,50 +201,93 @@ mod tests {
     fn ready() -> State {
         let mut s = State::default();
         s.server = json!({"state":"running"});
-        s.frame = json!({"models":[{"id":"one","status":{"value":"loaded"}},{"id":"two-large","reasoning":{"supported_efforts":["high","none","low"]},"architecture":{"input_modalities":["image"]}}]});
+        s.frame = json!({"models":[{"id":"qwen4","status":{"value":"loaded"},"architecture":{"input_modalities":["image"]}},{"id":"gemma4"},{"id":"old"}]});
         s.chat.id = "chat".into();
         s.chat.folder = json!({"id":"f"});
+        s.sync_engine_models();
+        let fetch = s.outbox.pop().unwrap();
+        assert_eq!(fetch["args"], json!(["GET", "/v1/models"]));
+        let rows = json!([
+            {"id":"qwen4","architecture":{"input_modalities":["image"]},"reasoning":{"supported_efforts":["max","high","low","none"],"default_effort":"high"}},
+            {"id":"gemma4","reasoning":{"supported_efforts":["none"],"default_effort":null}},
+            {"id":"old","reasoning":{"supported_efforts":["max","low","none"]}}
+        ]);
+        s.receive(json!({"id":fetch["id"],"reply":{"ok":true,"value":{"data":rows}}}));
         s
     }
+    fn send(s: &mut State) -> V {
+        s.fields.insert("message", "hi".into());
+        s.send(false);
+        let req = s.outbox.pop().unwrap();
+        assert_eq!(req["args"][1], "/a/v1/chats/chat/send");
+        req["args"][2].clone()
+    }
     #[test]
-    fn thinking_levels_have_distinct_descriptions() {
+    fn qwen4_uses_the_advertised_order_and_default_and_passes_none_verbatim() {
         let mut s = ready();
-        s.frame["models"][0]["reasoning"]["supported_efforts"] = json!(TIERS.map(|tier| tier.0));
-        let levels = s.levels();
-        let descriptions = levels.iter().map(|level| level.2).collect::<std::collections::HashSet<_>>();
-        assert_eq!(descriptions.len(), TIERS.len() + 1);
+        assert_eq!(
+            s.thinking(),
+            Thinking::Efforts { efforts: vec!["max", "high", "low", "none"], selected: "high", default: "high" }
+        );
+        let body = send(&mut s);
+        assert_eq!(body["model"], "qwen4");
+        assert_eq!(body["think"], json!({"effort":"high"}));
+        assert_eq!(body["vision"], true);
+        let mut s = ready();
+        s.choose_composer("think", "none");
+        assert_eq!(send(&mut s)["think"], json!({"effort":"none"}));
+    }
+    #[test]
+    fn gemma4_null_default_hides_the_control_and_sends_no_thinking_fields() {
+        let mut s = ready();
+        s.pick_model("gemma4");
+        s.choose_composer("think", "none");
+        assert_eq!(s.thinking(), Thinking::Hidden);
+        assert!(send(&mut s).get("think").is_none());
+    }
+    #[test]
+    fn older_engines_only_have_a_switch_even_when_they_list_efforts() {
+        let mut s = ready();
+        s.pick_model("old");
+        s.choose_composer("think", "max");
+        assert_eq!(s.thinking(), Thinking::Switch { on: true });
+        s.choose_composer("think", "off");
+        assert_eq!(s.think_value(), Some(json!("off")));
+        s.choose_composer("think", "on");
+        assert!(send(&mut s).get("think").is_none());
+    }
+    #[test]
+    fn model_picks_survive_chat_changes_without_aliasing_or_leaking_to_another_model() {
+        let mut s = ready();
+        s.choose_composer("think", "low");
+        s.chat.id = "other".into();
+        s.pick_model("old");
+        s.choose_composer("think", "off");
+        s.pick_model("qwen4");
+        assert_eq!(s.think_value(), Some(json!({"effort":"low"})));
+        s.composer.rows[0]["reasoning"] = json!({"supported_efforts":["deep","none"],"default_effort":"deep"});
+        assert_eq!(s.think_value(), Some(json!({"effort":"deep"})));
+        s.pick_model("old");
+        assert_eq!(s.think_value(), Some(json!("off")));
+        assert_eq!(s.model(), "qwen4");
     }
 
     #[test]
-    fn selected_model_controls_effort_and_vision_without_affecting_salty() {
+    fn repeated_frames_do_not_refetch_and_stale_model_lists_cannot_overwrite_newer_ones() {
         let mut s = ready();
-        s.pick_model("two-large");
-        assert_eq!(s.levels().iter().map(|v| v.0).collect::<Vec<_>>(), ["off", "low", "high"]);
-        assert_eq!(s.message_hint(), "Message two");
-        s.choose_composer("think", "high");
-        s.fields.insert("message", "hi".into());
-        s.send(false);
-        let sent = &s.outbox[0]["args"][2];
-        assert_eq!(sent["model"], "two-large");
-        assert_eq!(sent["vision"], true);
-        assert_eq!(sent["think"], json!({"effort":"high"}));
-        assert_eq!(s.model(), "one");
-        s.frame["models"].as_array_mut().unwrap().pop();
-        assert_eq!(s.chat_model(), "one");
-        assert!(s.think_value().is_none());
+        s.sync_engine_models();
+        assert!(s.outbox.is_empty());
+        s.server["pid"] = json!(1);
+        s.sync_engine_models();
+        let first = s.outbox.pop().unwrap()["id"].clone();
+        s.server["pid"] = json!(2);
+        s.sync_engine_models();
+        let second = s.outbox.pop().unwrap()["id"].clone();
+        s.receive(json!({"id":second,"reply":{"ok":true,"value":{"data":[{"id":"qwen4","reasoning":{"default_effort":null}}]}}}));
+        s.receive(json!({"id":first,"reply":{"ok":true,"value":{"data":[{"id":"qwen4"}]}}}));
+        assert_eq!(s.thinking(), Thinking::Hidden);
     }
-    #[test]
-    fn levels_are_remembered_per_chat_and_new_chats_inherit_the_last_choice() {
-        let mut s = ready();
-        s.choose_composer("think", "on");
-        s.chat.id = "other".into();
-        assert_eq!(s.level(), "on");
-        s.choose_composer("think", "off");
-        s.chat.id = "chat".into();
-        assert_eq!(s.level(), "on");
-        s.open_chat(String::new());
-        assert_eq!(s.level(), "off");
-    }
+
     #[test]
     fn running_without_a_model_is_not_a_loading_queue() {
         let mut s = ready();
@@ -237,11 +315,11 @@ mod tests {
         s.fields.insert("message", "draft".into());
         s.toggle_sidebar();
         s.choose_composer("mode", "auto");
-        s.choose_composer("think", "on");
+        s.choose_composer("think", "max");
         let mut reopened = ready();
         reopened.load_composer(path.clone());
         assert!(reopened.side_off);
-        assert_eq!(reopened.level(), "on");
+        assert_eq!(reopened.think_value(), Some(json!({"effort":"max"})));
         assert_eq!(reopened.field("mode"), "auto");
         assert!(!fs::read_to_string(&path).unwrap().contains("draft"));
         fs::remove_file(path).unwrap();

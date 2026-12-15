@@ -308,6 +308,18 @@ pub(super) fn dialog_layer(card: Div) -> Div {
         .child(card)
 }
 
+pub(super) fn toggle_switch(on: bool) -> Div {
+    row()
+        .w(px(34.))
+        .h(px(20.))
+        .p(px(3.))
+        .rounded(px(10.))
+        .flex_none()
+        .bg(rgb(if on { ACCENT } else { 0x2c2e33 }))
+        .when(on, |d| d.justify_end())
+        .child(div().size(px(14.)).rounded_full().bg(rgb(if on { 0xffffff } else { 0x9a9ca3 })))
+}
+
 pub(super) fn dialog_card() -> Div {
     col().w(px(520.)).max_w(relative(0.9)).p(px(24.)).rounded(px(12.)).gap(px(10.)).bg(rgb(CARD)).occlude()
 }

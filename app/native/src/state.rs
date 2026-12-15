@@ -175,6 +175,7 @@ impl State {
                 self.connected = v["state"] == "open";
                 self.stream_failed = !self.connected && !text(&v["error"]).is_empty();
                 if !self.connected {
+                    self.clear_engine_models();
                     self.error = text(&v["error"]).into()
                 }
             }
@@ -216,6 +217,7 @@ impl State {
             self.send_queued()
         }
         if matches!(text(&v["type"]), "state" | "server") {
+            self.sync_engine_models();
             self.prefetch_salty();
         }
     }
@@ -296,6 +298,7 @@ impl State {
         // Late replies from the previous server cannot populate the new view.
         self.bench.reset_run();
         self.pending.clear();
+        self.clear_engine_models();
         self.machine = m;
         self.page = Page::Checking;
         self.connected = false;
@@ -346,7 +349,10 @@ impl State {
                 match r {
                     Ok(v) => match key {
                         "engine" => s.engine = v,
-                        "server" => s.server = v,
+                        "server" => {
+                            s.server = v;
+                            s.sync_engine_models();
+                        }
                         "config" => s.config = v,
                         _ => s.setup.progress = v,
                     },

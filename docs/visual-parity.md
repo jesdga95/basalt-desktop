@@ -58,8 +58,8 @@ The dashboard keeps the original captures and shows a separate target for delibe
 changes. Both round send controls are 32 px and keep their original centers. The Servers
 menu aligns with the server button inside the sidebar. Layout deltas use those targets. Icon
 and hover samples follow the controls. The pixel comparison still uses the original
-images. The thinking menu fixture includes all six effort levels so each description
-can be reviewed. Check the underlined Answer now action while the main chat is thinking.
+images. The Thinking picker uses the model's advertised efforts in order. Check the
+model default, a hidden picker for a null default, and the single switch for older engines. Check the underlined Answer now action while the main chat is thinking.
 
 The Salty reference replays a documentation search, a read and two thoughts. Check the
 closed summary, expanded rows, thought and result separately. Label checks compare the

@@ -157,6 +157,9 @@ mod tests {
     fn frame(s: &mut State, model: &str) {
         s.receive(json!({"event":"stream:message","data":{"type":"state","data":{"engine":{"model":model}}}}));
     }
+    fn suggestions(s: &State) -> Vec<u64> {
+        s.outbox.iter().filter(|r| r["args"][1] == "/a/v1/salty/suggest").map(|r| r["id"].as_u64().unwrap()).collect()
+    }
     fn reply(s: &mut State, id: u64, name: &str) {
         s.receive(json!({"id":id,"reply":{"ok":true,"value":{"suggestions":[name,"Another question"]}}}));
     }
@@ -171,16 +174,17 @@ mod tests {
         }
         assert_eq!(s.panel, Panel::Closed);
         assert_eq!(s.focus, Some("message"));
-        assert_eq!(s.outbox.len(), 1);
-        assert_eq!(s.outbox[0]["args"][1], "/a/v1/salty/suggest");
-        reply(&mut s, 1, "Live question");
+        let requests = suggestions(&s);
+        assert_eq!(requests.len(), 1);
+        reply(&mut s, requests[0], "Live question");
         s.show_panel(Panel::Salty);
         assert_eq!(s.greeting.questions()[0], "Live question");
-        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(suggestions(&s).len(), 1);
         s.show_panel(Panel::Closed);
         s.show_panel(Panel::Salty);
         assert_eq!(s.greeting.questions()[0], "Live question");
-        reply(&mut s, 2, "Refreshed question");
+        let id = suggestions(&s)[1];
+        reply(&mut s, id, "Refreshed question");
         assert_eq!(s.greeting.questions()[0], "Live question");
         s.reset_salty();
         assert_eq!(s.greeting.questions()[0], "Refreshed question");
@@ -192,14 +196,15 @@ mod tests {
         s.page = Page::Chat;
         frame(&mut s, "first");
         frame(&mut s, "second");
-        reply(&mut s, 2, "Second");
-        reply(&mut s, 1, "First");
+        let requests = suggestions(&s);
+        reply(&mut s, requests[1], "Second");
+        reply(&mut s, requests[0], "First");
         s.show_panel(Panel::Salty);
         assert_eq!(s.greeting.questions()[0], "Second");
         frame(&mut s, "");
         assert!(s.greeting.ready.is_none());
         assert!(!s.greeting.questions().contains(&"Second"));
-        assert_eq!(s.outbox.len(), 2);
+        assert_eq!(suggestions(&s).len(), 2);
     }
     #[test]
     fn greeting_uses_the_selected_endpoint_and_ignores_a_late_reply() {
