@@ -1,4 +1,4 @@
 # Signed and hashed files must reach every checkout byte for byte.
-app/test/fixtures/** -text
+manager/src/engine/manifest/*.json -text
 *.minisig -text
 *.pub -text

@@ -224,10 +224,10 @@ fn each_thinking_level_sends_its_fields() {
         body(Some(Think::Off)),
         json!({"enable_thinking": false, "chat_template_kwargs": {"enable_thinking": false}})
     );
-    assert_eq!(
-        body(Some(Think::Effort("minimal".into()))),
-        json!({"reasoning_effort": "minimal", "chat_template_kwargs": {"enable_thinking": true}})
-    );
+    assert_eq!(body(Some(Think::Effort("minimal".into()))), json!({"reasoning_effort": "minimal"}));
+    for effort in ["max", "high", "low", "none"] {
+        assert_eq!(body(Some(Think::Effort(effort.into()))), json!({"reasoning_effort":effort}));
+    }
     assert_eq!(body(Some(Think::On)), json!({"chat_template_kwargs": {"enable_thinking": true}}));
     assert_eq!(body(None), json!({}), "before a pick, and Salty: the template's default");
 }
@@ -577,7 +577,7 @@ async fn live_state_reads_the_config_and_command_line_from_the_manager() {
 #[test]
 fn saltys_prompt_names_every_place_of_the_app_and_no_other() {
     let prompt = agents::salty().prompt;
-    let places: Vec<Value> = serde_json::from_str(include_str!("../../app/src/shared/places.json")).unwrap();
+    let places: Vec<Value> = serde_json::from_str(include_str!("places.json")).unwrap();
     for p in &places {
         assert!(prompt.contains(&format!("- The {} ", p["name"].as_str().unwrap())), "{p}\n{prompt}");
     }

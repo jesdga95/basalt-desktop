@@ -210,9 +210,8 @@ pub fn subagent(f: &Folder, st: &Settings, auto: bool) -> Agent {
     }
 }
 
-/// The app's pages and panels by the names it shows (app/src/shared/places.json, which the app's navigation is built
-/// from), so Salty never points to a place the app does not have.
-const PLACES: &str = include_str!("../../app/src/shared/places.json");
+/// Navigation labels and actions available to Salty.
+const PLACES: &str = include_str!("places.json");
 
 /// The places as Salty's prompt lists them, one line each.
 pub fn places() -> String {
