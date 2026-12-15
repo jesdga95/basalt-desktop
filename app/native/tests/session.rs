@@ -150,6 +150,7 @@ fn local_machine_to_approval() {
     s.decide(false, id, true, None);
     wait(&mut s, "approved edit", |s| !s.chat.streaming && held(&s.chat.turns).is_empty());
     assert_eq!(read(), "Hi world\n");
+    wait(&mut s, "follow applied edit", |s| s.panel == Panel::Files && s.data("viewer")["text"] == "Hi world\n");
     s.show_panel(Panel::Changes);
     wait(&mut s, "first change expands automatically", |s| {
         text(&s.data("diff/unstaged/greet.txt")["diff"]).contains("+Hi world")
@@ -175,8 +176,13 @@ fn local_machine_to_approval() {
     s.fields.insert("message", "[slow]".into());
     s.send(false);
     wait(&mut s, "stream in progress", |s| s.chat.turns.iter().any(|t| t["content"] == "[slow]"));
+    s.fields.insert("message", "do not send".into());
+    s.send(false);
+    assert!(s.chat.queued.is_some());
     s.stop(false);
     wait(&mut s, "stop reply", |s| !s.chat.streaming);
+    assert_eq!(s.field("message"), "do not send");
+    assert!(s.chat.queued.is_none());
     s.server_op("stop");
     wait(&mut s, "engine stopped", |s| s.server["state"] == "stopped");
     drop(input);

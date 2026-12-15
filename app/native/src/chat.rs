@@ -13,6 +13,7 @@ pub struct Conversation {
     pub edit: Option<usize>,
     pub approval: crate::approvals::Approval,
     pub generation: u64,
+    pub opened_files: std::collections::HashSet<String>,
 }
 pub fn edit_key(salty: bool) -> &'static str {
     if salty { "edit-salty" } else { "edit-message" }
@@ -236,12 +237,14 @@ impl State {
             }
             return;
         }
-        if !self.field(key).is_empty() {
-            return;
-        }
         if let Some(v) = self.conv_mut(salty).queued.take() {
-            self.fields.insert(key, text(&v["text"]).into());
-            self.conv_mut(salty).files = list(&v["files"]).to_vec();
+            let draft = [text(&v["text"]), self.field(key)]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.fields.insert(key, draft);
+            self.conv_mut(salty).files.splice(..0, list(&v["files"]).iter().cloned());
         }
     }
     fn transmit(&mut self, salty: bool) {
@@ -273,6 +276,30 @@ impl State {
             self.post(&format!("/a/v1/chats/{id}/stop"), json!({}), |_, _| {})
         }
     }
+    fn follow_writes(&mut self, from: usize) {
+        let c = &mut self.chat;
+        let mut last = None;
+        for t in c.turns.iter().skip(from) {
+            let id = text(&t["tool_call_id"]);
+            let path = text(&t["edit"]["path"]);
+            if t["role"] == "tool"
+                && !id.is_empty()
+                && !path.is_empty()
+                && t["decided"] != "denied"
+                && !text(&t["content"]).starts_with("Error")
+                && c.opened_files.insert(id.into())
+            {
+                last = Some(path.to_owned());
+            }
+        }
+        if let Some(path) = last
+            && self.page == Page::Chat
+            && matches!(self.panel, Panel::Closed | Panel::Files)
+        {
+            self.panel = Panel::Files;
+            self.open_file(path);
+        }
+    }
     pub fn agent_event(&mut self, v: &V) {
         let kind = text(&v["type"]);
         if kind == "folders" {
@@ -302,12 +329,19 @@ impl State {
                         }
                     });
                 } else {
-                    self.sync_approval(salty)
+                    self.sync_approval(salty);
+                    if !salty {
+                        self.follow_writes(v["from"].as_u64().unwrap_or_default() as usize);
+                    }
                 }
             }
             "status" => {
+                let was = c.streaming;
                 c.streaming = v["streaming"] == true;
-                if !c.streaming {
+                if was && !c.streaming {
+                    if v["stopped"] == true {
+                        self.restore_queue(salty);
+                    }
                     self.load_chats();
                     self.refresh_panel();
                     self.send_queued()
@@ -324,6 +358,39 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopped_reply_restores_queue_ahead_of_the_new_draft() {
+        let mut s = State::default();
+        s.chat.id = "c".into();
+        s.chat.streaming = true;
+        s.chat.queued = Some(json!({"text":"queued","files":[{"name":"old"}]}));
+        s.chat.files.push(json!({"name":"new"}));
+        s.fields.insert("message", "draft".into());
+        s.agent_event(&json!({"type":"status","chat":"c","streaming":false,"stopped":true}));
+        assert_eq!(s.field("message"), "queued\ndraft");
+        assert_eq!(s.chat.files.len(), 2);
+        assert_eq!(s.chat.files[0]["name"], "old");
+        assert!(s.chat.queued.is_none());
+    }
+    #[test]
+    fn follow_only_new_successful_writes_and_respect_other_panels() {
+        let mut s = State::default();
+        s.chat.id = "c".into();
+        s.chat.folder = json!({"id":"f"});
+        s.page = Page::Chat;
+        let patch = |id, content| json!({"type":"turns","chat":"c","from":0,"len":1,"turns":[{"role":"tool","tool_call_id":id,"edit":{"path":"a.rs"},"content":content}]});
+        s.agent_event(&patch("1", "Error writing"));
+        assert!(s.outbox.is_empty());
+        s.panel = Panel::Changes;
+        s.agent_event(&patch("2", "ok"));
+        s.panel = Panel::Closed;
+        s.agent_event(&patch("2", "ok"));
+        assert!(s.outbox.is_empty());
+        s.agent_event(&patch("3", "ok"));
+        s.agent_event(&patch("3", "ok"));
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.field("view-path"), "a.rs");
+    }
     #[test]
     fn patches_replace_only_the_changed_tail() {
         let mut t = vec![json!(1), json!(2)];
