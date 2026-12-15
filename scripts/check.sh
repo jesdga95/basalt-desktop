@@ -8,3 +8,7 @@ cargo test --workspace
 cd app
 npm run lint
 npm test
+cargo fmt --manifest-path native/Cargo.toml --check
+cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path native/Cargo.toml --locked
+npm run test:native

@@ -1,6 +1,6 @@
 # Contributing to Basalt Desktop
 
-Basalt Desktop is the app (Electron, TypeScript) and Basalt Manager (Rust) that install, configure and run the
+Basalt Desktop is the app (Rust, GPUI) and Basalt Manager (Rust) that install, configure and run the
 [Basalt](https://github.com/jesdga95/basalt) engine on a GPU machine, locally or remotely.
 
 ## Code structure

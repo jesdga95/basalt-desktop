@@ -1,10 +1,10 @@
-// Draws the Basalt Desktop app icon ("Lighter hexes") and writes everything electron-builder needs into app/build:
+// Draws the Basalt Desktop app icon ("Lighter hexes") and writes the platform icons into app/build:
 //   icon.svg   the master, a 1024 canvas with the art in the 824 px rounded square of Apple's icon grid
 //   icon.png   1024 px
 //   icon.icns  macOS, from the master (grid margin and shadow included)
 //   icon.ico   Windows, the tile cropped to the canvas, 16 to 256 px
 //   icons/N.png  Linux, the same crop at each size
-// Run it with `node tools/icons.mjs` from the repo root; `npm run dist:*` runs it first. Needs the app's dev
+// Run it with `node tools/icons.mjs` from the repo root. Needs the app's dev
 // dependencies (@resvg/resvg-js).
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

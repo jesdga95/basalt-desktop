@@ -1,7 +1,7 @@
 # Building Basalt Desktop
 
 Three pieces: the Basalt agent (Rust, `agent/`, runs beside the app on every OS), the Basalt Manager (Rust, `manager/`, runs
-on the GPU box) and the app (Electron and TypeScript, `app/`, the screen only). `common/` holds what the two Rust binaries
+on the GPU box) and the desktop (Rust and GPUI, `app/native/`). `common/` holds what the two Rust binaries
 share. `tools/fake-engine` is a stand-in engine for the end-to-end tests, never released; `tools/sign` builds
 `basalt-sign`, kept for the signed manifests the update work will use.
 
@@ -13,7 +13,7 @@ share. `tools/fake-engine` is a stand-in engine for the end-to-end tests, never 
   and a C compiler for it. `musl-tools` (package, needs root) provides `musl-gcc`. Without it, any gcc works:
   set `CC_x86_64_unknown_linux_musl=gcc`.
 - Windows: Visual Studio Build Tools (MSVC) for the Manager.
-- Running Electron as a normal user on Linux may need `--no-sandbox` where the setuid sandbox is not set up.
+- Linux requires the GPUI development libraries listed in CI and `libsecret-tools` with an unlocked keyring for pairing.
 
 ## Agent and Manager
 
@@ -41,68 +41,55 @@ Each keeps its state in one folder, by the OS's pattern; `--data-dir` picks anot
 
 ## App
 
+Stage the trusted build artifacts from the same revision under `app/resources/bin/`. CI creates them
+in the Rust jobs and combines the artifacts before building the desktop. The folders are ignored by Git.
+
+| Folder | Manager | Agent |
+|---|---|---|
+| linux-x64 | basalt-manager | basalt-agent |
+| windows-x64 | basalt-manager.exe | basalt-agent.exe |
+| macos-arm64 | basalt-manager | basalt-agent |
+| macos-x64 | basalt-manager | basalt-agent |
+
+Local builds require Linux x64 and both Mac Managers. Include Windows x64 whenever available.
+CI requires all four. Only the host Agent is embedded. Generate the manifest once after staging
+trusted files. The native build rejects mismatched digests and binary formats.
+
 ```sh
+node tools/bin-manifest.mjs
 cd app
 npm ci
-npm run lint
-npm test
-npm run build      # bundles src/ into dist/
-npm start          # build and run
+npm run build
+npm start
 ```
 
-## Packaging
+The build refreshes the local Agent and Manager from source. Launch the resulting executable directly
+from `app/native/target/debug/` or open `Basalt.app` on macOS. It uses the OS data directory under
+`Basalt GPUI`. The desktop extracts the selected helper into a private, checksum-specific cache when
+needed. Pairing uses Keychain on macOS, Credential Manager on Windows and Secret Service on Linux.
+The native pairing file is `paired-machines.json`. Earlier profiles need to pair again.
 
-`app/electron-builder.yml` holds the packaging config. Output goes to `app/release/`, named
-`Basalt-Desktop-<version>-<os>-<arch>.<ext>`. Only `dist/` and `resources/bin/` go into the package: the agent and the Manager for
-windows-x64, linux-x64, macos-arm64 and macos-x64, laid out as `bin/<os>-<arch>/basalt-agent` and `basalt-manager`
-(CI downloads them from the `rust` jobs; `app/resources/bin/` is not in git). The agent of the installer's own OS runs;
-the Managers serve local mode and the SSH install, which copies the box's own build over. Nothing is downloaded at run
-time. For development, `BASALT_AGENT_BIN` and `BASALT_MANAGER_BIN` name builds for this OS. Electron locales are trimmed to en-US, compression is maximum and the
-app code is in an asar archive.
-
-| OS      | Command            | Output                                         |
-|---------|--------------------|------------------------------------------------|
-| Linux   | `npm run dist:linux` | AppImage, deb (x64)                          |
-| Windows | `npm run dist:win`   | NSIS installer (per-user, no admin), msi (x64) |
-| macOS   | `npm run dist:mac`   | dmg for arm64 and x64                        |
-
-Each OS builds its own packages (the msi needs WiX on Windows, which electron-builder downloads). The macOS build is
-ad-hoc signed (identity `-`) so Apple Silicon will run it; it is not notarized, so Gatekeeper asks the user to
-approve it on first launch.
-
-Installer size is dominated by the Electron runtime (the unpacked app is about 270 MB, of which the Electron binary is
-about 230 MB); the Linux AppImage and deb come to roughly 99 MB each. The app code itself is a few kilobytes.
-
-## CI
-
-`.github/workflows/ci.yml` runs on every push and pull request:
-
-- `rust` on Ubuntu, Windows and macOS: fmt, clippy, tests for the whole workspace, release builds of the agent and the
-  Manager for every platform the installers carry (musl on Linux; arm64 and x64 on the macOS runner), and the
-  stand-in engine.
-- `app` on Ubuntu, Windows and macOS: lays every platform's binaries into `app/resources/bin/`, then `npm ci`, lint,
-  tests, build, electron-builder, artifact upload.
-- `smoke` on Ubuntu, Windows and macOS (no GPU): the built app with the real agent and Manager. `plan-agent.cjs` runs the
-  chat, approvals, stop, subagents and Salty against the stand-in engine; on Linux and Windows `plan-nogpu.cjs` walks every
-  page, and on Linux the older-driver, engine-switch, file-picker and SSH-install plans run too.
-
-Cargo and npm downloads are cached.
-
-## Releasing
-
-Push a tag `vX.Y.Z`. `.github/workflows/release.yml` runs `ci.yml`, then downloads the installers and creates a draft
-GitHub release with them. Review the draft and publish it by hand.
-
-### Local Linux release test
+## Checks
 
 ```sh
-scripts/release-local.sh OUT_DIR
+cd app
+npm run lint
+npm test
+cargo fmt --manifest-path native/Cargo.toml --check
+cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path native/Cargo.toml --locked
+npm run test:native
+npm run verify:native
 ```
 
-Builds the static agent and Manager, then the AppImage and deb into `OUT_DIR/files`.
+The integration runs a temporary loopback Manager, the embedded Agent and a stand-in engine.
+The installer test substitutes local SSH and SCP commands. On macOS, add `-- --launch` to the
+verification command to launch an isolated app copy with only system tools on PATH.
 
-## Needs a person or another machine
+## Distribution
 
-- The Windows and macOS jobs run only on GitHub runners; the msi, NSIS and dmg targets are untested elsewhere.
-- Windows code signing and Apple notarization are not set up (installers show SmartScreen and Gatekeeper warnings).
-- Installing `musl-tools` on a machine that lacks a musl-targeting compiler.
+Run `npm run dist` in `app/`. The release executable is under `native/target/release/`.
+The platform artifact in `release/` is a macOS DMG, a portable Windows executable or a Linux tarball.
+Run `npm run verify:native -- --release --all` to verify all four Manager payloads.
+The Mac bundle is ad-hoc signed. Developer ID signing, notarization and Windows signing are separate release steps.
+A version tag runs CI and collects the desktop artifacts into a draft release.

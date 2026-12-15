@@ -1,4 +1,4 @@
-// What the renderer can do, without Electron: paired machines, one connection per machine (through an SSH tunnel when
+// Service contract for the renderer tests: paired machines, one connection per machine (through an SSH tunnel when
 // needed) and the shared event stream.
 import os from "node:os";
 import type { InstallProgress, MachineInfo, MachinePeek, ModelEndpoint, StreamMessage, StreamStatus } from "../shared/api";

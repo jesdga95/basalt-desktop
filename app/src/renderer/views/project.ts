@@ -135,7 +135,7 @@ class Project {
         const say = () => { if (img.naturalWidth) meta.textContent = `${img.naturalWidth} × ${img.naturalHeight} px · ${size(v.image!.size)}`; place(); };
         if (img.complete) say(); else img.addEventListener("load", say, { once: true });
       } else if (v.page && !v.code) {
-        // the page runs sandboxed to scripts alone, served with a CSP that blocks the network (see main/preview.ts)
+        // the page runs sandboxed to scripts alone, served with a CSP that blocks the network
         fb.innerHTML = `<iframe class="htmlv" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(v.path)}" src="${esc(v.page)}"></iframe>`;
       } else fb.innerHTML = `<div class="code wrap">${v.text.replace(/\n$/, "").split("\n").map((l, i) => `<div><i>${i + 1}</i><span>${esc(l)}</span></div>`).join("")}</div>`;
     } else {

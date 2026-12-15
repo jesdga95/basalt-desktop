@@ -64,261 +64,67 @@ jobs:
           name: bin-${{ matrix.os }}
           path: out
           if-no-files-found: error
-      # the stand-in engine of the end-to-end tests, for this OS
-      - name: Stand-in engine
-        run: cargo build -p basalt-fake-engine
-      - uses: actions/upload-artifact@v4
-        with:
-          name: fake-engine-${{ matrix.os }}
-          path: target/debug/basalt${{ matrix.exe }}
-          if-no-files-found: error
+
 
   app:
-    name: app (${{ matrix.os }})
+    name: GPUI (${{ matrix.os }})
     needs: rust
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            script: dist:linux
-            files: |
-              app/release/*.AppImage
-              app/release/*.deb
-          - os: windows-latest
-            script: dist:win
-            files: |
-              app/release/*.exe
-              app/release/*.msi
-          - os: macos-latest
-            script: dist:mac
-            files: |
-              app/release/*.dmg
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            app/native
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
-      # every platform's agent and Manager go into every installer: the agent for the installer's own OS, the Managers
-      # for local mode and for the SSH install to copy over
+      - name: Linux GPUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libvulkan-dev libsecret-tools
       - uses: actions/download-artifact@v4
         with:
           pattern: bin-*
-          path: bins
+          path: app/resources/bin
           merge-multiple: true
-      - name: Lay the binaries out for the installer
+      - name: Check all four Manager targets and write the build manifest
         shell: bash
         run: |
-          mkdir -p app/resources/bin
-          cp -R bins/* app/resources/bin/
-          find app/resources/bin -type f | sort
-      - working-directory: app
+          for target in macos-arm64 macos-x64 linux-x64 windows-x64; do
+            suffix=""
+            if [ "$target" = windows-x64 ]; then suffix=".exe"; fi
+            test -s "app/resources/bin/$target/basalt-manager$suffix"
+          done
+          node tools/bin-manifest.mjs
+      - name: Check the desktop and run the model-free integration
+        working-directory: app
         run: |
           npm ci
           npm run lint
           npm test
-          npm run build
-      - name: Package
+          cargo fmt --manifest-path native/Cargo.toml --check
+          cargo clippy --manifest-path native/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path native/Cargo.toml --locked
+          npm run test:native
+      - name: Build and inspect the native release
         working-directory: app
-        run: npm run ${{ matrix.script }}
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm run dist
+          npm run verify:native -- --release --all
       - uses: actions/upload-artifact@v4
         with:
           name: app-${{ matrix.os }}
-          path: ${{ matrix.files }}
+          path: app/release/*
           if-no-files-found: error
-
-  # The app against the real agent and Manager, no GPU: a stand-in engine answers. Every OS the app runs on.
-  smoke:
-    name: smoke (${{ matrix.os }}, no GPU)
-    needs: rust
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            platform: linux-x64
-            exe: ""
-            flags: --no-sandbox --ozone-platform=headless --ozone-override-screen-size=1440,900
-          - os: windows-latest
-            platform: windows-x64
-            exe: .exe
-            flags: ""
-          - os: macos-latest
-            platform: macos-arm64
-            exe: ""
-            flags: ""
-    defaults:
-      run:
-        working-directory: app
-        shell: bash
-    env:
-      EXE: ${{ matrix.exe }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - uses: actions/download-artifact@v4
-        with:
-          name: bin-${{ matrix.os }}
-          path: ${{ github.workspace }}/bins
-      - uses: actions/download-artifact@v4
-        with:
-          name: fake-engine-${{ matrix.os }}
-          path: ${{ github.workspace }}/fake
-      - run: npm ci
-      - run: npm run build
-      # a box on 127.0.0.1 that the app pairs by address and code, as a person does; the plans that chat give it the stand-in engine
-      - name: Pair a Manager by address and open every page
-        run: |
-          chmod +x "$GITHUB_WORKSPACE"/bins/*/* "$GITHUB_WORKSPACE"/fake/* || true
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
-          data="$RUNNER_TEMP/smoke"
-          sh test/e2e/box.sh "$data/box" 18176 bare > "$data/box.env"
-          set -a; . "$data/box.env"; set +a
-          BASALT_E2E_USER_DATA="$data/app" timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-nogpu.cjs "$data/shots"
-          kill "$(cat "$data/box/manager.pid")" || true
-      - name: The agent end to end (chat, approvals, stop, helpers, Salty) on the stand-in engine
-        if: runner.os != 'macOS'
-        run: |
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
-          data="$RUNNER_TEMP/agent"
-          sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
-          set -a; . "$data/box.env"; set +a
-          BASALT_E2E_USER_DATA="$data/app" \
-            E2E_MANAGER_DATA="$data/box/data" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18171 E2E_WORK_DIR="$data/work" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-agent.cjs "$data/shots"
-          kill "$(cat "$data/box/manager.pid")" || true
-      - name: The rest of the chat's fixes (stopped engine, book mode, diff, dropped file, leaving a chat, creating a file)
-        if: runner.os != 'macOS'
-        run: |
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
-          data="$RUNNER_TEMP/parity"
-          sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
-          set -a; . "$data/box.env"; set +a
-          BASALT_E2E_USER_DATA="$data/app" \
-            E2E_MANAGER_DATA="$data/box/data" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18171 E2E_WORK_DIR="$data/work" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-parity.cjs "$data/shots"
-          kill "$(cat "$data/box/manager.pid")" || true
-      - name: Cancelling the benchmark and Stop in the chat end the engine's request
-        if: runner.os != 'macOS'
-        run: |
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
-          data="$RUNNER_TEMP/benchcancel"
-          sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
-          set -a; . "$data/box.env"; set +a
-          BASALT_E2E_USER_DATA="$data/app" \
-            E2E_MANAGER_DATA="$data/box/data" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18171 E2E_WORK_DIR="$data/work" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-benchcancel.cjs "$data/shots"
-          kill "$(cat "$data/box/manager.pid")" || true
-      - name: The fit preview (verdicts, the split, the settings' live split and its fixes) on the stand-in engine
-        if: runner.os != 'macOS'
-        run: |
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
-          data="$RUNNER_TEMP/fit"
-          mkdir -p "$data"
-          E2E_BOX_GPU=fake-gpu-two sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
-          set -a; . "$data/box.env"; set +a
-          BASALT_E2E_USER_DATA="$data/app" \
-            E2E_MANAGER_DATA="$data/box/data" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18171 E2E_WORK_DIR="$data/work" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-fit.cjs "$data/shots"
-          kill "$(cat "$data/box/manager.pid")" || true
-      - name: The fit preview on a 4-card box (a bar per card, the gpu-mode, adding a card) on the stand-in engine
-        if: runner.os != 'macOS'
-        run: |
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
-          data="$RUNNER_TEMP/fit4"
-          mkdir -p "$data"
-          E2E_BOX_GPU=fake-gpu-four sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
-          set -a; . "$data/box.env"; set +a
-          BASALT_E2E_USER_DATA="$data/app" \
-            E2E_MANAGER_DATA="$data/box/data" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18171 E2E_WORK_DIR="$data/work" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-fit4.cjs "$data/shots"
-          kill "$(cat "$data/box/manager.pid")" || true
-      - name: The model settings by kind of model (card mode hints, refusals, the KV pool's Preallocate) on the stand-in engine
-        if: runner.os != 'macOS'
-        run: |
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager$EXE"
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent$EXE"
-          data="$RUNNER_TEMP/modes"
-          mkdir -p "$data"
-          E2E_BOX_GPU=fake-gpu-two sh test/e2e/box.sh "$data/box" 18170 bare > "$data/box.env"
-          set -a; . "$data/box.env"; set +a
-          BASALT_E2E_USER_DATA="$data/app" \
-            E2E_MANAGER_DATA="$data/box/data" E2E_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt$EXE" E2E_ENGINE_PORT=18171 E2E_WORK_DIR="$data/work" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-modes.cjs "$data/shots"
-          kill "$(cat "$data/box/manager.pid")" || true
-      # macOS has no engine to run here: the app must open with its bundled agent and show its pages
-      - name: Open the app with the bundled agent (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager"
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent"
-          chmod +x "$BASALT_MANAGER_BIN" "$BASALT_AGENT_BIN"
-          data="$RUNNER_TEMP/smoke"
-          BASALT_E2E_USER_DATA="$data/app-launch" npx electron test/e2e/drive.cjs test/e2e/plan-launch.cjs "$data/shots"
-      - name: First run with a driver older than Basalt needs, through a stand-in nvidia-smi
-        if: runner.os == 'Linux'
-        run: |
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent"
-          data="$RUNNER_TEMP/olddriver"
-          PATH="$GITHUB_WORKSPACE/app/test/e2e/fake-gpu:$PATH" BASALT_E2E_USER_DATA="$data/app" \
-            BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager" BASALT_MANAGER_ARGS="--data-dir $data/manager --port 7493" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-olddriver.cjs "$RUNNER_TEMP/smoke/shots"
-      - name: Switch engine versions between fake builds, with a broken one that must roll back
-        if: runner.os == 'Linux'
-        run: |
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent"
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager"
-          data="$RUNNER_TEMP/switch"
-          sh test/e2e/box.sh "$data/box" 18174 bare > "$data/box.env"
-          set -a; . "$data/box.env"; set +a
-          E2E_MANAGER_DATA="$data/box/data" BASALT_E2E_USER_DATA="$data/app" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-switch.cjs "$RUNNER_TEMP/smoke/shots"
-          kill "$(cat "$data/box/manager.pid")" || true
-      - name: The file picker picks a models folder and adds a pack from another folder
-        if: runner.os == 'Linux'
-        run: |
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent"
-          export BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager"
-          export BASALT_FAKE_ENGINE="$GITHUB_WORKSPACE/fake/basalt"
-          data="$RUNNER_TEMP/picker"
-          sh test/e2e/box.sh "$data/box" 18178 > "$data/box.env"
-          set -a; . "$data/box.env"; set +a
-          mkdir -p "$data/files"
-          E2E_MANAGER_DATA="$data/box/data" E2E_PICKER_DIR="$data/files" BASALT_E2E_USER_DATA="$data/app" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-picker.cjs "$RUNNER_TEMP/smoke/shots"
-          kill "$(cat "$data/box/manager.pid")" || true
-      - name: Install over SSH into a throwaway sshd, pair, and open pages through the tunnel
-        if: runner.os == 'Linux'
-        run: |
-          sudo mkdir -p /run/sshd
-          box="$RUNNER_TEMP/sshbox"
-          test/e2e/ssh-testbox.sh "$box" > "$box.env"
-          set -a; . "$box.env"; set +a
-          export BASALT_AGENT_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-agent"
-          data="$RUNNER_TEMP/smoke"
-          BASALT_E2E_USER_DATA="$data/app-ssh" BASALT_MANAGER_BIN="$GITHUB_WORKSPACE/bins/${{ matrix.platform }}/basalt-manager" \
-            timeout 300 npx electron ${{ matrix.flags }} test/e2e/drive.cjs test/e2e/plan-ssh.cjs "$data/shots"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: smoke-shots-${{ matrix.os }}
-          path: |
-            ${{ runner.temp }}/smoke/shots
-            ${{ runner.temp }}/agent/shots
-            ${{ runner.temp }}/parity/shots
