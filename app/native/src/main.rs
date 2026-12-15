@@ -1,6 +1,7 @@
 mod attachments;
 mod changes_panel;
 mod conversation;
+mod fit_view;
 mod markdown;
 mod pages;
 mod panels;

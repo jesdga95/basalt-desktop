@@ -2,10 +2,19 @@ use crate::state::*;
 use serde_json::json;
 impl State {
     pub fn refresh_models(&mut self) {
+        self.plans.inventory_ready = false;
+        self.plans.config_ready = false;
         self.inventory();
         self.get("/m/v1/recommend", |s, v| s.setup.choices = v);
         self.fetch("/m/v1/speeds");
-        self.get("/m/v1/config", |s, v| s.config = v);
+        self.request("manager:request", json!(["GET", "/m/v1/config"]), |s, r| {
+            match r {
+                Ok(v) => s.config = v,
+                Err(e) => s.error = e,
+            }
+            s.plans.config_ready = true;
+            s.plan_models();
+        });
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
     }
     pub fn refresh_engine(&mut self) {

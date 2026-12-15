@@ -78,25 +78,22 @@ impl Desktop {
                 continue;
             }
             let pack = p.clone();
-            body =
-                body.child(
-                    line(name.to_owned(), format!("{} · {}", bytes(number(&p["size"])), text(&p["dir"])))
-                        .child(action(cx, ("use", i), control("use", "Use"), move |s| s.add_pack(&pack))),
-                );
+            let id = text(&p["model"]);
+            let show = !id.is_empty() && s.local_pack(id).is_some_and(|first| first["path"] == p["path"]);
+            body = body.child(
+                line(name.to_owned(), format!("{} · {}", bytes(number(&p["size"])), text(&p["dir"])))
+                    .when(show, |d| d.child(self.fit_cell(id, cx)))
+                    .child(action(cx, ("use", i), control("use", "Use"), move |s| s.add_pack(&pack))),
+            );
         }
-        let choices = list(&s.setup.choices["setups"]);
+
         let mut models = list(&s.models["catalog"]["models"])
             .iter()
             .filter(|m| s.local_pack(text(&m["id"])).is_none() && text(&m["name"]).to_lowercase().contains(&query))
             .collect::<Vec<_>>();
-        let speed = |m: &V| {
-            choices
-                .iter()
-                .filter(|c| c["model"] == m["id"] && c["fit"] != "no")
-                .map(|v| number(&v["speed_tps"]))
-                .fold(0., f64::max)
-        };
-        models.sort_by(|a, b| speed(b).total_cmp(&speed(a)));
+        let speed = |m: &V| s.model_speed(text(&m["id"]));
+        let no_fit = |m: &V| s.plans.answers.get(text(&m["id"])).is_some_and(|a| a["memory"]["verdict"] == "no");
+        models.sort_by(|a, b| no_fit(a).cmp(&no_fit(b)).then_with(|| speed(b).total_cmp(&speed(a))));
         body.children(models.into_iter().enumerate().map(|(i, m)| {
             let id = text(&m["id"]).to_owned();
             let rate = speed(m);
@@ -108,14 +105,18 @@ impl Desktop {
                 .map(String::as_str)
                 .chain(list(&s.models["paused"]).iter().map(|p| text(&p["file"])))
                 .any(|file| s.pack_model(file).is_some_and(|p| p["id"] == id));
-            let detail = list(&m["input"]).iter().map(text).collect::<Vec<_>>().join(", ");
-            line(text(&m["name"]).to_owned(), format!("{detail} · {} context", m["maxContext"]))
-                .when(rate > 0., |d| d.child(label(format!("up to {rate} tok/s"), 14., SOFT)))
-                .when(busy, |d| d.child(label("Starting…", 14., SOFT)))
-                .when(!m["repo"].is_string(), |d| d.child(label("Not published", 14., SOFT)))
-                .when(!transfer && !busy && m["repo"].is_string(), |d| {
-                    d.child(action(cx, ("get", i), control("dl", "Get"), move |s| s.get_pack(id.clone(), None)))
-                })
+            let detail = basalt_desktop::recommendation::inputs(&m["input"]);
+            line(
+                text(&m["name"]).to_owned(),
+                format!("{detail} · {} context", basalt_desktop::fit::context(number(&m["maxContext"]))),
+            )
+            .when(m["repo"].is_string(), |d| d.child(self.fit_cell(&id, cx)))
+            .when(rate > 0., |d| d.child(label(format!("up to {rate} tok/s"), 14., SOFT)))
+            .when(busy, |d| d.child(label("Starting…", 14., SOFT)))
+            .when(!m["repo"].is_string(), |d| d.child(label("Not published", 14., SOFT)))
+            .when(!transfer && !busy && m["repo"].is_string(), |d| {
+                d.child(action(cx, ("get", i), control("dl", "Get"), move |s| s.get_pack(id.clone(), None)))
+            })
         }))
     }
     fn engine(&self, cx: &Cx) -> Div {
@@ -220,6 +221,7 @@ impl Desktop {
     pub fn server_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
         let s = &self.s;
         match mode {
+            "model-fit" => self.fit_dialog(),
             "cancel-pack" => {
                 let file = text(&s.data("cancel-pack")["file"]);
                 (

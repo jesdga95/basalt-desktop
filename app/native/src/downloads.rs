@@ -41,7 +41,12 @@ impl State {
                             .entry(id.into())
                             .or_insert_with(|| json!({"id":id,"file":id,"state":"running"}));
                     }
+                    let changed = s.models["local"] != v["local"] || s.models["catalog"] != v["catalog"];
                     s.models = v;
+                    if changed || !s.plans.inventory_ready {
+                        s.plans.inventory_ready = true;
+                        s.plan_models();
+                    }
                 }
                 Err(e) => s.error = e,
             }

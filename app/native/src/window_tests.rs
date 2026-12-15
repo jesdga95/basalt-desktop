@@ -342,3 +342,18 @@ fn cancelling_a_partial_requires_confirmation_and_escape_keeps_it(cx: &mut TestA
         assert!(s.paused("demo.basalt"));
     });
 }
+
+#[gpui::test]
+fn fit_dialog_uses_the_selected_plan_and_closes_without_loading(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.models=json!({"catalog":{"models":[{"name":"Fixture","id":"demo","repo":"test/demo","maxContext":65536}]}});
+        ui.s.plans.answers.insert("demo".into(),json!({"memory":{"verdict":"ram","context":65536,"kv":"int8","cards":[{"device":0,"total":32000000000u64,"free":30000000000u64,"weights":12000000000u64,"used":16000000000u64}],"host":{"total":2048,"available":4096},"largest_context":{"int8":{"starts":65536,"fits":32768}}}}));
+        ui.s.show_fit("demo");
+        ui.sync(w,cx);
+    }));
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).fit_dialog().0, "Fixture"));
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| assert!(view.read(app).s.modal.is_none()));
+}

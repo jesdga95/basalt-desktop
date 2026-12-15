@@ -5,6 +5,7 @@ pub mod checks;
 pub mod demo;
 pub mod downloads;
 pub mod entry;
+pub mod fit;
 pub mod html;
 pub mod machines;
 pub mod onboarding;

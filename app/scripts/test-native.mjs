@@ -25,6 +25,8 @@ try {
   for(const folder of ["profile","work","data/engines/v9.0.1/bin","data/models","data/cuda/13.1.0.3"]) mkdirSync(path(folder),{recursive:true});
   cpSync(bin("basalt"),path("data/engines/v9.0.1/bin",process.platform==="win32"?"basalt.exe":"basalt"));
   writeFileSync(path("data/engines/active"),"v9.0.1");
+  mkdirSync(path("data/engines/v9.0.1/docs/models"),{recursive:true});
+  writeFileSync(path("data/engines/v9.0.1/docs/models/models.json"),JSON.stringify({models:[{id:"fake",name:"Fixture",input:["text"],maxContext:131072}]}));
   writeFileSync(path("data/cuda/13.1.0.3/.complete"),"");
   writeFileSync(path("data/models/fake.basalt"),"");
   writeFileSync(path("data/models/fake.basalt.part"),"fixture");

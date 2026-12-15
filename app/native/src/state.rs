@@ -77,6 +77,7 @@ pub struct State {
     pub config: V,
     pub models: V,
     pub logs: VecDeque<String>,
+    pub plans: crate::fit::Plans,
     pub transfers: crate::downloads::Transfers,
     pub setup: Setup,
     pub chat: Conversation,
@@ -188,7 +189,10 @@ impl State {
                 self.send_queued();
             }
             "setup" => self.setup_update(v.clone()),
-            "config" => self.get("/m/v1/config", |s, v| s.config = v),
+            "config" => self.get("/m/v1/config", |s, v| {
+                s.config = v;
+                s.plan_models();
+            }),
             "log" => {
                 for l in list(&v["lines"]) {
                     self.logs.push_back(text(&l["text"]).into());
@@ -288,6 +292,7 @@ impl State {
         self.cache.clear();
         self.logs.clear();
         self.transfers = Default::default();
+        self.plans = Default::default();
         self.error.clear();
         self.modal = None;
         self.panel = Panel::Closed;
@@ -351,6 +356,9 @@ impl State {
             } else if matches!(previous, Page::Welcome | Page::Choose | Page::Progress) {
                 self.setup.return_page = Some(previous)
             }
+        }
+        if previous == Page::Models {
+            self.stop_plans();
         }
         self.page = page;
         match page {

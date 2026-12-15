@@ -77,6 +77,11 @@ fn local_machine_to_approval() {
     wait(&mut s, "config validation", |s| s.data("check")["valid"] == true);
     s.go(Page::Models);
     wait(&mut s, "model inventory", |s| list(&s.models["local"]).iter().any(|p| p["file"] == "fake.basalt"));
+    wait(&mut s, "installed pack plan", |s| s.plans.answers.contains_key("fake"));
+    let plan = &s.plans.answers["fake"];
+    assert_eq!(plan["from"], "here", "{plan}");
+    assert!(plan["memory"]["cards"].is_array(), "{plan}");
+    assert_eq!(plan["entry"]["alias"], "fake");
     assert!(s.paused("fake.basalt"));
     s.ask_cancel_pack("fake.basalt");
     assert_eq!(s.modal.as_deref(), Some("cancel-pack"));
