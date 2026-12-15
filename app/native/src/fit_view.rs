@@ -230,7 +230,7 @@ fn empty(plan: &V, loading: bool, cx: &Cx) -> Div {
     let update = !plan["update"].is_null() && plan["update"] != false;
     let raw = text(&plan["error"]);
     let (title, detail) = if update {
-        ("Fit preview", "Needs v0.7.4".into())
+        ("Fit preview", "Needs a newer version".into())
     } else if loading {
         ("Measuring on your hardware", String::new())
     } else if !raw.is_empty() {
