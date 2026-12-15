@@ -1,6 +1,8 @@
 mod agent_view;
 mod attachments;
 mod bench_view;
+#[cfg(target_os = "macos")]
+mod card_view;
 mod changes_panel;
 mod conversation;
 mod engine_view;
@@ -43,6 +45,9 @@ struct Desktop {
     focused_modal: Option<String>,
     transcripts: [ScrollHandle; 2],
     engine_log: ScrollHandle,
+    #[cfg(target_os = "macos")]
+    card: card_view::Card,
+    bench_clock: Option<Task<()>>,
     recheck: Option<Task<()>>,
     salty_art: Arc<Image>,
     art: Arc<Image>,
@@ -254,6 +259,9 @@ impl Desktop {
             inputs,
             transcripts: Default::default(),
             engine_log: Default::default(),
+            #[cfg(target_os = "macos")]
+            card: Default::default(),
+            bench_clock: None,
             recheck: None,
             focus,
             focused_modal: None,
@@ -283,6 +291,20 @@ impl Desktop {
             && let Some(e) = self.inputs.get(k)
         {
             e.focus_handle(cx).focus(w);
+        }
+        #[cfg(target_os = "macos")]
+        self.sync_card(w, cx);
+        if self.s.bench.started.is_none() {
+            self.bench_clock = None;
+        } else if self.bench_clock.is_none() {
+            self.bench_clock = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    Timer::after(std::time::Duration::from_millis(500)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
         }
         if !self.s.needs_recheck() {
             self.recheck = None;

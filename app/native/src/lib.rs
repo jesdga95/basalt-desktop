@@ -30,3 +30,6 @@ pub mod state;
 pub mod tree;
 #[cfg(target_os = "macos")]
 pub mod web_preview;
+
+#[cfg(target_os = "macos")]
+pub mod card;

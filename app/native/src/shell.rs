@@ -222,6 +222,8 @@ impl Desktop {
                     self.git_dialog(mode, cx)
                 }
                 "share-port" | "share-regenerate" => self.share_dialog(mode, cx),
+                #[cfg(target_os = "macos")]
+                "bench-result" => self.card_dialog(cx),
                 m if m.starts_with("bench-") => self.bench_dialog(mode, cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
@@ -231,7 +233,7 @@ impl Desktop {
             root = root.child(
                 row().absolute().inset_0().occlude().bg(rgba(0x00000085)).justify_center().child(
                     col()
-                        .w(px(if mode == "model-settings" { 920. } else { 680. }))
+                        .w(px(if matches!(mode, "model-settings" | "bench-result") { 920. } else { 680. }))
                         .max_w(relative(0.95))
                         .max_h(relative(0.85))
                         .p(px(22.))

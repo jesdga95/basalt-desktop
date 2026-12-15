@@ -1,7 +1,7 @@
 use super::{shell::*, *};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-fn image_data(url: &str) -> Option<Arc<Image>> {
+pub(super) fn image_data(url: &str) -> Option<Arc<Image>> {
     let (mime, bytes) = url.strip_prefix("data:")?.split_once(";base64,")?;
     let format = ImageFormat::from_mime_type(mime)?;
     let data = STANDARD.decode(bytes).ok()?;

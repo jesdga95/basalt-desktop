@@ -1,6 +1,6 @@
 use super::{CODES, Desktop, Page, input, io, json};
 use gpui::{Entity, TestAppContext, VisualTestContext};
-fn window(cx: &mut TestAppContext, page: Page) -> (Entity<Desktop>, &mut VisualTestContext) {
+pub(super) fn window(cx: &mut TestAppContext, page: Page) -> (Entity<Desktop>, &mut VisualTestContext) {
     cx.update(input::bindings);
     let (view, cx) = cx.add_window_view(|w, cx| {
         let mut ui = Desktop::build(w, cx, Box::new(io::sink()));
