@@ -36,7 +36,7 @@ def screenshot(directory, scene, width, height):
             raise RuntimeError(f"No window for {scene}")
         image_key = {"svg":"project-image", "raster":"project-image", "zoom":"zoom-image"}.get(scene)
         path = directory / f"{width}-{scene}-gpui.png"
-        time.sleep(1.6 if scene == "html" else .65)
+        time.sleep(1.6 if scene in ("html","hover-release","bench-result") else .65)
         for _ in range(40):
             if image_key:
                 # Image decoding and Metal presentation can finish on different frames.
@@ -80,6 +80,14 @@ def screenshot(directory, scene, width, height):
     if "top" not in bounds:
         raise RuntimeError("No layout measurements from the native window")
     (directory / f"{width}-{scene}-gpui.json").write_text(json.dumps(bounds))
+
+
+def capture_release_tooltip(directory, width, height):
+    screenshot(directory, "hover-release", width, height)
+    bounds = json.loads((directory / f"{width}-hover-release-gpui.json").read_text())
+    x, y, w, h = bounds["tooltip"]
+    if not (x >= 0 and y >= 0 and x+w <= width and y+h <= height and 0 < w <= 380 and h > 70):
+        raise ValueError(f"Release tooltip did not wrap inside the window at {width}: {bounds['tooltip']}")
 
 
 def capture_chat_end(directory, width, height):
@@ -147,6 +155,8 @@ def capture(reference, directory, cases):
         screenshot(directory, scene, width, height)
         if scene == "config-entry":
             capture_config_review(directory, width, height)
+        if scene == "engine-versions":
+            capture_release_tooltip(directory, width, height)
         if scene == "thinking":
             capture_chat_controls(directory, width, height)
 

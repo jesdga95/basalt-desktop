@@ -400,6 +400,8 @@ impl Desktop {
             .child(
                 scroll("engine-log")
                     .track_scroll(&self.engine_log)
+                    // The log owns wheel gestures, including horizontal scrolling and momentum at either end.
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     .overflow_x_scroll()
                     .flex_none()
                     .flex_basis(auto())

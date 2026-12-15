@@ -99,3 +99,55 @@ fn replay_server_pages(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn wheel_over_log_does_not_move_the_engine_page(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent};
+    let (view, win) = window(cx, Page::Engine);
+    win.simulate_resize(size(px(1000.), px(680.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.engine = json!({"active":"v0.7.3","installed":[]});
+            ui.s.cache.insert("show-versions".into(), json!(true));
+            ui.s.cache
+                .insert("/m/v1/engine/releases".into(), json!([{"tag":"v0.7.3"},{"tag":"v0.7.2"},{"tag":"v0.7.1"}]));
+            ui.s.logs = (0..100).map(|i| json!({"text": format!("Line {i} {}", "x".repeat(180))})).collect();
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    let wheel = |win: &mut VisualTestContext, x, y, dx, dy| {
+        let position = point(px(x), px(y));
+        win.simulate_mouse_move(position, None, Default::default());
+        win.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+            ..Default::default()
+        });
+        win.run_until_parked();
+    };
+    let start = win.debug_bounds("engine-log").unwrap().top();
+    wheel(win, 500., 150., 0., -10000.);
+    let log = win.debug_bounds("engine-log").unwrap();
+    assert!(log.top() < start, "{log:?} initial {start:?}");
+    let y = f32::from(log.center().y);
+    assert!((100.0..680.0).contains(&y), "{log:?}");
+    for (dx, dy) in [(0., -80.), (0., 40.), (-60., 0.), (0., -9999.), (0., 9999.), (0., 50.)] {
+        wheel(win, 500., y, dx, dy);
+        assert_eq!(win.debug_bounds("engine-log").unwrap(), log);
+        win.update(|_, app| {
+            let handle = &view.read(app).engine_log;
+            if dy == -80. {
+                assert_eq!(handle.offset().y, px(-80.));
+            }
+            if dy == 40. {
+                assert_eq!(handle.offset().y, px(-40.));
+            }
+            if dx < 0. {
+                assert!(handle.offset().x < px(0.));
+            }
+        });
+    }
+    wheel(win, 500., 150., 0., 80.);
+    assert!(win.debug_bounds("engine-log").unwrap().top() > log.top());
+}

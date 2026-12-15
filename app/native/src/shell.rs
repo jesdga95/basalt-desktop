@@ -333,8 +333,22 @@ pub fn primary_button(cx: &Cx, title: &'static str, f: impl Fn(&mut State) + 'st
 }
 pub struct Tip(pub SharedString);
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        label(self.0.clone(), 13., FG).px(px(10.)).py(px(5.)).bg(rgb(HOVER)).rounded_md()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Tooltips are laid out as independent roots. Give the text a wrap
+        // width before GPUI decides which side of the pointer it will fit on.
+        let view = window.viewport_size();
+        let limit = (view.width - px(24.)).clamp(px(24.), px(380.));
+        let lines = ((f32::from(view.height) - 34.) / 19.5).floor().max(1.) as usize;
+        label(self.0.clone(), 13., FG)
+            .font_family("Geist")
+            .max_w(limit)
+            .whitespace_normal()
+            .line_clamp(lines)
+            .px(px(10.))
+            .py(px(5.))
+            .bg(rgb(HOVER))
+            .rounded_md()
+            .measure("tooltip", cx)
     }
 }
 pub fn icon_button(

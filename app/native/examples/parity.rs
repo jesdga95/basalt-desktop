@@ -23,6 +23,7 @@ fn main() {
         }));
         let mut ui = desktop::Desktop::build(w, cx);
         let initial = match scene.as_str() {
+            "hover-release" => "engine-versions",
             "multiline" => "long",
             "reset" => "reply",
             _ => &scene,
@@ -31,12 +32,18 @@ fn main() {
         #[cfg(target_os = "macos")]
         if scene.starts_with("hover-") {
             let data: Value =
-                serde_json::from_slice(&std::fs::read(dir.join(format!("{width}-{scene}-electron.json"))).unwrap())
+                serde_json::from_slice(&std::fs::read(dir.join(format!("{width}-{initial}-electron.json"))).unwrap())
                     .unwrap();
-            let event = data["events"].as_array().unwrap().last().unwrap();
-            assert!(event["hover"].is_string());
-            let x = event["x"].as_f64().unwrap();
-            let y = event["y"].as_f64().unwrap();
+            let (x, y) = if scene == "hover-release" {
+                ui.s.cache.get_mut("/m/v1/engine/releases").unwrap()[2]["notes"] =
+                    "A patch release with a new pack. Qwen4-35B-A3B has an 8-bit pack (MXFP8 routed experts, Q8_0 projections) published beside the NVFP4 one. This release also updates prompt processing and batched decode.".into();
+                let row = &data["anchors"]["engine-version-2"];
+                (row[0].as_f64().unwrap() + row[2].as_f64().unwrap() - 122., row[1].as_f64().unwrap() + 48.)
+            } else {
+                let event = data["events"].as_array().unwrap().last().unwrap();
+                assert!(event["hover"].is_string());
+                (event["x"].as_f64().unwrap(), event["y"].as_f64().unwrap())
+            };
             let height = height.parse::<f64>().unwrap();
             cx.spawn(async move |_, _| {
                 gpui::Timer::after(std::time::Duration::from_millis(120)).await;
