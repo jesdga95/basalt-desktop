@@ -277,7 +277,7 @@ export function settingsView(): View {
       + lim(DISK_KEY, "Disk limit", "Kept on disk too, if you allow it; 0 turns it off")
       + `<div class="mrow two"><div><b>In use</b><span>${esc(running ? use.ram || "Nothing parked yet" : "Shows while the engine runs; it empties when the engine stops")}</span></div><span class="tag dim">${onDisk.files ? `${esc(size(onDisk.bytes))} on disk` : "Nothing on disk"}</span></div>`
       + (dirs ? `<div class="mrow two"><div><b>Folders</b><span title="${esc((st?.conversations || []).map((d) => d.path).join("\n"))}">${esc(dirs)}</span></div></div>` : "")
-      + `</div>` + (onDisk.files || running ? `<div class="pact">` + askBtn("clear", "Clear the conversation cache", { title: "Clear the conversation cache?", text: `This removes ${size(onDisk.bytes)} of saved conversations${running ? " and restarts the engine" : ""}. Chats are kept; their next answer starts cold.`, yes: "Clear", danger: true }, "btn bare") + `</div>` : ""));
+      + `</div>` + (onDisk.files || running ? `<div class="pact">` + askBtn("clear", "Clear the conversation cache", { title: "Clear the conversation cache?", text: `This removes ${size(onDisk.bytes)} from the managed cache${running ? " and restarts the engine" : ""}. Chats and custom cache folders are kept.`, yes: "Clear", danger: true }, "btn bare") + `</div>` : ""));
     for (const [k, r, v, h] of cacheRows) mount(box("cache"), k, r, v, h);
   }
 
