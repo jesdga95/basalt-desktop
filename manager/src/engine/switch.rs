@@ -209,7 +209,7 @@ impl Switcher {
         self.hub.log("manager", &format!("migrating the config with {}", tool.display()));
         let r = tokio::time::timeout(
             VERSION_TIMEOUT,
-            tokio::process::Command::new(&py)
+            crate::engine::command(&py)
                 .arg(tool)
                 .arg(self.paths.config())
                 .arg("-o")
@@ -301,7 +301,7 @@ async fn binary_answers(dir: &Path) -> Result<(), String> {
     let bin = source::engine_binary(dir);
     let r = tokio::time::timeout(
         VERSION_TIMEOUT,
-        tokio::process::Command::new(&bin).arg("--version").current_dir(dir).kill_on_drop(true).output(),
+        crate::engine::command(&bin).arg("--version").current_dir(dir).kill_on_drop(true).output(),
     )
     .await
     .map_err(|_| "its binary did not answer --version in 30 s".to_string())?

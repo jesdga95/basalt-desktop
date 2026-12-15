@@ -189,7 +189,7 @@ pub async fn uv_sync(paths: &Paths, http: &reqwest::Client, hub: &Hub, dir: &Pat
     };
     for args in python_steps(dir)? {
         hub.log("manager", &format!("{} {} in {}", uv.display(), args.join(" "), dir.display()));
-        let mut child = tokio::process::Command::new(&uv)
+        let mut child = crate::engine::command(&uv)
             .args(&args)
             .current_dir(dir)
             .stdout(std::process::Stdio::piped())

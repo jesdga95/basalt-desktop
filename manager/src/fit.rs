@@ -445,7 +445,7 @@ where
         return Ok(v);
     }
     let reclaim = cards.reclaim_flag();
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = crate::engine::command(bin);
     cmd.arg("--model").arg(pack).arg("--serve").args(&args);
     if let Some(r) = &reclaim {
         cmd.arg("--plan-reclaim-mib").arg(r);

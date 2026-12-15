@@ -370,7 +370,7 @@ pub async fn doctor(dir: &Path, config: Option<&Path>, m: &Machine, libs: Option
     let bin = engine_binary(dir);
     // `--json` first; an engine whose doctor predates it says "unknown argument: --json" and is asked again for its text
     let ask = |json: bool| {
-        let mut cmd = tokio::process::Command::new(&bin);
+        let mut cmd = crate::engine::command(&bin);
         cmd.arg("doctor").current_dir(dir);
         if json {
             cmd.arg("--json");

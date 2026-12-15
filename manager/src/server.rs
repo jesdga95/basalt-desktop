@@ -157,7 +157,7 @@ impl Supervisor {
         self.status.lock().unwrap().port = b.port;
         let argv = command_line(&launch);
         self.hub.log("manager", &format!("starting: {}", argv.join(" ")));
-        let mut cmd = tokio::process::Command::new(&argv[0]);
+        let mut cmd = crate::engine::command(&argv[0]);
         let (var, value) = crate::engine::cuda::env(&launch.libs);
         cmd.args(&argv[1..])
             .env(var, value)
@@ -166,8 +166,6 @@ impl Supervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(false);
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", argv[0]))?;
         #[cfg(windows)]
         let job = match engine_job(&child) {
@@ -563,9 +561,8 @@ fn engine_job(child: &tokio::process::Child) -> std::io::Result<std::os::windows
 #[cfg(windows)]
 #[tokio::test]
 async fn closing_the_engine_job_stops_its_process() {
-    let mut child = tokio::process::Command::new("ping.exe")
+    let mut child = crate::engine::command("ping.exe")
         .args(["-t", "127.0.0.1"])
-        .creation_flags(0x08000000)
         .stdout(Stdio::null())
         .kill_on_drop(true)
         .spawn()
