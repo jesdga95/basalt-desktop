@@ -43,6 +43,7 @@ pub struct Input {
     mono: bool,
     replace_on_paste: bool,
     font_size: f32,
+    row_limits: (usize, usize),
     layout: Option<Layout>,
     dragging: bool,
     follow: bool,
@@ -68,6 +69,7 @@ impl Input {
             mono: false,
             replace_on_paste: false,
             font_size: 15.,
+            row_limits: (2, 8),
             layout: None,
             dragging: false,
             follow: true,
@@ -97,6 +99,9 @@ impl Input {
         }
     }
 
+    pub fn set_row_limits(&mut self, min: usize, max: usize) {
+        self.row_limits = (min, max)
+    }
     pub fn set_multiline(&mut self, enabled: bool) {
         if self.buffer.multiline != enabled {
             self.buffer.multiline = enabled;

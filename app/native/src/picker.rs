@@ -9,6 +9,9 @@ pub struct Picker {
     anchor: Option<usize>,
     serial: u64,
     pub checking: bool,
+    pub opening: Option<std::time::Instant>,
+    pub editing_path: bool,
+    previous: V,
 }
 impl State {
     fn models_folder(&self) -> Option<&str> {
@@ -33,6 +36,8 @@ impl State {
                 return;
             }
             s.picks.checking = false;
+            s.picks.opening = None;
+            s.picks.previous = V::Null;
             match r {
                 Ok(v) => done(s, v),
                 Err(e) => s.error = e,
@@ -64,7 +69,13 @@ impl State {
     pub fn browse(&mut self, path: String) {
         self.fields.remove("filter");
         self.fields.insert("path", path.clone());
-        self.cache.remove("listing");
+        // Keep the old listing painted until the next reply. It is never a valid selection in flight.
+        if let Some(previous) = self.cache.remove("listing") {
+            self.picks.previous = previous;
+        }
+        self.picks.opening = Some(std::time::Instant::now());
+        self.picks.editing_path = false;
+        self.focus = Some("filter");
         self.picks.chosen.clear();
         self.picks.checking = false;
         self.reset_filter_cursor();
@@ -79,9 +90,15 @@ impl State {
         self.picks.cursor = None;
         self.picks.anchor = None;
     }
+    pub fn displayed_listing(&self) -> &V {
+        if self.picks.opening.is_some() { &self.picks.previous } else { self.data("listing") }
+    }
     pub fn picker_entries(&self) -> Vec<&V> {
+        self.filtered_entries(self.data("listing"))
+    }
+    pub fn filtered_entries<'a>(&self, listing: &'a V) -> Vec<&'a V> {
         let q = self.field("filter").trim().to_lowercase();
-        list(&self.data("listing")["entries"])
+        list(&listing["entries"])
             .iter()
             .filter(|v| q.is_empty() || ["name", "model"].iter().any(|k| text(&v[*k]).to_lowercase().contains(&q)))
             .collect()
@@ -116,6 +133,9 @@ impl State {
             }
     }
     pub fn pick_row(&mut self, i: usize, extend: bool, toggle: bool, activate: bool) {
+        if self.picks.opening.is_some() || !self.error.is_empty() {
+            return;
+        }
         let entries = self.picker_entries();
         let Some(e) = entries.get(i) else {
             return;
@@ -155,7 +175,12 @@ impl State {
     pub fn confirm_picker(&mut self) {
         let listing = self.data("listing");
         let path = text(&listing["path"]).to_owned();
-        if self.picks.checking || path.is_empty() || path != self.field("path") {
+        if self.picks.opening.is_some()
+            || self.picks.checking
+            || !self.error.is_empty()
+            || path.is_empty()
+            || path != self.field("path")
+        {
             return;
         }
         if self.modal.as_deref() == Some("server-pack") {

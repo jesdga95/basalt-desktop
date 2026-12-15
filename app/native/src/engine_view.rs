@@ -272,10 +272,9 @@ impl Desktop {
         let state = text(&s.server["state"]);
         let running = state == "running";
         let model = s.model();
-        let mut body = section().child(head("Engine")).child(label(
+        let mut body = col().child(page_heading(
+            "Engine",
             if model.is_empty() { format!("Nothing loaded on {}", s.name()) } else { model.to_owned() },
-            15.,
-            SOFT,
         ));
         if running && s.frame.is_object() {
             body = body.child(summary(&s.frame)).child(requests(s));
@@ -308,7 +307,7 @@ impl Desktop {
                         })
                         .to_owned(),
                 )
-                .child(button(cx, if stop { "Stop" } else { "Start the engine" }, move |s| {
+                .child(primary_button(cx, if stop { "Stop" } else { "Start the engine" }, move |s| {
                     s.ask_engine(if stop { "stop" } else { "start" })
                 })),
             );
@@ -332,7 +331,7 @@ impl Desktop {
         if s.hardware.is_object() {
             body = body.child(hardware(s));
         }
-        let mut actions = row().flex_wrap().gap(px(8.));
+        let mut actions = row().mt(px(20.)).mb(px(26.)).flex_wrap().gap(px(8.));
         if running && s.frame.is_object() {
             actions = actions.child(button(cx, "Stop the engine", |s| s.ask_engine("stop")));
             if model.is_empty() {
@@ -348,33 +347,46 @@ impl Desktop {
         }
         let expanded = s.data("show-versions") == true;
         actions = actions
-            .child(button(cx, if expanded { "Hide versions" } else { "Switch version" }, move |s| {
-                s.cache.insert("show-versions".into(), json!(!expanded));
-            }))
-            .child(button(cx, "Open the config", |s| s.go(Page::Settings)));
-        body.child(actions).when(expanded, |d| d.child(versions(s, cx))).child(head("Log")).child(
-            scroll("engine-log")
-                .track_scroll(&self.engine_log)
-                .flex_none()
-                .h(px(240.))
-                .p(px(10.))
-                .bg(rgb(BG))
-                .font_family("Geist Mono")
-                .when(s.logs.is_empty(), |d| d.child(label("No log lines yet.", 13., SOFT)))
-                .children(s.logs.iter().rev().take(400).rev().map(|l| {
-                    let line = text(&l["text"]);
-                    let lower = line.to_lowercase();
-                    let color = if ["failed", "error", "traceback"].iter().any(|k| lower.contains(k)) {
-                        RED
-                    } else if lower.contains("warn") {
-                        ACCENT
-                    } else if l["source"] == "manager" {
-                        SOFT
-                    } else {
-                        FG
-                    };
-                    label(line.to_owned(), 13., color).flex_none()
-                })),
-        )
+            .child(action(
+                cx,
+                "toggle-versions",
+                control("", if expanded { "Hide versions" } else { "Switch version" }).px(px(18.)).h(px(38.)),
+                move |s| {
+                    s.cache.insert("show-versions".into(), json!(!expanded));
+                },
+            ))
+            .child(action(cx, "open-config", control("", "Open the config").px(px(18.)).h(px(38.)), |s| {
+                s.go(Page::Settings)
+            }));
+        body.child(actions)
+            .when(expanded, |d| d.child(versions(s, cx)))
+            .child(label("Log", 14., SOFT).mb(px(6.)))
+            .child(
+                scroll("engine-log")
+                    .track_scroll(&self.engine_log)
+                    .flex_none()
+                    .flex_basis(auto())
+                    .h(px(if s.logs.is_empty() { 42. } else { 240. }))
+                    .rounded(px(8.))
+                    .py(px(10.))
+                    .px(px(14.))
+                    .bg(rgb(BG))
+                    .font_family("Geist Mono")
+                    .when(s.logs.is_empty(), |d| d.child(label("No log lines yet.", 13., SOFT)))
+                    .children(s.logs.iter().rev().take(400).rev().map(|l| {
+                        let line = text(&l["text"]);
+                        let lower = line.to_lowercase();
+                        let color = if ["failed", "error", "traceback"].iter().any(|k| lower.contains(k)) {
+                            RED
+                        } else if lower.contains("warn") {
+                            ACCENT
+                        } else if l["source"] == "manager" {
+                            SOFT
+                        } else {
+                            FG
+                        };
+                        label(line.to_owned(), 13., color).flex_none()
+                    })),
+            )
     }
 }

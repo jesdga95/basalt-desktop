@@ -13,43 +13,73 @@ impl Desktop {
         let s = &self.s;
         let settings = s.data("/m/v1/settings");
 
-        section()
-            .child(head(format!("Settings for {}", s.name())))
+        let path = list(&settings["model_dirs"])
+            .iter()
+            .find(|d| d["writable"] == true)
+            .and_then(|d| d["path"].as_str())
+            .unwrap_or("");
+        let config = text(&s.config["text"]);
+        col()
+            .child(page_heading("Settings", format!("For {}.", s.name())))
             .child(
-                line(
-                    "Models folder",
-                    list(&settings["model_dirs"])
-                        .iter()
-                        .find(|d| d["writable"] == true)
-                        .and_then(|d| d["path"].as_str())
-                        .unwrap_or("No folder selected")
-                        .to_owned(),
-                )
-                .child(button(cx, "Change", |s| s.picker("server-folder"))),
+                line("Models folder", format!("Where {} keeps and downloads its models", s.name()))
+                    .child(label(path.to_owned(), 13., SOFT).font_family("Geist Mono").max_w(px(240.)).truncate())
+                    .child(button(cx, "Change", |s| s.picker("server-folder")).h(px(38.)).px(px(18.))),
             )
-            .child(line("Engine version", s.engine["active"].as_str().unwrap_or("None").to_owned()).child(button(
-                cx,
-                "Check",
-                |s| {
-                    s.cache.insert("show-versions".into(), json!(true));
-                    s.go(Page::Engine)
-                },
-            )))
-            .child(self.cache_section(cx))
-            .child(head("Configuration"))
-            .child(line("basalt_config.json", text(&s.config["path"]).to_owned()).child(button(
-                cx,
-                "Edit config",
-                |s| {
-                    if s.cache.remove("salty-config").is_some() {
-                        s.modal = Some("config".into());
-                        s.focus = Some("config")
-                    } else {
-                        s.edit_config(text(&s.config["text"]).to_owned())
-                    }
-                },
-            )))
-            .child(head("Earlier saves"))
+            .child(
+                line("Engine version", "Updates install when nothing is running")
+                    .mt(px(6.))
+                    .child(label(s.engine["active"].as_str().unwrap_or("None").to_owned(), 14., FG))
+                    .child(
+                        button(cx, "Check", |s| {
+                            s.cache.insert("show-versions".into(), json!(true));
+                            s.go(Page::Engine)
+                        })
+                        .h(px(38.))
+                        .px(px(18.)),
+                    ),
+            )
+            .child(label("Config file", 14., SOFT).mt(px(26.)).mb(px(4.)))
+            .child(
+                row()
+                    .gap(px(12.))
+                    .mb(px(6.))
+                    .child(label("basalt_config.json", 14., FG))
+                    .child(
+                        label(text(&s.config["path"]).to_owned(), 13., MUTED)
+                            .font_family("Geist Mono")
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(div().flex_1())
+                    .child(button(cx, "Edit config", |s| {
+                        if s.cache.remove("salty-config").is_some() {
+                            s.modal = Some("config".into());
+                            s.focus = Some("config")
+                        } else {
+                            s.edit_config(text(&s.config["text"]).to_owned())
+                        }
+                    })),
+            )
+            .child(
+                scroll("config-preview")
+                    .flex_initial()
+                    .max_h(px(300.))
+                    .min_h(px(110.))
+                    .py(px(12.))
+                    .px(px(14.))
+                    .rounded(px(10.))
+                    .bg(rgb(CARD))
+                    .font_family("Geist Mono")
+                    .children(config.lines().enumerate().map(|(i, l)| {
+                        row()
+                            .flex_none()
+                            .gap(px(14.))
+                            .child(label((i + 1).to_string(), 13., MUTED).w(px(22.)))
+                            .child(label(l.to_owned(), 13., FG).truncate())
+                    })),
+            )
+            .child(label("Earlier saves", 14., SOFT).mt(px(26.)).mb(px(14.)))
             .when(list(s.data("/m/v1/config/history")).is_empty(), |d| {
                 d.child(label("No earlier saves yet. The running file is kept here before every save.", 14., SOFT))
             })
@@ -67,6 +97,7 @@ impl Desktop {
                     move |s| s.view_save(&id),
                 ))
             }))
+            .child(self.cache_section(cx).mt(px(26.)))
             .child(self.model_files(cx))
             .child(self.server_details(cx))
             .child(self.share_section(cx))
@@ -255,7 +286,7 @@ impl Desktop {
     fn cache_section(&self, cx: &Cx) -> Div {
         use basalt_desktop::cache_settings::{LIMITS, summary, usage};
         let s = &self.s;
-        let mut d = section().child(head("Conversation cache"));
+        let mut d = section().child(label("Conversation cache", 14., SOFT));
         match s.cache_config() {
             Ok(cfg) => {
                 for (key, title) in LIMITS {
@@ -271,7 +302,7 @@ impl Desktop {
         let dirs = list(&s.data("/m/v1/storage")["conversations"]);
         d.child(
             line("In use", if running { usage(&s.frame) } else { "RAM usage appears while the engine runs.".into() })
-                .child(label(format!("{} on disk", bytes(s.cache_size())), 14., SOFT)),
+                .child(label(format!("{} on disk", bytes(s.cache_size().max(0.))), 14., SOFT)),
         )
         .children(dirs.iter().map(|v| line(text(&v["path"]).to_owned(), bytes(number(&v["bytes"])))))
         .when(running || dirs.iter().any(|v| number(&v["files"]) > 0.), |d| {
@@ -299,7 +330,7 @@ impl Desktop {
             d = d.child(label(
                 format!(
                     "This removes {} of cached conversations{effect}. Chats are kept. Their next answer starts cold.",
-                    bytes(s.cache_size())
+                    bytes(s.cache_size().max(0.))
                 ),
                 14.,
                 FG,

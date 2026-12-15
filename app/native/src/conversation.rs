@@ -7,10 +7,9 @@ impl Desktop {
         let start = s.configured() && s.server["state"] != "running" && s.server["state"] != "starting";
         col()
             .w_full()
-            .max_w(px(540.))
-            .gap(px(12.))
-            .child(label("What are we working on?", 26., FG).font_weight(FontWeight::SEMIBOLD))
-            .child(label(format!("Pick the folder {who} works in. It reads and edits files only there."), 15., SOFT))
+            .max_w(px(520.)).flex_none()
+            .child(label("What are we working on?",30.,FG).line_height(px(33.)).font_family("BasaltSemibold").text_center())
+            .child(label(format!("Pick the folder {who} works in. It reads and edits files only there."), 15., SOFT).text_center().mt(px(10.)).mb(px(28.)))
             .child(
                 col()
                     .gap(px(5.))
@@ -19,32 +18,31 @@ impl Desktop {
                         action(
                             cx,
                             ("folder", i),
-                            control("folder", text(&f["name"]).to_owned())
-                                .h(px(40.))
+                            control("folder", text(&f["name"]).to_owned()).bg(rgb(CARD)).px(px(16.)).gap(px(12.)).rounded(px(10.)).h(px(50.)).child(div().flex_1())
                                 .when(s.chat.folder["path"] == path, |d| d.bg(rgb(HOVER)))
-                                .child(label(path.clone(), 13., SOFT).truncate()),
+                                .child(label(path.clone(), 13., MUTED).font_family("Geist Mono").truncate()),
                             move |s| s.folder(path.clone()),
                         )
                     }))
-                    .child(action(cx, "choose", control("plus", "Choose another folder").h(px(40.)), |s| {
+                    .child(action(cx, "choose", control("plus", "Choose another folder").h(px(50.)).bg(rgb(CARD)).px(px(16.)).rounded(px(10.)), |s| {
                         s.picker("folder")
                     })),
             )
             .when(s.chat_model().is_empty(), |d| {
                 d.child(label(
                     if start {
-                        "The engine is not running."
+                        "The engine is not running. Start it here. You can type your first message while the model loads."
                     } else if s.model_coming() {
                         "The model is loading. Your first message goes as soon as it is ready."
                     } else {
                         "Pick a model in Models."
                     },
                     14.,
-                    SOFT,
-                ))
-                .when(start, |d| d.child(row().child(button(cx, "Start the engine", |s| s.server_op("start")))))
+                    MUTED,
+                ).text_center().mt(px(22.)).mb(px(12.)))
+                .when(start, |d| d.child(row().justify_center().child(primary_button(cx, "Start the engine", |s| s.server_op("start")))))
                 .when(!start && !s.model_coming(), |d| {
-                    d.child(row().child(button(cx, "Open Models", |s| s.go(Page::Models))))
+                    d.child(row().justify_center().child(primary_button(cx, "Open Models", |s| s.go(Page::Models))))
                 })
             })
     }
@@ -55,7 +53,7 @@ impl Desktop {
         let content =
             if mine { text(&t["content"]) } else { markdown::split(text(&t["reasoning"]), text(&t["content"])).1 }
                 .to_owned();
-        let mut d = col().w_full().flex_none().gap(px(6.)).when(mine, |d| d.items_end());
+        let mut d = col().group("turn").w_full().flex_none().gap(px(6.)).when(mine, |d| d.items_end());
         if mine && !list(&t["files"]).is_empty() {
             d = d.child(attachments::sent(list(&t["files"]), &format!("{}-{i}", c.id), cx))
         }
@@ -91,6 +89,8 @@ impl Desktop {
                 .when(mine || !c.streaming, |d| {
                     d.child(
                         row()
+                            .opacity(0.)
+                            .group_hover("turn", |d| d.opacity(1.))
                             .child(
                                 control("copy", "")
                                     .id((if salty { "salty-copy" } else { "copy" }, i))
@@ -157,7 +157,7 @@ impl Desktop {
                 row()
                     .gap(px(8.))
                     .child(icon("hand"))
-                    .child(label(title(p), 14., FG).font_weight(FontWeight::SEMIBOLD))
+                    .child(label(title(p), 14., FG).font_family("BasaltSemibold"))
                     .when(pending.len() > 1, |d| d.child(label(format!("1 of {}", pending.len()), 13., SOFT))),
             )
             .when(edit, |d| {
@@ -213,30 +213,31 @@ impl Desktop {
             ))
         })
     }
-    pub fn conversation(&self, salty: bool, cx: &Cx) -> Div {
+    pub fn conversation(&self, salty: bool, height: f32, cx: &Cx) -> Div {
         let s = &self.s;
         let c = s.conv(salty);
-        let key = if salty { "salty" } else { "message" };
+        let key = "message";
         let pending = held(&c.turns);
         let empty = c.turns.is_empty();
         let mut messages = scroll(if salty { "salty-turns" } else { "turns" })
             .track_scroll(&self.transcripts[usize::from(salty)])
             .w_full()
             .items_center()
-            .px(px(20.))
-            .py(px(18.));
+            .px(px(if salty { 20. } else { 28. }))
+            .py(px(12.));
         if empty {
-            messages =
-                messages.justify_center().child(if salty { self.salty_greeting(cx) } else { self.empty_chat(cx) });
+            messages = messages
+                .when(salty, |d| d.justify_center().child(self.salty_greeting(cx)))
+                .when(!salty, |d| d.pt(px(height * 0.14 + 12.)).child(self.empty_chat(cx)));
         } else {
             messages = messages
-                .child(col().w_full().max_w(px(760.)).gap(px(15.)).flex_none().children(self.transcript(salty, cx)));
+                .child(col().w_full().max_w(px(704.)).gap(px(15.)).flex_none().children(self.transcript(salty, cx)));
         }
         let composer = col()
             .w_full()
-            .max_w(px(800.))
-            .px(px(20.))
-            .pb(px(20.))
+            .max_w(px(760.))
+            .px(px(if salty { 12. } else { 28. }))
+            .pb(px(if salty { 12. } else { 22. }))
             .gap(px(8.))
             .when(!pending.is_empty(), |d| d.child(self.approval(&pending, salty, cx)))
             .when_some(c.queued.as_ref(), |d, q| {
@@ -244,62 +245,90 @@ impl Desktop {
                     s.restore_queue(salty)
                 }))
             })
-            .when(!salty && !c.folder.is_null(), |d| {
-                d.child(row().child(action(
-                    cx,
-                    "folder-switch",
-                    control("folder", text(&c.folder["name"]).to_owned()),
-                    |s| s.picker("folder"),
-                )))
-            })
-            .child(
-                col()
-                    .gap(px(10.))
-                    .rounded(px(16.))
-                    .bg(rgb(0x1a1b1f))
-                    .border_1()
-                    .border_color(rgb(0x303136))
-                    .p(px(12.))
-                    .when(c.reading_files > 0, |d| {
-                        d.child(label(format!("Reading {} remaining…", c.reading_files), 13., SOFT))
-                    })
-                    .when(!c.files.is_empty(), |d| d.child(attachments::draft(&c.files, salty, cx)))
-                    .child(self.inputs[key].clone())
-                    .child(
-                        row()
-                            .gap(px(3.))
-                            .when(!salty, |d| {
-                                d.child(action(cx, "plus", control("plus", ""), |s| s.modal = Some("plus".into())))
-                                    .child(action(
-                                        cx,
-                                        "mode",
-                                        control("hand", if s.field("mode") == "auto" { "Auto" } else { "Ask" }),
-                                        |s| s.modal = Some("mode".into()),
-                                    ))
-                                    .when(!s.chat_model().is_empty(), |d| {
-                                        d.child(action(cx, "think", control("bulb", s.level_label()), |s| {
-                                            s.modal = Some("think".into())
-                                        }))
-                                    })
-                            })
-                            .child(div().flex_1())
-                            .when_some(s.context_usage(salty), |d, usage| d.child(context_ring(usage, salty)))
-                            .when(c.streaming, |d| {
-                                d.child(action(
+            .when(salty, |d| {
+                d.child(
+                    col()
+                        .bg(rgb(CARD))
+                        .rounded(px(12.))
+                        .px(px(8.))
+                        .pl(px(14.))
+                        .py(px(8.))
+                        .debug_selector(|| "salty-composer".into())
+                        .when(!c.files.is_empty(), |d| d.child(attachments::draft(&c.files, true, cx)))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .items_end()
+                                .child(div().min_w_0().flex_1().py(px(2.)).child(self.inputs["salty"].clone()))
+                                .child(action(
                                     cx,
-                                    if salty { "stop-salty" } else { "stop" },
-                                    control("stop", ""),
-                                    move |s| s.stop(salty),
+                                    "salty-submit",
+                                    row()
+                                        .size(px(28.))
+                                        .justify_center()
+                                        .rounded_full()
+                                        .bg(rgb(if c.streaming || !s.field("salty").trim().is_empty() {
+                                            ACCENT
+                                        } else {
+                                            0x1e1f23
+                                        }))
+                                        .child(icon(if c.streaming { "stop" } else { "up" }).size(px(15.))),
+                                    |s| if s.salty.streaming { s.stop(true) } else { s.send(true) },
+                                )),
+                        ),
+                )
+            })
+            .when(!salty, |d| {
+                d.child(
+                    col()
+                        .gap(px(2.))
+                        .rounded(px(14.))
+                        .bg(rgb(CARD))
+                        .pt(px(12.))
+                        .pl(px(16.))
+                        .pr(px(10.))
+                        .pb(px(8.))
+                        .when(c.reading_files > 0, |d| {
+                            d.child(label(format!("Reading {} remaining…", c.reading_files), 13., SOFT))
+                        })
+                        .when(!c.files.is_empty(), |d| d.child(attachments::draft(&c.files, salty, cx)))
+                        .child(self.inputs[key].clone())
+                        .child(
+                            row()
+                                .gap(px(3.))
+                                .child(self.composer_menu("plus", control("plus", ""), cx))
+                                .child(self.composer_menu(
+                                    "mode",
+                                    control(
+                                        if s.field("mode") == "auto" { "bolt" } else { "hand" },
+                                        if s.field("mode") == "auto" { "Auto" } else { "Ask for edits" },
+                                    ),
+                                    cx,
                                 ))
-                            })
-                            .child(action(
-                                cx,
-                                if salty { "send-salty" } else { "send" },
-                                control("up", "").bg(rgb(HOVER)).rounded_full(),
-                                move |s| s.send(salty),
-                            )),
-                    ),
-            );
+                                .when(!s.chat_model().is_empty(), |d| {
+                                    d.child(self.composer_menu("think", control("bulb", s.level_label()), cx))
+                                })
+                                .child(div().flex_1())
+                                .when_some(s.context_usage(salty), |d, usage| d.child(context_ring(usage, salty)))
+                                .when(c.streaming, |d| {
+                                    d.child(action(cx, "stop", control("stop", ""), move |s| s.stop(salty)))
+                                })
+                                .child(action(
+                                    cx,
+                                    "send",
+                                    control("up", "")
+                                        .size(px(36.))
+                                        .bg(rgb(if !s.field(key).trim().is_empty() && !c.folder.is_null() {
+                                            ACCENT
+                                        } else {
+                                            0x1e1f23
+                                        }))
+                                        .rounded(px(10.)),
+                                    move |s| s.send(salty),
+                                )),
+                        ),
+                )
+            });
         col().h_full().flex_1().min_w_0().items_center().child(messages).child(composer).when(!salty, |d| {
             d.on_drop(cx.listener(|ui, paths: &ExternalPaths, w, cx| {
                 if ui.s.modal.is_some() {
@@ -314,6 +343,20 @@ impl Desktop {
                 ui.sync(w, cx)
             }))
         })
+    }
+    fn composer_menu(&self, mode: &'static str, trigger: Div, cx: &Cx) -> Div {
+        let open = self.s.modal.as_deref() == Some(mode);
+        div()
+            .relative()
+            .child(action(cx, mode, trigger.debug_selector(move || format!("menu-{mode}")), move |s| {
+                s.modal = (!open).then(|| mode.to_owned())
+            }))
+            .when(open, |d| {
+                let (_, content) = self.chat_dialog(mode, cx);
+                d.child(deferred(
+                    div().absolute().bottom(px(40.)).left_0().w(px(300.)).child(overlays::popover(content, cx)),
+                ))
+            })
     }
     pub fn chat_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
         let s = &self.s;
@@ -352,8 +395,8 @@ impl Desktop {
                     "mode",
                     if s.field("mode") == "auto" { "auto" } else { "ask" },
                     vec![
-                        ("ask", "Ask for edits", "Approve edits and commands before they run"),
-                        ("auto", "Auto", "Allow edits and commands without asking"),
+                        ("ask", "Ask for edits", "Edits and commands wait for your OK"),
+                        ("auto", "Auto", "Edits and commands run, and git keeps every change"),
                     ],
                 )
             } else {
@@ -365,7 +408,16 @@ impl Desktop {
                     action(
                         cx,
                         value,
-                        control(if value == current { "check" } else { "" }, title).child(label(hint, 13., SOFT)),
+                        overlays::menu_option(
+                            match value {
+                                "auto" => "bolt",
+                                "ask" => "hand",
+                                _ => "bulb",
+                            },
+                            title,
+                            hint,
+                            value == current,
+                        ),
                         move |s| s.choose_composer(key, value),
                     )
                 })),
@@ -453,7 +505,7 @@ impl Desktop {
             .w_full()
             .gap(px(10.))
             .items_center()
-            .child(img(self.salty_art.clone()).object_fit(ObjectFit::Contain).size(px(144.)));
+            .child(img(self.salty_art.clone()).object_fit(ObjectFit::Contain).size(px(132.)));
         if s.model().is_empty() {
             if s.config["text"].is_string() && !s.configured() {
                 return body.child(label("Salty needs a model. Add one on the Models page.", 14., SOFT)).child(button(

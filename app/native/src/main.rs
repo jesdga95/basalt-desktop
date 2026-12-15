@@ -10,8 +10,11 @@ mod engine_view;
 mod fit_view;
 mod markdown;
 mod model_editor;
+mod model_list;
+mod overlays;
 mod pages;
 mod panels;
+mod picker_view;
 #[cfg(target_os = "macos")]
 mod preview;
 mod replies;
@@ -44,8 +47,10 @@ struct Desktop {
     card: card_view::Card,
     bench_clock: Option<Task<()>>,
     recheck: Option<Task<()>>,
-    salty_art: Arc<Image>,
-    art: Arc<Image>,
+    notifications: overlays::Notifications,
+    salty_art: Arc<RenderImage>,
+    art: Arc<RenderImage>,
+    logo: Arc<RenderImage>,
     started: Instant,
     inputs: HashMap<&'static str, Entity<Input>>,
 }
@@ -75,7 +80,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("salty-prefix", "Command prefix"),
     ("commit", "Commit message"),
     ("path", "Path"),
-    ("search", "Search"),
+    ("search", "Search models"),
     ("query", "Search chats"),
     ("filter", "Filter"),
     ("rename", "Name"),
@@ -159,11 +164,15 @@ impl Desktop {
                 );
                 input.set_font_size(if CODES.contains(&key) {
                     22.
-                } else if key == "config" {
+                } else if matches!(key, "config" | "filter") {
                     13.
                 } else {
                     15.
                 });
+                if key == "salty" {
+                    input.set_font_size(14.);
+                    input.set_row_limits(1, 3)
+                }
                 input.placeholder(hint, cx);
                 input
             });
@@ -243,6 +252,9 @@ impl Desktop {
             .detach();
             inputs.insert(key, field);
         }
+        let artwork = |format, bytes: &[u8]| {
+            Image::from_bytes(format, bytes.to_vec()).to_image_data(cx.svg_renderer()).expect("embedded artwork")
+        };
         Self {
             #[cfg(target_os = "macos")]
             preview: Default::default(),
@@ -258,14 +270,14 @@ impl Desktop {
             focus,
             focused_modal: None,
             started: Instant::now(),
-            salty_art: Arc::new(Image::from_bytes(
-                ImageFormat::Webp,
-                include_bytes!("../../static/salty-card-rune.webp").to_vec(),
-            )),
-            art: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/contours.png").to_vec())),
+            notifications: Default::default(),
+            salty_art: artwork(ImageFormat::Webp, include_bytes!("../../static/salty-card-rune.webp")),
+            art: artwork(ImageFormat::Png, include_bytes!("../assets/contours.png")),
+            logo: artwork(ImageFormat::Png, include_bytes!("../../build/icons/64x64.png")),
         }
     }
     fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.sync_toast(cx);
         let hint = if self.s.project.changes.drafting { "Writing a message" } else { "Commit message" };
         self.inputs["commit"].update(cx, |i, cx| i.placeholder(hint, cx));
         self.inputs["message"].update(cx, |i, cx| i.placeholder(self.s.message_hint(), cx));
@@ -386,7 +398,10 @@ impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         #[cfg(target_os = "macos")]
         self.reconcile_preview();
-        let body = if self.s.page.shell() { self.shell(cx) } else { self.welcome(w, cx) };
+        if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
+            w.request_animation_frame();
+        }
+        let body = if self.s.page.shell() { self.shell(w, cx) } else { self.welcome(w, cx) };
         div()
             .size_full()
             .track_focus(&self.focus)
@@ -429,6 +444,8 @@ fn main() {
                 Cow::Borrowed(include_bytes!("../assets/geist.ttf")),
                 Cow::Borrowed(include_bytes!("../assets/geist-mono.ttf")),
                 Cow::Borrowed(include_bytes!("../assets/display.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/medium.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/semibold.ttf")),
             ])
             .expect("Embedded Geist fonts");
         cx.on_window_closed(|cx| {

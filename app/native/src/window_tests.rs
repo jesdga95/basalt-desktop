@@ -730,3 +730,87 @@ fn remote_disk_shortcut_uses_mount_and_resets_search(cx: &mut TestAppContext) {
         assert_eq!(s.field("filter"), "");
     });
 }
+
+#[gpui::test]
+fn picker_keeps_frame_and_footer_fixed_during_navigation(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    let mut baseline = None;
+    for phase in 0..6 {
+        cx.update(|w,app|view.update(app,|ui,cx|{
+            let s=&mut ui.s;
+            match phase{
+                0=>s.picker("server-pack"),
+                1=>{s.fields.insert("path","/demo".into());s.cache.insert("listing".into(),json!({"path":"/demo","entries":[{"name":"packs","kind":"dir"}],"crumbs":[{"name":"demo","path":"/demo"}]}));},
+                2=>{s.pick_row(0,false,false,false);assert_eq!(s.displayed_listing()["path"],"/demo");assert!(s.picker_entries().is_empty());assert!(s.picks.opening.is_some());},
+                3=>s.picks.opening=Some(std::time::Instant::now()-std::time::Duration::from_secs(1)),
+                4=>{s.picks.opening=None;s.cache.insert("listing".into(),json!({"path":"/demo/packs","entries":[],"parent":"/demo"}));},
+                _=>s.error="Permission denied. ".repeat(14),
+            }
+            ui.sync(w,cx)
+        }));
+        cx.run_until_parked();
+        let frame = cx.debug_bounds("file-picker").unwrap();
+        let footer = cx.debug_bounds("picker-footer").unwrap();
+        assert_eq!(baseline.get_or_insert((frame, footer)), &(frame, footer), "phase {phase}");
+        if phase == 2 {
+            assert!(cx.debug_bounds("entry-0").is_some())
+        }
+        if phase == 3 {
+            assert!(cx.debug_bounds("picker-slow").is_some())
+        }
+    }
+}
+#[gpui::test]
+fn model_rows_keep_actions_aligned_and_open_the_server_picker(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.models=json!({"catalog":{"models":[{"id":"a","name":"A","repo":"one"},{"id":"b","name":"Long name","repo":"two"}]}});
+        ui.sync(w,cx)
+    }));
+    cx.run_until_parked();
+    let first = cx.debug_bounds("get-0").unwrap();
+    let second = cx.debug_bounds("get-1").unwrap();
+    assert_eq!(first.origin.x, second.origin.x);
+    assert!(second.origin.y > first.origin.y);
+    let add = cx.debug_bounds("add-model-file").unwrap();
+    cx.simulate_click(add.center(), Default::default());
+    cx.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("server-pack")));
+}
+
+#[gpui::test]
+fn shared_overlays_leave_the_composer_in_place(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    let trigger = cx.debug_bounds("menu-mode").unwrap();
+    cx.simulate_click(trigger.center(), Default::default());
+    cx.run_until_parked();
+    let menu = cx.debug_bounds("popover").unwrap();
+    assert!(menu.bottom() <= trigger.top());
+    assert_eq!(menu.left(), trigger.left());
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.notice = "Saved".into();
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let toast = cx.debug_bounds("toast").unwrap();
+    assert_eq!(cx.debug_bounds("menu-mode").unwrap(), trigger);
+    cx.simulate_click(toast.center(), Default::default());
+    cx.update(|_, app| assert!(view.read(app).s.notice.is_empty()));
+}
+#[gpui::test]
+fn salty_composer_starts_compact_and_grows_with_text(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    for (text, height) in [("", 44.), ("one\ntwo", 68.), ("one\ntwo\nthree\nfour", 92.)] {
+        cx.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.panel = basalt_desktop::state::Panel::Salty;
+                ui.s.fields.insert("salty", text.into());
+                ui.sync(w, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("salty-composer").unwrap().size.height, gpui::px(height));
+    }
+}

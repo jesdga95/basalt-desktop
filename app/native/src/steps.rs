@@ -122,3 +122,21 @@ pub fn spinner(elapsed: f32) -> impl IntoElement {
 pub fn loading(elapsed: f32) -> impl IntoElement {
     mark(Mark::Running(elapsed), 26.)
 }
+
+pub fn hexagon(color: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let mut path = PathBuilder::fill();
+            for (i, (x, y)) in HEX.iter().enumerate() {
+                let p = b.origin + point(px(*x), px(*y));
+                if i == 0 { path.move_to(p) } else { path.line_to(p) }
+            }
+            path.close();
+            w.paint_path(path.build().expect("hexagon"), rgb(color));
+        },
+    )
+    .w(px(10.))
+    .h(px(11.))
+    .flex_none()
+}

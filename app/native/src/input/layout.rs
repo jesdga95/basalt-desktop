@@ -230,6 +230,7 @@ impl Element for Field {
             style.size.height = LINE.into();
             return (window.request_layout(style, [], cx), text);
         }
+        let (min, max) = self.0.read(cx).row_limits;
         let measure = text.clone();
         let id = window.request_measured_layout(style, move |known, available, w, _| {
             let width = known.width.unwrap_or(match available.width {
@@ -239,7 +240,7 @@ impl Element for Field {
             let lines = measure.shape(width, w);
             let rows: usize = lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum();
             let preferred = lines.iter().map(|l| l.width()).max().unwrap_or_default();
-            size(known.width.unwrap_or(preferred), LINE * rows.clamp(2, 8))
+            size(known.width.unwrap_or(preferred), LINE * rows.clamp(min, max))
         });
         (id, text)
     }

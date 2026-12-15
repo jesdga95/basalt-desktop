@@ -8,7 +8,7 @@ pub const SOFT: u32 = 0x9c9fa6;
 pub const GREEN: u32 = 0x7fbf8e;
 pub const RED: u32 = 0xe0786c;
 pub fn icon(name: &'static str) -> Svg {
-    svg().path(name).size(px(17.)).flex_none().text_color(rgb(SOFT))
+    svg().path(name).size(px(17.)).flex_none().text_color(rgb(0x676a71))
 }
 pub fn control(name: &'static str, title: impl Into<SharedString>) -> Div {
     let title = title.into();
@@ -25,7 +25,7 @@ pub fn button(cx: &Cx, title: &'static str, f: impl Fn(&mut State) + 'static) ->
     action(cx, title, control("", title).border_1().border_color(rgb(0x333539)), f)
 }
 pub fn head(s: impl Into<SharedString>) -> Div {
-    label(s, 19., FG).font_weight(FontWeight::SEMIBOLD)
+    label(s, 19., FG).font_family("BasaltSemibold")
 }
 pub fn section() -> Div {
     col().w_full().gap(px(10.)).mb(px(18.))
@@ -50,13 +50,25 @@ pub fn code_block(body: &str) -> Div {
         },
     ))
 }
+fn nav_item(name: &'static str, title: &'static str, active: bool) -> Div {
+    row()
+        .px(px(12.))
+        .gap(px(10.))
+        .h(px(36.))
+        .rounded(px(8.))
+        .hover(|d| d.bg(rgb(CARD)))
+        .when(active, |d| d.bg(rgb(0x1e1f23)))
+        .child(icon(name).size(px(16.)))
+        .child(label(title, 15., if active { FG } else { SOFT }))
+}
 fn drag() -> Div {
     row().h(px(52.)).flex_none().on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
 }
 impl Desktop {
-    fn sidebar(&self, cx: &Cx) -> Div {
+    fn sidebar(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
-        let mut chats = scroll("history").gap(px(2.));
+        let show_logo = !cfg!(target_os = "macos") || window.is_fullscreen();
+        let mut chats = scroll("history").gap(px(2.)).pt(px(6.));
         let today = Local::now().date_naive();
         let mut last = "";
         for c in list(&s.chats) {
@@ -79,24 +91,40 @@ impl Desktop {
             let title = text(&c["title"]);
             chats = chats.child(
                 row()
+                    .group("recent")
+                    .rounded(px(8.))
+                    .h(px(40.))
+                    .hover(|d| d.bg(rgb(CARD)))
+                    .when(s.chat.id == id && s.page == Chat, |d| d.bg(rgb(0x1e1f23)))
                     .flex_none()
                     .child(action(
                         cx,
                         SharedString::from(format!("chat-{id}")),
-                        control("", if title.is_empty() { "New chat".to_owned() } else { title.to_owned() })
-                            .flex_1()
-                            .min_w_0()
-                            .when(s.chat.id == id && s.page == Chat, |d| d.bg(rgb(HOVER))),
+                        label(
+                            if title.is_empty() { "New chat".to_owned() } else { title.to_owned() },
+                            15.,
+                            if s.chat.id == id && s.page == Chat { FG } else { SOFT },
+                        )
+                        .pl(px(12.))
+                        .py(px(8.))
+                        .truncate()
+                        .flex_1()
+                        .min_w_0(),
                         move |s| s.open_chat(id.clone()),
                     ))
                     .child({
                         let c = c.clone();
-                        action(cx, SharedString::from(format!("options-{}", c["id"])), control("dots", ""), move |s| {
-                            s.modal = Some("chat-options".into());
-                            s.fields.insert("rename", text(&c["title"]).into());
-                            s.cache.insert("selected-chat".into(), c.clone());
-                            s.focus = Some("rename")
-                        })
+                        action(
+                            cx,
+                            SharedString::from(format!("options-{}", c["id"])),
+                            control("dots", "").opacity(0.).group_hover("recent", |d| d.opacity(1.)),
+                            move |s| {
+                                s.modal = Some("chat-options".into());
+                                s.fields.insert("rename", text(&c["title"]).into());
+                                s.cache.insert("selected-chat".into(), c.clone());
+                                s.focus = Some("rename")
+                            },
+                        )
                     }),
             );
         }
@@ -106,36 +134,24 @@ impl Desktop {
             .flex_none()
             .bg(rgb(SIDE))
             .px(px(10.))
-            .gap(px(3.))
-            .child(drag().justify_end().child(action(cx, "hide", control("side", ""), |s| s.side_off = true)))
-            .child(action(cx, "new", control("plusc", "New chat"), |s| s.open_chat(String::new())))
-            .children([(Models, "cube", "Models"), (Engine, "gauge", "Engine")].into_iter().map(|(page, i, title)| {
-                action(cx, title, control(i, title).when(s.page == page, |d| d.bg(rgb(HOVER))), move |s| s.go(page))
-            }))
+            .gap(px(2.))
+            .pb(px(6.))
+            .child(
+                drag()
+                    .pl(px(if show_logo { 6. } else { 88. }))
+                    .gap(px(10.))
+                    .when(show_logo, |d| d.child(img(self.logo.clone()).size(px(28.))))
+                    .child(label("Basalt", 15., FG).font_family("BasaltSemibold"))
+                    .child(div().flex_1())
+                    .child(action(cx, "hide", control("side", ""), |s| s.side_off = true)),
+            )
+            .child(action(cx, "new", nav_item("plusc", "New chat", false), |s| s.open_chat(String::new())))
+            .children(
+                [(Models, "cube", "Models"), (Engine, "gauge", "Engine")]
+                    .into_iter()
+                    .map(|(page, i, title)| action(cx, title, nav_item(i, title, s.page == page), move |s| s.go(page))),
+            )
             .child(chats)
-            .when(s.menu, |d| {
-                d.child(
-                    col()
-                        .bg(rgb(CARD))
-                        .rounded_md()
-                        .p(px(6.))
-                        .child(label("Servers", 12., SOFT).px(px(9.)).py(px(4.)))
-                        .children(list(&s.machines).iter().enumerate().map(|(i, m)| {
-                            let current = m["id"] == s.machine["id"];
-                            let status = s.server_status(m);
-                            let kind = if m["kind"] == "local" { "laptop" } else { "server" };
-                            let body = control(kind, text(&m["name"]).to_owned())
-                                .child(label(status.to_owned(), 12., SOFT).min_w_0().truncate())
-                                .when(current, |d| d.child(icon("check")));
-                            let m = m.clone();
-                            action(cx, ("machine", i), body, move |s| s.select(m.clone()))
-                        }))
-                        .when(s.can_add_local(), |d| {
-                            d.child(action(cx, "local", control("laptop", "Use this PC"), State::local))
-                        })
-                        .child(action(cx, "add", control("plus", "Add server"), State::add_server)),
-                )
-            })
             .child(
                 row()
                     .py(px(10.))
@@ -143,6 +159,15 @@ impl Desktop {
                         cx,
                         "machines",
                         control(if s.machine["kind"] == "local" { "laptop" } else { "server" }, s.name().to_owned())
+                            .child(steps::hexagon(if !s.connected {
+                                RED
+                            } else if s.server["state"] == "running" {
+                                GREEN
+                            } else if s.server["state"] == "starting" {
+                                ACCENT
+                            } else {
+                                0x62646a
+                            }))
                             .min_w_0()
                             .flex_1(),
                         State::toggle_servers,
@@ -150,22 +175,28 @@ impl Desktop {
                     .child(action(cx, "settings", control("gear", ""), |s| s.go(Settings))),
             )
     }
-    pub fn shell(&self, cx: &Cx) -> Div {
+    pub fn shell(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
-        let title = match s.page {
-            Chat => s.chat.title.as_str(),
-            Engine => "Engine",
-            Models => "Models",
-            Settings => "Settings",
-            _ => unreachable!(),
-        };
+        let title = if s.page == Chat { s.chat.title.as_str() } else { "" };
         let bar = drag()
-            .px(px(15.))
+            .border_b_1()
+            .border_color(rgb(0x1c1d20))
+            .pl(px(28.))
+            .pr(px(12.))
             .gap(px(6.))
             .when(s.side_off, |d| {
                 d.pl(px(88.)).child(action(cx, "expand", control("side", ""), |s| s.side_off = false))
             })
-            .child(label(title.to_owned(), 14., FG).font_weight(FontWeight::MEDIUM).truncate().flex_1())
+            .child(label(title.to_owned(), 15., FG).font_family("BasaltMedium").truncate())
+            .when(s.page == Chat && !s.chat.folder.is_null(), |d| {
+                d.child(action(
+                    cx,
+                    "folder-switch",
+                    label(text(&s.chat.folder["name"]).to_owned(), 15., MUTED).truncate(),
+                    |s| s.picker("folder"),
+                ))
+            })
+            .child(div().flex_1())
             .children(
                 [
                     (Panel::Files, "folder", "Files"),
@@ -173,49 +204,77 @@ impl Desktop {
                     (Panel::Salty, "hex", "Salty"),
                 ]
                 .into_iter()
-                .filter(|(p, _, _)| *p == Panel::Salty || s.page == Chat && !s.chat.folder.is_null())
+                .filter(|(p, _, _)| *p == Panel::Salty || s.page == Chat)
                 .map(|(p, i, t)| {
-                    action(cx, t, control(i, t).when(s.panel == p, |d| d.bg(rgb(HOVER))), move |s| s.show_panel(p))
+                    icon_button(cx, t, i, t, move |s| s.show_panel(p)).when(s.panel == p, |d| d.bg(rgb(HOVER)))
                 }),
             );
-        let body = if s.page == Chat { self.conversation(false, cx) } else { self.server_page(cx) };
+        let body = if s.page == Chat {
+            self.conversation(false, window.viewport_size().height.into(), cx)
+        } else {
+            self.server_page(cx)
+        };
         let mut root =
-            row().size_full().relative().bg(rgb(0x0f1011)).when(!s.side_off, |d| d.child(self.sidebar(cx))).child(
-                col()
-                    .size_full()
-                    .min_w_0()
-                    .child(bar)
-                    .when(s.modal.is_none() && (!s.error.is_empty() || !s.notice.is_empty()), |d| {
-                        d.child(action(
-                            cx,
-                            "dismiss",
-                            row()
-                                .px(px(18.))
-                                .py(px(6.))
-                                .justify_between()
-                                .child(if s.error.is_empty() {
-                                    label(s.notice.clone(), 14., GREEN)
-                                } else {
-                                    label(s.error.clone(), 14., RED)
-                                })
-                                .child(icon("x")),
-                            |s| {
-                                s.error.clear();
-                                s.notice.clear()
-                            },
-                        ))
-                    })
-                    .child(
-                        row()
-                            .flex_1()
-                            .min_h_0()
-                            .child(body)
-                            .when(s.panel != Panel::Closed, |d| d.child(self.panel(cx))),
-                    ),
+            row()
+                .size_full()
+                .relative()
+                .bg(rgb(0x0f1011))
+                .when(!s.side_off, |d| d.child(self.sidebar(window, cx)))
+                .child(col().size_full().min_w_0().child(bar).child(
+                    row().flex_1().min_h_0().child(body).when(s.panel != Panel::Closed, |d| {
+                        d.child(self.panel(window.viewport_size().height.into(), cx))
+                    }),
+                ));
+        if s.menu && !s.side_off {
+            let content = col()
+                .child(label("Servers", 12., SOFT).px(px(9.)).py(px(4.)))
+                .children(list(&s.machines).iter().enumerate().map(|(i, m)| {
+                    let current = m["id"] == s.machine["id"];
+                    let status = s.server_status(m);
+                    let kind = if m["kind"] == "local" { "laptop" } else { "server" };
+                    let color = match status {
+                        "Offline" | "failed" => RED,
+                        "starting" => ACCENT,
+                        "stopped" | "" => 0x62646a,
+                        _ => GREEN,
+                    };
+                    let body = row()
+                        .gap(px(10.))
+                        .rounded(px(6.))
+                        .px(px(10.))
+                        .h(px(36.))
+                        .hover(|d| d.bg(rgb(HOVER)))
+                        .when(current, |d| d.bg(rgb(HOVER)))
+                        .child(icon("check").size(px(15.)).text_color(rgb(ACCENT)).when(!current, |d| d.opacity(0.)))
+                        .child(icon(kind))
+                        .child(label(text(&m["name"]).to_owned(), 14., FG).flex_1().min_w_0().truncate())
+                        .child(steps::hexagon(color));
+                    let m = m.clone();
+                    action(cx, ("machine", i), body, move |s| s.select(m.clone()))
+                }))
+                .when(s.can_add_local(), |d| {
+                    d.child(action(cx, "local", control("laptop", "Use this PC"), State::local))
+                })
+                .child(div().h(px(1.)).my(px(6.)).bg(rgb(HOVER)))
+                .child(action(cx, "add", control("plus", "Add server").h(px(36.)), State::add_server));
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(60.))
+                    .left(px(10.))
+                    .w(px(300.))
+                    .child(overlays::popover(content, cx).bg(rgb(SIDE)).border_1().border_color(rgb(HOVER))),
             );
+        }
+        root = root.child(self.toast_layer(cx));
         if let Some(mode) = s.modal.as_deref() {
+            if matches!(mode, "mode" | "think" | "plus") {
+                return root;
+            }
+            if matches!(mode, "server-folder" | "server-pack" | "folder" | "attach") {
+                return root.child(self.picker_view(mode, window, cx));
+            }
             let (title, content) = match mode {
-                "server-folder" | "server-pack" | "folder" | "attach" => self.picker_view(mode, cx),
                 "model-settings" => self.model_editor(cx),
                 "agent-settings" | "agent-edit" => self.agent_dialog(mode, cx),
                 "branches" | "git-menu" | "new-branch" | "discard" | "switch-branch" | "undo-commit" => {
@@ -227,7 +286,7 @@ impl Desktop {
                 m if m.starts_with("bench-") => self.bench_dialog(mode, cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
-                "plus" | "chat-options" | "delete-chat" | "think" | "mode" => self.chat_dialog(mode, cx),
+                "chat-options" | "delete-chat" => self.chat_dialog(mode, cx),
                 _ => self.server_dialog(mode, cx),
             };
             root = root.child(
@@ -267,4 +326,55 @@ impl Desktop {
         }
         root
     }
+}
+
+pub fn page_heading(title: &'static str, subtitle: String) -> Div {
+    col()
+        .flex_none()
+        .gap(px(6.))
+        .mb(px(24.))
+        .child(label(title, 30., FG).line_height(px(33.)).font_family("BasaltDisplay"))
+        .child(label(subtitle, 15., SOFT))
+}
+pub fn primary_button(cx: &Cx, title: &'static str, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+    action(
+        cx,
+        title,
+        row()
+            .h(px(38.))
+            .px(px(19.))
+            .rounded(px(8.))
+            .bg(rgb(ACCENT))
+            .hover(|d| d.bg(rgb(0xff8a52)))
+            .child(label(title, 15., BG).font_family("BasaltMedium")),
+        f,
+    )
+}
+struct Tip(SharedString);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        label(self.0.clone(), 13., FG).px(px(10.)).py(px(5.)).bg(rgb(HOVER)).rounded_md()
+    }
+}
+pub fn icon_button(
+    cx: &Cx,
+    id: impl Into<ElementId>,
+    symbol: &'static str,
+    title: impl Into<SharedString>,
+    f: impl Fn(&mut State) + 'static,
+) -> Stateful<Div> {
+    let title = title.into();
+    action(
+        cx,
+        id,
+        row()
+            .flex_none()
+            .size(px(32.))
+            .justify_center()
+            .rounded(px(7.))
+            .hover(|d| d.bg(rgb(HOVER)))
+            .child(icon(symbol)),
+        f,
+    )
+    .tooltip(move |_, cx| cx.new(|_| Tip(title.clone())).into())
 }
