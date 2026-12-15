@@ -162,3 +162,27 @@ fn markdown_and_code_render_without_applying_a_suggestion(cx: &mut TestAppContex
         assert!(s.field("config").is_empty());
     });
 }
+
+#[gpui::test]
+fn paste_image_in_composer_keeps_draft_text(cx: &mut TestAppContext) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use gpui::{ClipboardItem, Image, ImageFormat};
+    let (view, cx) = window(cx, Page::Chat);
+    let png = STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        .unwrap();
+    cx.update(|w, app| {
+        app.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png)));
+        view.update(app, |ui, cx| {
+            ui.s.focus = Some("message");
+            ui.sync(w, cx)
+        })
+    });
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "h i cmd-v" } else { "h i ctrl-v" });
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.field("message"), "hi");
+        assert_eq!(s.chat.files.len(), 1);
+        assert_eq!(s.chat.files[0]["name"], "pasted image");
+    });
+}

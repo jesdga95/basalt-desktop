@@ -51,24 +51,53 @@ impl State {
             }
         })
     }
+    pub fn paste_image(&mut self, mime: &str, data: &[u8]) {
+        if data.len() > 10 * 1024 * 1024 {
+            self.error = "Images up to 10 MB go with a question.".into();
+            return;
+        }
+        let raw = STANDARD.encode(data);
+        self.add_attachment(
+            json!({"name":"pasted image","size":data.len(),"image":format!("data:{mime};base64,{raw}")}),
+        );
+    }
+    fn add_attachment(&mut self, file: V) {
+        if file["image"].is_string() && self.server["health"]["images"] == false {
+            self.error = "The loaded model does not read images.".into();
+            return;
+        }
+        self.chat.files.push(file);
+        if self.modal.as_deref() == Some("attach") {
+            self.modal = None
+        }
+        self.focus = Some("message");
+    }
     pub fn attach(&mut self, path: &str) {
         let generation = self.chat.generation;
-        self.get(&format!("/a/v1/fs/read?path={}", encode(path)), move |s, v| {
+        self.request("agent:request", json!(["GET", format!("/a/v1/fs/read?path={}", encode(path))]), move |s, r| {
             if s.chat.generation != generation {
                 return;
             }
-            match attachment(&v) {
-                Ok(a) if a["image"].is_string() && s.server["health"]["images"] == false => {
-                    s.error = "The loaded model does not read images.".into()
-                }
-                Ok(a) => {
-                    s.chat.files.push(a);
-                    s.modal = None;
-                    s.focus = Some("message")
-                }
+            match r.and_then(|v| attachment(&v)) {
+                Ok(file) => s.add_attachment(file),
                 Err(e) => s.error = e,
             }
-        })
+        });
+    }
+    pub fn attach_viewer(&mut self) {
+        let name = self.field("view-path").rsplit('/').next().unwrap_or_default();
+        let v = self.data("viewer");
+        let f = if let Some(bytes) = v["base64"].as_str() {
+            attachment(&json!({"name":name,"mime":v["mime"],"base64":bytes}))
+        } else if let Some(body) = v["text"].as_str() {
+            Ok(json!({"name":name,"size":body.len(),"text":body}))
+        } else {
+            Err("No file to attach.".to_owned())
+        };
+        match f {
+            Ok(file) => self.add_attachment(file),
+            Err(e) => self.error = e,
+        }
     }
     pub fn show_panel(&mut self, panel: Panel) {
         self.panel = if self.panel == panel { Panel::Closed } else { panel };
@@ -118,6 +147,28 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn image_permissions_and_text_limits_apply_before_sending() {
+        let mut s = State::default();
+        s.server = json!({"health":{"images":false}});
+        s.paste_image("image/png", b"abc");
+        assert!(s.chat.files.is_empty());
+        assert!(s.error.contains("images"));
+        s.server["health"]["images"] = json!(true);
+        s.paste_image("image/png", b"abc");
+        assert_eq!(s.chat.files[0]["image"], "data:image/png;base64,YWJj");
+        let data = STANDARD.encode(vec![b'x'; 256 * 1024 + 1]);
+        assert!(attachment(&json!({"name":"big.txt","base64":data})).is_err());
+        assert!(s.outbox.is_empty());
+    }
+    #[test]
+    fn late_attachments_do_not_leak_to_another_chat() {
+        let mut s = State::default();
+        s.attach("/file");
+        s.open_chat(String::new());
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"name":"file","base64":"aGk="}}}));
+        assert!(s.chat.files.is_empty());
+    }
     #[test]
     fn paths_follow_the_folder_platform() {
         assert_eq!(join("C:\\", "data"), "C:\\data");

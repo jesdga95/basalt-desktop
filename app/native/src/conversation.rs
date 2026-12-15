@@ -62,6 +62,9 @@ impl Desktop {
         };
         let content = body.to_owned();
         let mut d = col().w_full().flex_none().gap(px(6.)).when(mine, |d| d.items_end());
+        if mine && !list(&t["files"]).is_empty() {
+            d = d.child(attachments::sent(list(&t["files"]), &format!("{}-{i}", c.id), cx))
+        }
         if !thought.is_empty() {
             d = d
                 .child(action(
@@ -80,7 +83,7 @@ impl Desktop {
             if t["command"].is_string() {
                 d = d.child(code_block(&format!("{}\n{}", text(&t["command"]), text(&t["output"]))))
             }
-        } else if !content.is_empty() {
+        } else if !content.is_empty() || mine {
             d = d
                 .child(if mine {
                     label(content.clone(), 15., FG)
@@ -272,11 +275,7 @@ impl Desktop {
                     .border_1()
                     .border_color(rgb(0x303136))
                     .p(px(12.))
-                    .children(c.files.iter().enumerate().map(|(i, f)| {
-                        action(cx, ("remove", i), control("x", text(&f["name"]).to_owned()), move |s| {
-                            s.chat.files.remove(i);
-                        })
-                    }))
+                    .when(!c.files.is_empty(), |d| d.child(attachments::draft(&c.files, cx)))
                     .child(self.inputs[key].clone())
                     .child(
                         row()
@@ -320,7 +319,21 @@ impl Desktop {
                             )),
                     ),
             );
-        col().h_full().flex_1().min_w_0().items_center().child(messages).child(composer)
+        col().h_full().flex_1().min_w_0().items_center().child(messages).child(composer).when(!salty, |d| {
+            d.on_drop(cx.listener(|ui, paths: &ExternalPaths, w, cx| {
+                if ui.s.modal.is_some() {
+                    return;
+                }
+                for path in paths.paths() {
+                    if let Some(file) = path.to_str() {
+                        ui.s.attach(file)
+                    } else {
+                        ui.s.error = "The file path is not valid UTF-8.".into()
+                    }
+                }
+                ui.sync(w, cx)
+            }))
+        })
     }
     pub fn chat_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
         let s = &self.s;

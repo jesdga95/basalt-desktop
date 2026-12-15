@@ -112,26 +112,35 @@ impl Desktop {
         let mut body = scroll("project-files").px(px(10.));
         if !viewer.is_null() {
             let content = text(&viewer["text"]).to_owned();
-            body = body
-                .child(
-                    row()
-                        .child(action(
-                            cx,
-                            "files-back",
-                            control("back", s.field("view-path").to_owned()).flex_1().min_w_0(),
-                            |s| {
-                                s.cache.remove("viewer");
-                                s.cache.remove("viewer-path");
-                            },
-                        ))
-                        .child({
-                            let content = content.clone();
-                            control("copy", "").id("file-copy").cursor_pointer().on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(content.clone()))
-                            })
-                        }),
-                )
-                .child(code_block(&content));
+            let back =
+                action(cx, "files-back", control("back", s.field("view-path").to_owned()).flex_1().min_w_0(), |s| {
+                    s.cache.remove("viewer");
+                    s.cache.remove("viewer-path");
+                });
+            let bar = row()
+                .child(back)
+                .when(viewer["too_large"] != true, |d| {
+                    d.child(action(cx, "file-attach", control("clip", "Attach"), State::attach_viewer))
+                })
+                .when(viewer["text"].is_string(), |d| {
+                    let copy = content.clone();
+                    d.child(
+                        control("copy", "")
+                            .id("file-copy")
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                    )
+                });
+            let contents = if viewer["too_large"] == true {
+                label("This file is too large to preview.", 14., SOFT)
+            } else if let Some(bytes) = viewer["base64"].as_str() {
+                let mime = text(&viewer["mime"]);
+                let file = json!({"image":format!("data:{mime};base64,{bytes}"),"size":viewer["size"],"name":s.field("view-path")});
+                attachments::picture("project-image".into(), &file, cx)
+            } else {
+                code_block(&content)
+            };
+            body = body.child(bar).child(contents);
         } else {
             if !dir.is_empty() {
                 let parent = dir.rsplit_once('/').map_or("", |v| v.0).to_owned();
@@ -154,7 +163,12 @@ impl Desktop {
                             s.tree(path.clone())
                         } else {
                             s.fields.insert("view-path", path.clone());
-                            s.project_get(&format!("file?path={}", encode(&path)), "viewer")
+                            let image = matches!(
+                                path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str(),
+                                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "avif" | "ico"
+                            );
+                            let suffix = if image { "&bytes=true" } else { "" };
+                            s.project_get(&format!("file?path={}{suffix}", encode(&path)), "viewer")
                         }
                     },
                 )

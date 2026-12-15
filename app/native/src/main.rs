@@ -1,3 +1,4 @@
+mod attachments;
 mod conversation;
 mod markdown;
 mod pages;
@@ -131,6 +132,11 @@ impl Desktop {
             });
             cx.subscribe_in(&field, window, move |ui, field, ev: &InputEvent, w, cx| {
                 match ev {
+                    InputEvent::PasteImage(image) => {
+                        if key == "message" {
+                            ui.s.paste_image(image.format.mime_type(), &image.bytes)
+                        }
+                    }
                     InputEvent::Changed => {
                         let value = field.read(cx).text().to_owned();
                         if let Some(i) = CODES.iter().position(|k| *k == key) {
@@ -227,6 +233,7 @@ impl Desktop {
         use Page::*;
         let s = &mut self.s;
         if s.modal.take().is_some() {
+            s.cache.remove("picture");
             s.error.clear();
             return;
         }

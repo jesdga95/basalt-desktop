@@ -99,6 +99,9 @@ fn local_machine_to_approval() {
     wait(&mut s, "file tree", |s| !list(&s.data("tree")["entries"]).is_empty());
     s.project_get("file?path=greet.txt", "viewer");
     wait(&mut s, "file viewer", |s| s.data("viewer")["text"] == "Hello world\n");
+    s.fields.insert("view-path", "greet.txt".into());
+    s.attach_viewer();
+    assert_eq!(s.chat.files.pop().unwrap()["name"], "greet.txt");
     s.attach(&format!("{}/greet.txt", env("E2E_WORK_DIR")));
     wait(&mut s, "text attachment", |s| s.chat.files.first().is_some_and(|v| v["text"] == "Hello world\n"));
     s.fields.insert("message", "hello".into());

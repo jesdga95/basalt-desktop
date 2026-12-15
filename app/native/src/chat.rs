@@ -186,7 +186,9 @@ impl State {
         };
         body["model"] = json!(self.model());
         body["max_context"] = json!(self.frame["engine"]["max_context"].as_u64().unwrap_or_default());
-        body["vision"] = json!(self.server["health"]["images"] == true);
+        body["vision"] =
+            json!(list(&self.frame["models"]).iter().any(|m| m["id"] == self.model()
+                && list(&m["architecture"]["input_modalities"]).iter().any(|v| v == "image")));
         let args = json!(["POST", format!("/a/v1/chats/{id}/send"), body, true]);
         self.request("agent:request", args, move |s, r| {
             if s.conv(salty).id != id {

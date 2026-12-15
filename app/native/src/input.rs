@@ -7,8 +7,9 @@ use gpui::{prelude::*, *};
 use layout::{Field, Layout};
 use std::{ops::Range, time::Duration};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum InputEvent {
+    PasteImage(Image),
     Changed,
     Submit,
     Escape,
@@ -274,11 +275,14 @@ impl Render for Input {
                 }
             }))
             .on_action(cx.listener(|input, _: &Paste, _, cx| {
-                if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let Some(item) = cx.read_from_clipboard() else { return };
+                if let Some(value) = item.text() {
                     if input.replace_on_paste {
                         input.buffer.select(0..input.text().len());
                     }
                     input.insert(&value, cx)
+                } else if let Some(ClipboardEntry::Image(image)) = item.entries().first() {
+                    cx.emit(InputEvent::PasteImage(image.clone()));
                 }
             }))
             .on_action(cx.listener(|input, _: &SelectAll, _, cx| {
