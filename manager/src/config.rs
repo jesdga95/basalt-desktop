@@ -129,7 +129,11 @@ impl Store {
 
     /// Copy the current file into history; returns its id (the time in milliseconds), or "" when there is no file.
     fn keep_current(&self) -> Result<String, String> {
-        let Ok(current) = std::fs::read(&self.path) else { return Ok(String::new()) };
+        let current = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(e) => return Err(format!("{}: {e}", self.path.display())),
+        };
         std::fs::create_dir_all(&self.history).map_err(|e| format!("{}: {e}", self.history.display()))?;
         let mut ms =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
