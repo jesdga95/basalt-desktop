@@ -141,7 +141,11 @@ async fn engine_lanes(
         let asset = rel.pick.clone().unwrap();
         lanes.push(Lane {
             id: format!("engine-{}", rel.tag),
-            label: format!("Engine {}", rel.tag),
+            label: if rel.unverified {
+                format!("Engine {} · unverified", rel.tag)
+            } else {
+                format!("Engine {}", rel.tag)
+            },
             detail: asset.name.clone(),
             total: asset.size,
         });
