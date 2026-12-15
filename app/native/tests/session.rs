@@ -97,9 +97,9 @@ fn local_machine_to_approval() {
     wait(&mut s, "local workspace", |s| s.chat.folder.is_object());
     s.show_panel(Panel::Files);
     wait(&mut s, "file tree", |s| !list(&s.data("tree")["entries"]).is_empty());
-    s.project_get("file?path=greet.txt", "viewer");
+    s.open_file("greet.txt".into());
     wait(&mut s, "file viewer", |s| s.data("viewer")["text"] == "Hello world\n");
-    s.fields.insert("view-path", "greet.txt".into());
+    assert_eq!(s.field("view-path"), "greet.txt");
     s.attach_viewer();
     assert_eq!(s.chat.files.pop().unwrap()["name"], "greet.txt");
     s.attach(&format!("{}/greet.txt", env("E2E_WORK_DIR")));

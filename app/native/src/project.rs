@@ -103,22 +103,9 @@ impl State {
         self.panel = if self.panel == panel { Panel::Closed } else { panel };
         self.refresh_panel();
     }
-    pub fn project_get(&mut self, route: &str, key: &'static str) {
-        let id = text(&self.chat.folder["id"]).to_owned();
-        if id.is_empty() {
-            return;
-        }
-        let path = format!("/a/v1/folders/{}/{route}", encode(&id));
-        self.cache.insert(format!("{key}-path"), json!(path));
-        self.get(&path.clone(), move |s, v| {
-            if s.chat.folder["id"] == id && s.data(&format!("{key}-path")) == &path {
-                s.cache.insert(key.into(), v);
-            }
-        });
-    }
     pub fn refresh_panel(&mut self) {
         match self.panel {
-            Panel::Files => self.tree(self.field("dir").to_owned()),
+            Panel::Files => self.refresh_tree(),
             Panel::Changes => {
                 self.project_get("git", "git");
                 self.project_get("git/commits?skip=0&limit=50", "history")
@@ -127,19 +114,22 @@ impl State {
             _ => {}
         }
     }
-    pub fn tree(&mut self, dir: String) {
-        self.project_get(&format!("tree?path={}&depth=1", encode(&dir)), "tree");
-        self.fields.insert("dir", dir);
-    }
     pub fn git(&mut self, op: &str, body: V) {
-        let id = text(&self.chat.folder["id"]);
-        let path = format!("/a/v1/folders/{}/git/{op}", encode(id));
+        let id = text(&self.chat.folder["id"]).to_owned();
+        if id.is_empty() {
+            return;
+        }
+        let generation = self.chat.generation;
+        let path = format!("/a/v1/folders/{}/git/{op}", encode(&id));
         let commit = op == "commit";
         self.post(&path, body, move |s, _| {
+            if generation != s.chat.generation || s.chat.folder["id"] != id {
+                return;
+            }
             if commit {
                 s.fields.remove("commit");
             }
-            s.cache.remove("diff");
+            s.clear_project_item("diff");
             s.refresh_panel()
         })
     }

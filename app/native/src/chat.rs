@@ -50,17 +50,27 @@ impl State {
             if s.chat.generation != generation {
                 return;
             }
+            let apply = move |s: &mut State, _: V| {
+                if s.chat.generation != generation {
+                    return;
+                }
+                if s.chat.folder["id"] != v["id"] {
+                    s.reset_project();
+                }
+                s.chat.folder = v;
+                s.focus = Some("message");
+                s.load_chats();
+                s.refresh_panel();
+            };
             if !s.chat.id.is_empty() {
                 s.call(
                     "agent:request",
-                    json!(["PATCH",format!("/a/v1/chats/{}",s.chat.id),{"folder":{"path":path}}]),
-                    |_, _| {},
+                    json!(["PATCH",format!("/a/v1/chats/{}",encode(&s.chat.id)),{"folder":{"path":path}}]),
+                    apply,
                 );
+            } else {
+                apply(s, V::Null);
             }
-            s.chat.folder = v;
-            s.focus = Some("message");
-            s.load_chats();
-            s.refresh_panel();
         });
     }
     pub fn open_chat(&mut self, id: String) {
@@ -74,9 +84,7 @@ impl State {
         self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
         self.fields.remove("message");
         self.fields.remove("edit-message");
-        self.cache.remove("viewer");
-        self.cache.remove("tree");
-        self.cache.remove("git");
+        self.reset_project();
         if id.is_empty() {
             return;
         }

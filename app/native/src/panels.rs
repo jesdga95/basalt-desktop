@@ -107,15 +107,17 @@ impl Desktop {
     }
     fn files(&self, cx: &Cx) -> Div {
         let s = &self.s;
-        let dir = s.field("dir");
+        if s.chat.folder.is_null() {
+            return col().p(px(12.)).child(label("Pick the chat’s folder first", 14., SOFT));
+        }
         let viewer = s.data("viewer");
         let mut body = scroll("project-files").px(px(10.));
         if !viewer.is_null() {
             let content = text(&viewer["text"]).to_owned();
             let back =
                 action(cx, "files-back", control("back", s.field("view-path").to_owned()).flex_1().min_w_0(), |s| {
-                    s.cache.remove("viewer");
-                    s.cache.remove("viewer-path");
+                    s.clear_project_item("viewer");
+                    s.fields.remove("view-path");
                 });
             let bar = row()
                 .child(back)
@@ -142,37 +144,38 @@ impl Desktop {
             };
             body = body.child(bar).child(contents);
         } else {
-            if !dir.is_empty() {
-                let parent = dir.rsplit_once('/').map_or("", |v| v.0).to_owned();
-                body =
-                    body.child(action(cx, "parent", control("back", dir.to_owned()), move |s| s.tree(parent.clone())));
-            }
-            body = body.children(list(&s.data("tree")["entries"]).iter().enumerate().map(|(i, e)| {
-                let path = text(&e["path"]).to_owned();
-                let dir = e["dir"] == true;
-                action(
-                    cx,
-                    ("file", i),
-                    control(
-                        if dir { "folder" } else { "file" },
-                        path.rsplit('/').next().unwrap_or_default().to_owned(),
-                    )
-                    .flex_none(),
-                    move |s| {
-                        if dir {
-                            s.tree(path.clone())
-                        } else {
-                            s.fields.insert("view-path", path.clone());
-                            let image = matches!(
-                                path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str(),
-                                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "avif" | "ico"
-                            );
-                            let suffix = if image { "&bytes=true" } else { "" };
-                            s.project_get(&format!("file?path={}{suffix}", encode(&path)), "viewer")
-                        }
-                    },
-                )
-            }));
+            let git = s.data("git");
+            let changed: std::collections::HashMap<_, _> =
+                list(&git["staged"]).iter().chain(list(&git["unstaged"])).map(|c| (text(&c["path"]), c)).collect();
+            body =
+                body.children(s.file_rows().into_iter().enumerate().map(|(i, (e, depth, open))| {
+                    let path = text(&e["path"]).to_owned();
+                    let dir = e["dir"] == true;
+                    let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                    let line = row()
+                        .flex_none()
+                        .h(px(32.))
+                        .pl(px(8. + 16. * depth as f32))
+                        .gap(px(6.))
+                        .rounded(px(5.))
+                        .hover(|d| d.bg(rgb(HOVER)))
+                        .child(div().w(px(14.)).when(dir, |d| d.child(icon(if open { "down" } else { "chev" }))))
+                        .child(icon(if dir { "folder" } else { "file" }))
+                        .child(label(name, 14., FG).min_w_0().flex_1().truncate())
+                        .when_some(changed.get(path.as_str()), |d, c| {
+                            let counts = if let Some(n) = c["added"].as_u64() {
+                                format!("+{n} −{}", c["removed"].as_u64().unwrap_or_default())
+                            } else if c["code"] == "U" {
+                                "new".into()
+                            } else {
+                                "changed".into()
+                            };
+                            d.child(label(counts, 12., SOFT))
+                        });
+                    action(cx, ("file", i), line, move |s| {
+                        if dir { s.toggle_dir(path.clone()) } else { s.open_file(path.clone()) }
+                    })
+                }));
         }
         col().flex_1().min_h_0().child(body)
     }

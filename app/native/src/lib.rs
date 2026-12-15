@@ -11,3 +11,4 @@ pub mod recommendation;
 pub mod search;
 pub mod server;
 pub mod state;
+pub mod tree;

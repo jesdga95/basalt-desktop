@@ -211,3 +211,21 @@ fn inline_edit_escape_preserves_the_composer(cx: &mut TestAppContext) {
         assert_eq!(s.field("message"), "unsent");
     });
 }
+
+#[gpui::test]
+fn files_panel_expands_changed_files(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.folder = json!({"id":"folder"});
+            ui.s.panel = super::Panel::Files;
+            ui.s.cache.insert("tree".into(), json!({"entries":[{"dir":true,"path":"src"}]}));
+            ui.s.cache.insert("tree/src".into(), json!({"entries":[{"path":"src/lib.rs"}]}));
+            ui.s.cache.insert("git".into(), json!({"unstaged":[{"path":"src/lib.rs","added":3,"removed":2}]}));
+            ui.s.toggle_dir("src".into());
+            ui.sync(w, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.file_rows().len(), 2));
+}

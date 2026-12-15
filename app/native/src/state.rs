@@ -80,6 +80,7 @@ pub struct State {
     pub downloads: HashMap<String, V>,
     pub setup: Setup,
     pub chat: Conversation,
+    pub project: crate::tree::Project,
     pub search: crate::search::Search,
     pub salty: Conversation,
     pub chats: V,
@@ -266,6 +267,13 @@ impl State {
         self.setup = Setup::default();
         if !self.salty.id.is_empty() {
             self.call("agent:request", json!(["DELETE", format!("/a/v1/chats/{}", encode(&self.salty.id))]), |_, _| {});
+        }
+        self.reset_project();
+        self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
+        self.chats = V::Null;
+        self.folders = V::Null;
+        for key in ["message", "edit-message", "edit-salty"] {
+            self.fields.remove(key);
         }
         self.salty = Conversation::default();
         self.fields.remove("salty");
