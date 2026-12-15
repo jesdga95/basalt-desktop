@@ -19,6 +19,7 @@ pub struct Setup {
     pub choices: V,
     pub pick: usize,
     pub progress: V,
+    progress_revision: u64,
     pub release: V,
     pub files: V,
     pub demo_id: String,
@@ -291,15 +292,19 @@ impl State {
         self.setup.busy = true;
         self.error.clear();
         let body = if engine_only { json!({"engine_only":true}) } else { json!({"setup":self.setup.pick}) };
-        self.request("manager:request", json!(["POST", "/m/v1/setup", body]), |s, r| {
+        // A streamed update may overtake the POST snapshot, including a fully cached setup.
+        let revision = self.setup.progress_revision;
+        self.request("manager:request", json!(["POST", "/m/v1/setup", body]), move |s, r| {
             s.setup.busy = false;
             match r {
-                Ok(v) => s.setup_update(v),
+                Ok(v) if s.setup.progress_revision == revision => s.setup_update(v),
+                Ok(_) => {}
                 Err(e) => s.error = e,
             }
         });
     }
     pub fn setup_update(&mut self, v: V) {
+        self.setup.progress_revision += 1;
         self.setup.progress = v;
         if matches!(self.page, Welcome | Choose | Progress) && self.setup.progress["state"] != "idle" {
             self.page = Progress;
@@ -381,6 +386,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_retains_selection_and_a_late_snapshot_cannot_rewind_the_stream() {
+        let mut s = State::default();
+        s.page = Progress;
+        s.setup.pick = 3;
+        s.setup.progress = json!({"state":"failed"});
+        s.advance();
+        s.advance();
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.outbox[0]["args"][2], json!({"setup":3}));
+        s.setup_update(json!({"state":"done"}));
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"state":"running"}}}));
+        assert_eq!(s.setup.progress["state"], "done");
+        assert!(!s.setup.busy);
+        assert_eq!(s.page, Progress);
+    }
     #[test]
     fn code_and_port() {
         let mut s = State::default();

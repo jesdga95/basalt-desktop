@@ -52,6 +52,20 @@ fn local_machine_to_approval() {
     wait(&mut s, "pairing", |s| s.page == Page::Paired);
     s.advance();
     wait(&mut s, "routing", |s| s.page == Page::Engine && s.connected);
+    // No network fetch is allowed in the fixture. Both dependencies must already be present.
+    assert_eq!(s.engine["cuda"], true);
+    assert_eq!(s.engine["active"], "v9.0.1");
+    s.go(Page::Welcome);
+    s.start_setup(true);
+    wait(&mut s, "cached engine-only setup", |s| {
+        s.page == Page::Progress && s.setup.progress["state"] == "done" && !s.setup.busy
+    });
+    assert_eq!(s.setup.progress["already"], true);
+    let parts = s.setup.parts();
+    assert_eq!(parts.len(), 2);
+    assert!(parts.iter().all(|p| p.done && p.detail == "Already installed"));
+    s.advance();
+    assert_eq!(s.page, Page::Models);
     s.go(Page::Settings);
     wait(&mut s, "server settings", |s| {
         s.data("/m/v1/settings")["name"] == "Test server"

@@ -179,7 +179,7 @@ impl Desktop {
     pub fn welcome(&self, window: &mut Window, cx: &Cx) -> Div {
         let size = window.viewport_size();
         let l = Layout { w: size.width.into(), h: size.height.into() };
-        if self.s.page == Install && self.s.setup.busy {
+        if (self.s.page == Install && self.s.setup.busy) || (self.s.page == Progress && self.s.setup.loading()) {
             window.request_animation_frame()
         }
         let cover = (l.w / 1600.).max(l.h / 900.);
@@ -446,46 +446,46 @@ impl Desktop {
         let p = &t.progress;
         let done = p["state"] == "done";
         let failed = p["state"] == "failed";
-        let engine = p["engine_only"] == true;
-        let title = if !done {
-            "Setting up"
-        } else if engine {
-            "The engine is ready on"
-        } else {
-            "Basalt is set up on"
-        };
-        l.intro(
-            format!("{title} “{}”.", s.name()),
-            if !done {
-                "You can close this window. Setup keeps going on the PC."
-            } else if engine {
-                "Add a folder with your packs or download a model on the Models page."
-            } else {
-                "Everything is downloaded, checked and loaded. Continue when you are ready."
-            },
-        )
-        .child(col().gap(px(20.)).children(list(&p["lanes"]).iter().map(|lane| {
-            let n = number(&lane["done"]);
-            let total = number(&lane["total"]);
-            let ready = lane["state"] == "done";
-            let fraction = if ready { 1. } else { (n / total.max(1.)).clamp(0., 1.) as f32 };
+        let (title, lead) = s.progress_copy();
+        let elapsed = self.started.elapsed().as_secs_f32();
+        let rows = t.parts().into_iter().map(|part| {
+            let detail = row().gap(px(8.)).when(part.loading, |d| d.child(steps::spinner(elapsed))).child(label(
+                part.detail,
+                15.,
+                if part.done { 0x8fc79a } else { SECOND },
+            ));
+            let bar = div().bg(rgb(if part.done { 0x5c8a66 } else { ACCENT })).h_full().w(relative(part.fraction));
             col()
                 .gap(px(6.))
-                .child(row().justify_between().child(label(text(&lane["label"]).to_owned(), 15., FG)).child(label(
-                    if ready { "Done".to_string() } else { format!("{} of {}", bytes(n), bytes(total)) },
-                    14.,
-                    SECOND,
-                )))
-                .child(
-                    div()
-                        .bg(rgb(LINE))
-                        .h(px(4.))
-                        .child(div().bg(rgb(if ready { 0x8fc79a } else { ACCENT })).h_full().w(relative(fraction))),
+                .when(part.waiting, |d| d.opacity(0.6))
+                .child(row().justify_between().child(label(part.label, 15., FG)).child(detail))
+                .child(div().bg(rgb(LINE)).h(px(3.)).rounded(px(2.)).overflow_hidden().child(bar))
+        });
+        l.intro(title, lead)
+            .child(col().gap(px((l.h * 0.024).clamp(10., 16.))).mt(px(4.)).children(rows))
+            .when(failed, |d| {
+                d.child(
+                    label(
+                        p["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("The setup stopped.").to_owned(),
+                        15.,
+                        0xff9b78,
+                    )
+                    .mt(px(12.)),
                 )
-        })))
-        .when(failed, |d| d.child(label(text(&p["error"]).to_owned(), 15., 0xff9b78)))
-        .when(failed || done, |d| {
-            d.child(l.actions().child(primary(cx, if done { "Continue" } else { "Try again" }, State::advance)))
-        })
+            })
+            .when(failed || done, |d| {
+                d.child(
+                    l.actions()
+                        .mt(px(36.))
+                        .child(primary(cx, if done { "Continue" } else { "Try again" }, State::advance))
+                        .when(failed, |d| {
+                            d.child(label(
+                                "Finished parts are kept, and downloads resume where they stopped.",
+                                14.,
+                                MUTED,
+                            ))
+                        }),
+                )
+            })
     }
 }

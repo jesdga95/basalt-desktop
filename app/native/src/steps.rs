@@ -114,3 +114,7 @@ pub fn checklist(steps: &[V], elapsed: f32) -> Div {
             .child(label(text(&step["output"]).to_owned(), 13., MUTED).font_family("Geist Mono").min_w_0().truncate())
     }))
 }
+
+pub fn spinner(elapsed: f32) -> impl IntoElement {
+    mark(Mark::Running(elapsed))
+}
