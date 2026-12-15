@@ -69,6 +69,12 @@ fn pairing_code(output: &str) -> Option<&str> {
 }
 
 pub fn test(target: &Path) -> Result<()> {
+    // Run from a git hook, git exports GIT_DIR, GIT_INDEX_FILE and friends for the repository being committed. The
+    // fixture's git and the Agent's git would inherit them and act on that repository instead of the fixture.
+    for (key, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("GIT_")).collect::<Vec<_>>() {
+        // SAFETY: xtask is single-threaded here; no other thread reads the environment.
+        unsafe { std::env::remove_var(key) };
+    }
     run(cargo("build").args(["-p", "basalt-manager", "-p", "basalt-fake-engine"]))?;
     let bin = target.join("debug");
     let temp = tempfile::Builder::new().prefix("basalt-session-").tempdir()?;

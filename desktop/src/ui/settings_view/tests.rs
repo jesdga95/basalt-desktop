@@ -66,6 +66,8 @@ fn settings_typing_and_discard_are_local(cx: &mut TestAppContext) {
     win.run_until_parked();
     win.update(|_, app| assert_eq!(view.read(app).s.field("settings-draft"), "{}"));
 }
+const SELECT_ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+
 fn click(win: &mut VisualTestContext, id: &'static str) {
     let bounds = win.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
     win.simulate_click(bounds.center(), Default::default());
@@ -119,7 +121,7 @@ fn navigation_uses_the_new_homes_for_settings(cx: &mut TestAppContext) {
     assert!(win.debug_bounds("settings-code").is_none());
     click(win, "tab-API access");
     click(win, "settings-port");
-    win.simulate_keystrokes("cmd-a 1 enter");
+    win.simulate_keystrokes(&format!("{SELECT_ALL} 1 enter"));
     win.update(|_, app| {
         let s = &view.read(app).s;
         assert!(s.data("error-settings-port").is_string());
@@ -132,13 +134,13 @@ fn navigation_uses_the_new_homes_for_settings(cx: &mut TestAppContext) {
     win.update(|_, app| assert_eq!(view.read(app).s.tab(), ServerTab::Hardware));
     click(win, "tab-Versions");
     click(win, "settings-keep");
-    win.simulate_keystrokes("cmd-a 4 enter");
+    win.simulate_keystrokes(&format!("{SELECT_ALL} 4 enter"));
     win.update(|_, app| {
         assert_eq!(view.read(app).s.outbox.last().unwrap()["args"], json!(["PATCH","/m/v1/settings",{"engine_keep":4}]))
     });
     click(win, "tab-Config");
     click(win, "conversation-cache-mib");
-    win.simulate_keystrokes("cmd-a 1 2 3 enter");
+    win.simulate_keystrokes(&format!("{SELECT_ALL} 1 2 3 enter"));
     win.update(|_, app| {
         let s = &view.read(app).s;
         assert_eq!(s.draft_cache().unwrap()["engine"]["conversation-cache-mib"], 123);

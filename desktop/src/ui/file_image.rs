@@ -47,6 +47,10 @@ fn vector(data: &[u8], target: SvgTarget) -> anyhow::Result<(Arc<RenderImage>, u
                 db.set_sans_serif_family("Helvetica");
                 db.set_serif_family("Times");
                 db.set_monospace_family("Menlo");
+            } else {
+                // Arial, the default sans-serif here, is not installed everywhere.
+                db.load_font_data(include_bytes!("../../assets/geist.ttf").to_vec());
+                db.set_sans_serif_family("Geist");
             }
             db
         })
