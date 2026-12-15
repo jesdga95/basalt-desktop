@@ -31,6 +31,22 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(ref["server-menu"], [10,300,300,200])
         self.assertEqual(report.design_bounds("sidebar", ref), ref["sidebar"])
 
+    def test_server_pages_require_actions_and_readable_card_text(self):
+        case = dict(scene="engine-running",path="test",icons=[],lines=[],
+                    anchors={key:{"delta":0} for key in report.ANCHORS})
+        with self.assertRaisesRegex(ValueError, "missing card descriptions"):
+            report.check_server_page(case)
+        case["lines"] = [dict(kind="engine detail",delta=0.5,y=123) for _ in range(3)]
+        report.check_server_page(case)
+        case["lines"][0]["delta"] = 1.5
+        with self.assertRaisesRegex(ValueError,"clipped card description"):
+            report.check_server_page(case)
+        case.update(scene="models-transfer",lines=[])
+        case["anchors"]["model-pause-2"]["delta"] = 1.2
+        del case["anchors"]["model-cancel-2"]
+        with self.assertRaisesRegex(ValueError,"model-cancel-2.*model-pause-2"):
+            report.check_server_page(case)
+
     def test_colors_and_dimensions(self):
         a = Image.new("RGB", (2, 1), "red")
         b = a.copy()

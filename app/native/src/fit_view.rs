@@ -57,12 +57,6 @@ fn kv_row(name: String, starts: String, fits: String, color: u32) -> Div {
     row().flex_none().children([name, starts, fits].into_iter().map(|v| label(v, 13., color).flex_1()))
 }
 impl Desktop {
-    pub fn fit_cell(&self, id: &str) -> Div {
-        let plan = self.s.plans.answers.get(id);
-        let color = plan.map_or(0xb98c4f, status);
-        let sentence = plan.map_or_else(|| "Measuring…".to_owned(), verdict);
-        row().min_w_0().gap(px(10.)).child(steps::hexagon(color)).child(label(sentence, 13., SOFT).truncate())
-    }
     pub fn fit_dialog(&self) -> (String, Div) {
         let s = &self.s;
         let id = text(s.data("fit-model"));

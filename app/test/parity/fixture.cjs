@@ -14,7 +14,7 @@ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="400"><r
 const path = "/a/v1/folders/demo"
 const answers = {
   "/m/v1/server":{state:"running"}, "/m/v1/config":{text:'{"models":[{"alias":"demo","model":"/models/demo.basalt"}]}'},
-  "/m/v1/models":{catalog:{models:[]},installed:[],files:[]}, "/m/v1/recommend":{setups:[]}, "/m/v1/speeds":{speeds:[]},
+  "/m/v1/models":{catalog:{models:[]},local:[],paused:[]}, "/m/v1/recommend":{setups:[]}, "/m/v1/speeds":{speeds:[]},
   "/m/v1/engine/releases":[], "/m/v1/engine/doctor":{checks:[]}, "/m/v1/hardware":{gpus:[]},
   "/m/v1/engine":{active:"v0.7.3",installed:[]}, "/m/v1/setup":{state:"idle",lanes:[]},
   "/a/v1/folders":{folders:[folder]}, "/a/v1/chats":{chats}, "/a/v1/chats/demo":{...chat,turns:[{role:"user",content:"What should we test?"},{role:"assistant",content:"Start with a clean profile."}]},
@@ -57,5 +57,5 @@ const activity = [
 const configReply = value => [exchange[0],{role:"assistant",content:"~~~json\n"+JSON.stringify(value,null,2)+"\n~~~"}]
 const entryReply = configReply({alias:"demo",context:8192})
 const wholeReply = configReply({models:[]})
-module.exports = {entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"},reasoning:{supported_efforts:["max","xhigh","high","medium","low","minimal","none"]}}]},exchange,
+module.exports = {pages:require("./server-pages.cjs"),entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"},reasoning:{supported_efforts:["max","xhigh","high","medium","low","minimal","none"]}}]},exchange,
   long:Array.from({length:12},(_,i)=>[{role:"user",content:question+" "+(i+1)},exchange[1]]).flat()}

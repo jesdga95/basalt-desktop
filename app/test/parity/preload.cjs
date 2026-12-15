@@ -1,5 +1,9 @@
 const {contextBridge,ipcRenderer}=require("electron")
-const {machine,machines,peeks,answers,frame,dirty}=ipcRenderer.sendSync("fixture")
+const fixture=ipcRenderer.sendSync("fixture")
+const page=fixture.pages[new URL(location.href).searchParams.get("scene")]
+const {machine,machines,peeks,dirty}=fixture
+const answers={...fixture.answers,...page?.answers}
+const frame=page?page.frame:fixture.frame
 const listeners=[]
 let empty=false
 ipcRenderer.on("empty",()=>{empty=true})
@@ -11,6 +15,7 @@ ipcRenderer.on("turns",(_,turns,streaming)=>{
   }
 })
 async function request(method,path,body) {
+  if(method==="POST" && path==="/m/v1/models/fit" && page)return page.fits[body.model]
   if(method==="POST" && path==="/a/v1/folders") return answers[path].folders.find(f=>f.path===body.path)
   if(method==="POST" && path==="/a/v1/chats/demo/title") return {title:answers["/a/v1/chats/demo"].title}
   if(method==="POST" && path==="/a/v1/chats" && body.ephemeral) return {id:"salty"}
@@ -30,6 +35,9 @@ contextBridge.exposeInMainWorld("basalt",{
   preview:{put:async html=>ipcRenderer.invoke("preview",html)},
   pair:{gpu:async()=>false},
   machines:{current:async()=>machine,list:async()=>machines,peek:async id=>peeks[id]},
-  manager:{request,abort:async()=>{},onStream:(f,g)=>{g({state:"open"}); f({type:"state",data:frame});return ()=>{}}},
+  manager:{request,abort:async()=>{},onStream:(f,g)=>{g({state:"open"}); if(frame)f({type:"state",data:frame})
+    if(page?.logs)f({type:"log",lines:page.logs})
+    if(page?.transfer)f(page.transfer)
+    return ()=>{}}},
   agent:{request,onEvent:f=>{listeners.push(f);return ()=>{}},onStream:()=>()=>{}}
 })

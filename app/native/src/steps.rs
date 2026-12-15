@@ -143,3 +143,18 @@ pub fn status_hexagon(color: u32, width: f32, height: f32) -> impl IntoElement {
     .h(px(height))
     .flex_none()
 }
+
+pub(super) fn pulsing_hexagon(color: u32, width: f32, height: f32) -> AnyElement {
+    let dot = status_hexagon(color, width, height);
+    #[cfg(target_os = "macos")]
+    if objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+        return dot.into_any_element();
+    }
+    div()
+        .flex_none()
+        .child(dot)
+        .with_animation("starting", Animation::new(std::time::Duration::from_millis(1600)).repeat(), |d, phase| {
+            d.opacity(0.675 - 0.325 * (std::f32::consts::TAU * phase).cos())
+        })
+        .into_any_element()
+}

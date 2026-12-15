@@ -184,7 +184,7 @@ impl Desktop {
                 } else {
                     15.
                 });
-                if key == "rename" {
+                if matches!(key, "rename" | "search") {
                     input.set_font_size(14.);
                     input.set_row_limits(1, 1, 21.);
                 }
@@ -586,6 +586,8 @@ impl AssetSource for Icons {
 mod parity_scenes;
 #[cfg(test)]
 mod project_tests;
+#[cfg(test)]
+mod server_page_tests;
 #[cfg(test)]
 mod sidebar_tests;
 #[cfg(test)]

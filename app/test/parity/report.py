@@ -41,6 +41,9 @@ def icon_names():
     return {artwork("<svg>" + markup + "</svg>"): name for name, markup in paths}
 
 
+SERVER_SCREENS = ("engine", "models", "doctor", "versions")
+
+
 def screen_box(screen, ref):
     a = ref["anchors"]
     if "zoom-image" in a:
@@ -50,7 +53,7 @@ def screen_box(screen, ref):
     if screen in ("mode", "think", "composer"):
         x,y,w,h = a["chat-composer"]
         return (x-16, a.get("composer-menu", [0,y])[1]-32, x+w+16, ref["height"])
-    if screen == "chat":
+    if screen == "chat" or screen in SERVER_SCREENS:
         return (a["top"][0], 0, ref["width"], ref["height"])
     if screen == "servers":
         return (0, 0, 320, ref["height"])
@@ -70,6 +73,7 @@ def text_extents(left, right, ref, scale):
     """Catch clipped subjects and reflow even when the enclosing card is identical."""
     rows = []
     source = ref["anchors"].get("file-code")
+    details = [v for k, v in ref["anchors"].items() if k.startswith("engine-detail-")]
     for n in ref["nodes"]:
         x, y, w, h = n["box"]
         if not n["visible"] or not n["text"]:
@@ -77,6 +81,8 @@ def text_extents(left, right, ref, scale):
         parent = ref["nodes"][n["parent"]] if "parent" in n else None
         if parent and n["tag"] == "span" and "srow" in parent["attrs"].get("class","").split():
             kind = "activity label"
+        elif n.get("tag") == "em" and n["box"] in details:
+            kind = "engine detail"
         elif n["attrs"].get("class") == "gs":
             kind = "commit subject"
         elif source and n["tag"] == "span" and x >= source[0] and y >= source[1] and n["style"]["whiteSpace"] == "pre-wrap":
@@ -204,6 +210,8 @@ def inspect(folder, scene, width, height):
                           difference=error, blank=contrast(l)>24 and contrast(r)<12))
     comparisons = {}
     for name in ANCHORS:
+        if screen in SERVER_SCREENS and name not in ("top","Salty","add-file") and not name.startswith(("page-","engine-","models-","model-")):
+            continue
         if zoom and name != "zoom-image":
             continue
         first, second = ref["anchors"].get(name), native.get(name)
@@ -222,7 +230,7 @@ def inspect(folder, scene, width, height):
         comparisons[name] = dict(electron=first,gpui=second,delta=error)
         if target != first:
             comparisons[name]["target"] = target
-    lines = text_extents(left, right, ref, scale) if screen in ("source","image","html","history","salty") else []
+    lines = text_extents(left, right, ref, scale) if screen in ("source","image","html","history","salty","engine") else []
     paint = control_paint(scene,ref["anchors"],left,right,scale)
     details = dict(anchors=comparisons,icons=icons,controls=controls,events=ref["events"],lines=lines)
     if paint:
@@ -261,6 +269,9 @@ def report(folder, cases):
     for screen in ("sidebar","servers"):
         for entry in by_screen.get(screen, []):
             check_sidebar(entry)
+    for screen in SERVER_SCREENS:
+        for entry in by_screen.get(screen, []):
+            check_server_page(entry)
     for entry in by_screen.get("salty", []):
         check_salty(entry)
 
@@ -272,6 +283,48 @@ def paint_errors(case):
         if not pair or any(abs(a-b)>2 for a,b in zip(*pair)):
             errors.add(f"{control} fill")
     return errors
+
+
+def check_server_page(case):
+    scene = case["scene"]
+    required = {"top", "Salty", "page-title", "page-sub"}
+    if scene.startswith("models-"):
+        required.update(["models-search","models-input","models-list","add-file"])
+        if scene == "models-empty":
+            required.add("models-empty")
+        else:
+            required.update(["model-0","model-fit-0","model-gear-0","model-speed-0"])
+        if scene == "models-transfer":
+            required.update(["model-pause-2","model-cancel-2"])
+        if scene == "models-catalog":
+            required.update(["model-bench-0","model-use-1","model-get-2","model-cancel-3","model-6"])
+    else:
+        required.update(["engine-actions","engine-version-toggle","engine-config","engine-log"])
+        if scene != "engine-versions":
+            required.add("engine-hardware")
+        if scene in ("engine-running","engine-experts","engine-idle","engine-asleep"):
+            required.update(["engine-stats","engine-stop",*(f"engine-detail-{i}" for i in range(3))])
+            if scene in ("engine-running","engine-experts"):
+                required.update(["engine-requests","engine-slot-0","engine-sleep","engine-unload"])
+            else:
+                required.update(["engine-no-requests","engine-wake" if scene == "engine-asleep" else "engine-load"])
+        else:
+            required.update(["engine-status",{"engine-empty":"engine-models","engine-starting":"engine-cancel"}.get(scene,"engine-start")])
+        if scene == "engine-versions":
+            required.update(["engine-versions","engine-switch-1","engine-switch-2","engine-previous"])
+        if scene == "engine-doctor":
+            required.update(["engine-checks","engine-check-0","engine-check-1"])
+    errors = required.difference(case["anchors"])
+    errors.update(name for name, a in case["anchors"].items() if a["delta"] is None or a["delta"] > 1)
+    errors.update(icon["name"] for icon in case["icons"] if icon["blank"])
+    details = [line for line in case["lines"] if line["kind"] == "engine detail"]
+    if "engine-stats" in required and len(details) != 3:
+        errors.add("missing card descriptions")
+    for line in details:
+        if line["delta"] > 1:
+            errors.add(f"clipped card description at {line['y']}")
+    if errors:
+        raise ValueError(f"{case['path']} differs at {sorted(errors)}")
 
 
 def check_sidebar(case):

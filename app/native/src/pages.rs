@@ -14,17 +14,20 @@ pub(crate) fn line(name: impl Into<SharedString>, detail: impl Into<SharedString
             col()
                 .flex_1()
                 .min_w_0()
-                .child(label(name, 15., FG).font_family("BasaltMedium").truncate())
-                .child(label(detail, 13., SOFT).truncate()),
+                .child(label(name, 15., 0xe9eaec).line_height(px(23.25)).font_family("BasaltMedium").truncate())
+                .child(label(detail, 13., SOFT).line_height(px(20.15)).truncate()),
         )
 }
 impl Desktop {
-    pub fn server_page(&self, cx: &Cx) -> Div {
+    pub fn server_page(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
+        let side = if s.side_off { 0. } else { f32::from(sidebar::sidebar_width(s, window)) };
+        let panel = if s.panel == Panel::Closed { 0. } else { panels::panel_width(compact_panel(s, window)) };
+        let width = (f32::from(window.viewport_size().width) - side - panel - 56.).clamp(1., 844.);
         let (id, body) = match s.page {
             Page::Models => ("models-page", self.models(cx)),
-            Page::Engine => ("engine-page", self.engine(cx)),
-            Page::Settings => ("settings-page", self.settings(cx)),
+            Page::Engine => ("engine-page", self.engine(width, window, cx)),
+            Page::Settings => ("settings-page", self.settings(width, cx)),
             _ => unreachable!(),
         };
         col().flex_1().h_full().min_w_0().child(
@@ -32,7 +35,7 @@ impl Desktop {
                 .items_center()
                 .px(px(28.))
                 .pt(px(14.))
-                .pb(px(38.))
+                .pb(px(32.))
                 .child(body.w_full().max_w(px(844.)).flex_none()),
         )
     }

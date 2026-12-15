@@ -89,3 +89,11 @@ Use `python3 -B test/parity/report.py SCREEN --migration Partial --note "remaini
 to update progress. To record explicit feedback use the same command with
 `--review Approved` or `--review "Changes requested"` in place of the migration option.
 The renderer stores decisions against a fingerprint of the measured evidence.
+
+Engine and Models share recorded states from `server-pages.cjs`. Match the responsive
+request columns, visible card descriptions, hardware, version controls and diagnostics.
+Replay version choices relative to the list because the test font can wrap the text above
+it. The screenshot checks use absolute positions. Check import, settings, search, fit and
+transfer controls independently from their rows. The fixtures cover both memory plans
+and the older engine's unavailable fit preview. Test real fit results, downloads and
+version changes separately on an isolated Manager before marking these flows complete.

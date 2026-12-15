@@ -68,5 +68,20 @@
   "history":["history", "[data-gc]"],
   "revision":["history", ".gcd [data-cf]"],
   "dirty":["changes", "[data-commit]"],
-  "collapsed":["changes", "[data-commit]"]
+  "collapsed":["changes", "[data-commit]"],
+  "models-catalog":["models", "[data-fit]"],
+  "models-filter":["models", "[data-use]"],
+  "models-empty":["models", ".page .pnull"],
+  "models-legacy":["models", ".page .mfit:not(.wait)"],
+  "models-transfer":["models", "[data-pause]"],
+  "engine-running":["engine", ".eng-top .spark"],
+  "engine-asleep":["engine", "[data-op=wake]"],
+  "engine-idle":["engine", "[data-op=load]"],
+  "engine-experts":["engine", ".stat .sbar"],
+  "engine-stopped":["engine", "[data-srv=start]"],
+  "engine-starting":["engine", "[data-srv=stop]"],
+  "engine-failed":["engine", "[data-srv=start]"],
+  "engine-empty":["engine", "#view [data-go=models]"],
+  "engine-doctor":["doctor", ".ckrow"],
+  "engine-versions":["versions", ".eng-ver [data-switch]"]
 }

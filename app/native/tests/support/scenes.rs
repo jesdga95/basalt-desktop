@@ -14,6 +14,41 @@ pub fn warm_salty(s: &mut State, f: &Value) {
     s.receive(json!({"id":request["id"],"reply":{"ok":true,"value":f["answers"]["/a/v1/salty/suggest"]}}));
 }
 
+fn server_page(s: &mut State, f: &Value, scene: &str) {
+    let key = if matches!(scene, "models-filter" | "models-empty") { "models-catalog" } else { scene };
+    let page = &f["pages"][key];
+    let a = &page["answers"];
+    assert!(a.is_object(), "No fixture for {key}");
+    s.page = if scene.starts_with("models-") { Page::Models } else { Page::Engine };
+    s.panel = Panel::Closed;
+    s.server = a["/m/v1/server"].clone();
+    s.frame = page["frame"].clone();
+    s.engine = a["/m/v1/engine"].clone();
+    s.hardware = a["/m/v1/hardware"].clone();
+    s.models = a["/m/v1/models"].clone();
+    s.setup.choices = a["/m/v1/recommend"].clone();
+    s.config = a["/m/v1/config"].clone();
+    s.logs = list(&page["logs"]).iter().cloned().collect();
+    for route in ["/m/v1/speeds", "/m/v1/engine/doctor", "/m/v1/engine/releases"] {
+        s.cache.insert(route.into(), a[route].clone());
+    }
+    s.plans.answers = serde_json::from_value(page["fits"].clone()).unwrap();
+    s.transfers.active.clear();
+    if let Some(id) = page["transfer"]["id"].as_str() {
+        s.transfers.active.insert(id.into(), page["transfer"].clone());
+    }
+    s.cache.insert("show-versions".into(), json!(scene == "engine-versions"));
+    let search = match scene {
+        "models-filter" => "gemma",
+        "models-empty" => "gemmazzz",
+        _ => "",
+    };
+    s.fields.insert("search", search.into());
+    if !search.is_empty() {
+        s.focus = Some("search");
+    }
+}
+
 pub fn load(s: &mut State, f: &Value, scene: &str) {
     let a = &f["answers"];
     s.machine = f["machine"].clone();
@@ -35,6 +70,9 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
     s.chat.turns = list(&c["turns"]).to_vec();
     s.page = Page::Chat;
     s.cache.insert("git".into(), a["/a/v1/folders/demo/git"].clone());
+    if (scene.starts_with("engine-") || scene.starts_with("models-")) && !scene.ends_with("-active") {
+        return server_page(s, f, scene);
+    }
     match scene {
         "recent" | "chat-title" | "hover-new" | "hover-hide" | "hover-models" | "hover-engine" | "hover-chat"
         | "hover-dots" | "hover-settings" | "hover-machine" => (),

@@ -202,7 +202,7 @@ impl Desktop {
         let body = if s.page == Chat {
             self.conversation(false, window.viewport_size().height.into(), cx)
         } else {
-            self.server_page(cx)
+            self.server_page(window, cx)
         };
         let mut root = row()
             .size_full()
@@ -289,14 +289,34 @@ impl Desktop {
     }
 }
 
-pub fn page_heading(title: &'static str, subtitle: String) -> Div {
+pub fn page_heading(title: &'static str, subtitle: String, cx: &Cx) -> Div {
     col()
         .flex_none()
         .gap(px(6.))
         .mb(px(24.))
-        .child(label(title, 30., FG).line_height(px(33.)).font_family("BasaltDisplay"))
-        .child(label(subtitle, 15., SOFT))
+        .child(label(title, 30., 0xe9eaec).line_height(px(33.)).font_family("BasaltDisplay").measure("page-title", cx))
+        .child(label(subtitle, 15., SOFT).line_height(px(23.25)).measure("page-sub", cx))
 }
+pub(super) fn page_button(title: impl Into<SharedString>, ink: u32) -> Div {
+    row()
+        .flex_none()
+        .justify_center()
+        .px(px(17.75))
+        .h(px(38.))
+        .border_1()
+        .rounded(px(8.))
+        .border_color(rgb(0x3a3b40))
+        .text_color(rgb(ink))
+        .font_family("BasaltMedium")
+        .text_size(px(15.))
+        .line_height(px(23.25))
+        .child(title.into())
+}
+
+pub(super) fn quiet_button(title: impl Into<SharedString>) -> Div {
+    page_button(title, SOFT).border_color(rgba(0)).text_color(rgb(SOFT)).hover(|d| d.text_color(rgb(0xe9eaec)))
+}
+
 pub fn primary_button(cx: &Cx, title: &'static str, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(
         cx,

@@ -125,6 +125,19 @@ impl State {
         notes.push("If it fails to start, the Manager will switch back automatically.".into());
         notes.join(" ")
     }
+    pub fn previous_engine(&mut self) {
+        if self.switching() || self.engine["previous"].as_str().is_none_or(str::is_empty) {
+            return;
+        }
+        self.cache.insert("switch-busy".into(), json!(true));
+        self.request("manager:request", json!(["POST", "/m/v1/engine/previous"]), |s, r| {
+            s.cache.remove("switch-busy");
+            if let Err(e) = r {
+                s.error = e;
+            }
+            s.refresh_engine();
+        });
+    }
     pub fn confirm_switch(&mut self) {
         if self.modal.as_deref() != Some("switch") || self.switching() {
             return;
@@ -212,6 +225,23 @@ mod tests {
         s.confirm_engine();
         assert_eq!(s.outbox.len(), 1);
         assert_eq!(s.outbox[0]["args"][2]["model"], "other");
+    }
+    #[test]
+    fn returning_to_a_previous_version_requires_one_available_target_and_one_request() {
+        let mut s = State::default();
+        s.previous_engine();
+        s.engine = json!({"previous":"v1.0","switching":true});
+        s.previous_engine();
+        assert!(s.outbox.is_empty());
+        s.engine["switching"] = json!(false);
+        s.previous_engine();
+        s.previous_engine();
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.outbox[0]["args"], json!(["POST", "/m/v1/engine/previous"]));
+        s.receive(json!({"id":1,"reply":{"ok":false,"error":"Could not switch"}}));
+        assert!(!s.switching());
+        assert_eq!(s.error, "Could not switch");
+        assert!(s.outbox.iter().skip(1).all(|q| q["args"][0] == "GET"));
     }
     #[test]
     fn switch_requires_a_second_choice_for_incompatible_keys() {

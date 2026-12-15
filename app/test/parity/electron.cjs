@@ -45,6 +45,22 @@ async function capture(width,height) {
     fs.writeFileSync(stem+".png",(await wc.capturePage()).toPNG())
     console.log(width,name,data.nodes.length)
   }
+  for(const scene of Object.keys(fixture.pages)){
+    events.length=0
+    await win.loadFile(path.join(root,"dist/index.html"),{query:{scene}})
+    await click(scene.startsWith("models-")?"[data-go=models]":"[data-go=engine]")
+    if(scene==="engine-versions")await click("[data-versions]")
+    await shot(scene)
+    if(scene==="models-catalog"){
+      await click(".msearch input")
+      for(const [input,name] of [["gemma","models-filter"],["zzz","models-empty"]]){
+        await wc.insertText(input)
+        events.push({input})
+        await shot(name)
+      }
+    }
+  }
+  events.length=0
   await win.loadFile(path.join(root,"dist/index.html"))
   await click("[data-chat]")
   await wait(visible("#view .ai"))

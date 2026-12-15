@@ -11,7 +11,7 @@ const CHAT_HEIGHT: f32 = 39.25;
 const DOTS: f32 = 28.;
 const DOTS_TOP: f32 = (CHAT_HEIGHT - DOTS) * 0.5;
 
-fn sidebar_width(s: &State, window: &Window) -> Pixels {
+pub(super) fn sidebar_width(s: &State, window: &Window) -> Pixels {
     px(if compact_panel(s, window) { 220. } else { 260. })
 }
 
@@ -55,7 +55,7 @@ fn focus_shadow() -> Vec<BoxShadow> {
 fn tab_stop(button: Stateful<Div>, keyboard: bool) -> Stateful<Div> {
     button.tab_index(0).when(keyboard, |d| d.focus(focus_ring))
 }
-fn icon_control(symbol: &'static str, width: f32, height: f32, size: f32, hover: u32) -> Div {
+pub(super) fn icon_control(symbol: &'static str, width: f32, height: f32, size: f32, hover: u32) -> Div {
     row()
         .w(px(width))
         .h(px(height))
@@ -273,26 +273,16 @@ impl Desktop {
             ("Rename this chat", "The name shows in the sidebar and the title bar.".into(), "Rename")
         };
         let invalid = !deleting && self.s.field("rename").trim().is_empty();
-        let button = |t: &'static str, color| {
-            row()
-                // GPUI rounds each intrinsic label up to a whole pixel. Keep the pair centered.
-                .px(px(17.75))
-                .h(px(38.))
-                .border_1()
-                .rounded(px(8.))
-                .border_color(rgb(0x3a3b40))
-                .child(label(t, 15., color).line_height(px(23.25)).font_family("BasaltMedium"))
-        };
         let keys = &self.sidebar_keys;
         let cancel = action(
             cx,
             "chat-cancel",
-            div().rounded(px(8.)).child(button("Cancel", INK).hover(|d| d.border_color(rgb(0x404146)))),
+            div().rounded(px(8.)).child(page_button("Cancel", INK).hover(|d| d.border_color(rgb(0x404146)))),
             |s| s.modal = None,
         )
         .track_focus(&keys.cancel)
         .when(keys.keyboard, |d| d.focus(focus_ring));
-        let accept = button(yes, if invalid { DIM } else { 0x111111 })
+        let accept = page_button(yes, if invalid { DIM } else { 0x111111 })
             .when(invalid, |d| d.bg(rgb(SELECTED)).border_color(rgb(SELECTED)))
             .when(!invalid && deleting, |d| d.bg(rgb(RED)).hover(|d| d.bg(rgb(0xf28275))))
             .when(!invalid && !deleting, |d| {
@@ -353,21 +343,11 @@ fn status_mark(s: &State, m: &V, small: bool) -> AnyElement {
         Offline => RED,
     };
     let (width, height) = if small { (8., 9.) } else { (10., 11.) };
-    let dot = steps::status_hexagon(color, width, height);
-    if status != Starting {
-        return dot.into_any_element();
+    if status == Starting {
+        steps::pulsing_hexagon(color, width, height)
+    } else {
+        steps::status_hexagon(color, width, height).into_any_element()
     }
-    #[cfg(target_os = "macos")]
-    if objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
-        return dot.into_any_element();
-    }
-    div()
-        .flex_none()
-        .child(dot)
-        .with_animation("starting", Animation::new(std::time::Duration::from_millis(1600)).repeat(), |d, phase| {
-            d.opacity(0.675 - 0.325 * (std::f32::consts::TAU * phase).cos())
-        })
-        .into_any_element()
 }
 fn pick_server(s: &mut State, index: usize) {
     if let Some(m) = list(&s.machines).get(index) {

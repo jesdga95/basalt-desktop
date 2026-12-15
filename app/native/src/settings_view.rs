@@ -9,7 +9,7 @@ fn date(v: &V) -> String {
         .unwrap_or_else(|| "Unknown".into())
 }
 impl Desktop {
-    pub fn settings(&self, cx: &Cx) -> Div {
+    pub fn settings(&self, width: f32, cx: &Cx) -> Div {
         let s = &self.s;
         let settings = s.data("/m/v1/settings");
 
@@ -20,7 +20,7 @@ impl Desktop {
             .unwrap_or("");
         let config = text(&s.config["text"]);
         col()
-            .child(page_heading("Settings", format!("For {}.", s.name())))
+            .child(page_heading("Settings", format!("For {}.", s.name()), cx))
             .child(
                 line("Models folder", format!("Where {} keeps and downloads its models", s.name()))
                     .child(label(path.to_owned(), 13., SOFT).font_family("Geist Mono").max_w(px(240.)).truncate())
@@ -98,7 +98,7 @@ impl Desktop {
             }))
             .child(self.cache_section(cx).mt(px(26.)))
             .child(self.model_files(cx))
-            .child(self.server_details(cx))
+            .child(self.server_details(width, cx))
             .child(self.share_section(cx))
             .child(head("Versions"))
             .child(line("App", env!("CARGO_PKG_VERSION")))
@@ -137,7 +137,7 @@ impl Desktop {
                 }))
             }))
     }
-    fn server_details(&self, cx: &Cx) -> Div {
+    fn server_details(&self, width: f32, cx: &Cx) -> Div {
         let s = &self.s;
         let settings = s.data("/m/v1/settings");
         let machine = s.data("/m/v1/machine");
@@ -156,7 +156,7 @@ impl Desktop {
             body = body.child(line(text(&disk["mount"]).to_owned(), detail));
         }
         if s.hardware.is_object() {
-            body = body.child(engine_view::hardware(s))
+            body = body.child(engine_view::hardware(s, width, cx))
         }
         body = body.child(head("Servers"));
         for (i, m) in list(&s.machines).iter().enumerate() {

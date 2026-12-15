@@ -15,7 +15,7 @@ pub fn svg_file(s: &State) -> bool {
     s.field("view-path").rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
 }
 
-fn file_size(bytes: f64) -> String {
+pub(super) fn file_size(bytes: f64) -> String {
     if bytes < 1e7 {
         format!("{:.1} MB", (bytes / 1e6).max(0.1))
     } else if (1e11..1e12).contains(&bytes) {
