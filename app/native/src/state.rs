@@ -70,6 +70,7 @@ pub struct State {
     pub machine: V,
     pub gpu_here: bool,
     pub connected: bool,
+    pub(crate) stream_failed: bool,
     pub server: V,
     pub frame: V,
     pub hardware: V,
@@ -171,6 +172,7 @@ impl State {
         match text(&packet["event"]) {
             "stream:status" => {
                 self.connected = v["state"] == "open";
+                self.stream_failed = !self.connected && !text(&v["error"]).is_empty();
                 if !self.connected {
                     self.error = text(&v["error"]).into()
                 }
@@ -293,6 +295,7 @@ impl State {
         self.machine = m;
         self.page = Page::Checking;
         self.connected = false;
+        self.stream_failed = false;
         self.started = false;
         self.setup = Setup::default();
         let old_salty = std::mem::take(&mut self.salty.id);

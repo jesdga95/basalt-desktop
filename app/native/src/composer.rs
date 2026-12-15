@@ -45,7 +45,19 @@ impl State {
         if v["mode"] == "auto" {
             self.fields.insert("mode", "auto".into());
         }
+        self.side_off = v["side_off"] == true;
         self.composer = Composer { file: Some(file), choices: v };
+    }
+    pub fn toggle_sidebar(&mut self) {
+        self.side_off = !self.side_off;
+        self.menu = false;
+        if self.modal.as_deref() == Some("chat-options") {
+            self.modal = None;
+        }
+        self.composer.choices["side_off"] = json!(self.side_off);
+        if let Err(e) = self.composer.store() {
+            self.error = e.to_string();
+        }
     }
     pub fn chat_model(&self) -> &str {
         let id = &self.chat.picked;
@@ -214,10 +226,12 @@ mod tests {
         let mut s = ready();
         s.load_composer(path.clone());
         s.fields.insert("message", "draft".into());
+        s.toggle_sidebar();
         s.choose_composer("mode", "auto");
         s.choose_composer("think", "on");
         let mut reopened = ready();
         reopened.load_composer(path.clone());
+        assert!(reopened.side_off);
         assert_eq!(reopened.level(), "on");
         assert_eq!(reopened.field("mode"), "auto");
         assert!(!fs::read_to_string(&path).unwrap().contains("draft"));

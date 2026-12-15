@@ -1,5 +1,5 @@
 const {contextBridge,ipcRenderer}=require("electron")
-const {machine,answers,frame,dirty}=ipcRenderer.sendSync("fixture")
+const {machine,machines,peeks,answers,frame,dirty}=ipcRenderer.sendSync("fixture")
 const listeners=[]
 let empty=false
 ipcRenderer.on("empty",()=>{empty=true})
@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld("basalt",{
   window:{platform:"darwin",isFullScreen:async()=>false,onFullScreen:()=>()=>{}},
   preview:{put:async html=>ipcRenderer.invoke("preview",html)},
   pair:{gpu:async()=>false},
-  machines:{current:async()=>machine,list:async()=>[machine],peek:async()=>answers["/m/v1/server"]},
+  machines:{current:async()=>machine,list:async()=>machines,peek:async id=>peeks[id]},
   manager:{request,abort:async()=>{},onStream:(f,g)=>{g({state:"open"}); f({type:"state",data:frame});return ()=>{}}},
   agent:{request,onEvent:f=>{listeners.push(f);return ()=>{}},onStream:()=>()=>{}}
 })

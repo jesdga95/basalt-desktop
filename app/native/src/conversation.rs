@@ -510,7 +510,7 @@ impl Desktop {
                 move |s| s.modal = Some(mode.to_owned()),
             ))
             .when(open, |d| {
-                let (_, content) = self.chat_dialog(mode, cx);
+                let content = self.composer_options(mode, cx);
                 d.child(deferred(
                     div()
                         .absolute()
@@ -521,7 +521,7 @@ impl Desktop {
                 ))
             })
     }
-    pub fn chat_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
+    fn composer_options(&self, mode: &str, cx: &Cx) -> Div {
         let s = &self.s;
         if mode == "plus" {
             let models = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).collect::<Vec<_>>();
@@ -542,90 +542,39 @@ impl Desktop {
                     }),
                 ));
             }
-            return (
-                "Chat options".into(),
-                d.child(action(cx, "attach", control("clip", "Attach files"), |s| s.picker("attach"))).child(action(
-                    cx,
-                    "agent-settings",
-                    control("sliders", "Agent settings"),
-                    State::agent_settings,
-                )),
-            );
+            return d
+                .child(action(cx, "attach", control("clip", "Attach files"), |s| s.picker("attach")))
+                .child(action(cx, "agent-settings", control("sliders", "Agent settings"), State::agent_settings));
         }
-        if matches!(mode, "mode" | "think") {
-            let (key, current, opts) = if mode == "mode" {
-                (
-                    "mode",
-                    if s.field("mode") == "auto" { "auto" } else { "ask" },
-                    vec![
-                        ("ask", "Ask for edits", "Edits and commands wait for your OK"),
-                        ("auto", "Auto", "Edits and commands run, and git keeps every change"),
-                    ],
-                )
-            } else {
-                ("think", s.level(), s.levels())
-            };
-            return (
-                if key == "mode" { "Edits and commands" } else { "Thinking" }.into(),
-                col().gap(px(2.)).children(opts.into_iter().map(|(value, title, hint)| {
-                    action(
-                        cx,
-                        value,
-                        overlays::menu_option(
-                            match value {
-                                "auto" => "bolt",
-                                "ask" => "hand",
-                                _ => "bulb",
-                            },
-                            title,
-                            hint,
-                            value == current,
-                        ),
-                        move |s| s.choose_composer(key, value),
-                    )
-                })),
-            );
-        }
-        let id = text(&s.data("selected-chat")["id"]).to_owned();
-        let route = format!("/a/v1/chats/{}", encode(&id));
-        if mode == "delete-chat" {
-            return (
-                "Delete this chat?".into(),
-                col().gap(px(15.)).child(label("This cannot be undone.", 14., SOFT)).child(row().child(button(
-                    cx,
-                    "Delete",
-                    move |s| {
-                        let id = id.clone();
-                        s.call("agent:request", json!(["DELETE", route]), move |s, _| {
-                            s.modal = None;
-                            if s.chat.id == id { s.open_chat(String::new()) } else { s.load_chats() }
-                        })
+        let (key, current, opts) = if mode == "mode" {
+            (
+                "mode",
+                if s.field("mode") == "auto" { "auto" } else { "ask" },
+                vec![
+                    ("ask", "Ask for edits", "Edits and commands wait for your OK"),
+                    ("auto", "Auto", "Edits and commands run, and git keeps every change"),
+                ],
+            )
+        } else {
+            ("think", s.level(), s.levels())
+        };
+        col().gap(px(2.)).children(opts.into_iter().map(|(value, title, hint)| {
+            action(
+                cx,
+                value,
+                overlays::menu_option(
+                    match value {
+                        "auto" => "bolt",
+                        "ask" => "hand",
+                        _ => "bulb",
                     },
-                ))),
-            );
-        }
-        (
-            "Rename chat".into(),
-            col().gap(px(12.)).child(self.field("rename")).child(
-                row()
-                    .justify_between()
-                    .child(button(cx, "Rename", move |s| {
-                        let title = s.field("rename").trim().to_owned();
-                        if title.is_empty() {
-                            return;
-                        }
-                        let id = id.clone();
-                        s.call("agent:request", json!(["PATCH",route,{"title":title}]), move |s, _| {
-                            if s.chat.id == id {
-                                s.chat.title = title
-                            }
-                            s.modal = None;
-                            s.load_chats()
-                        })
-                    }))
-                    .child(button(cx, "Delete chat", |s| s.modal = Some("delete-chat".into()))),
-            ),
-        )
+                    title,
+                    hint,
+                    value == current,
+                ),
+                move |s| s.choose_composer(key, value),
+            )
+        }))
     }
 }
 impl Desktop {

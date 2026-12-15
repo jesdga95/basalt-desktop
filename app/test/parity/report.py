@@ -54,6 +54,11 @@ def screen_box(screen, ref):
     if screen == "servers":
         return (0, 0, 320, ref["height"])
     if screen == "sidebar":
+        if "chat-dialog" in a:
+            x,y,w,h = a["chat-dialog"]
+            return (x-24,y-24,x+w+24,y+h+24)
+        if "expand" in a:
+            return (0,0,ref["width"],a["top"][3])
         return (0, 0, a["sidebar"][2], ref["height"])
     if "panel" in a:
         return (a["panel"][0], 0, ref["width"], ref["height"])
@@ -86,6 +91,31 @@ def text_extents(left, right, ref, scale):
             a,b = end(left),end(right)
             rows.append(dict(kind=kind, y=y+step*i, electron=a, gpui=b, delta=abs(a-b)))
     return rows
+
+
+# A hover fill can differ from the sidebar by only four channel levels. The general
+# image threshold would miss a completely absent highlight. Sample inside the
+# measured control, clear of its rounded corners, label and icon.
+SIDEBAR_PAINT = {
+    "recent":["chat-demo","chat-notes","new"], "compact-sidebar":["chat-demo","chat-notes"],
+    "hover-hide":["hide"], "hover-expand":["expand"], "hover-new":["new"],
+    "hover-models":["Models"], "hover-engine":["Engine"], "hover-chat":["chat-notes"],
+    "hover-dots":["chat-demo","options-demo"], "chat-menu":["chat-demo","rename-chat","delete-chat"],
+    "hover-rename":["rename-chat"], "hover-delete":["delete-chat"],
+    "hover-machine":["machine-row"], "hover-settings":["machine-row","settings"],
+    "server":["machine-row","server-current","server-local","server-lab"],
+    "hover-server":["server-current","server-local"], "hover-add":["server-add"],
+    "models-active":["Models","chat-demo"], "hover-current":["Models"], "engine-active":["Engine","Models"],
+    "rename-chat":["chat-confirm"], "empty-name":["chat-confirm"], "delete-chat":["chat-confirm"],
+}
+
+def sidebar_paint(scene, anchors, left, right, scale):
+    paint = {}
+    for name in SIDEBAR_PAINT.get(scene, []):
+        x,y,_,h = anchors[name]
+        point = (round((x+4)*scale),round((y+h/2)*scale))
+        paint[name] = [list(image.getpixel(point)) for image in (left,right)]
+    return paint
 
 
 def inspect(folder, scene, width, height):
@@ -137,15 +167,20 @@ def inspect(folder, scene, width, height):
         if name != "top" and not (rect[0] <= x+w/2 < rect[2]):
             continue
         # Scrolled messages still carry useful geometry for long-history checks.
-        if screen in ("top", "composer", "mode", "think") and name != "top" and not rect[1] <= y+h/2 < rect[3]:
+        if screen=="sidebar" and "chat-dialog" in ref["anchors"] and name not in ("chat-dialog","dialog-heading","chat-name","chat-cancel","chat-confirm"):
+            continue
+        if screen in ("top", "composer", "mode", "think","sidebar") and name != "top" and not rect[1] <= y+h/2 < rect[3]:
             continue
         error = max(abs(u-v) for u,v in zip(first,second)) if first and second else None
         comparisons[name] = dict(electron=first,gpui=second,delta=error)
     lines = text_extents(left, right, ref, scale) if screen in ("source","image","html","history","salty") else []
+    paint = sidebar_paint(scene,ref["anchors"],left,right,scale)
     details = dict(anchors=comparisons,icons=icons,controls=controls,events=ref["events"],lines=lines)
+    if paint:
+        details["paint"] = paint
     (folder / f"{key}-audit.json").write_text(json.dumps(details,indent=2))
     return dict(scene=scene, width=width, height=height, path=f"{folder.name}/{key}", difference=percent,
-                anchors=comparisons, icons=icons, controls=len(controls), lines=lines, fingerprint=hashlib.sha256(
+                anchors=comparisons, icons=icons, controls=len(controls), lines=lines, paint=paint, fingerprint=hashlib.sha256(
                 a.tobytes()+b.tobytes()+json.dumps(details,sort_keys=True).encode()).hexdigest())
 
 
@@ -174,8 +209,43 @@ def report(folder, cases):
     for screen in ("top","chat","composer","mode","think"):
         for entry in by_screen.get(screen, []):
             check_composer(entry)
+    for screen in ("sidebar","servers"):
+        for entry in by_screen.get(screen, []):
+            check_sidebar(entry)
     for entry in by_screen.get("salty", []):
         check_salty(entry)
+
+
+def check_sidebar(case):
+    name = case["scene"]
+    required = {"sidebar","brand","hide","new","Models","Engine","chat-list","group-Today","group-Yesterday",
+                "group-Earlier","chat-demo","chat-notes","chat-planning","chat-setup","machine-row",
+                "machines","machine-name","settings"}
+    if name in ("hidden-sidebar","hover-expand"):
+        required = {"expand","top","chat-tools"}
+    if name in ("chat-menu","hover-rename","hover-delete"):
+        required.update(["chat-menu","rename-chat","delete-chat","options-demo"])
+    if name in ("server","hover-server","hover-add"):
+        required.update(["server-menu","server-current","server-local","server-lab","server-add"])
+    if name in ("rename-chat","empty-name","delete-chat"):
+        required = {"chat-dialog","dialog-heading","chat-cancel","chat-confirm"}
+        if name != "delete-chat":
+            required.add("chat-name")
+    if name=="hover-chat":
+        required.add("options-notes")
+    if name=="hover-dots":
+        required.add("options-demo")
+    errors = required.difference(case["anchors"])
+    for key,value in case["anchors"].items():
+        if value["delta"] is None or value["delta"]>1:
+            errors.add(key)
+    errors.update(icon["name"] for icon in case["icons"] if icon["blank"])
+    for control in SIDEBAR_PAINT.get(name, []):
+        pair = case["paint"].get(control)
+        if not pair or any(abs(a-b)>2 for a,b in zip(*pair)):
+            errors.add(f"{control} fill")
+    if errors:
+        raise ValueError(f"{case['path']} differs at {sorted(errors)}")
 
 
 def check_project(case):

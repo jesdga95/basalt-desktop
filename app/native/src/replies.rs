@@ -151,28 +151,12 @@ fn title_line(verb: String, target: String, font_size: f32) -> Div {
                 .truncate(),
         )
         .when(!target.is_empty(), |d| {
-            // The flex row gets its final width after GPUI's intrinsic text measurement.
-            // Truncate against the actual space between the verb and disclosure arrow.
-            d.child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let mut run = window.text_style().to_run(target.len());
-                        run.font = font("Geist Mono");
-                        run.color = rgb(0xe9eaec).into();
-                        let mut wrapper = cx.text_system().line_wrapper(run.font.clone(), px(font_size));
-                        let mut runs = vec![run];
-                        let value = wrapper.truncate_line(target.into(), bounds.size.width, "…", &mut runs);
-                        window.text_system().shape_line(value, px(font_size), &runs, None)
-                    },
-                    |bounds, line, window, cx| {
-                        let _ = line.paint(bounds.origin, bounds.size.height, window, cx);
-                    },
-                )
-                .ml(px(font_size * 0.25))
-                .min_w_0()
-                .flex_1()
-                .h(px(font_size * 1.55)),
-            )
+            d.child(row().ml(px(font_size * 0.25)).min_w_0().flex_1().child(ellipsized(
+                target,
+                "Geist Mono",
+                font_size,
+                0xe9eaec,
+            )))
         })
 }
 fn row_label(step: Step, salty: bool, open: bool, can: bool, elapsed: f32) -> Div {

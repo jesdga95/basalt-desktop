@@ -24,6 +24,7 @@ mod input;
 mod settings_view;
 mod share_view;
 mod shell;
+mod sidebar;
 mod steps;
 mod welcome;
 use basalt_desktop::{
@@ -45,6 +46,7 @@ pub(crate) struct Desktop {
     thought_clocks: [replies::ThoughtClock; 2],
     focus: FocusHandle,
     focused_modal: Option<String>,
+    sidebar_keys: sidebar::Keys,
     pub(crate) transcripts: [ScrollHandle; 2],
     engine_log: ScrollHandle,
     #[cfg(target_os = "macos")]
@@ -87,7 +89,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("search", "Search models"),
     ("query", "Search chats"),
     ("filter", "Filter"),
-    ("rename", "Name"),
+    ("rename", ""),
 ];
 impl Desktop {
     fn new(window: &mut Window, cx: &mut Cx) -> Self {
@@ -181,6 +183,10 @@ impl Desktop {
                 } else {
                     15.
                 });
+                if key == "rename" {
+                    input.set_font_size(14.);
+                    input.set_row_limits(1, 1, 21.);
+                }
                 if key == "commit" {
                     input.newline_on_enter();
                     input.set_font_size(14.);
@@ -226,6 +232,7 @@ impl Desktop {
                         "edit-message" | "edit-salty" => ui.s.submit_edit(key == "edit-salty"),
                         "message" | "salty" => ui.s.send(key == "salty"),
                         "reason" | "prefix" | "salty-reason" | "salty-prefix" => ui.s.submit_approval_field(key),
+                        "rename" => ui.s.confirm_chat_action(),
                         "query" => ui.s.open_result(ui.s.search.selected),
                         "filter" => ui.s.picker_enter(),
                         "path" => ui.s.browse(ui.s.field(key).into()),
@@ -260,6 +267,7 @@ impl Desktop {
                             ui.s.focus = Some(CODES[i - 1])
                         }
                     }
+                    InputEvent::Tab(reverse) if key == "rename" => ui.dialog_tab(*reverse, w, cx),
                     InputEvent::Tab(reverse) => {
                         let keys = match key {
                             "user" | "host" | "options" => &["user", "host", "options"],
@@ -296,6 +304,7 @@ impl Desktop {
             recheck: None,
             focus,
             focused_modal: None,
+            sidebar_keys: sidebar::Keys::new(cx),
             started: Instant::now(),
             notifications: Default::default(),
             salty_art: artwork(ImageFormat::Webp, include_bytes!("../../static/salty-card-rune.webp")),
@@ -318,9 +327,10 @@ impl Desktop {
                 e.update(cx, |i, cx| i.set_text(val, cx));
             }
         }
+        self.sync_sidebar(w);
         if self.focused_modal != self.s.modal {
             self.focused_modal = self.s.modal.clone();
-            if self.s.focus.is_none() {
+            if self.s.focus.is_none() && !matches!(self.s.modal.as_deref(), Some("delete-chat" | "chat-options")) {
                 self.focus.focus(w)
             }
         }
@@ -328,6 +338,9 @@ impl Desktop {
             && let Some(e) = self.inputs.get(k)
         {
             e.focus_handle(cx).focus(w);
+            if k == "rename" {
+                e.update(cx, |i, cx| i.select_all(cx));
+            }
         }
         #[cfg(target_os = "macos")]
         self.sync_card(w, cx);
@@ -400,12 +413,24 @@ impl Desktop {
         }
     }
     fn keyboard(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.sidebar_key(e, w, cx) {
+            cx.stop_propagation();
+            self.sync(w, cx);
+            return;
+        }
         let m = e.keystroke.modifiers;
-        let shortcut = (m.platform || m.control) && !m.shift && !m.alt && self.s.page.shell() && self.s.modal.is_none();
+        let shortcut = (m.platform || m.control)
+            && !m.shift
+            && !m.alt
+            && self.s.page.shell()
+            && matches!(self.s.modal.as_deref(), None | Some("chat-options"));
         match e.keystroke.key.as_str() {
             "q" if e.keystroke.modifiers.platform => cx.quit(),
-            "k" if shortcut => self.s.switcher(),
-            "b" if shortcut => self.s.side_off = !self.s.side_off,
+            "k" if shortcut => {
+                self.s.menu = false;
+                self.s.switcher()
+            }
+            "b" if shortcut => self.s.toggle_sidebar(),
             "escape" => self.back(),
             "enter" if !self.s.page.shell() => self.s.advance(),
             _ => return,
@@ -439,6 +464,8 @@ impl Render for Desktop {
             .font_family("Geist")
             .text_color(rgb(FG))
             .bg(rgb(BG))
+            .capture_any_mouse_down(cx.listener(Self::mouse_sidebar))
+            .capture_key_up(cx.listener(Self::sidebar_key_up))
             .on_key_down(cx.listener(Self::keyboard))
             .child(body)
     }
@@ -555,5 +582,7 @@ impl AssetSource for Icons {
 mod parity_scenes;
 #[cfg(test)]
 mod project_tests;
+#[cfg(test)]
+mod sidebar_tests;
 #[cfg(test)]
 mod window_tests;

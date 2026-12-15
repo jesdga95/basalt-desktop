@@ -1,6 +1,14 @@
 use crate::state::{Page, State, list, text};
 use serde_json::{Value, json};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerStatus {
+    Ready,
+    Starting,
+    Idle,
+    Offline,
+}
+
 impl State {
     pub fn can_switch(&mut self) -> bool {
         if self.chat.queued.is_some() || self.salty.queued.is_some() {
@@ -41,18 +49,32 @@ impl State {
     pub fn can_add_local(&self) -> bool {
         self.gpu_here && !list(&self.machines).iter().any(|m| m["kind"] == "local")
     }
-    pub fn server_status(&self, m: &Value) -> &str {
-        if self.machine["id"] == m["id"] {
-            if !self.connected {
-                return "Offline";
-            }
-            if !self.model().is_empty() {
-                return self.model();
-            }
-            return text(&self.server["state"]);
+    pub fn server_status(&self, m: &Value) -> ServerStatus {
+        use ServerStatus::*;
+        if m.is_null() {
+            return Idle;
+        }
+        if m["id"] == self.machine["id"] {
+            return if self.stream_failed || self.server["state"] == "failed" {
+                Offline
+            } else if self.model_coming() {
+                Starting
+            } else if !self.model().is_empty() {
+                Ready
+            } else {
+                Idle
+            };
         }
         let peek = self.data(&format!("peek-{}", text(&m["id"])));
-        if !text(&peek["model"]).is_empty() { text(&peek["model"]) } else { text(&peek["state"]) }
+        if peek.is_null() {
+            return Starting;
+        }
+        match text(&peek["state"]) {
+            "running" if !text(&peek["model"]).is_empty() => Ready,
+            "running" | "stopped" => Idle,
+            "starting" => Starting,
+            _ => Offline,
+        }
     }
     pub fn edit_host(&mut self, value: String) {
         if let Some((user, host)) = value.rsplit_once('@')
@@ -74,6 +96,32 @@ impl State {
 mod tests {
     use super::*;
     #[test]
+    fn sidebar_distinguishes_connecting_idle_ready_and_disconnected() {
+        use ServerStatus::*;
+        let mut s = State::default();
+        s.machine = json!({"id":"active"});
+        let remote = json!({"id":"other"});
+        assert_eq!(s.server_status(&s.machine), Idle);
+        assert_eq!(s.server_status(&remote), Starting);
+        s.server = json!({"state":"running"});
+        assert_eq!(s.server_status(&s.machine), Starting);
+        s.frame = json!({"models":[]});
+        assert_eq!(s.server_status(&s.machine), Idle);
+        s.frame = json!({"models":[{"id":"demo","status":{"value":"loaded"}}]});
+        assert_eq!(s.server_status(&s.machine), Ready);
+        s.receive(json!({"event":"stream:status","data":{"state":"closed","error":"Disconnected"}}));
+        s.error.clear();
+        assert_eq!(s.server_status(&s.machine), Offline);
+        s.receive(json!({"event":"stream:status","data":{"state":"open"}}));
+        assert_eq!(s.server_status(&s.machine), Ready);
+        for (state, expected) in
+            [("stopped", Idle), ("running", Idle), ("offline", Offline), ("failed", Offline), ("starting", Starting)]
+        {
+            s.cache.insert("peek-other".into(), json!({"state":state}));
+            assert_eq!(s.server_status(&remote), expected)
+        }
+    }
+    #[test]
     fn server_menu_only_peeks_at_other_machines() {
         let mut s = State::default();
         s.page = Page::Chat;
@@ -85,7 +133,7 @@ mod tests {
         assert_eq!(s.outbox.len(), 1);
         assert_eq!(s.outbox[0]["args"], json!(["two"]));
         s.receive(json!({"id":1,"reply":{"ok":true,"value":{"state":"running","model":"Model A"}}}));
-        assert_eq!(s.server_status(&s.machines[1]), "Model A");
+        assert_eq!(s.server_status(&s.machines[1]), ServerStatus::Ready);
         s.select(s.machine.clone());
         assert_eq!(s.outbox.len(), 1);
         assert!(!s.menu);

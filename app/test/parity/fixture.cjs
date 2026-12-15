@@ -1,6 +1,12 @@
 const machine = {id:"fixture",fingerprint:"a".repeat(64),sshTarget:"studio.local",kind:"ssh",name:"Studio PC",host:"studio.local"}
 const folder = {id:"demo",path:"/work/demo",name:"playground"}
 const chat = {title:"Release checklist",updated:Date.now(),folder,id:"demo"}
+const chats = [chat,
+  {...chat,id:"notes",title:"Review the model settings for the shared GPU server"},
+  {...chat,id:"planning",title:"Plan the next release",updated:chat.updated-86400000},
+  {...chat,id:"setup",title:"Set up the workspace",updated:chat.updated-7*86400000}]
+const machines = [machine,{id:"local",kind:"local",name:"This Mac"},{id:"lab",kind:"ssh",name:"Lab server"}]
+const peeks = {local:{state:"stopped"},lab:{state:"offline"}}
 const question = "How is my server doing?"
 const reply = "The engine is running and the model is ready. You can start a conversation."
 const exchange = [{role:"user",content:question},{role:"assistant",content:reply}]
@@ -8,8 +14,10 @@ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="400"><r
 const path = "/a/v1/folders/demo"
 const answers = {
   "/m/v1/server":{state:"running"}, "/m/v1/config":{text:'{"models":[{"alias":"demo","model":"/models/demo.basalt"}]}'},
-  "/m/v1/engine":{active:"v0.7.3"}, "/m/v1/setup":{state:"idle",lanes:[]},
-  "/a/v1/folders":{folders:[folder]}, "/a/v1/chats":{chats:[chat]}, "/a/v1/chats/demo":{...chat,turns:[{role:"user",content:"What should we test?"},{role:"assistant",content:"Start with a clean profile."}]},
+  "/m/v1/models":{catalog:{models:[]},installed:[],files:[]}, "/m/v1/recommend":{setups:[]}, "/m/v1/speeds":{speeds:[]},
+  "/m/v1/engine/releases":[], "/m/v1/engine/doctor":{checks:[]}, "/m/v1/hardware":{gpus:[]},
+  "/m/v1/engine":{active:"v0.7.3",installed:[]}, "/m/v1/setup":{state:"idle",lanes:[]},
+  "/a/v1/folders":{folders:[folder]}, "/a/v1/chats":{chats}, "/a/v1/chats/demo":{...chat,turns:[{role:"user",content:"What should we test?"},{role:"assistant",content:"Start with a clean profile."}]},
   "/a/v1/salty/suggest":{suggestions:[question,"What should I try next?"]},
   "/a/v1/hello":{}, [path+"/tree"]:{entries:[...["notes.txt","colors.svg","demo.html","large.png","missing.txt","sample.png"].map(path=>({path,dir:false})),{path:"src",dir:true}]},
   [path+"/file?path=notes.txt"]:{text:"Review the release\nCheck the model list.\n"},
@@ -46,5 +54,5 @@ const activity = [
  {role:"tool",tool_call_id:"model",content:"This model supports two cards."},
  {role:"assistant",reasoning:"Summarize the supported modes.",took:5,content:"Yes — qwen4 is qwen4-35B-A3B, and the docs say it runs on two cards in both `peer` and `split` modes.\n\nRight now it’s on GPU 0 (the 5090, 21 GiB used) while the 5060 Ti sits idle."}
 ]
-module.exports = {activity,machine,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"}}]},exchange,
+module.exports = {activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"}}]},exchange,
   long:Array.from({length:12},(_,i)=>[{role:"user",content:question+" "+(i+1)},exchange[1]]).flat()}

@@ -26,6 +26,22 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.pixel_delta(a, b.resize((1, 1)))
 
+    def test_sidebar_detects_a_missing_hover_even_below_image_threshold(self):
+        ref = Image.new("RGB",(20,20),"#18191c")
+        port = Image.new("RGB",(20,20),"#141517")
+        self.assertEqual(report.pixel_delta(ref,port)[1],0)
+        controls = {"new":[0,0,20,20]}
+        case = dict(scene="hover-new",path="test",icons=[],
+                    anchors={key:{"delta":0} for key in report.ANCHORS},
+                    paint=report.sidebar_paint("hover-new",controls,ref,port,1))
+        with self.assertRaisesRegex(ValueError,"new fill"):
+            report.check_sidebar(case)
+        case["paint"] = report.sidebar_paint("hover-new",controls,ref,ref,1)
+        report.check_sidebar(case)
+        case["anchors"]["chat-demo"]["delta"] = 1.5
+        with self.assertRaisesRegex(ValueError,"chat-demo"):
+            report.check_sidebar(case)
+
     def test_missing_controls_and_blank_icons_fail(self):
         case = dict(scene="reply", path="test", icons=[], anchors={})
         with self.assertRaises(ValueError):

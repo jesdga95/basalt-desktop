@@ -28,6 +28,29 @@ fn main() {
             _ => &scene,
         };
         scenes::load(&mut ui.s, &fixture, initial);
+        #[cfg(target_os = "macos")]
+        if scene.starts_with("hover-") {
+            let data: Value =
+                serde_json::from_slice(&std::fs::read(dir.join(format!("{width}-{scene}-electron.json"))).unwrap())
+                    .unwrap();
+            let event = data["events"].as_array().unwrap().last().unwrap();
+            assert!(event["hover"].is_string());
+            let x = event["x"].as_f64().unwrap();
+            let y = event["y"].as_f64().unwrap();
+            let height = height.parse::<f64>().unwrap();
+            cx.spawn(async move |_, _| {
+                gpui::Timer::after(std::time::Duration::from_millis(120)).await;
+                let win = hover(x, y, height);
+                gpui::Timer::after(std::time::Duration::from_millis(80)).await;
+                let view = win.contentView().unwrap();
+                for child in view.subviews().iter() {
+                    child.setNeedsDisplay(true);
+                    child.displayIfNeeded();
+                }
+                win.display();
+            })
+            .detach();
+        }
         if matches!(scene.as_str(), "reset" | "multiline") {
             let data: Value =
                 serde_json::from_slice(&std::fs::read(dir.join(format!("{width}-{scene}-electron.json"))).unwrap())
@@ -62,4 +85,27 @@ fn main() {
         ui.sync(w, cx);
         ui
     });
+}
+
+// Dispatch only to this fixture's content view. The system pointer and other windows stay untouched.
+#[cfg(target_os = "macos")]
+fn hover(x: f64, y: f64, height: f64) -> objc2::rc::Retained<objc2_app_kit::NSWindow> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let win = app.windows().iter().find(|w| w.frame().size.height == height).unwrap();
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::MouseMoved,
+        NSPoint::new(x,height-y),
+        NSEventModifierFlags::empty(),
+        0.,
+        win.windowNumber(),
+        None,
+        0,
+        0,
+        0.,
+    ).unwrap();
+    win.contentView().unwrap().hitTest(event.locationInWindow()).unwrap().mouseMoved(&event);
+    win
 }

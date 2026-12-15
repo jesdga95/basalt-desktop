@@ -13,8 +13,7 @@ pub type Slot = Rc<RefCell<Preview>>;
 fn active(s: &State) -> bool {
     s.page == Page::Chat
         && s.panel == Panel::Files
-        && s.modal.is_none()
-        && !s.menu
+        && matches!(s.modal.as_deref(), None | Some("chat-options"))
         && s.data("preview-html").is_string()
         && !s.data("viewer")["too_large"].as_bool().unwrap_or(false)
         && html(s)

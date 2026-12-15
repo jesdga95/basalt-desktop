@@ -42,6 +42,11 @@ function draw(){
  const rect=a=>a?a.map(n=>Math.round(n*100)/100).join(", "):"Missing"
  const anchors=Object.entries(c.anchors),bad=anchors.filter(([k,v])=>v.delta===null||v.delta>1)
  main.querySelector("#audit").innerHTML='<p>'+c.width+' × '+c.height+' · '+c.difference+'% of crop pixels differ by more than 12 channel levels · '+bad.length+' missing or displaced anchors over 1 px · '+c.controls+' reference controls</p><p>Differences include the caret, scrollbars, window corners and font rasterization. A low difference does not certify behavior.</p><p>'+["electron.png","gpui.png","electron.json","gpui.json","audit.json"].map(f=>'<a href="'+c.path+'-'+f+'">'+f+'</a>').join(' &nbsp; ')+'</p>'+table(["Anchor","Electron x, y, w, h","GPUI x, y, w, h","Largest Δ"],anchors.map(([k,v])=>[k,rect(v.electron),rect(v.gpui),v.delta===null?"Missing":v.delta.toFixed(2)]))+'<h2>Visible reference icons</h2>'+table(["Icon","Bounds","Color","Stroke","Crop difference"],c.icons.map(i=>[esc(i.name),rect(i.box),esc(i.color),esc(i.stroke),i.blank?"Blank in GPUI":i.difference+"%"]))
+ const fills=Object.entries(c.paint||{})
+ if(fills.length){
+   const swatch=rgb=>{const hex="#"+rgb.map(v=>v.toString(16).padStart(2,"0")).join("");return '<span style="background:'+hex+';border:1px solid #555;display:inline-block;width:16px;height:12px"></span> '+hex}
+   main.querySelector("#audit").insertAdjacentHTML("beforeend","<h2>Control backgrounds</h2>"+table(["Control","Electron","GPUI"],fills.map(([name,pair])=>[esc(name),...pair.map(swatch)])))
+ }
  }
  render()
 }

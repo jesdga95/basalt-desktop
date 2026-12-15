@@ -53,6 +53,7 @@ gpui = { version = "0.2.2", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility","NSWorkspace"] }
 wry = { version = "0.53", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
@@ -61,3 +62,8 @@ windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win
 [profile.release]
 strip = true
 opt-level = "s"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSArray"] }

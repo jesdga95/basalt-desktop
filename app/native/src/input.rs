@@ -109,6 +109,10 @@ impl Input {
         }
     }
 
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.buffer.select(0..self.text().len());
+        self.reveal(cx);
+    }
     pub fn placeholder(&mut self, hint: impl Into<String>, cx: &mut Context<Self>) {
         let hint = hint.into();
         if self.placeholder.as_ref() != hint {

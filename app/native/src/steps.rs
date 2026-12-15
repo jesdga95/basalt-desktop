@@ -124,19 +124,22 @@ pub fn loading(elapsed: f32) -> impl IntoElement {
 }
 
 pub fn hexagon(color: u32) -> impl IntoElement {
+    status_hexagon(color, 10., 11.)
+}
+pub fn status_hexagon(color: u32, width: f32, height: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
             let mut path = PathBuilder::fill();
             for (i, (x, y)) in HEX.iter().enumerate() {
-                let p = b.origin + point(px(*x), px(*y));
+                let p = b.origin + point(px(*x * width / 10.), px(*y * height / 11.));
                 if i == 0 { path.move_to(p) } else { path.line_to(p) }
             }
             path.close();
             w.paint_path(path.build().expect("hexagon"), rgb(color));
         },
     )
-    .w(px(10.))
-    .h(px(11.))
+    .w(px(width))
+    .h(px(height))
     .flex_none()
 }

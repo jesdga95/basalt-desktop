@@ -102,12 +102,13 @@ impl Desktop {
 // queue another click for mouse-up after that dismissal has re-rendered it.
 pub fn menu_trigger(
     cx: &Cx,
-    id: &'static str,
+    id: impl Into<SharedString>,
     body: Div,
     open: bool,
     show: impl Fn(&mut State) + 'static,
 ) -> Stateful<Div> {
-    if open { body.measure(id, cx).id(id).cursor_pointer() } else { action(cx, id, body, show) }
+    let id = id.into();
+    if open { body.measure(id.clone(), cx).id(id).cursor_pointer() } else { action(cx, id, body, show) }
 }
 pub fn popover(content: Div, cx: &Cx) -> Div {
     col()

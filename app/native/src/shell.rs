@@ -1,6 +1,5 @@
 use super::*;
 use Page::*;
-use chrono::{Local, TimeZone};
 pub const SIDE: u32 = 0x141517;
 pub const CARD: u32 = 0x18191c;
 pub const HOVER: u32 = 0x26272c;
@@ -9,6 +8,32 @@ pub const GREEN: u32 = 0x7fbf8e;
 pub const RED: u32 = 0xe0786c;
 pub fn icon(name: &'static str) -> Svg {
     svg().path(name).size(px(17.)).flex_none().text_color(rgb(0x676a71))
+}
+// Measure against the final flex allocation so a long line ends with a complete ellipsis.
+pub(super) fn ellipsized(value: String, family: &'static str, size: f32, color: u32) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let shape = |text: SharedString| {
+                let mut run = window.text_style().to_run(text.len());
+                run.font = font(family);
+                run.color = rgb(color).into();
+                window.text_system().shape_line(text, px(size), &[run], None)
+            };
+            let line = shape(value.into());
+            if line.width <= bounds.size.width {
+                return line;
+            }
+            let dots = shape("…".into());
+            let end = line.index_for_x(bounds.size.width - dots.width).unwrap_or(0);
+            shape(format!("{}…", &line.text[..end]).into())
+        },
+        |bounds, line, window, cx| {
+            let _ = line.paint(bounds.origin, bounds.size.height, window, cx);
+        },
+    )
+    .min_w_0()
+    .flex_1()
+    .h(px(size * 1.55))
 }
 pub fn control(name: &'static str, title: impl Into<SharedString>) -> Div {
     let title = title.into();
@@ -50,132 +75,10 @@ pub fn code_block(body: &str) -> Div {
         },
     ))
 }
-fn nav_item(name: &'static str, title: &'static str, active: bool) -> Div {
-    row()
-        .px(px(12.))
-        .gap(px(10.))
-        .h(px(36.))
-        .rounded(px(8.))
-        .hover(|d| d.bg(rgb(CARD)))
-        .when(active, |d| d.bg(rgb(0x1e1f23)))
-        .child(icon(name).size(px(16.)))
-        .child(label(title, 15., if active { FG } else { SOFT }))
-}
-fn drag() -> Div {
+pub(super) fn drag() -> Div {
     row().h(px(52.)).flex_none().on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
 }
 impl Desktop {
-    fn sidebar(&self, window: &Window, cx: &Cx) -> Div {
-        let s = &self.s;
-        let show_logo = !cfg!(target_os = "macos") || window.is_fullscreen();
-        let mut chats = scroll("history").gap(px(2.)).pt(px(6.));
-        let today = Local::now().date_naive();
-        let mut last = "";
-        for c in list(&s.chats) {
-            let age = Local
-                .timestamp_millis_opt(c["updated"].as_i64().unwrap_or_default())
-                .single()
-                .map_or(2, |d| (today - d.date_naive()).num_days());
-            let group = if age <= 0 {
-                "Today"
-            } else if age == 1 {
-                "Yesterday"
-            } else {
-                "Earlier"
-            };
-            if last != group {
-                chats = chats.child(label(group, 12., MUTED).px(px(10.)).mt(px(18.)).mb(px(5.)));
-                last = group
-            }
-            let id = text(&c["id"]).to_owned();
-            let title = text(&c["title"]);
-            chats = chats.child(
-                row()
-                    .group("recent")
-                    .rounded(px(8.))
-                    .h(px(40.))
-                    .hover(|d| d.bg(rgb(CARD)))
-                    .when(s.chat.id == id && s.page == Chat, |d| d.bg(rgb(0x1e1f23)))
-                    .flex_none()
-                    .child(action(
-                        cx,
-                        SharedString::from(format!("chat-{id}")),
-                        label(
-                            if title.is_empty() { "New chat".to_owned() } else { title.to_owned() },
-                            15.,
-                            if s.chat.id == id && s.page == Chat { FG } else { SOFT },
-                        )
-                        .pl(px(12.))
-                        .py(px(8.))
-                        .truncate()
-                        .flex_1()
-                        .min_w_0(),
-                        move |s| s.open_chat(id.clone()),
-                    ))
-                    .child({
-                        let c = c.clone();
-                        action(
-                            cx,
-                            SharedString::from(format!("options-{}", c["id"])),
-                            control("dots", "").opacity(0.).group_hover("recent", |d| d.opacity(1.)),
-                            move |s| {
-                                s.modal = Some("chat-options".into());
-                                s.fields.insert("rename", text(&c["title"]).into());
-                                s.cache.insert("selected-chat".into(), c.clone());
-                                s.focus = Some("rename")
-                            },
-                        )
-                    }),
-            );
-        }
-        col()
-            .measure("sidebar", cx)
-            .w(px(if compact_panel(s, window) { 220. } else { 260. }))
-            .h_full()
-            .flex_none()
-            .bg(rgb(SIDE))
-            .px(px(10.))
-            .gap(px(2.))
-            .pb(px(6.))
-            .child(
-                drag()
-                    .pl(px(if show_logo { 6. } else { 88. }))
-                    .gap(px(10.))
-                    .when(show_logo, |d| d.child(img(self.logo.clone()).size(px(28.))))
-                    .child(label("Basalt", 15., FG).font_family("BasaltSemibold"))
-                    .child(div().flex_1())
-                    .child(action(cx, "hide", control("side", ""), |s| s.side_off = true)),
-            )
-            .child(action(cx, "new", nav_item("plusc", "New chat", false), |s| s.open_chat(String::new())))
-            .children(
-                [(Models, "cube", "Models"), (Engine, "gauge", "Engine")]
-                    .into_iter()
-                    .map(|(page, i, title)| action(cx, title, nav_item(i, title, s.page == page), move |s| s.go(page))),
-            )
-            .child(chats)
-            .child(
-                row()
-                    .py(px(10.))
-                    .child(action(
-                        cx,
-                        "machines",
-                        control(if s.machine["kind"] == "local" { "laptop" } else { "server" }, s.name().to_owned())
-                            .child(steps::hexagon(if !s.connected {
-                                RED
-                            } else if s.server["state"] == "running" {
-                                GREEN
-                            } else if s.server["state"] == "starting" {
-                                ACCENT
-                            } else {
-                                0x62646a
-                            }))
-                            .min_w_0()
-                            .flex_1(),
-                        State::toggle_servers,
-                    ))
-                    .child(action(cx, "settings", control("gear", ""), |s| s.go(Settings))),
-            )
-    }
     pub fn shell(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
         let title = if s.page != Chat || s.chat.turns.is_empty() {
@@ -225,12 +128,8 @@ impl Desktop {
             .pr(px(12.))
             .gap(px(12.))
             .when(s.side_off, |d| {
-                d.pl(px(if window.is_fullscreen() { 12. } else { 92. })).child(action(
-                    cx,
-                    "expand",
-                    control("side", "").size(px(36.)).mr(px(4.)),
-                    |s| s.side_off = false,
-                ))
+                d.pl(px(if cfg!(target_os = "macos") && !window.is_fullscreen() { 92. } else { 12. }))
+                    .child(self.side_toggle(true, cx))
             })
             .child(heading)
             .child(
@@ -264,51 +163,15 @@ impl Desktop {
                 }),
             ));
         if s.menu && !s.side_off {
-            let content = col()
-                .child(label("Servers", 12., SOFT).px(px(9.)).py(px(4.)))
-                .children(list(&s.machines).iter().enumerate().map(|(i, m)| {
-                    let current = m["id"] == s.machine["id"];
-                    let status = s.server_status(m);
-                    let kind = if m["kind"] == "local" { "laptop" } else { "server" };
-                    let color = match status {
-                        "Offline" | "failed" => RED,
-                        "starting" => ACCENT,
-                        "stopped" | "" => 0x62646a,
-                        _ => GREEN,
-                    };
-                    let body = row()
-                        .gap(px(10.))
-                        .rounded(px(6.))
-                        .px(px(10.))
-                        .h(px(36.))
-                        .hover(|d| d.bg(rgb(HOVER)))
-                        .when(current, |d| d.bg(rgb(HOVER)))
-                        .child(icon("check").size(px(15.)).text_color(rgb(ACCENT)).when(!current, |d| d.opacity(0.)))
-                        .child(icon(kind))
-                        .child(label(text(&m["name"]).to_owned(), 14., FG).flex_1().min_w_0().truncate())
-                        .child(steps::hexagon(color));
-                    let m = m.clone();
-                    action(cx, ("machine", i), body, move |s| s.select(m.clone()))
-                }))
-                .when(s.can_add_local(), |d| {
-                    d.child(action(cx, "local", control("laptop", "Use this PC"), State::local))
-                })
-                .child(div().h(px(1.)).my(px(6.)).bg(rgb(HOVER)))
-                .child(action(cx, "add", control("plus", "Add server").h(px(36.)), State::add_server));
-            root = root.child(
-                div()
-                    .absolute()
-                    .measure("server-menu", cx)
-                    .bottom(px(60.))
-                    .left(px(10.))
-                    .w(px(300.))
-                    .child(overlays::popover(content, cx).bg(rgb(SIDE)).border_1().border_color(rgb(HOVER))),
-            );
+            root = root.child(self.servers(window, cx));
         }
         root = root.child(self.toast_layer(window, cx));
         if let Some(mode) = s.modal.as_deref() {
-            if matches!(mode, "mode" | "think" | "plus" | "branches" | "git-menu") {
+            if matches!(mode, "mode" | "think" | "plus" | "branches" | "git-menu" | "chat-options") {
                 return root;
+            }
+            if matches!(mode, "rename-chat" | "delete-chat") {
+                return root.child(self.history_dialog(mode, cx));
             }
             if matches!(mode, "server-folder" | "server-pack" | "folder" | "attach") {
                 return root.child(self.picker_view(mode, window, cx));
@@ -333,7 +196,6 @@ impl Desktop {
                 m if m.starts_with("bench-") => self.bench_dialog(mode, cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
-                "chat-options" | "delete-chat" => self.chat_dialog(mode, cx),
                 _ => self.server_dialog(mode, cx),
             };
             root = root.child(

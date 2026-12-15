@@ -52,6 +52,12 @@ painted text ends so a clipped target cannot pass on row geometry alone. The cha
 cover the title bar, folder selection, composer growth and both permissions choices.
 The interaction replay also checks closing a menu by clicking its trigger again.
 
+The sidebar replay uses the measured chat, dots, menu, dialog, navigation and server
+coordinates at both widths. The fixture delivers mouse movement to its own AppKit view.
+Hover checks sample both images inside the same control with a tolerance of two channel
+levels. Compare the active page, compact width, long titles and server statuses separately.
+The frameless reference lacks native traffic lights. Test macOS full screen separately.
+
 Files and Git checks cover the tree, source and image views, HTML, project status,
 branch and action menus, and history. Image captures wait for painted content.
 Native replays exercise the asynchronous image path and stop destructive Git actions

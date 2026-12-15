@@ -8,7 +8,10 @@ pub fn fixture(dir: &std::path::Path) -> Value {
 pub fn load(s: &mut State, f: &Value, scene: &str) {
     let a = &f["answers"];
     s.machine = f["machine"].clone();
-    s.machines = json!([s.machine]);
+    s.machines = f["machines"].clone();
+    for (id, peek) in f["peeks"].as_object().unwrap() {
+        s.cache.insert(format!("peek-{id}"), peek.clone());
+    }
     s.connected = true;
     s.server = a["/m/v1/server"].clone();
     s.frame = f["frame"].clone();
@@ -24,7 +27,21 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
     s.page = Page::Chat;
     s.cache.insert("git".into(), a["/a/v1/folders/demo/git"].clone());
     match scene {
-        "recent" | "chat-title" => (),
+        "recent" | "chat-title" | "hover-new" | "hover-hide" | "hover-models" | "hover-engine" | "hover-chat"
+        | "hover-dots" | "hover-settings" | "hover-machine" => (),
+        "compact-sidebar" => s.panel = Panel::Salty,
+        "models-active" | "hover-current" => s.page = Page::Models,
+        "engine-active" => s.page = Page::Engine,
+        "hidden-sidebar" | "hover-expand" => s.side_off = true,
+        "chat-menu" | "hover-rename" | "hover-delete" | "rename-chat" | "empty-name" | "delete-chat" => {
+            s.open_chat_menu("demo");
+            if matches!(scene, "rename-chat" | "empty-name" | "delete-chat") {
+                s.chat_action(scene == "delete-chat");
+                if scene == "empty-name" {
+                    s.fields.insert("rename", " ".into());
+                }
+            }
+        }
         "no-folder" | "selected-folder" | "compose" | "compose-lines" | "permissions" | "automatic" | "thinking" => {
             s.chat = Default::default();
             s.cache.remove("git");
@@ -56,7 +73,7 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
                 s.cache.insert("git-error".into(), json!("not a git repository"));
             }
         }
-        "server" => {
+        "server" | "hover-server" | "hover-add" => {
             s.menu = true;
             s.cache.insert("git".into(), f["dirty"].clone());
         }
