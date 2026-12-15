@@ -35,7 +35,7 @@ export interface Transfer {
 /** One piece the setup fetches, with bytes done and total. */
 export interface SetupLane { id: string; label: string; detail: string; done: number; total: number; state: string; step?: string }
 /** The Manager's one-click setup: idle, running, done or failed, at a step (fetch, config, start, load, ready). */
-export interface SetupState { state: string; step?: string; model?: string; alias?: string; error?: string | null; lanes: SetupLane[] }
+export interface SetupState { state: string; step?: string; model?: string; alias?: string; error?: string | null; lanes: SetupLane[]; engine_only?: boolean; already?: boolean }
 
 /** The box's hardware from the Manager's sampler (manager/src/sample.rs), engine running or not. */
 export interface GpuNow { index: number; name: string; vram_mib: number; used_mib: number; util: number | null; power_w: number | null; temp_c: number | null; engine_mib: number | null }

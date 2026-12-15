@@ -264,6 +264,65 @@ describe("the full list inside onboarding", () => {
   it("no first-run link goes to a main page before the setup finishes", () => {
     const src = readFileSync("src/renderer/views/first.ts", "utf8");
     const dest = [...src.matchAll(/shell\.go\(([^)]*)\)/g)].map((m) => m[1]);
-    expect(dest).toEqual(['"machines", "remote"', '"chat"']);
+    expect(dest).toEqual(['"machines", "remote"', '"models"', '"chat"']);
+  });
+});
+
+describe("setting up without a model", () => {
+  const posts = (): unknown[] => api.manager.request.mock.calls.filter((c) => c[0] === "POST" && String(c[1]).startsWith("/m/v1/setup")).map((c) => c[2]);
+  const lane = (id: string, label: string, detail: string, done: number, total: number, state: string) => ({ id, label, detail, done, total, state });
+
+  it("has a quiet link beside Choose another model, and in the model list; it asks for the engine only, with no setup index", async () => {
+    const v = await open("server");
+    expect(text(v.el, "[data-nomodel]")).toBe("Set up without a model");
+    expect(v.el.querySelector(".actions [data-models] + [data-nomodel]")).not.toBeNull();
+    api.manager.request.mockClear();
+    (v.el.querySelector("[data-nomodel]") as HTMLElement).click();
+    await tick();
+    expect(posts()).toEqual([{ engine_only: true }]);
+    v.unmount?.();
+    const l = await open("server");
+    (l.el.querySelector("[data-models]") as HTMLElement).click();
+    await tick();
+    expect(l.el.querySelector(".links [data-nomodel]")).not.toBeNull();
+    l.unmount?.();
+  });
+
+  it("offers the packs already on the machine when there are some", async () => {
+    const v = await open("server");
+    (routes["/m/v1/models"] as { local: unknown[] }).local = [{ file: "x.bpk", dir: "/models", path: "/models/x.bpk", size: 1, writable: true }];
+    v.unmount?.();
+    const w = firstView(); document.body.innerHTML = ""; document.body.append(w.el); w.mount?.(); await tick();
+    expect(text(w.el, "[data-nomodel]")).toBe("Use the packs already on “server”");
+    w.unmount?.();
+  });
+
+  it("shows no model row and no load row, finishes on Continue and leaves for the Models page only on the click", async () => {
+    go.mockClear();
+    const v = await open("server");
+    S.setup = { state: "running", step: "fetch", engine_only: true, lanes: [lane("engine-v1", "Engine v1", "engine", 0.1e9, 0.4e9, "running"), lane("cuda", "CUDA 13 libraries", "", 0, 0.8e9, "running")] };
+    v.update("setup");
+    expect([...v.el.querySelectorAll(".part .pl")].map((n) => n.textContent)).toEqual(["Engine v1", "NVIDIA CUDA 13 libraries"]);
+    expect(v.el.textContent).not.toMatch(/Load into/);
+    S.setup = { ...S.setup, state: "done", step: "ready", lanes: S.setup.lanes.map((l) => ({ ...l, state: "done", done: l.total })) };
+    v.update("setup");
+    expect(text(v.el, "h1")).toBe("The engine is ready on “server”.");
+    expect(text(v.el, ".lede")).toContain("Models page");
+    expect(go).not.toHaveBeenCalled();
+    (v.el.querySelector("[data-continue]") as HTMLElement).click();
+    await tick();
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(go).toHaveBeenCalledWith("models");
+    expect(v.el.querySelector("#rate")).toBeNull();
+    v.unmount?.();
+  });
+
+  it("says when the engine and libraries were already installed", async () => {
+    const v = await open("server");
+    S.setup = { state: "done", step: "ready", engine_only: true, already: true, lanes: [lane("engine-v1", "Engine v1", "Already installed", 0, 0, "done"), lane("cuda", "CUDA libraries", "Already installed", 0, 0, "done")] };
+    v.update("setup");
+    expect([...v.el.querySelectorAll(".part .rt")].map((n) => n.textContent)).toEqual(["Already installed", "Already installed"]);
+    expect(text(v.el, ".lede")).toMatch(/already installed, so nothing was downloaded/);
+    v.unmount?.();
   });
 });

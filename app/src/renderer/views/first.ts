@@ -222,7 +222,13 @@ export function firstView(): View {
       + `<p class="lede">${esc(there)}</p>`
       + `<div class="mcard"><div class="mtext"><h2>${esc(name)}</h2><p>${esc(facts)}</p></div><div class="size"><b>${esc(dl)}</b>${have ? "" : "to download"}</div></div>`
       + `<div class="actions"><button type="button" class="btn primary" data-primary data-setup ${loaded && !starting ? "" : "disabled"}>${starting ? `${hexLoad(13)}Starting` : `Get ${esc(short)} and start`}</button>`
-      + `<button type="button" class="quiet" data-models>Choose another model</button></div></section>`;
+      + `<button type="button" class="quiet" data-models>Choose another model</button>${noModelLink()}</div></section>`;
+  }
+
+  /** The way past the model: the engine and NVIDIA's libraries only. With packs already on the machine it says so. */
+  function noModelLink(): string {
+    const packs = !!models?.local.length;
+    return `<button type="button" class="quiet" data-nomodel ${loaded && !starting ? "" : "disabled"}>${packs ? `Use the packs already on ${esc(where())}` : "Set up without a model"}</button>`;
   }
 
   /** Every model Basalt measures for this card, fastest first; a row opens that model's can-run screen. The models that
@@ -238,7 +244,7 @@ export function firstView(): View {
       return `<button type="button" class="row${no ? " off" : ""}" data-get="${i}"><div><b>${esc(name)}</b><span>${esc(fx)}</span></div><div class="go">${no ? "" : "\u2192"}</div></button>`;
     }).join("");
     const wide = order.length > 4;
-    const links = `<button type="button" class="quiet" data-back>Back</button>`;
+    const links = `<button type="button" class="quiet" data-back>Back</button>${noModelLink()}`;
     return `<section class="screen${wide ? " wide" : ""}"><h1>Choose a model.</h1><p class="lede">Fastest first, the ones that do not fit at the end. Pick one to start; you can download more models any time later.</p>`
       + `<div class="rows${wide ? " two" : ""}">${rows || `<p class="note">No model is listed for this card.</p>`}</div>`
       + (nofit ? `<p class="err">${esc(nofit)}</p>` : "")
@@ -249,9 +255,10 @@ export function firstView(): View {
   const partsOf = (st: SetupState): PartView[] => {
     const parts: PartView[] = st.lanes.map((l) => {
       const label = /^CUDA/.test(l.label) ? `NVIDIA ${l.label}` : l.label;
-      const right = l.state === "done" ? "Done" : l.step === "unpack" ? "Unpacking" : l.step === "python" ? "Setting up Python" : partText(l.done, l.total);
+      const right = l.state === "done" ? (l.detail === "Already installed" ? "Already installed" : "Done") : l.step === "unpack" ? "Unpacking" : l.step === "python" ? "Setting up Python" : partText(l.done, l.total);
       return { id: l.id, label, right, done: l.state === "done", pct: l.state === "done" ? 100 : l.total ? Math.min(100, (l.done / l.total) * 100) : 0, wait: false, busy: false };
     });
+    if (st.engine_only) return parts;
     const loading = st.step === "load" || st.step === "start" || st.step === "config";
     const doneAll = st.state === "done";
     parts.push({ id: "load", label: `Load into the ${card()}`, right: doneAll ? "Done" : loading ? "Loading" : "Next", done: doneAll, pct: doneAll ? 100 : 0, wait: !loading && !doneAll, busy: loading && !doneAll });
@@ -264,7 +271,10 @@ export function firstView(): View {
     + (st.state === "failed" ? `<p class="err">${esc(st.error || "The setup stopped.")}</p><div class="actions"><button type="button" class="btn primary" data-primary data-setup>Try again</button><span class="note">Finished parts are kept, and downloads resume where they stopped.</span></div>` : "");
 
   /** The progress screen's headline and sentence: what is going on, or that it is done and waits for Continue. */
-  const progressText = (st: SetupState): { title: string; lede: string } => st.state === "done"
+  const progressText = (st: SetupState): { title: string; lede: string } => st.state === "done" && st.engine_only
+    ? { title: `The engine is ready on ${where()}.`,
+        lede: `${st.already ? "The engine and NVIDIA's libraries were already installed, so nothing was downloaded." : "The engine and NVIDIA's libraries are installed and checked."} Add a folder with your packs or download a model on the Models page.` }
+    : st.state === "done"
     ? { title: `Basalt is set up on ${where()}.`,
         lede: `Everything is downloaded, checked and loaded into the ${card()}. Continue when you are ready.` }
     : { title: `Setting up ${where()}.`, lede: S.machine?.kind === "local" ? "If you close Basalt, downloads pick up where they stopped next time." : `You can close this window. Setup keeps going on ${where()}.` };
@@ -396,11 +406,11 @@ export function firstView(): View {
     shown = key;
   }
 
-  async function begin(): Promise<void> {
+  async function begin(engineOnly = false): Promise<void> {
     if (starting) return;
     starting = true; draw();
     await act(async () => {
-      S.setup = await req<SetupState>("POST", "/m/v1/setup", { setup: pick });
+      S.setup = await req<SetupState>("POST", "/m/v1/setup", engineOnly ? { engine_only: true } : { setup: pick });
     });
     starting = false; draw();
   }
@@ -422,9 +432,11 @@ export function firstView(): View {
       draw();
       void act(fetchFiles).then(draw);
     }
-    if (t.closest("[data-setup]")) void begin();
+    if (t.closest("[data-setup]")) void begin(S.setup?.engine_only === true);
+    if (t.closest("[data-nomodel]")) void begin(true);
     if (t.closest("[data-recheck]")) void act(load);
     if (t.closest("[data-again]")) { (document.activeElement as HTMLElement | null)?.blur(); demo(); paint(); }
+    if (t.closest("[data-continue]") && S.setup?.engine_only) { shell.go("models"); return; }
     if (t.closest("[data-continue]")) {
       stage = "ready";
       readyName = catOf(S.setup?.model || "")?.name || cat()?.name || S.setup?.model || "The model";
