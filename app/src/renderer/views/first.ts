@@ -225,10 +225,9 @@ export function firstView(): View {
       + `<button type="button" class="quiet" data-models>Choose another model</button>${noModelLink()}</div></section>`;
   }
 
-  /** The way past the model: the engine and NVIDIA's libraries only. With packs already on the machine it says so. */
+  /** The way past the model: the engine and NVIDIA's libraries only. */
   function noModelLink(): string {
-    const packs = !!models?.local.length;
-    return `<button type="button" class="quiet" data-nomodel ${loaded && !starting ? "" : "disabled"}>${packs ? `Use the packs already on ${esc(where())}` : "Set up without a model"}</button>`;
+    return `<button type="button" class="quiet" data-nomodel ${loaded && !starting ? "" : "disabled"}>Set up without a model</button>`;
   }
 
   /** Every model Basalt measures for this card, fastest first; a row opens that model's can-run screen. The models that

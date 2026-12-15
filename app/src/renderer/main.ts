@@ -3,7 +3,7 @@
 import type { MachineInfo, MachinePeek } from "../shared/api";
 import { Convo } from "./convo";
 import { $, errText, esc, hs, html, ic, type Status } from "./dom";
-import { api, emit, handle, loadedModel, modelComing, onChange, req, resetMachine, S, type ServerStatus, type SetupState } from "./store";
+import { api, emit, handle, loadedModel, modelComing, namesModel, onChange, req, resetMachine, S, type ServerStatus, type SetupState } from "./store";
 import { chat, chatView, dayGroups } from "./views/chat";
 import { engineView } from "./views/engine";
 import { startPage } from "./startpage";
@@ -256,7 +256,9 @@ let saltyModel = "";
 function saltyEmpty(): string {
   const where = S.machine?.name ?? "a server";
   if (!loadedModel()) {
-    const start = S.machine && S.server.state !== "running" && S.server.state !== "starting" && engineInstalled;
+    const none = S.hasModel === false;
+    const start = S.machine && !none && S.server.state !== "running" && S.server.state !== "starting" && engineInstalled;
+    if (none) return `<div class="hi"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><p>Salty needs a model. The server needs a model before it can start. Add one on the Models page.</p><button type="button" class="btn" data-sgo="models">Open Models</button></div>`;
     return `<div class="hi"><img src="salty-card-rune.webp" alt="Salty, a basalt rock wizard reading a scroll"><p>Salty needs a model running on ${esc(where)}.</p>`
       + (start ? `<button type="button" class="btn" data-sstart>Start the engine</button>` : "") + `</div>`;
   }
@@ -276,6 +278,8 @@ function openSalty(): void {
     d.addEventListener("click", (e) => {
       const ask = (e.target as HTMLElement).closest<HTMLElement>("[data-ask]");
       if (ask) void salty?.send(ask.textContent || "");
+      const sgo = (e.target as HTMLElement).closest<HTMLElement>("[data-sgo]");
+      if (sgo) go(sgo.dataset.sgo as "models");
       const st = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-sstart]");
       if (st) { st.disabled = true; st.innerHTML = `${hs("starting")}Starting`; void req("POST", "/m/v1/server/start").catch((x) => toast(errText(x))).then(() => refreshServer()); }
       if ((e.target as HTMLElement).closest("[data-snew]")) resetSalty();
@@ -341,7 +345,8 @@ async function connect(): Promise<void> {
     req<{ text: string }>("GET", "/m/v1/config").catch(() => null),
     req<SetupState>("GET", "/m/v1/setup").catch(() => null),
   ]);
-  const configured = !!config && /"model"\s*:/.test(config.text);
+  const configured = !!config && namesModel(config.text);
+  if (config) { S.hasModel = configured; emit("configured"); }
   go(startPage(engine?.active, configured, setup, S.server.state === "running"));
   void chat().loadList();
 }
@@ -358,7 +363,7 @@ bindShell({ go, toast, selectMachine, loadMachines, refreshServer, salty: () => 
 
 onChange((why) => {
   view?.update(why);
-  if (salty && panel === "salty" && (why === "state" || why === "server" || why === "setup")) {
+  if (salty && panel === "salty" && (why === "state" || why === "server" || why === "setup" || why === "configured")) {
     salty.chrome();
     // the greeting names the server Salty reads, and says when there is no model to answer
     const m = loadedModel(), changed = m !== saltyModel;

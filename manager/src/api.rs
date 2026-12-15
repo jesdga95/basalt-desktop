@@ -767,20 +767,29 @@ async fn server_start(State(app): S) -> R {
 }
 
 /// Start the active engine with the config, after checking it and fetching cuBLAS if it is not there yet.
+/// What a start says when the config names no model: there is nothing to serve.
+pub(crate) const NO_MODEL: &str = "The server needs a model before it can start. Add one on the Models page.";
+
+/// Whether a config text names a model.
+fn has_model(text: &str) -> bool {
+    serde_json::from_str::<Value>(&config::strip_comments(text))
+        .is_ok_and(|v| v["models"].as_array().is_some_and(|m| m.iter().any(|e| e["model"].is_string())))
+}
+
 pub(crate) async fn start_engine(app: &App) -> Result<(), String> {
     let (tag, dir) = install::active(&app.paths).ok_or("no engine installed yet: install one from the Engine page")?;
     let st = store(app);
     let config_path = switch::config_for(&app.paths, &tag);
     let text = std::fs::read_to_string(&config_path).or_else(|_| st.read())?;
+    if !has_model(&text) {
+        return Err(NO_MODEL.into());
+    }
     let problems = config::check(&text, schema(app).as_ref(), &st.dir());
     if !problems.is_empty() {
         return Err(format!(
             "the config has problems: {}",
             problems.iter().map(|p| format!("{} {}", p.at, p.message)).collect::<Vec<_>>().join("; ")
         ));
-    }
-    if !app.paths.config().exists() {
-        return Err("there is no config yet: add a model first".into());
     }
     let (wrapper, binding) = {
         let s = app.settings.read().unwrap();
@@ -1000,6 +1009,37 @@ pub(crate) mod tests {
         let router = router(app).into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (url, "owner-secret".into(), device)
+    }
+
+    #[test]
+    fn a_config_names_a_model_only_with_a_model_file() {
+        assert!(!has_model(""));
+        assert!(!has_model("{\"version\": 2, \"models\": []}"));
+        assert!(!has_model("{\"models\": [{\"alias\": \"a\"}]}"));
+        assert!(has_model("// c\n{\"models\": [{\"alias\": \"a\", \"model\": \"/m/a.basalt\"}]}"));
+    }
+
+    #[tokio::test]
+    async fn starting_with_no_model_in_the_config_says_a_model_is_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, owner, _) = serve_for_test(dir.path()).await;
+        let paths = Paths::new(dir.path().to_path_buf());
+        let eng = paths.engines().join("v0.7.4");
+        let bin = crate::engine::source::engine_binary(&eng);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "x").unwrap();
+        crate::engine::install::activate(&paths, "v0.7.4").unwrap();
+        let c = basalt_common::fetch::client();
+        // no config file, then a config with no model
+        for text in [None, Some("{\"version\": 2, \"models\": []}\n")] {
+            if let Some(t) = text {
+                std::fs::write(paths.config(), t).unwrap();
+            }
+            let r = c.post(format!("{url}/m/v1/server/start")).bearer_auth(&owner).send().await.unwrap();
+            assert!(r.status().is_client_error());
+            let v: Value = r.json().await.unwrap();
+            assert_eq!(v["error"], NO_MODEL);
+        }
     }
 
     #[tokio::test]

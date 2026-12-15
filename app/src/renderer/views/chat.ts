@@ -101,6 +101,7 @@ function makeChat(): Chat {
     let state = "";
     if (coming && !model) state = `<p class="note">${esc(coming.name || "The model")} is loading${coming.percent != null ? `, ${Math.round(coming.percent)}%` : ""}. Your first message goes as soon as it is ready.</p>`;
     else if (!model && S.server.state === "running") state = `<p class="note">The engine runs without a model. Pick one in Models.</p><div class="acts2"><button type="button" class="btn" data-go="models">Open Models</button></div>`;
+    else if (!model && S.hasModel === false) state = `<p class="note">The server needs a model before it can start. Add one on the Models page.</p><div class="acts2"><button type="button" class="btn primary" data-go="models">Open Models</button></div>`;
     else if (!model) state = `<p class="note">The engine is not running. Start it here; you can type your first message while the model loads.</p><div class="acts2"><button type="button" class="btn primary" data-start>Start the engine</button></div>`;
     return `<div class="pick"><h2>What are we working on?</h2><p class="sub">Pick the folder ${esc(who)} works in. It reads and edits files only there.</p>${picker()}${state}</div>`;
   }
@@ -166,7 +167,7 @@ function makeChat(): Chat {
       el,
       mount: () => convo.focus(),
       update(why) {
-        if (why === "state" || why === "server") { convo.chrome(); if (!convo.turns.length) convo.draw(); }
+        if (why === "state" || why === "server" || why === "configured") { convo.chrome(); if (!convo.turns.length) convo.draw(); }
       },
     },
     convo,

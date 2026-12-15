@@ -57,12 +57,25 @@ export interface Store {
   configVersion: number;
   setup: SetupState | null;
   hardware: Hardware | null;
+  /** Whether the server's config names a model: without one there is nothing for the engine to serve, so it starts when a model is added. Null until read. */
+  hasModel: boolean | null;
 }
 
 export const S: Store = {
   machines: [], machine: null, connected: false, streamError: "",
-  server: { state: "stopped" }, frame: null, logs: [], downloads: new Map(), jobs: new Map(), configVersion: 0, setup: null, hardware: null,
+  server: { state: "stopped" }, frame: null, logs: [], downloads: new Map(), jobs: new Map(), configVersion: 0, setup: null, hardware: null, hasModel: null,
 };
+
+/** Whether a config text names a model. */
+export const namesModel = (text: string): boolean => /"model"\s*:/.test(text);
+
+/** Read whether the config names a model, and tell the views when it is known. */
+export async function refreshHasModel(): Promise<void> {
+  const c = await req<{ text: string }>("GET", "/m/v1/config").catch(() => null);
+  if (!c) return;
+  S.hasModel = namesModel(c.text);
+  emit("configured");
+}
 
 const LOG_MAX = 2000;
 const listeners = new Set<(why: string) => void>();
@@ -126,6 +139,7 @@ export function handle(m: StreamMessage): void {
     case "config": {
       S.configVersion++;
       emit("config");
+      void refreshHasModel();
       break;
     }
   }
@@ -133,7 +147,7 @@ export function handle(m: StreamMessage): void {
 
 /** Reset what belongs to one machine, after switching to another. */
 export function resetMachine(): void {
-  S.frame = null; S.logs = []; S.downloads.clear(); S.jobs.clear(); S.setup = null; S.hardware = null;
+  S.frame = null; S.logs = []; S.downloads.clear(); S.jobs.clear(); S.setup = null; S.hardware = null; S.hasModel = null;
   S.server = { state: "stopped" }; S.connected = false; S.streamError = "";
 }
 

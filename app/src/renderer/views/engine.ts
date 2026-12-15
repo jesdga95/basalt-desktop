@@ -74,6 +74,13 @@ export function engineView(): View {
   function drawTop(): void {
     const box = el.querySelector(".eng-top") as HTMLElement;
     const f = S.frame, running = S.server.state === "running" && !!f;
+    if (!running && S.hasModel === false && S.server.state !== "starting") {
+      // no model in the config: nothing to serve, so Start would only fail
+      html(box, `<div class="list"><div class="mrow two"><div><b>The server needs a model before it can start.</b><span>Add one on the Models page.</span></div>`
+        + `<div class="acts2"><button type="button" class="btn primary" data-go="models">Open Models</button></div></div></div>`
+        + doctorRows());
+      return;
+    }
     if (!running) {
       const s = S.server.state;
       const word = s === "starting" ? "The engine is starting" : s === "failed" ? "The engine stopped with an error" : "The engine is stopped";
@@ -290,6 +297,8 @@ export function engineView(): View {
 
   el.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
+    const goEl = t.closest<HTMLElement>("[data-go]");
+    if (goEl) { shell.go(goEl.dataset.go as "models"); return; }
     const srv = t.closest<HTMLElement>("[data-srv]");
     if (srv) { void serverOp(srv.dataset.srv as string); return; }
     const op = t.closest<HTMLElement>("[data-op]");
@@ -309,6 +318,7 @@ export function engineView(): View {
     el,
     mount: (arg) => { if ((arg as { versions?: boolean } | undefined)?.versions) showVersions = true; draw(); },
     update(why) {
+      if (why === "configured") { drawTop(); drawMid(); }
       if (why === "state" || why === "server") {
         drawTop();
         const now = Date.now();

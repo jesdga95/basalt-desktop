@@ -288,12 +288,12 @@ describe("setting up without a model", () => {
     l.unmount?.();
   });
 
-  it("offers the packs already on the machine when there are some", async () => {
+  it("says Set up without a model whether or not packs are on the machine, so it does not imply they are used", async () => {
     const v = await open("server");
     (routes["/m/v1/models"] as { local: unknown[] }).local = [{ file: "x.bpk", dir: "/models", path: "/models/x.bpk", size: 1, writable: true }];
     v.unmount?.();
     const w = firstView(); document.body.innerHTML = ""; document.body.append(w.el); w.mount?.(); await tick();
-    expect(text(w.el, "[data-nomodel]")).toBe("Use the packs already on “server”");
+    expect(text(w.el, "[data-nomodel]")).toBe("Set up without a model");
     w.unmount?.();
   });
 
