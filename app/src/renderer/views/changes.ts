@@ -43,6 +43,7 @@ export class Changes {
   private unfolded = new Set<string>();
   private message = "";
   private drafted = "";
+  private revision = 0;
   private drafting = false;
   private committed: { hash: string; message: string } | null = null;
   private busy = "";
@@ -78,7 +79,7 @@ export class Changes {
   /** The changes as a string, to tell when they moved on. */
   private sig(): string {
     const g = this.git;
-    return g ? [g.staged, g.unstaged].map((l) => l.map((c) => `${c.path}${c.added}${c.removed}`).join()).join("|") : "";
+    return g ? JSON.stringify([g.branch, g.staged, g.unstaged, this.revision]) : "";
   }
 
   private on(): boolean { return !!this.el?.closest(".pane.on"); }
@@ -88,9 +89,11 @@ export class Changes {
     const before = this.sig();
     try { this.git = await this.host.req<Git>("GET", `${this.host.base()}/git`); this.err = ""; } catch (e) { this.git = null; this.err = errText(e); }
     const g = this.git;
+    // Equal line counts can hide a second edit. Keep only immutable commit diffs across refreshes.
+    const previous = new Map(this.diffs);
+    for (const k of previous.keys()) if (!k.startsWith("c:")) this.diffs.delete(k);
     if (g && this.sig() !== before) {
       // the diffs and the drafted message were for other changes
-      for (const k of [...this.diffs.keys()]) if (!k.startsWith("c:")) this.diffs.delete(k);
       if (this.message === this.drafted) this.message = "";
       this.drafted = "";
       if (g.staged.length || g.unstaged.length) this.committed = null;
@@ -100,6 +103,11 @@ export class Changes {
       if (first) this.unfolded.add(first);
     }
     await Promise.all([...this.unfolded].filter((k) => !k.startsWith("c:") && this.listed(k) && !this.diffs.has(k)).map((k) => this.loadDiff(k)));
+    if ([...this.diffs].some(([k, diff]) => previous.has(k) && previous.get(k) !== diff)) {
+      this.revision++;
+      if (this.message === this.drafted) this.message = "";
+      this.drafted = "";
+    }
     if (g && this.view === "history") await this.loadHistory(true);
     if (this.on()) void this.draft();
   }

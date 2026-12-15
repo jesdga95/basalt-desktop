@@ -6,6 +6,7 @@ fn codes(c: &[Change]) -> Vec<(&str, &str)> {
 
 async fn repo(p: &Path) {
     git(p, &["init", "-q", "-b", "main"]).await.unwrap();
+    git(p, &["config", "core.autocrlf", "false"]).await.unwrap();
     git(p, &["config", "user.name", "Test"]).await.unwrap();
     git(p, &["config", "user.email", "test@example.com"]).await.unwrap();
 }
@@ -91,18 +92,18 @@ async fn paths_stay_inside_the_folder_and_are_read_literally() {
     std::fs::create_dir(&p).unwrap();
     repo(&p).await;
     write(&p, "a.txt", "one\n");
-    write(&p, "*.txt", "star\n");
+    write(&p, "[a].txt", "star\n");
     for bad in ["../x", "/etc/passwd"] {
         assert!(stage(&p, &s(&[bad])).await.is_err(), "{bad}");
         assert!(discard(&p, &s(&[bad])).await.is_err(), "{bad}");
         assert!(diff(&p, bad, false).await.is_err(), "{bad}");
     }
     assert!(stage(&p, &[]).await.is_err());
-    // "*.txt" is a file name, not a pattern for every text file
-    stage(&p, &s(&["*.txt"])).await.unwrap();
-    assert_eq!(codes(&status(&p).await.unwrap().staged), [("*.txt", "A")]);
+    // "[a].txt" is a file name, not a pattern for every text file
+    stage(&p, &s(&["[a].txt"])).await.unwrap();
+    assert_eq!(codes(&status(&p).await.unwrap().staged), [("[a].txt", "A")]);
     discard(&p, &s(&["a.txt"])).await.unwrap();
-    assert!(!p.join("a.txt").exists() && p.join("*.txt").exists());
+    assert!(!p.join("a.txt").exists() && p.join("[a].txt").exists());
 }
 
 #[tokio::test]
@@ -289,4 +290,31 @@ async fn a_folder_inside_a_repository_sees_only_its_own_files() {
     assert_eq!(codes(&status(root).await.unwrap().unstaged), [("top.txt", "M")]);
     let head = &log(&p, 0, 1).await.unwrap().commits[0];
     assert_eq!(show(&p, &head.hash).await.unwrap().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["app.ts"]);
+}
+
+#[tokio::test]
+async fn subfolder_commit_leaves_unseen_staging_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    repo(root).await;
+    let web = root.join("web");
+    std::fs::create_dir(&web).unwrap();
+    write(root, "outside.txt", "one\n");
+    write(&web, "inside.txt", "one\n");
+    commit(root, "initial", true).await.unwrap();
+    write(root, "outside.txt", "two\n");
+    stage(root, &s(&["outside.txt"])).await.unwrap();
+    write(&web, "inside.txt", "two\n");
+    let visible = status(&web).await.unwrap();
+    assert!(visible.staged.is_empty());
+    assert_eq!(visible.unstaged.len(), 1);
+    for all in [true, false] {
+        assert!(commit(&web, "only web", all).await.unwrap_err().contains("outside"));
+        let staged = git(root, &["diff", "--cached", "--name-only"]).await.unwrap();
+        assert_eq!(staged.trim(), "outside.txt");
+    }
+    unstage(root, &s(&["outside.txt"])).await.unwrap();
+    commit(&web, "only web", true).await.unwrap();
+    let taken = git(root, &["show", "--name-only", "--format=", "HEAD"]).await.unwrap();
+    assert_eq!(taken.trim(), "web/inside.txt");
 }

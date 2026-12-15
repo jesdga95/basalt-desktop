@@ -265,6 +265,17 @@ pub async fn commit(dir: &Path, message: &str, all: bool) -> Result<String, Stri
     if message.trim().is_empty() {
         return Err("write a commit message".into());
     }
+    // Commit consumes the whole index. Check it before changing anything, including both ends of a rename.
+    let prefix = git(dir, &["rev-parse", "--show-prefix"]).await?;
+    let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+    if !prefix.is_empty() {
+        let staged = git(dir, &["diff", "--cached", "--no-relative", "--no-renames", "--name-only", "-z"]).await?;
+        if staged.split_terminator('\0').any(|path| !path.starts_with(prefix)) {
+            return Err(
+                "Files outside this folder are staged. Review them at the repository root before committing.".into()
+            );
+        }
+    }
     if all {
         git(dir, &["add", "-A", "--", "."]).await?;
     } else if yes(dir, &["diff", "--cached", "--quiet"]).await {
