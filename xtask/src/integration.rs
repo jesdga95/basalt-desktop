@@ -72,11 +72,13 @@ pub fn test(target: &Path) -> Result<()> {
     run(cargo("build").args(["-p", "basalt-manager", "-p", "basalt-fake-engine"]))?;
     let bin = target.join("debug");
     let temp = tempfile::Builder::new().prefix("basalt-session-").tempdir()?;
-    // Keep the same path form as the Windows folder picker, without a verbatim prefix.
-    #[cfg(windows)]
-    let root = std::path::absolute(temp.path())?;
-    #[cfg(not(windows))]
     let root = temp.path().canonicalize()?;
+    // Expand short names, then match the directory browser's ordinary drive paths.
+    #[cfg(windows)]
+    let root = match root.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(path) if !path.starts_with("UNC") => std::path::PathBuf::from(path),
+        _ => root,
+    };
     let port = fixture(&root, &bin)?;
     let command = || {
         let mut cmd = Command::new(bin.join(format!("basalt-manager{EXE}")));
