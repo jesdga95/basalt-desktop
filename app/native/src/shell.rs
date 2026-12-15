@@ -219,7 +219,7 @@ impl Desktop {
                 "model-settings" => self.model_editor(cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
-                "chat-options" | "delete-chat" | "think" | "mode" => self.chat_dialog(mode, cx),
+                "plus" | "chat-options" | "delete-chat" | "think" | "mode" => self.chat_dialog(mode, cx),
                 _ => self.server_dialog(mode, cx),
             };
             root = root.child(

@@ -36,7 +36,9 @@ impl State {
         );
     }
     fn add_attachment(&mut self, file: V) {
-        if file["image"].is_string() && self.server["health"]["images"] == false {
+        if file["image"].is_string()
+            && !self.model_images(self.chat_model()).unwrap_or(self.server["health"]["images"] != false)
+        {
             self.error = "The loaded model does not read images.".into();
             return;
         }

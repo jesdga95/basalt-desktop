@@ -17,7 +17,7 @@ void app.whenReady().then(() => {
   const service = new Service({...opts,codec:keychainCodec(safeStorage)});
   const agent = new AgentProcess(opts);
   const binary = path.join(root,"native","target","debug",process.platform === "darwin" ? "Basalt.app/Contents/MacOS/Basalt" : process.platform === "win32" ? "basalt-desktop.exe" : "basalt-desktop");
-  const child = spawn(binary,[],{stdio:["pipe","pipe","inherit"]});
+  const child = spawn(binary,[],{env:{...process.env,BASALT_NATIVE_PROFILE:profile},stdio:["pipe","pipe","inherit"]});
   const session = new Session(service,agent,packet => {
     if (child.stdin.writable) child.stdin.write(JSON.stringify(packet)+"\n");
   });

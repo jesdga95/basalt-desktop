@@ -122,6 +122,9 @@ impl Desktop {
         })
         .detach();
         let mut ui = Self::build(window, cx, Box::new(io::stdout()));
+        if let Some(profile) = std::env::var_os("BASALT_NATIVE_PROFILE") {
+            ui.s.load_composer(std::path::PathBuf::from(profile).join("composer.json"));
+        }
         ui.s.begin();
         ui.sync(window, cx);
         ui
@@ -246,6 +249,7 @@ impl Desktop {
         }
     }
     fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.inputs["message"].update(cx, |i, cx| i.placeholder(self.s.message_hint(), cx));
         for (&k, e) in &self.inputs {
             let val = self.s.field(k);
             if e.read(cx).text() != val {

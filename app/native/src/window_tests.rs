@@ -517,3 +517,32 @@ fn cache_limit_opens_the_config_for_review(cx: &mut TestAppContext) {
         assert_eq!(s.config["text"], "{}");
     });
 }
+
+#[gpui::test]
+fn model_menu_and_thinking_level_follow_the_selected_model(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.server=json!({"state":"running"});
+        ui.s.frame=json!({"models":[{"id":"first","status":{"value":"loaded"}},{"id":"second","reasoning":{"supported_efforts":["high","none"]}}]});
+        ui.s.modal=Some("plus".into());
+        ui.sync(w,cx)
+    }));
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.pick_model("second");
+            ui.s.modal = Some("think".into());
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.choose_composer("think", "high");
+            ui.sync(w, cx);
+            assert_eq!(ui.s.level_label(), "High");
+            assert_eq!(ui.s.model(), "first");
+            assert_eq!(ui.s.chat_model(), "second");
+        })
+    });
+}

@@ -3,6 +3,7 @@ pub mod cache_settings;
 pub mod changes;
 pub mod chat;
 pub mod checks;
+pub mod composer;
 pub mod demo;
 pub mod downloads;
 pub mod engine;

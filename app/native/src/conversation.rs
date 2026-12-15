@@ -3,7 +3,7 @@ use basalt_desktop::chat::{edit_key, held};
 impl Desktop {
     fn empty_chat(&self, cx: &Cx) -> Div {
         let s = &self.s;
-        let who = if s.model().is_empty() { "the model" } else { s.model() };
+        let who = if s.chat_model().is_empty() { "the model" } else { s.chat_model() };
         let start = s.configured() && s.server["state"] != "running" && s.server["state"] != "starting";
         col()
             .w_full()
@@ -30,11 +30,11 @@ impl Desktop {
                         s.picker("folder")
                     })),
             )
-            .when(s.model().is_empty(), |d| {
+            .when(s.chat_model().is_empty(), |d| {
                 d.child(label(
                     if start {
                         "The engine is not running."
-                    } else if s.server["state"] == "starting" {
+                    } else if s.model_coming() {
                         "The model is loading. Your first message goes as soon as it is ready."
                     } else {
                         "Pick a model in Models."
@@ -43,7 +43,9 @@ impl Desktop {
                     SOFT,
                 ))
                 .when(start, |d| d.child(row().child(button(cx, "Start the engine", |s| s.server_op("start")))))
-                .when(!start, |d| d.child(row().child(button(cx, "Open Models", |s| s.go(Page::Models)))))
+                .when(!start && !s.model_coming(), |d| {
+                    d.child(row().child(button(cx, "Open Models", |s| s.go(Page::Models))))
+                })
             })
     }
     pub fn turn(&self, salty: bool, i: usize, end: usize, cx: &Cx) -> Div {
@@ -267,26 +269,18 @@ impl Desktop {
                         row()
                             .gap(px(3.))
                             .when(!salty, |d| {
-                                d.child(action(cx, "attach", control("plus", ""), |s| s.picker("attach")))
+                                d.child(action(cx, "plus", control("plus", ""), |s| s.modal = Some("plus".into())))
                                     .child(action(
                                         cx,
                                         "mode",
                                         control("hand", if s.field("mode") == "auto" { "Auto" } else { "Ask" }),
                                         |s| s.modal = Some("mode".into()),
                                     ))
-                                    .child(action(
-                                        cx,
-                                        "think",
-                                        control(
-                                            "bulb",
-                                            if s.field("think").is_empty() {
-                                                "Thinking".to_owned()
-                                            } else {
-                                                s.field("think").to_owned()
-                                            },
-                                        ),
-                                        |s| s.modal = Some("think".into()),
-                                    ))
+                                    .when(!s.chat_model().is_empty(), |d| {
+                                        d.child(action(cx, "think", control("bulb", s.level_label()), |s| {
+                                            s.modal = Some("think".into())
+                                        }))
+                                    })
                             })
                             .child(div().flex_1())
                             .when(c.streaming, |d| {
@@ -322,37 +316,52 @@ impl Desktop {
     }
     pub fn chat_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
         let s = &self.s;
-        if matches!(mode, "mode" | "think") {
-            let kind = if mode == "mode" { "mode" } else { "think" };
-            let mut opts = vec![("ask", "Ask for edits"), ("auto", "Auto")];
-            if kind == "think" {
-                opts = vec![("off", "Off")];
-                if let Some(row) = list(&s.frame["models"]).iter().find(|v| v["id"] == s.model()) {
-                    for pair in [
-                        ("minimal", "Minimal"),
-                        ("low", "Low"),
-                        ("medium", "Medium"),
-                        ("high", "High"),
-                        ("xhigh", "Extra high"),
-                        ("max", "Max"),
-                    ] {
-                        if list(&row["reasoning"]["supported_efforts"]).iter().any(|v| v == pair.0) {
-                            opts.push(pair)
-                        }
-                    }
-                }
-                if opts.len() == 1 {
-                    opts.push(("on", "On"))
-                }
+        if mode == "plus" {
+            let models = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).collect::<Vec<_>>();
+            let mut d = col().gap(px(6.));
+            if models.len() > 1 {
+                d = d.child(head("Model")).child(scroll("chat-models").flex_initial().max_h(px(270.)).children(
+                    models.into_iter().enumerate().map(|(i, m)| {
+                        let id = text(&m["id"]).to_owned();
+                        let state = m["status"]["value"].as_str().unwrap_or("idle").to_owned();
+                        action(
+                            cx,
+                            ("pick-model", i),
+                            control(if s.chat_model() == id { "check" } else { "" }, id.clone())
+                                .justify_between()
+                                .child(label(state, 13., SOFT)),
+                            move |s| s.pick_model(&id),
+                        )
+                    }),
+                ));
             }
             return (
-                if kind == "mode" { "Edits and commands" } else { "Thinking" }.into(),
-                col().children(opts.into_iter().map(|(value, title)| {
-                    action(cx, value, control(if value == s.field(kind) { "check" } else { "" }, title), move |s| {
-                        s.fields.insert(kind, value.into());
-                        s.modal = None;
-                        s.focus = Some("message")
-                    })
+                "Chat options".into(),
+                d.child(action(cx, "attach", control("clip", "Attach files"), |s| s.picker("attach"))),
+            );
+        }
+        if matches!(mode, "mode" | "think") {
+            let (key, current, opts) = if mode == "mode" {
+                (
+                    "mode",
+                    if s.field("mode") == "auto" { "auto" } else { "ask" },
+                    vec![
+                        ("ask", "Ask for edits", "Approve edits and commands before they run"),
+                        ("auto", "Auto", "Allow edits and commands without asking"),
+                    ],
+                )
+            } else {
+                ("think", s.level(), s.levels())
+            };
+            return (
+                if key == "mode" { "Edits and commands" } else { "Thinking" }.into(),
+                col().gap(px(5.)).children(opts.into_iter().map(|(value, title, hint)| {
+                    action(
+                        cx,
+                        value,
+                        control(if value == current { "check" } else { "" }, title).child(label(hint, 13., SOFT)),
+                        move |s| s.choose_composer(key, value),
+                    )
                 })),
             );
         }

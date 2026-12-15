@@ -82,6 +82,7 @@ pub struct State {
     pub plans: crate::fit::Plans,
     pub transfers: crate::downloads::Transfers,
     pub setup: Setup,
+    pub composer: crate::composer::Composer,
     pub chat: Conversation,
     pub picks: crate::picker::Picker,
     pub project: crate::tree::Project,

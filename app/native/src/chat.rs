@@ -4,6 +4,7 @@ use serde_json::{Value as V, json};
 #[derive(Default)]
 pub struct Conversation {
     pub id: String,
+    pub picked: String,
     pub title: String,
     pub folder: V,
     pub turns: Vec<V>,
@@ -184,14 +185,13 @@ impl State {
         if let Some(i) = from {
             body["from"] = json!(i)
         }
-        if !salty && !self.field("think").is_empty() {
-            body["think"] = match self.field("think") {
-                v @ ("on" | "off") => json!(v),
-                v => json!({"effort":v}),
-            }
+        let model = if salty { self.model() } else { self.chat_model() };
+        if model.is_empty() && !self.model_coming() {
+            self.error = "Choose a model in Models or start the engine before sending.".into();
+            return;
         }
-        if self.model().is_empty() && !matches!(text(&self.server["state"]), "starting" | "running") {
-            self.error = "Start the engine before sending a message.".into();
+        if files.iter().any(|f| f["image"].is_string()) && self.model_images(model) == Some(false) {
+            self.error = "The selected model does not read images.".into();
             return;
         }
         if from.is_none() {
@@ -205,10 +205,10 @@ impl State {
         self.send_queued();
     }
     pub fn send_queued(&mut self) {
-        if self.model().is_empty() {
-            return;
-        }
         for salty in [false, true] {
+            if (if salty { self.model() } else { self.chat_model() }).is_empty() {
+                continue;
+            }
             let c = self.conv_mut(salty);
             if c.streaming || c.queued.is_none() {
                 continue;
@@ -227,6 +227,9 @@ impl State {
                     match r {
                         Ok(v) => {
                             s.conv_mut(salty).id = text(&v["id"]).into();
+                            if !salty {
+                                s.remember_chat_level()
+                            }
                             s.transmit(salty);
                         }
                         Err(e) => s.unsent(salty, e),
@@ -269,11 +272,24 @@ impl State {
             c.streaming = false;
             return;
         };
-        body["model"] = json!(self.model());
+        let model = if salty { self.model() } else { self.chat_model() };
+        if model.is_empty() {
+            self.conv_mut(salty).queued = Some(body);
+            self.conv_mut(salty).streaming = false;
+            return;
+        }
+        let vision = self.model_images(model).unwrap_or_default();
+        if !vision && list(&body["files"]).iter().any(|f| f["image"].is_string()) {
+            self.conv_mut(salty).queued = Some(body);
+            self.unsent(salty, "The selected model does not read images.".into());
+            return;
+        }
+        body["model"] = json!(model);
+        if !salty && let Some(think) = self.think_value() {
+            body["think"] = think;
+        }
         body["max_context"] = json!(self.frame["engine"]["max_context"].as_u64().unwrap_or_default());
-        body["vision"] =
-            json!(list(&self.frame["models"]).iter().any(|m| m["id"] == self.model()
-                && list(&m["architecture"]["input_modalities"]).iter().any(|v| v == "image")));
+        body["vision"] = json!(vision);
         let args = json!(["POST", format!("/a/v1/chats/{id}/send"), body, true]);
         self.request("agent:request", args, move |s, r| {
             if s.conv(salty).id != id {
