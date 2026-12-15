@@ -733,7 +733,7 @@ mod greeting_tests {
 
     #[gpui::test]
     fn immediate_open_and_delayed_questions_keep_the_same_layout(cx: &mut TestAppContext) {
-        assert_eq!(default_window_size(), size(px(1180.), px(740.)));
+        assert_eq!(default_window_size(), size(px(1280.), px(800.)));
         for dimensions in [default_window_size(), size(px(960.), px(640.))] {
             let (view, win) = window(cx, Page::Chat);
             win.simulate_resize(dimensions);

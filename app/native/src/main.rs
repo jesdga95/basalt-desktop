@@ -522,7 +522,7 @@ fn card() -> Div {
     row().w_full().justify_between().bg(rgba(0x151a1fd1)).rounded(px(8.)).border_1().border_color(rgb(LINE))
 }
 pub(crate) fn default_window_size() -> Size<Pixels> {
-    size(px(1180.), px(740.))
+    size(px(1280.), px(800.))
 }
 fn main() {
     launch(default_window_size(), true, Desktop::new)

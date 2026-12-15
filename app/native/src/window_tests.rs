@@ -824,7 +824,7 @@ fn salty_reply_preserves_composer_and_reset(cx: &mut TestAppContext) {
     use gpui::{px, size};
     let (view, cx) = window(cx, Page::Chat);
     for (width, height, panel_width) in
-        [(1360., 860., 400.), (1180., 740., 400.), (1000., 680., 360.), (960., 640., 360.)]
+        [(1360., 860., 400.), (1280., 800., 400.), (1180., 740., 400.), (1000., 680., 360.), (960., 640., 360.)]
     {
         cx.update(|w, app| {
             view.update(app, |ui, cx| {
