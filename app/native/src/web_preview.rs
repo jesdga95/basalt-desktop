@@ -4,7 +4,7 @@ const POLICY: &str = "default-src 'none'; frame-src about:; base-uri 'none'; for
 fn document(source: &str) -> String {
     let escaped = source.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
     format!(
-        r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{POLICY}"><meta name="referrer" content="no-referrer"><style>body{{margin:0;background:white}}iframe{{display:block;border:0;width:100%;height:100vh}}</style><iframe sandbox="allow-scripts" allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'" srcdoc="{escaped}"></iframe>"#
+        r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{POLICY}"><meta name="referrer" content="no-referrer"><style>body{{margin:0;background:#141517}}iframe{{display:block;border:0;border-radius:8px;background:white;width:100%;height:100vh}}</style><iframe sandbox="allow-scripts" allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'" srcdoc="{escaped}"></iframe>"#
     )
 }
 fn allowed(url: String) -> bool {

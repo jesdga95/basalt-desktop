@@ -136,13 +136,23 @@ impl State {
         self.clear_project_item("viewer");
         self.cache.remove("view-source");
         self.project_read(&format!("file?path={}{suffix}", encode(&path)), "viewer", |s, r| match r {
-            Ok(v) => {
+            Ok(mut v) => {
+                if s.field("view-path").to_ascii_lowercase().ends_with(".svg")
+                    && let Some(raw) = v["base64"].as_str()
+                {
+                    use base64::Engine;
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw) {
+                        v["text"] = json!(String::from_utf8_lossy(&bytes));
+                    }
+                }
                 s.cache.insert("viewer".into(), v);
                 if cfg!(target_os = "macos") {
                     s.prepare_html();
                 }
             }
-            Err(e) => s.error = e,
+            Err(e) => {
+                s.cache.insert("viewer".into(), json!({"error":e}));
+            }
         });
         self.fields.insert("view-path", path);
     }

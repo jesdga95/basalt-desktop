@@ -1,140 +1,598 @@
 use super::{shell::*, *};
-use basalt_desktop::changes::{diff_key, paths};
+use basalt_desktop::{
+    changes::{diff_key, paths},
+    git_actions::{enabled, remote_branches},
+};
+use chrono::{Local, TimeZone};
 
+const INK: u32 = 0xe9eaec;
+const DIM: u32 = 0x74777e;
+const ICON: u32 = 0x5f6268;
+const RAISED: u32 = 0x1e1f23;
+const WARN: u32 = 0xd9a35a;
+
+fn tip(title: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let title = title.into();
+    move |_, cx| cx.new(|_| Tip(title.clone())).into()
+}
+
+fn chevron(open: bool) -> Svg {
+    icon("chev")
+        .size(px(12.))
+        .text_color(rgb(DIM))
+        .when(open, |i| i.with_transformation(Transformation::rotate(radians(std::f32::consts::FRAC_PI_2))))
+}
+
+fn glyph(name: &'static str, active: bool, hover: u32) -> Div {
+    row()
+        .size(px(28.))
+        .flex_none()
+        .rounded(px(7.))
+        .justify_center()
+        .group("git-icon")
+        .when(active, |d| d.bg(rgb(CARD)))
+        .hover(move |d| d.bg(rgb(hover)))
+        .child(
+            icon(name)
+                .size(px(16.))
+                .text_color(rgb(if active { INK } else { ICON }))
+                .group_hover("git-icon", |d| d.text_color(rgb(INK))),
+        )
+}
+fn link(symbol: &'static str, title: &'static str) -> Div {
+    row()
+        .h(px(28.))
+        .px(px(8.))
+        .rounded(px(7.))
+        .gap(px(6.))
+        .hover(|d| d.bg(rgb(HOVER)).text_color(rgb(INK)))
+        .text_color(rgb(SOFT))
+        .text_size(px(13.))
+        .whitespace_nowrap()
+        .when(!symbol.is_empty(), |d| d.child(icon(symbol).size(px(15.)).text_color(rgb(ICON))))
+        .child(title)
+}
+fn counters(item: &V) -> Div {
+    row().gap(px(6.)).flex_none().children(
+        [("ahead", "↑"), ("behind", "↓")]
+            .into_iter()
+            .filter(|&(k, _)| number(&item[k]) > 0.)
+            .map(|(k, sign)| label(format!("{sign}{}", item[k]), 12.5, DIM)),
+    )
+}
+fn menu_entry(symbol: &'static str, name: &str, mono: bool, available: bool) -> Div {
+    row()
+        .w_full()
+        .flex_none()
+        .gap(px(10.))
+        .rounded(px(7.))
+        .px(px(10.))
+        .py(px(8.))
+        .when(available, |d| d.hover(|d| d.bg(rgb(HOVER))))
+        .child(icon(symbol).size(px(16.)).text_color(rgb(DIM)))
+        .child(
+            label(name.to_owned(), if mono { 13. } else { 14. }, if available { INK } else { DIM })
+                .flex_1()
+                .truncate()
+                .line_height(px(if mono { 20.15 } else { 21.7 }))
+                .when(mono, |d| d.font_family("Geist Mono")),
+        )
+}
+fn menu_label(title: &'static str) -> Div {
+    label(title, 12.5, DIM).line_height(px(19.375)).px(px(10.)).pt(px(8.)).pb(px(4.)).flex_none()
+}
 impl Desktop {
-    fn changed_file(&self, side: &str, f: &V, cx: &Cx) -> Div {
+    fn git_popup(&self, branches: bool, cx: &Cx) -> Div {
+        let mut menu = col().gap(px(1.));
+        if branches {
+            let data = self.s.data("branches");
+            if data.is_null() {
+                menu = menu.child(menu_label("Reading branches…"));
+            } else {
+                menu = menu.child(menu_label("Branches"));
+                for (i, b) in list(&data["local"]).iter().enumerate() {
+                    let name = text(&b["name"]).to_owned();
+                    let entry = menu_entry("branch", &name, true, true)
+                        .child(counters(b).when(b["current"] == true, |d| {
+                            d.child(icon("check").size(px(16.)).text_color(rgb(SOFT)))
+                        }));
+                    menu = menu.child(action(cx, ("branch", i), entry, move |s| s.switch_branch(&name)));
+                }
+                for (i, name) in remote_branches(data).enumerate() {
+                    let name = name.to_owned();
+                    if i == 0 {
+                        menu = menu.child(menu_label("Remote"))
+                    }
+                    menu = menu.child(action(
+                        cx,
+                        ("remote-branch", i),
+                        menu_entry("cloud", &name, true, true),
+                        move |s| s.switch_branch(&name),
+                    ));
+                }
+                menu = menu.child(action(cx, "new-branch", menu_entry("plus", "New branch", false, true), |s| {
+                    s.new_branch(None)
+                }));
+            }
+        } else {
+            let g = self.s.data("git");
+            for (op, title, symbol, key) in [
+                ("fetch", "Fetch", "cloud", ""),
+                ("pull", "Pull", "pull", "behind"),
+                ("push", "Push", "up", "ahead"),
+                ("stash", "Stash changes", "archive", ""),
+            ] {
+                let available = enabled(g, op);
+                let entry = menu_entry(symbol, title, false, available)
+                    .when(number(&g[key]) > 0., |d| d.child(label(g[key].to_string(), 12.5, DIM)));
+                menu = if available {
+                    menu.child(action(cx, op, entry, move |s| s.git_action(op)))
+                } else {
+                    menu.child(entry)
+                };
+            }
+        }
+        let content = div().child(menu.id("git-options").max_h(px(400.)).overflow_y_scroll());
+        overlays::popover(content, cx)
+            .measure("git-popover", cx)
+            .w(px(if branches { 280. } else { 220. }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+    pub fn git_header(&self, header: Div, cx: &Cx) -> Div {
+        let s = &self.s;
+        let g = s.data("git");
+        if s.chat.folder.is_null() || g.is_null() {
+            let (symbol, title) =
+                if s.chat.folder.is_null() { ("branch", "Changes") } else { ("folder", text(&s.chat.folder["name"])) };
+            return header
+                .child(icon(symbol).size(px(16.)).text_color(rgb(DIM)))
+                .child(label(title.to_owned(), 14., INK).font_family("BasaltMedium").truncate());
+        }
+        let branches = s.modal.as_deref() == Some("branches");
+        let more = s.modal.as_deref() == Some("git-menu");
+        let branch = row()
+            .ml(px(-8.))
+            .px(px(8.))
+            .h(px(32.))
+            .gap(px(8.))
+            .min_w_0()
+            .rounded(px(8.))
+            .hover(|d| d.bg(rgb(CARD)))
+            .when(branches, |d| d.bg(rgb(CARD)))
+            .child(icon("branch").size(px(16.)).text_color(rgb(DIM)))
+            .child(
+                label(text(&g["branch"]).to_owned(), 13., INK)
+                    .font_family("Geist Mono")
+                    .font_weight(FontWeight::MEDIUM)
+                    .truncate(),
+            )
+            .child(chevron(true));
+        let history_hint = if s.project.changes.history { "Show the changes" } else { "Show the history" };
+        let branch_hint =
+            g["upstream"].as_str().map_or_else(|| "Switch branch".to_owned(), |name| format!("Tracking {name}"));
+        let buttons = row()
+            .gap(px(2.))
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                action(cx, "git-view", glyph("clock", s.project.changes.history, CARD), State::toggle_history)
+                    .tooltip(tip(history_hint)),
+            )
+            .child(action(cx, "git-refresh", glyph("redo", false, CARD), State::refresh_panel).tooltip(tip("Refresh")))
+            .child(
+                overlays::menu_trigger(cx, "git-menu", glyph("dots", more, CARD), more, State::git_menu)
+                    .tooltip(tip("More")),
+            );
+        header
+            .relative()
+            .child(
+                overlays::menu_trigger(cx, "branch-menu", branch, branches, State::branches)
+                    .tooltip(tip(branch_hint))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            )
+            .when(number(&g["ahead"]) > 0. || number(&g["behind"]) > 0., |d| d.child(counters(g)))
+            .child(div().flex_1())
+            .child(buttons)
+            .when(branches || more, |d| {
+                d.child(deferred(
+                    div()
+                        .absolute()
+                        .when(branches, |d| d.left(px(8.)).top(px(44.)).w(px(280.)))
+                        .when(more, |d| d.right(px(10.)).top(px(42.)).w(px(220.)))
+                        .child(self.git_popup(branches, cx)),
+                ))
+            })
+    }
+}
+
+fn diff_rows(source: &str) -> impl Iterator<Item = &str> {
+    source.split_terminator('\n').filter(|line| {
+        !["---", "+++", "\\", "diff --git", "index ", "new file mode"].iter().any(|prefix| line.starts_with(prefix))
+    })
+}
+fn diff_line(line: &str) -> Div {
+    let (color, tint) = if line.starts_with('+') {
+        (GREEN, 0x7fbf8e14)
+    } else if line.starts_with('-') {
+        (RED, 0xe0786c14)
+    } else if line.starts_with("@@") {
+        (DIM, 0)
+    } else {
+        (SOFT, 0)
+    };
+    label(if line.is_empty() { " " } else { line }.to_owned(), 12.5, color)
+        .line_height(px(21.25))
+        .h(px(21.25))
+        .flex_none()
+        .px(px(16.))
+        .bg(rgba(tint))
+        .whitespace_nowrap()
+}
+
+fn age(when: i64, now: i64) -> String {
+    let min = ((now as f64 - when as f64) / 60.).round() as i64;
+    let hours = (min as f64 / 60.).round() as i64;
+    let days = (hours as f64 / 24.).round() as i64;
+    if min < 1 {
+        "Just now".into()
+    } else if min < 60 {
+        format!("{min} min ago")
+    } else if hours < 24 {
+        format!("{hours} h ago")
+    } else if days == 1 {
+        "Yesterday".into()
+    } else if days < 30 {
+        format!("{days} days ago")
+    } else {
+        Local
+            .timestamp_opt(when, 0)
+            .single()
+            .map_or_else(|| "Unknown date".to_owned(), |date| date.format("%b %-d, %Y").to_string())
+    }
+}
+fn body_scroll(id: &'static str) -> Stateful<Div> {
+    scroll(id).px(px(10.)).pb(px(12.))
+}
+fn git_card() -> Div {
+    col().flex_none().min_w_0().bg(rgb(CARD)).rounded(px(8.)).overflow_hidden()
+}
+impl Desktop {
+    fn git_empty(&self, title: &str, loading: bool, cx: &Cx) -> Div {
+        col()
+            .measure("git-empty", cx)
+            .flex_none()
+            .mt(relative(0.4))
+            .px(px(20.))
+            .items_center()
+            .gap(px(10.))
+            .text_center()
+            .when(loading, |d| d.child(steps::loading(self.started.elapsed().as_secs_f32())))
+            .child(label(title.to_owned(), 14., DIM).line_height(px(21.7)))
+    }
+    fn changed_file(&self, side: &str, f: &V, first: bool, cx: &Cx) -> Div {
         let path = text(&f["path"]).to_owned();
         let key = diff_key(side, &path);
         let open = self.s.diff_open(side, &path);
         let staged = side == "staged";
-        let mut line = row().child(action(
-            cx,
-            SharedString::from(key.clone()),
-            control(if open { "down" } else { "chev" }, path.clone()).flex_1().min_w_0(),
-            {
-                let side = side.to_owned();
-                move |s| s.toggle_diff(&side, &path)
-            },
-        ));
+        let working = matches!(side, "staged" | "unstaged");
+        let code = text(&f["code"]);
+        let color = match code {
+            "M" => WARN,
+            "A" | "U" => GREEN,
+            "D" | "C" => RED,
+            _ => SOFT,
+        };
+        let dir = path.rfind('/').map_or(0, |i| i + 1);
+        let path_label = StyledText::new(path.clone()).with_highlights(
+            (dir > 0).then_some((0..dir, HighlightStyle { color: Some(rgb(DIM).into()), ..Default::default() })),
+        );
+        let mut title = row()
+            .when(first, |d| d.measure("first-change", cx))
+            .flex_1()
+            .min_w_0()
+            .px(px(12.))
+            .py(px(10.))
+            .gap(px(8.))
+            .child(chevron(open))
+            .child(
+                label(code.to_owned(), 11.5, color)
+                    .line_height(px(15.))
+                    .font_family("BasaltSemibold")
+                    .text_center()
+                    .w(px(12.))
+                    .flex_none(),
+            )
+            .child(
+                div()
+                    .font_family("Geist Mono")
+                    .text_size(px(13.))
+                    .line_height(px(17.))
+                    .text_color(rgb(INK))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(path_label),
+            );
         if let Some(added) = f["added"].as_u64() {
-            line = line.child(label(format!("+{added} "), 12., GREEN)).child(label(
-                format!("−{}", f["removed"].as_u64().unwrap_or_default()),
-                12.,
-                RED,
-            ))
-        } else {
-            line = line.child(label(text(&f["code"]).to_owned(), 12., SOFT));
+            let removed = f["removed"].as_u64().unwrap_or(0);
+            title = title.child(
+                row()
+                    .gap(px(3.))
+                    .flex_none()
+                    .child(label(format!("+{added}"), 12., GREEN).line_height(px(16.)))
+                    .when(removed > 0, |d| d.child(label(format!("−{removed}"), 12., RED).line_height(px(16.)))),
+            );
         }
-        if matches!(side, "staged" | "unstaged") {
-            if !staged {
-                let path = text(&f["path"]).to_owned();
-                line = line.child(action(
-                    cx,
-                    SharedString::from(format!("discard/{key}")),
-                    control("undo", ""),
-                    move |s| s.ask_discard(Some(&path)),
-                ));
-            }
+        let path_hint = f["from"].as_str().map_or_else(|| path.clone(), |from| format!("{from} → {path}"));
+        let mut line = row().relative().group("change-file").child(
+            action(cx, SharedString::from(key.clone()), title, {
+                let side = side.to_owned();
+                let path = path.clone();
+                move |s| s.toggle_diff(&side, &path)
+            })
+            .tooltip(tip(path_hint)),
+        );
+        if working {
             let op = if staged { "unstage" } else { "stage" };
-            let body = json!({"paths":paths(std::slice::from_ref(f),staged)});
-            line = line.child(action(
-                cx,
-                SharedString::from(format!("{op}/{key}")),
-                control(if staged { "min" } else { "plus" }, ""),
-                move |s| s.git(op, body.clone()),
-            ));
+            let payload = json!({"paths":paths(std::slice::from_ref(f),staged)});
+            let discard_hint = format!("{} {path}", if code == "U" { "Delete" } else { "Discard changes to" });
+            let stage_hint = format!("{} {path}", if staged { "Unstage" } else { "Stage" });
+            let actions = row()
+                .absolute()
+                .right(px(6.))
+                .pl(px(8.))
+                .gap(px(2.))
+                .bg(rgb(CARD))
+                .opacity(0.)
+                .group_hover("change-file", |d| d.opacity(1.))
+                .when(!staged, |d| {
+                    d.child(
+                        action(
+                            cx,
+                            SharedString::from(format!("discard/{key}")),
+                            glyph("undo", false, HOVER),
+                            move |s| s.ask_discard(Some(&path)),
+                        )
+                        .tooltip(tip(discard_hint)),
+                    )
+                })
+                .child(
+                    action(
+                        cx,
+                        SharedString::from(format!("{op}/{key}")),
+                        glyph(if staged { "min" } else { "plus" }, false, HOVER),
+                        move |s| s.git(op, payload.clone()),
+                    )
+                    .tooltip(tip(stage_hint)),
+                );
+            line = line.child(actions);
         }
-        col().flex_none().child(line).when(open, |d| {
+        git_card().when(!working, |d| d.bg(rgb(RAISED))).child(line).when(open, |d| {
             let v = self.s.data(&key);
+            let mut diff = col()
+                .id(SharedString::from(format!("git-scroll/{key}")))
+                .overflow_x_scroll()
+                .py(px(8.))
+                .bg(rgb(0x121315))
+                .font_family("Geist Mono");
             if v.is_null() {
-                d.child(label("Loading diff…", 13., SOFT))
+                diff = diff.child(
+                    row()
+                        .px(px(16.))
+                        .gap(px(8.))
+                        .child(steps::spinner(self.started.elapsed().as_secs_f32()))
+                        .child(label("Reading the diff", 12.5, SOFT)),
+                );
             } else if let Some(error) = v["error"].as_str() {
-                d.child(label(error.to_owned(), 13., RED))
-            } else if text(&v["diff"]).is_empty() {
-                d.child(label("No text changes", 13., SOFT))
+                diff = diff.child(diff_line(&format!("@@ {error}")));
             } else {
-                d.child(code_block(text(&v["diff"])))
+                let mut lines = diff_rows(text(&v["diff"])).peekable();
+                diff = if lines.peek().is_none() {
+                    diff.child(diff_line("No difference"))
+                } else {
+                    diff.children(lines.map(diff_line))
+                };
             }
+            d.child(diff)
         })
+    }
+    fn git_history(&self, cx: &Cx) -> Stateful<Div> {
+        let s = &self.s;
+        let h = s.data("history");
+        let mut body = body_scroll("git-history");
+        let commits = list(&h["commits"]);
+        if commits.is_empty() {
+            if !s.project.changes.loading
+                && let Some(error) = h["error"].as_str()
+            {
+                return body.child(self.git_empty(error, false, cx));
+            }
+            let head = s.data("git")["head"] == true;
+            return body.child(self.git_empty(if head { "Reading the history" } else { "No commits yet" }, head, cx));
+        }
+        let now = Local::now().timestamp();
+        for (i, c) in commits.iter().enumerate() {
+            let hash = text(&c["hash"]).to_owned();
+            let open = s.field("hash") == hash;
+            let meta = row()
+                .gap(px(8.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(label(text(&c["short"]).to_owned(), 12., SOFT).font_family("Geist Mono").flex_none())
+                .child(label(text(&c["author"]).to_owned(), 12.5, DIM).line_height(px(19.375)).truncate())
+                .child(label(age(c["when"].as_i64().unwrap_or(0), now), 12.5, DIM).line_height(px(19.375)).flex_none())
+                .when(c["unpushed"] == true, |d| {
+                    d.child(
+                        label("Not pushed", 12.5, WARN)
+                            .line_height(px(19.375))
+                            .flex_grow()
+                            .flex_shrink_0()
+                            .text_right(),
+                    )
+                });
+            let top = col()
+                .when(i == 0, |d| d.measure("git-revision", cx))
+                .w_full()
+                .gap(px(2.))
+                .py(px(10.))
+                .px(px(12.))
+                .hover(|d| d.bg(rgb(RAISED)))
+                .when(open, |d| d.bg(rgb(RAISED)))
+                .child(row().w_full().min_w_0().child(
+                    label(text(&c["subject"]).to_owned(), 14., INK).min_w_0().flex_1().line_height(px(21.7)).truncate(),
+                ))
+                .child(meta);
+            let mut card = git_card()
+                .when(i > 0, |d| d.mt(px(6.)))
+                .child(action(cx, ("revision", i), top, move |s| s.revision(&hash)));
+            if open {
+                let revision = s.data("revision");
+                let files = list(&revision["files"]);
+                let mut detail = col().pt(px(4.)).px(px(8.)).pb(px(8.)).gap(px(6.));
+                if let Some(message) = c["body"].as_str().filter(|v| !v.is_empty()) {
+                    detail = detail.child(
+                        label(message.to_owned(), 13., SOFT).line_height(px(20.15)).pt(px(4.)).px(px(4.)).pb(px(2.)),
+                    );
+                }
+                if files.is_empty() {
+                    let loading = revision.is_null();
+                    detail = detail.child(
+                        row()
+                            .p(px(4.))
+                            .gap(px(6.))
+                            .when(loading, |d| d.child(steps::spinner(self.started.elapsed().as_secs_f32())))
+                            .child(label(
+                                if loading { "Reading the commit" } else { "No files of this folder" },
+                                13.,
+                                DIM,
+                            )),
+                    );
+                } else {
+                    detail = detail.children(
+                        files.iter().enumerate().map(|(i, f)| self.changed_file(s.field("hash"), f, i == 0, cx)),
+                    );
+                }
+                let copy = s.field("hash").to_owned();
+                let from = copy.clone();
+                let actions = row()
+                    .gap(px(4.))
+                    .child(
+                        glyph("copy", false, CARD)
+                            .id(("copy-hash", i))
+                            .tooltip(tip("Copy the hash"))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.copy_text(copy.clone(), "Copied the hash", cx);
+                            })),
+                    )
+                    .when(i == 0 && (c["unpushed"] == true || s.data("git")["remote"] == false), |d| {
+                        d.child(action(cx, "Undo commit", link("undo", "Undo commit"), State::ask_undo))
+                    })
+                    .child(action(cx, ("branch-from", i), link("branch", "Branch from here"), move |s| {
+                        s.new_branch(Some(&from))
+                    }));
+                card = card.child(detail.child(actions));
+            }
+            body = body.child(card);
+        }
+        body.when(h["more"] == true, |d| {
+            d.child(
+                row()
+                    .mt(px(8.))
+                    .justify_center()
+                    .child(action(cx, "git-more", link("", "Older commits"), |s| s.load_history(true))),
+            )
+        })
+    }
+}
+
+impl Desktop {
+    fn git_footer(&self, push: bool, staged: usize, cx: &Cx) -> Div {
+        let s = &self.s;
+        let changes = &s.project.changes;
+        let busy = changes.pending == if push { "push" } else { "commit" };
+        let ready = !changes.busy && (push || !s.field("commit").trim().is_empty());
+        let title = if busy {
+            if push { "Pushing" } else { "Committing" }.to_owned()
+        } else if push {
+            "Push to origin".to_owned()
+        } else if staged == 0 {
+            "Commit all".to_owned()
+        } else {
+            format!("Commit {staged} staged")
+        };
+        let button = row()
+            .w_full()
+            .h(px(38.))
+            .justify_center()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(if ready { ACCENT } else { RAISED }))
+            .when(ready, |d| d.hover(|d| d.bg(rgb(0xff8a52))))
+            .when(busy, |d| d.child(steps::spinner(self.started.elapsed().as_secs_f32())))
+            .child(label(title, 15., if ready { 0x111111 } else { DIM }).font_family("BasaltMedium"));
+        let mut footer = col().flex_none().gap(px(8.)).pt(px(10.)).px(px(12.)).pb(px(12.));
+        if !push {
+            footer = footer.child(
+                div()
+                    .measure("git-message", cx)
+                    .h(px(66.))
+                    .bg(rgb(CARD))
+                    .rounded(px(8.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .overflow_hidden()
+                    .child(self.inputs["commit"].clone()),
+            );
+        }
+        let id = if push { "git-push" } else { "git-commit" };
+        footer = if ready {
+            footer.child(action(cx, id, button, move |s| {
+                if push {
+                    s.git("push", V::Null)
+                } else if !s.field("commit").trim().is_empty() {
+                    s.git("commit", json!({"message":s.field("commit").trim(),"all":staged==0}));
+                }
+            }))
+        } else {
+            footer.child(button.measure(id, cx))
+        };
+        footer.when(
+            !push && !changes.drafted.is_empty() && changes.drafted == s.field("commit") && !s.model().is_empty(),
+            |d| {
+                d.child(
+                    label(format!("Message written by {}", s.model()), 12.5, DIM).line_height(px(19.375)).text_center(),
+                )
+            },
+        )
     }
     pub fn changes(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let g = s.data("git");
+        let container = col().flex_1().min_h_0().min_w_0();
+        let mut body = body_scroll("git-panel");
         if s.chat.folder.is_null() {
-            return col().p(px(12.)).child(label("Pick the chat’s folder first", 14., SOFT));
+            return container.child(body.child(self.git_empty("Pick the chat's folder first", false, cx)));
         }
         if g.is_null() {
-            return col().p(px(12.)).child(label(
-                s.data("git-error").as_str().unwrap_or("Reading changes…").to_owned(),
-                14.,
-                SOFT,
-            ));
+            let error = text(s.data("git-error"));
+            let title = if error.is_empty() {
+                "Reading git"
+            } else if error.to_ascii_lowercase().contains("not a git repository") {
+                "This folder is not a git repository."
+            } else {
+                error
+            };
+            return container.child(body.child(self.git_empty(title, error.is_empty(), cx)));
         }
-        let history = s.project.changes.history;
-        let top = row()
-            .px(px(10.))
-            .justify_between()
-            .child(action(
-                cx,
-                "branch-menu",
-                control("branch", text(&g["branch"]).to_owned()).min_w_0().flex_1(),
-                State::branches,
-            ))
-            .child(action(cx, "git-refresh", control("redo", ""), State::refresh_panel))
-            .child(action(cx, "git-menu", control("dots", ""), State::git_menu))
-            .child(action(
-                cx,
-                "git-view",
-                control(if history { "back" } else { "clock" }, if history { "Changes" } else { "History" }),
-                State::toggle_history,
-            ));
-        let mut body = scroll(if history { "git-history" } else { "git-panel" }).px(px(12.)).gap(px(8.));
-        if history {
-            let h = s.data("history");
-            for (i, c) in list(&h["commits"]).iter().enumerate() {
-                let hash = text(&c["hash"]).to_owned();
-                let open = s.field("hash") == hash;
-                body = body.child(action(
-                    cx,
-                    ("revision", i),
-                    col()
-                        .flex_none()
-                        .rounded_md()
-                        .p(px(6.))
-                        .hover(|d| d.bg(rgb(HOVER)))
-                        .child(label(text(&c["subject"]).to_owned(), 14., FG))
-                        .child(label(format!("{} · {}", text(&c["short"]), text(&c["author"])), 12., SOFT)),
-                    move |s| s.revision(&hash),
-                ));
-                if open {
-                    let from = text(&c["hash"]).to_owned();
-                    let copy = from.clone();
-                    body = body.child(
-                        row()
-                            .flex_wrap()
-                            .child(control("copy", "").id(("copy-hash", i)).cursor_pointer().on_click(
-                                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
-                            ))
-                            .child(action(cx, ("branch-from", i), control("branch", "New branch"), move |s| {
-                                s.new_branch(Some(&from))
-                            }))
-                            .when(i == 0 && (c["unpushed"] == true || g["remote"] == false), |d| {
-                                d.child(button(cx, "Undo commit", State::ask_undo))
-                            }),
-                    );
-                    body = body.children(
-                        list(&s.data("revision")["files"]).iter().map(|f| self.changed_file(s.field("hash"), f, cx)),
-                    );
-                }
-            }
-            if s.project.changes.loading {
-                body = body.child(label("Loading history…", 13., SOFT));
-            } else if h["more"] == true {
-                body = body.child(button(cx, "Load more", |s| s.load_history(true)));
-            } else if list(&h["commits"]).is_empty() {
-                body = body.child(label("No commits yet", 14., SOFT));
-            }
-        } else {
+        let changes = &s.project.changes;
+        if changes.history {
+            return container.child(self.git_history(cx));
+        }
+        let staged = list(&g["staged"]).len();
+        let dirty = staged > 0 || !list(&g["unstaged"]).is_empty();
+        let mut push = false;
+        if dirty {
             for (side, title, op, all) in
                 [("staged", "Staged", "unstage", "Unstage all"), ("unstaged", "Changes", "stage", "Stage all")]
             {
@@ -143,126 +601,112 @@ impl Desktop {
                     continue;
                 }
                 let payload = json!({"paths":paths(files,side=="staged")});
+                let actions = row()
+                    .flex_none()
+                    .gap(px(2.))
+                    .when(side == "unstaged", |d| {
+                        d.child(
+                            action(cx, "discard-all", glyph("undo", false, CARD), |s| s.ask_discard(None))
+                                .tooltip(tip("Discard all")),
+                        )
+                    })
+                    .child(
+                        action(cx, all, glyph(if side == "staged" { "min" } else { "plus" }, false, CARD), move |s| {
+                            s.git(op, payload.clone())
+                        })
+                        .tooltip(tip(all)),
+                    );
                 body = body
                     .child(
                         row()
-                            .justify_between()
-                            .child(label(format!("{title}  {}", files.len()), 13., SOFT))
-                            .when(side == "unstaged", |d| {
-                                d.child(action(cx, "discard-all", control("undo", "Discard all"), |s| {
-                                    s.ask_discard(None)
-                                }))
-                            })
-                            .child(action(cx, all, control("", all), move |s| s.git(op, payload.clone()))),
+                            .flex_none()
+                            .h(px(36.))
+                            .pl(px(6.))
+                            .pr(px(2.))
+                            .gap(px(8.))
+                            .when(side == "unstaged" && staged > 0, |d| d.mt(px(6.)))
+                            .child(label(title, 13., INK).line_height(px(20.15)).font_family("BasaltMedium"))
+                            .child(label(files.len().to_string(), 13., DIM).flex_1())
+                            .child(actions),
                     )
-                    .children(files.iter().map(|f| self.changed_file(side, f, cx)));
+                    .child(
+                        col().flex_none().gap(px(6.)).children(
+                            files.iter().enumerate().map(|(i, f)| {
+                                self.changed_file(side, f, i == 0 && (side == "staged" || staged == 0), cx)
+                            }),
+                        ),
+                    );
             }
-            let all = list(&g["staged"]).is_empty();
-            if all && list(&g["unstaged"]).is_empty() {
-                body = body.child(label("No changes", 14., SOFT));
-            } else {
-                let title = if all { "Commit all" } else { "Commit" };
-                if !s.project.changes.draft_error.is_empty() && s.field("commit").is_empty() {
-                    body = body.child(label(s.project.changes.draft_error.clone(), 13., RED));
-                }
-                body = body.child(self.field("commit")).child(
-                    row()
-                        .when(!s.project.changes.busy && !s.field("commit").trim().is_empty(), |d| {
-                            d.child(button(cx, title, move |s| {
-                                let message = s.field("commit").trim();
-                                if !message.is_empty() {
-                                    s.git("commit", json!({"message":message,"all":all}));
-                                }
-                            }))
-                        })
-                        .when(s.project.changes.busy || s.field("commit").trim().is_empty(), |d| {
-                            d.child(label(title, 14., SOFT))
-                        }),
+        } else if changes.committed.is_some() || (number(&g["ahead"]) > 0. && g["remote"] == true) {
+            if let Some((hash, message)) = &changes.committed {
+                body = body.child(
+                    git_card()
+                        .py(px(14.))
+                        .px(px(16.))
+                        .gap(px(4.))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(icon("check").size(px(16.)).text_color(rgb(GREEN)))
+                                .child(label("Committed", 15., INK))
+                                .child(
+                                    label(hash.chars().take(7).collect::<String>(), 13., INK).font_family("Geist Mono"),
+                                ),
+                        )
+                        .child(label(message.lines().next().unwrap_or_default().to_owned(), 14., SOFT)),
                 );
             }
+            push = g["remote"] == true && (number(&g["ahead"]) > 0. || text(&g["upstream"]).is_empty());
+        } else {
+            body = body.child(self.git_empty("No changes", false, cx));
         }
-        col().flex_1().min_h_0().child(top).child(body)
+        if !changes.draft_error.is_empty() && s.field("commit").is_empty() {
+            body = body.child(label(changes.draft_error.clone(), 13., DIM).pt(px(10.)).px(px(6.)));
+        }
+        container.child(body).when(dirty || push, |d| d.child(self.git_footer(push, staged, cx)))
     }
 }
 
 impl Desktop {
     pub fn git_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
-        use basalt_desktop::git_actions::enabled;
         let s = &self.s;
         let g = s.data("git");
         let detail = &s.data("git-target")["detail"];
-        let mut body = col().gap(px(10.)).min_h_0();
-        match mode {
-            "branches" => {
-                let branches = s.data("branches");
-                if branches.is_null() {
-                    body = body.child(label("Reading branches…", 14., SOFT));
-                } else {
-                    body = body.child(scroll("local-branches").flex_initial().max_h(px(350.)).children(
-                        list(&branches["local"]).iter().enumerate().map(|(i, b)| {
-                            let name = text(&b["name"]).to_owned();
-                            let mut item = control(if b["current"] == true { "check" } else { "branch" }, name.clone())
-                                .justify_between()
-                                .flex_none();
-                            if let Some(upstream) = b["upstream"].as_str() {
-                                item = item.child(label(
-                                    format!("{upstream} · {} ahead · {} behind", b["ahead"], b["behind"]),
-                                    13.,
-                                    SOFT,
-                                ));
-                            }
-                            action(cx, ("branch", i), item, move |s| s.switch_branch(&name))
-                        }),
-                    ));
-                }
-                return (
-                    "Branches".into(),
-                    body.child(action(cx, "new-branch", control("plus", "New branch"), |s| s.new_branch(None))),
-                );
-            }
-            "git-menu" => {
-                for (op, title, icon, key) in [
-                    ("fetch", "Fetch", "cloud", ""),
-                    ("pull", "Pull", "pull", "behind"),
-                    ("push", "Push", "up", "ahead"),
-                    ("stash", "Stash changes", "archive", ""),
-                ] {
-                    let title = if number(&g[key]) > 0. { format!("{title} · {}", g[key]) } else { title.into() };
-                    let item = control(icon, title);
-                    body = if enabled(g, op) {
-                        body.child(action(cx, op, item, move |s| s.git_action(op)))
-                    } else {
-                        body.child(item.opacity(0.4))
-                    };
-                }
-                return ("Git actions".into(), body);
-            }
-            "new-branch" => {
-                let start = detail.as_str().unwrap_or_else(|| text(&g["branch"]));
-                return (
-                    "New branch".into(),
-                    body.child(label(format!("It starts from {start} and becomes the current branch."), 14., SOFT))
-                        .child(self.field("branch-name"))
-                        .child(
-                            row()
-                                .justify_end()
-                                .gap(px(10.))
-                                .child(button(cx, "Cancel", |s| s.modal = None))
-                                .child(button(cx, "Create", State::create_branch)),
-                        ),
-                );
-            }
-            _ => {}
+        let body = col().gap(px(10.)).min_h_0();
+        if mode == "new-branch" {
+            let from =
+                detail.as_str().and_then(|hash| list(&s.data("history")["commits"]).iter().find(|c| c["hash"] == hash));
+            let title =
+                from.map_or_else(|| "New branch".to_owned(), |c| format!("New branch from {}", text(&c["short"])));
+            let start = from.map_or_else(|| text(&g["branch"]).to_owned(), |c| format!("\"{}\"", text(&c["subject"])));
+            return (
+                title,
+                body.child(label(format!("It starts from {start} and becomes the current branch."), 14., SOFT))
+                    .child(label("Name", 13., SOFT))
+                    .child(self.field("branch-name"))
+                    .child(
+                        row().justify_end().gap(px(10.)).child(button(cx, "Cancel", |s| s.modal = None)).child(button(
+                            cx,
+                            "Create",
+                            State::create_branch,
+                        )),
+                    ),
+            );
         }
+        let count = basalt_desktop::changes::count(g);
         let (title, message, yes) = match mode {
             "switch-branch" => (
                 format!("Switch to {}?", text(detail)),
-                "Your uncommitted changes come along to this branch.".to_owned(),
+                format!(
+                    "{count} changed {} along to {}.",
+                    if count == 1 { "file comes" } else { "files come" },
+                    text(detail)
+                ),
                 "Switch",
             ),
             "undo-commit" => (
                 "Undo this commit?".into(),
-                format!("“{}” comes off {}. Its changes stay staged.", text(&detail["subject"]), text(&g["branch"])),
+                format!("\"{}\" comes off {}. Its changes stay, staged.", text(&detail["subject"]), text(&g["branch"])),
                 "Undo commit",
             ),
             _ => {
@@ -270,18 +714,24 @@ impl Desktop {
                 let fresh = files.iter().filter(|f| f["code"] == "U").count();
                 let deleting = files.len() == 1 && fresh == 1;
                 let title = if files.len() == 1 {
-                    format!("{} {}?", if deleting { "Delete" } else { "Discard changes to" }, text(&files[0]["path"]))
+                    format!(
+                        "{} {}?",
+                        if deleting { "Delete" } else { "Discard changes to" },
+                        text(&files[0]["path"]).rsplit('/').next().unwrap_or_default()
+                    )
                 } else {
                     format!("Discard {} changes?", files.len())
                 };
                 let message = if deleting {
-                    "Git does not track this file. Discarding it deletes it. This cannot be undone.".into()
+                    "Git does not track this file yet, so discarding it deletes it. This can't be undone.".into()
                 } else if fresh > 0 {
                     format!(
-                        "Untracked files to delete: {fresh}. Other files return to their staged or committed versions. This cannot be undone."
+                        "{fresh} {} new to git {} deleted, and the rest go back to how they were staged or committed. This can't be undone.",
+                        if fresh == 1 { "file" } else { "files" },
+                        if fresh == 1 { "is" } else { "are" }
                     )
                 } else {
-                    "Changes return to their staged or committed versions. This cannot be undone.".into()
+                    "The changes go back to how they were staged or committed. This can't be undone.".into()
                 };
                 (title, message, if deleting { "Delete" } else { "Discard" })
             }
@@ -296,5 +746,23 @@ impl Desktop {
                 )),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{age, diff_rows};
+    #[test]
+    fn diff_hides_metadata_without_losing_blank_lines() {
+        let diff = "diff --git a/file b/file\nindex 111..222\n--- a/file\n+++ b/file\n@@ hunk\n-old\n\n+new\n\\ No newline at end of file\n";
+        assert_eq!(diff_rows(diff).collect::<Vec<_>>(), ["@@ hunk", "-old", "", "+new"]);
+    }
+    #[test]
+    fn commit_ages_round_like_the_history_list() {
+        for (seconds, label) in
+            [(29, "Just now"), (30, "1 min ago"), (3600, "1 h ago"), (86400, "Yesterday"), (172800, "2 days ago")]
+        {
+            assert_eq!(age(0, seconds), label);
+        }
     }
 }

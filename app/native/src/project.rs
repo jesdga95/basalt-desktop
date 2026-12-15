@@ -71,7 +71,10 @@ impl State {
     pub fn attach_viewer(&mut self) {
         let name = self.field("view-path").rsplit('/').next().unwrap_or_default();
         let v = self.data("viewer");
-        let f = if let Some(bytes) = v["base64"].as_str() {
+        let f = if self.data("view-source") == true && v["text"].is_string() {
+            let body = text(&v["text"]);
+            Ok(json!({"name":name,"size":body.len(),"text":body}))
+        } else if let Some(bytes) = v["base64"].as_str() {
             attachment(&json!({"name":name,"mime":v["mime"],"base64":bytes}))
         } else if let Some(body) = v["text"].as_str() {
             Ok(json!({"name":name,"size":body.len(),"text":body}))

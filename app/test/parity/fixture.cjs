@@ -11,10 +11,40 @@ const answers = {
   "/m/v1/engine":{active:"v0.7.3"}, "/m/v1/setup":{state:"idle",lanes:[]},
   "/a/v1/folders":{folders:[folder]}, "/a/v1/chats":{chats:[chat]}, "/a/v1/chats/demo":{...chat,turns:[{role:"user",content:"What should we test?"},{role:"assistant",content:"Start with a clean profile."}]},
   "/a/v1/salty/suggest":{suggestions:[question,"What should I try next?"]},
-  "/a/v1/hello":{}, [path+"/tree"]:{entries:["notes.txt","colors.svg"].map(path=>({path,dir:false}))},
+  "/a/v1/hello":{}, [path+"/tree"]:{entries:[...["notes.txt","colors.svg","demo.html","large.png","missing.txt","sample.png"].map(path=>({path,dir:false})),{path:"src",dir:true}]},
   [path+"/file?path=notes.txt"]:{text:"Review the release\nCheck the model list.\n"},
   [path+"/file?path=colors.svg&bytes=true"]:{mime:"image/svg+xml",size:Buffer.byteLength(svg),base64:Buffer.from(svg).toString("base64")},
-  [path+"/file?path=colors.svg"]:{text:svg}, [path+"/git"]:{branch:"main",staged:[],unstaged:[]}
+  [path+"/file?path=colors.svg"]:{text:svg}, [path+"/git"]:{branch:"main",staged:[],unstaged:[],head:true,remote:true,upstream:"origin/main",ahead:0,behind:0}
 }
-module.exports = {machine,answers,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"}}]},exchange,
+const hash="1234567890abcdef1234567890abcdef12345678"
+const dirty={...answers[path+"/git"],staged:[{path:"notes.txt",code:"M",added:1,removed:1}],unstaged:[{path:"src/lib.rs",code:"M",added:2,removed:0},{path:"colors.svg",code:"U",added:null,removed:null}]}
+const branches={local:[{name:"main",current:true},{name:"feature/layout",current:false,ahead:2}],remote:["origin/main","origin/review"]}
+const history={commits:[{hash,short:hash.slice(0,7),subject:"Review the release",body:"Update the checklist.",author:"Developer",when:Math.floor(Date.now()/1000)-3600,unpushed:true}],more:false}
+const diff={diff:"@@ -1,2 +1,2 @@\n-Review\n+Review the release\n Check the model list.\n"}
+const html='<!doctype html><style>body{background:#fff8e7;color:#282422;font:16px Arial;margin:24px}button{font:inherit;border:0;background:#ff7a3d;padding:8px 16px}</style><p>Preview ready</p><button onclick="this.textContent=123">Try it</button>'
+// Small translucent PNG exercises the checkerboard and the image scale limit.
+const png="iVBORw0KGgoAAAANSUhEUgAAAFAAAAA8CAYAAADxJz2MAAAAfklEQVR42u3QAQ0AIAwEsVnAAp7whCD8PQYQMJJecgZaWTOdr+4BBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQ4JeNndN5gAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAnx+AUwKSfusQDk5AAAAAElFTkSuQmCC"
+Object.assign(answers,{
+ [path+"/tree?path=src&depth=1"]:{entries:[{path:"src/lib.rs",dir:false}]},
+ [path+"/file?path=src%2Flib.rs"]:{text:"fn main() {}"},
+ [path+"/file?path=demo.html"]:{text:html},
+ [path+"/file?path=sample.png&bytes=true"]:{mime:"image/png",base64:png,size:Buffer.byteLength(png,"base64")},
+ [path+"/file?path=large.png&bytes=true"]:{too_large:true,size:18000000},
+ [path+"/git/branches"]:branches,[path+"/git/commits"]:history,[path+"/git/commits/"+hash]:{files:dirty.staged},
+ [path+"/git/diff"]:diff,[path+"/git/commits/"+hash+"/diff"]:diff,
+ [path+"/git/message"]:{message:"Update the release checklist"}
+})
+const tool = (id,name,args)=>({id,type:"function",function:{name,arguments:JSON.stringify(args)}})
+const activity = [
+ {role:"user",content:"Can qwen4 use both GPUs?"},
+ {role:"assistant",reasoning:"Check the hardware and the model documentation.",content:"",tool_calls:[
+   tool("lookup","search_docs",{query:"multi GPU tensor split configuration"}),
+   tool("read","read_doc",{path:"configuration/gpus.md"}),
+   tool("model","search_docs",{query:"qwen4 cards gpu support"})]},
+ {role:"tool",tool_call_id:"lookup",content:"See configuration/gpus.md for multi-GPU settings."},
+ {role:"tool",tool_call_id:"read",content:"Two GPU modes are available."},
+ {role:"tool",tool_call_id:"model",content:"This model supports two cards."},
+ {role:"assistant",reasoning:"Summarize the supported modes.",took:5,content:"Yes — qwen4 is qwen4-35B-A3B, and the docs say it runs on two cards in both `peer` and `split` modes.\n\nRight now it’s on GPU 0 (the 5090, 21 GiB used) while the 5060 Ti sits idle."}
+]
+module.exports = {activity,machine,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"}}]},exchange,
   long:Array.from({length:12},(_,i)=>[{role:"user",content:question+" "+(i+1)},exchange[1]]).flat()}

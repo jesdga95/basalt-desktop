@@ -42,6 +42,15 @@ def icon_names():
 
 def screen_box(screen, ref):
     a = ref["anchors"]
+    if "zoom-image" in a:
+        return (0, 0, ref["width"], ref["height"])
+    if screen == "top":
+        return (a["top"][0], 0, ref["width"], a["top"][3])
+    if screen in ("mode", "think", "composer"):
+        x,y,w,h = a["chat-composer"]
+        return (x-16, a.get("composer-menu", [0,y])[1]-32, x+w+16, ref["height"])
+    if screen == "chat":
+        return (a["top"][0], 0, ref["width"], ref["height"])
     if screen == "servers":
         return (0, 0, 320, ref["height"])
     if screen == "sidebar":
@@ -49,6 +58,34 @@ def screen_box(screen, ref):
     if "panel" in a:
         return (a["panel"][0], 0, ref["width"], ref["height"])
     return (0, 0, ref["width"], ref["height"])
+
+
+def text_extents(left, right, ref, scale):
+    """Catch clipped subjects and reflow even when the enclosing card is identical."""
+    rows = []
+    source = ref["anchors"].get("file-code")
+    for n in ref["nodes"]:
+        x, y, w, h = n["box"]
+        if not n["visible"] or not n["text"]:
+            continue
+        parent = ref["nodes"][n["parent"]] if "parent" in n else None
+        if parent and n["tag"] == "span" and "srow" in parent["attrs"].get("class","").split():
+            kind = "activity label"
+        elif n["attrs"].get("class") == "gs":
+            kind = "commit subject"
+        elif source and n["tag"] == "span" and x >= source[0] and y >= source[1] and n["style"]["whiteSpace"] == "pre-wrap":
+            kind = "source"
+        else:
+            continue
+        step = float(n["style"]["lineHeight"].removesuffix("px"))
+        for i in range(round(h / step)):
+            box = tuple(round(v * scale) for v in (x, y + step*i, x+w, y + step*(i+1)))
+            def end(image):
+                bounds = image.crop(box).convert("L").point(lambda value: 255 if value > 95 else 0).getbbox()
+                return bounds[2] / scale if bounds else 0
+            a,b = end(left),end(right)
+            rows.append(dict(kind=kind, y=y+step*i, electron=a, gpui=b, delta=abs(a-b)))
+    return rows
 
 
 def inspect(folder, scene, width, height):
@@ -71,7 +108,10 @@ def inspect(folder, scene, width, height):
         image.save(folder / f"{key}-{suffix}.png")
     names = icon_names()
     icons, controls = [], []
+    zoom = "zoom-image" in ref["anchors"]
     for node in ref["nodes"]:
+        if zoom and node["box"] != ref["anchors"]["zoom-image"]:
+            continue
         x, y, w, h = node["box"]
         if not (rect[0] <= x + w/2 < rect[2] and rect[1] <= y + h/2 < rect[3] and w and h):
             continue
@@ -88,18 +128,24 @@ def inspect(folder, scene, width, height):
                           difference=error, blank=contrast(l)>24 and contrast(r)<12))
     comparisons = {}
     for name in ANCHORS:
+        if zoom and name != "zoom-image":
+            continue
         first, second = ref["anchors"].get(name), native.get(name)
         if first is None and second is None:
             continue
         x, y, w, h = first or second
         if name != "top" and not (rect[0] <= x+w/2 < rect[2]):
             continue
+        # Scrolled messages still carry useful geometry for long-history checks.
+        if screen in ("top", "composer", "mode", "think") and name != "top" and not rect[1] <= y+h/2 < rect[3]:
+            continue
         error = max(abs(u-v) for u,v in zip(first,second)) if first and second else None
         comparisons[name] = dict(electron=first,gpui=second,delta=error)
-    details = dict(anchors=comparisons,icons=icons,controls=controls,events=ref["events"])
+    lines = text_extents(left, right, ref, scale) if screen in ("source","image","html","history","salty") else []
+    details = dict(anchors=comparisons,icons=icons,controls=controls,events=ref["events"],lines=lines)
     (folder / f"{key}-audit.json").write_text(json.dumps(details,indent=2))
     return dict(scene=scene, width=width, height=height, path=f"{folder.name}/{key}", difference=percent,
-                anchors=comparisons, icons=icons, controls=len(controls), fingerprint=hashlib.sha256(
+                anchors=comparisons, icons=icons, controls=len(controls), lines=lines, fingerprint=hashlib.sha256(
                 a.tobytes()+b.tobytes()+json.dumps(details,sort_keys=True).encode()).hexdigest())
 
 
@@ -122,8 +168,84 @@ def report(folder, cases):
         fingerprint = hashlib.sha256("".join(c["fingerprint"] for c in results).encode()).hexdigest()
         entry.update(cases=results, fingerprint=fingerprint)
     save(database)
+    for screen in ("files","source","image","html","changes","branches","history"):
+        for entry in by_screen.get(screen, []):
+            check_project(entry)
+    for screen in ("top","chat","composer","mode","think"):
+        for entry in by_screen.get(screen, []):
+            check_composer(entry)
     for entry in by_screen.get("salty", []):
         check_salty(entry)
+
+
+def check_project(case):
+    name = case["scene"]
+    required = {"panel", "panel-heading", "Files", "Changes", "Salty"}
+    if name == "zoom":
+        required = {"zoom-image"}
+    if name in ("tree", "back", "expanded", "modified"):
+        required.add("first-file")
+    if name in ("text","svg","svg-source","html","html-source","raster","large","missing"):
+        required.update(["files-back","file-path"])
+        if name not in ("large","missing"):
+            required.add("file-save")
+        if name not in ("large","missing","raster"):
+            required.add("file-copy")
+    if name in ("text","svg-source","html-source"):
+        required.update(["file-attach","file-code"])
+    if name in ("html","html-source","svg","svg-source"):
+        required.add("view-source")
+    if name == "html":
+        required.update(["reload-preview","html-preview"])
+    if name in ("raster","svg"):
+        required.update(["file-meta","project-image"])
+    if name in ("dirty","collapsed","clean","history","revision","branches","actions"):
+        required.update(["git-view","git-refresh","git-menu","branch-menu"])
+    if name in ("branches","actions"):
+        required.add("git-popover")
+    if name in ("dirty","collapsed"):
+        required.update(["git-message","git-commit","first-change"])
+    if name in ("history","revision"):
+        required.add("git-revision")
+    if name in ("git-no-folder","no-repository","clean"):
+        required.add("git-empty")
+    errors = required.difference(case["anchors"])
+    for key, value in case["anchors"].items():
+        if value["delta"] is None or value["delta"] > 1:
+            errors.add(key)
+    errors.update(icon["name"] for icon in case["icons"] if icon["blank"])
+    if name in ("text","svg-source","html-source","history","revision") and not case["lines"]:
+        errors.add("missing text")
+    for line in case["lines"]:
+        if line["delta"] > 3:
+            errors.add(f"{line['kind']} at y={line['y']}")
+    if errors:
+        raise ValueError(f"{case['path']} differs at {sorted(errors)}")
+
+
+def check_composer(case):
+    name = case["scene"]
+    required = {"top"}
+    if name == "chat-title":
+        required.update(["chat-title","chat-folder","chat-tools","Files","Changes","Salty"])
+    else:
+        required.update(["chat-composer","chat-input","plus","mode","think","send"])
+    if name in ("permissions","automatic","thinking"):
+        required.add("composer-menu")
+    if name in ("permissions","automatic"):
+        required.update(["ask","auto"])
+    if name in ("no-folder","selected-folder"):
+        required.update(["pick-first","pick-other","pick-title","pick-sub","chat-tools"])
+    if name == "selected-folder":
+        required.add("chat-folder")
+    errors = required.difference(case["anchors"])
+    fixed = {"top","chat-composer","chat-input","plus","send","Files","Changes","Salty"}
+    for key, value in case["anchors"].items():
+        if value["delta"] is None or value["delta"] > (0 if key in fixed else 1):
+            errors.add(key)
+    errors.update(icon["name"] for icon in case["icons"] if icon["blank"])
+    if errors:
+        raise ValueError(f"{case['path']} differs at {sorted(errors)}")
 
 
 def check_salty(case):
@@ -133,9 +255,17 @@ def check_salty(case):
         required.update(["salty-first", "salty-greeting"])
     else:
         required.update(["new-salty", "salty-question", "salty-answer"])
+    if name in ("folded", "activity", "thought", "tool-result"):
+        required.add("activity-header")
+    if name in ("activity", "thought", "tool-result"):
+        required.update(["activity-list", "activity-step", "activity-thought"])
+        if len(case["lines"]) != 5 or any(line["delta"] > 3 for line in case["lines"]):
+            raise ValueError(f"{case['path']} clipped or missing activity label")
+    if name in ("thought", "tool-result"):
+        required.add("activity-detail")
     errors = required.difference(case["anchors"])
     for key, value in case["anchors"].items():
-        tolerance = 1 if key in ("salty-question", "salty-answer", "salty-first", "salty-greeting") else 0
+        tolerance = 1 if key.startswith("activity-") or key in ("salty-question", "salty-answer", "salty-first", "salty-greeting") else 0
         if value["delta"] is None or value["delta"] > tolerance:
             errors.add(key)
     for icon in case["icons"]:

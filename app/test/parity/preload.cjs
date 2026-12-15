@@ -1,6 +1,9 @@
 const {contextBridge,ipcRenderer}=require("electron")
-const {machine,answers,frame}=ipcRenderer.sendSync("fixture")
+const {machine,answers,frame,dirty}=ipcRenderer.sendSync("fixture")
 const listeners=[]
+let empty=false
+ipcRenderer.on("empty",()=>{empty=true})
+ipcRenderer.on("dirty",()=>{answers["/a/v1/folders/demo/git"]=dirty})
 ipcRenderer.on("turns",(_,turns,streaming)=>{
   for(const f of listeners) {
     f({type:"turns",chat:"salty",from:0,len:turns.length,turns})
@@ -8,17 +11,23 @@ ipcRenderer.on("turns",(_,turns,streaming)=>{
   }
 })
 async function request(method,path,body) {
+  if(method==="POST" && path==="/a/v1/folders") return answers[path].folders.find(f=>f.path===body.path)
   if(method==="POST" && path==="/a/v1/chats/demo/title") return {title:answers["/a/v1/chats/demo"].title}
   if(method==="POST" && path==="/a/v1/chats" && body.ephemeral) return {id:"salty"}
   if(path==="/a/v1/chats/salty/send") {ipcRenderer.send("question",body.text); return {}}
   if(method==="DELETE" && path==="/a/v1/chats/salty") return {}
-  const key=path.includes("/file?")?path:path.split("?")[0]
+  if(empty && path.endsWith("/git"))throw Error("not a git repository")
+  if(empty && path.includes("/tree?"))return {entries:[]}
+  if(path.endsWith("/file?path=missing.txt"))throw Error("This file is unavailable.")
+  if(method==="POST" && path.endsWith("/git/message"))return answers[path]
+  const key=path.includes("/file?")||path.includes("tree?path=src")?path:path.split("?")[0]
   if(method==="GET" && Object.hasOwn(answers,key) || key==="/a/v1/salty/suggest") return answers[key]
   ipcRenderer.send("unhandled",method,path)
   throw Error("Missing fixture "+method+" "+path)
 }
 contextBridge.exposeInMainWorld("basalt",{
   window:{platform:"darwin",isFullScreen:async()=>false,onFullScreen:()=>()=>{}},
+  preview:{put:async html=>ipcRenderer.invoke("preview",html)},
   pair:{gpu:async()=>false},
   machines:{current:async()=>machine,list:async()=>[machine],peek:async()=>answers["/m/v1/server"]},
   manager:{request,abort:async()=>{},onStream:(f,g)=>{g({state:"open"}); f({type:"state",data:frame});return ()=>{}}},

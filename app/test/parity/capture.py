@@ -28,15 +28,38 @@ def screenshot(directory, scene, width, height):
         for _ in range(60):
             if process.poll() is not None:
                 raise RuntimeError(f"Window exited during {scene}")
-            window = run(OUT / "window", str(process.pid), capture_output=True, text=True).stdout.strip()
+            window = run(OUT / "window", str(process.pid), str(width), str(height), capture_output=True, text=True).stdout.strip()
             if window:
                 break
             time.sleep(.1)
         else:
             raise RuntimeError(f"No window for {scene}")
-        time.sleep(.65)
+        image_key = {"svg":"project-image", "raster":"project-image", "zoom":"zoom-image"}.get(scene)
         path = directory / f"{width}-{scene}-gpui.png"
-        run("screencapture", "-x", "-o", "-l", window, path)
+        time.sleep(1.6 if scene == "html" else .65)
+        for _ in range(40):
+            if image_key:
+                # Image decoding and Metal presentation can finish on different frames.
+                rows = log.read_text().splitlines(keepends=True)
+                frames = dict(json.loads(line) for line in rows if line.endswith("\n"))
+                if image_key not in frames:
+                    time.sleep(.15)
+                    continue
+            result = subprocess.run(["screencapture", "-x", "-o", "-l", window, path], cwd=APP, capture_output=True)
+            if result.returncode:
+                time.sleep(.15)
+                continue
+            if not image_key:
+                break
+            with Image.open(path) as frame:
+                x,y,w,h = frames[image_key]
+                scale = round(frame.width / width)
+                area = frame.crop(tuple(round(v*scale) for v in (x,y,x+w,y+h)))
+                if any(hi-lo > 64 for lo,hi in area.convert("RGB").getextrema()):
+                    break
+            time.sleep(.15)
+        else:
+            raise RuntimeError(f"No image painted for {scene}")
         with Image.open(path) as img:
             scale=round(img.width/width)
             target=(width*scale,height*scale)
@@ -69,7 +92,7 @@ def capture(reference, directory, cases):
         run(electron, HERE / "electron.cjs", env={**os.environ, "PARITY_PROFILE": profile})
     run("swiftc", HERE / "window.swift", "-o", OUT / "window")
     cargo = ["--locked", "--manifest-path", "native/Cargo.toml"]
-    run("cargo", "test", *cargo, "--bin", "basalt-desktop", "replay_salty", "--", "--ignored")
+    run("cargo", "test", *cargo, "--bin", "basalt-desktop", "replay_", "--", "--ignored")
     run("cargo", "build", *cargo, "--example", "parity")
     for scene, width, height in cases:
         print("GPUI", width, scene, flush=True)

@@ -88,7 +88,7 @@ impl State {
         self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
         self.fields.remove("message");
         self.fields.remove("edit-message");
-        self.cache.retain(|key, _| !key.starts_with("work/false/"));
+        self.cache.retain(|key, _| !key.starts_with("work/false/") && !key.starts_with("thought/false/"));
         self.reset_project();
         if id.is_empty() {
             return;

@@ -178,36 +178,75 @@ impl Desktop {
     }
     pub fn shell(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
-        let title = if s.page == Chat { s.chat.title.as_str() } else { "" };
+        let title = if s.page != Chat || s.chat.turns.is_empty() {
+            String::new()
+        } else if !s.chat.title.is_empty() {
+            s.chat.title.clone()
+        } else {
+            s.chat
+                .turns
+                .iter()
+                .find(|t| t["role"] == "user")
+                .and_then(|t| t["content"].as_str())
+                .filter(|t| !t.is_empty())
+                .unwrap_or("New chat")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(60)
+                .collect()
+        };
+        let folder = if s.page == Chat { text(&s.chat.folder["name"]) } else { "" };
+        let heading = row()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .gap(px(8.))
+            .when(!title.is_empty(), |d| {
+                d.child(
+                    label(title, 15., 0xe9eaec)
+                        .font_family("BasaltMedium")
+                        .line_height(px(19.5))
+                        .measure("chat-title", cx)
+                        .truncate(),
+                )
+            })
+            .when(!folder.is_empty(), |d| {
+                d.child(
+                    label(folder.to_owned(), 15., 0x74777e).line_height(px(19.5)).measure("chat-folder", cx).truncate(),
+                )
+            });
         let bar = drag()
             .measure("top", cx)
             .relative()
             .child(div().absolute().bottom_0().w_full().left_0().h(px(1.)).bg(rgb(0x1c1d20)))
             .pl(px(28.))
             .pr(px(12.))
-            .gap(px(2.))
+            .gap(px(12.))
             .when(s.side_off, |d| {
-                d.pl(px(88.)).child(action(cx, "expand", control("side", ""), |s| s.side_off = false))
-            })
-            .child(label(title.to_owned(), 15., FG).font_family("BasaltMedium").truncate())
-            .when(s.page == Chat && !s.chat.folder.is_null(), |d| {
-                d.child(action(
+                d.pl(px(if window.is_fullscreen() { 12. } else { 92. })).child(action(
                     cx,
-                    "folder-switch",
-                    label(text(&s.chat.folder["name"]).to_owned(), 15., MUTED).truncate(),
-                    |s| s.picker("folder"),
+                    "expand",
+                    control("side", "").size(px(36.)).mr(px(4.)),
+                    |s| s.side_off = false,
                 ))
             })
-            .child(div().flex_1())
-            .children(
-                [
-                    (Panel::Files, "folder", "Files"),
-                    (Panel::Changes, "branch", "Changes"),
-                    (Panel::Salty, "hex", "Salty"),
-                ]
-                .into_iter()
-                .filter(|(p, _, _)| *p == Panel::Salty || s.page == Chat)
-                .map(|(p, i, t)| panel_button(cx, t, i, t, s.panel == p, move |s| s.show_panel(p))),
+            .child(heading)
+            .child(
+                row().flex_none().gap(px(2.)).measure("chat-tools", cx).children(
+                    [
+                        (Panel::Files, "folder", "Files"),
+                        (Panel::Changes, "branch", "Changes"),
+                        (Panel::Salty, "hex", "Salty"),
+                    ]
+                    .into_iter()
+                    .filter(|(p, _, _)| *p == Panel::Salty || s.page == Chat)
+                    .map(|(p, i, t)| {
+                        let count = if p == Panel::Changes { basalt_desktop::changes::count(s.data("git")) } else { 0 };
+                        counted_panel_tool(cx, t, i, t, s.panel == p, count, move |ui, _| ui.s.show_panel(p))
+                    }),
+                ),
             );
         let body = if s.page == Chat {
             self.conversation(false, window.viewport_size().height.into(), cx)
@@ -266,20 +305,28 @@ impl Desktop {
                     .child(overlays::popover(content, cx).bg(rgb(SIDE)).border_1().border_color(rgb(HOVER))),
             );
         }
-        root = root.child(self.toast_layer(cx));
+        root = root.child(self.toast_layer(window, cx));
         if let Some(mode) = s.modal.as_deref() {
-            if matches!(mode, "mode" | "think" | "plus") {
+            if matches!(mode, "mode" | "think" | "plus" | "branches" | "git-menu") {
                 return root;
             }
             if matches!(mode, "server-folder" | "server-pack" | "folder" | "attach") {
                 return root.child(self.picker_view(mode, window, cx));
             }
+            if mode == "file-zoom" {
+                let view = window.viewport_size();
+                let mut cover = row().absolute().inset_0().occlude().bg(rgb(0x070708)).justify_center();
+                if let Some(Ok(image)) = &self.file_image.result {
+                    let fitted = image.fitted(f32::from(view.width) * 0.9, f32::from(view.height) * 0.86, 1.);
+                    cover =
+                        cover.child(image.display(fitted).rounded(px(10.)).overflow_hidden().measure("zoom-image", cx));
+                }
+                return root.child(action(cx, "exit-zoom", cover, |s| s.modal = None));
+            }
             let (title, content) = match mode {
                 "model-settings" => self.model_editor(cx),
                 "agent-settings" | "agent-edit" => self.agent_dialog(mode, cx),
-                "branches" | "git-menu" | "new-branch" | "discard" | "switch-branch" | "undo-commit" => {
-                    self.git_dialog(mode, cx)
-                }
+                "new-branch" | "discard" | "switch-branch" | "undo-commit" => self.git_dialog(mode, cx),
                 "share-port" | "share-regenerate" => self.share_dialog(mode, cx),
                 #[cfg(target_os = "macos")]
                 "bench-result" => self.card_dialog(cx),
@@ -350,7 +397,7 @@ pub fn primary_button(cx: &Cx, title: &'static str, f: impl Fn(&mut State) + 'st
         f,
     )
 }
-struct Tip(SharedString);
+pub struct Tip(pub SharedString);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         label(self.0.clone(), 13., FG).px(px(10.)).py(px(5.)).bg(rgb(HOVER)).rounded_md()
@@ -379,7 +426,7 @@ pub fn icon_button(
     .tooltip(move |_, cx| cx.new(|_| Tip(title.clone())).into())
 }
 
-fn compact_panel(s: &State, window: &Window) -> bool {
+pub(super) fn compact_panel(s: &State, window: &Window) -> bool {
     s.panel != Panel::Closed && window.viewport_size().width <= px(1100.)
 }
 pub fn panel_button(
@@ -390,8 +437,32 @@ pub fn panel_button(
     active: bool,
     f: impl Fn(&mut State) + 'static,
 ) -> Stateful<Div> {
+    panel_tool(cx, id, symbol, title, active, move |ui, _| f(&mut ui.s))
+}
+pub fn panel_tool(
+    cx: &Cx,
+    id: &'static str,
+    symbol: &'static str,
+    title: &'static str,
+    active: bool,
+    f: impl Fn(&mut Desktop, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    counted_panel_tool(cx, id, symbol, title, active, 0, f)
+}
+fn counted_panel_tool(
+    cx: &Cx,
+    id: &'static str,
+    symbol: &'static str,
+    title: &'static str,
+    active: bool,
+    count: usize,
+    f: impl Fn(&mut Desktop, &mut Cx) + 'static,
+) -> Stateful<Div> {
     let body = row()
-        .size(px(36.))
+        .h(px(36.))
+        .min_w(px(36.))
+        .px(px(8.))
+        .gap(px(6.))
         .flex_none()
         .rounded(px(8.))
         .justify_center()
@@ -404,7 +475,19 @@ pub fn panel_button(
                 .text_color(rgb(if active { 0xe9eaec } else { 0x5f6268 }))
                 .group_hover("panel-button", |d| d.text_color(rgb(0xe9eaec))),
         );
-    action(cx, id, body.debug_selector(|| id.into()), f)
+    let body = body.when(count > 0, |d| {
+        d.child(
+            label(count.to_string(), 13., if active { 0xe9eaec } else { 0x5f6268 })
+                .group_hover("panel-button", |d| d.text_color(rgb(0xe9eaec))),
+        )
+    });
+    body.measure(id, cx)
+        .id(id)
+        .cursor_pointer()
+        .on_click(cx.listener(move |ui, _, w, cx| {
+            f(ui, cx);
+            ui.sync(w, cx)
+        }))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .tooltip(move |_, cx| cx.new(|_| Tip(title.into())).into())
 }

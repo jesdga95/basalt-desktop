@@ -26,6 +26,13 @@ pub fn enabled(g: &V, op: &str) -> bool {
         _ => false,
     }
 }
+pub fn remote_branches(branches: &V) -> impl Iterator<Item = &str> {
+    let local = list(&branches["local"]);
+    list(&branches["remote"]).iter().filter_map(V::as_str).filter(move |name| {
+        let short = name.split_once('/').map_or(*name, |(_, tail)| tail);
+        !local.iter().any(|b| b["name"] == short)
+    })
+}
 impl State {
     fn git_dialog(&mut self, mode: &str, detail: V) {
         if self.project.changes.busy
@@ -61,13 +68,24 @@ impl State {
         self.clear_project_item("branches");
         self.git_dialog("branches", V::Null);
         if self.modal.as_deref() == Some("branches") {
-            self.project_get("git/branches", "branches")
+            self.project_read("git/branches", "branches", |s, r| match r {
+                Ok(v) => {
+                    s.cache.insert("branches".into(), v);
+                }
+                Err(e) => {
+                    if s.modal.as_deref() == Some("branches") {
+                        s.modal = None;
+                        s.error = e;
+                    }
+                }
+            })
         }
     }
     pub fn switch_branch(&mut self, name: &str) {
         if self.git_target("branches").is_none()
             || name.is_empty()
-            || !list(&self.data("branches")["local"]).iter().any(|b| b["name"] == name)
+            || !(list(&self.data("branches")["local"]).iter().any(|b| b["name"] == name)
+                || remote_branches(self.data("branches")).any(|b| b == name))
         {
             return;
         }
@@ -153,6 +171,33 @@ mod tests {
         s.chat.folder = json!({"id":"work"});
         s.cache.insert("git".into(),json!({"branch":"main","head":true,"remote":false,"unstaged":[{"path":"one","code":"U"},{"path":"two","code":"M"}]}));
         s
+    }
+    #[test]
+    fn branch_read_failure_closes_only_its_own_menu() {
+        let mut s = project();
+        s.branches();
+        s.receive(json!({"id":1,"reply":{"ok":false,"error":"offline"}}));
+        assert!(s.modal.is_none());
+        assert_eq!(s.error, "offline");
+        s.branches();
+        s.git_menu();
+        s.receive(json!({"id":2,"reply":{"ok":false,"error":"late"}}));
+        assert_eq!(s.modal.as_deref(), Some("git-menu"));
+        assert!(s.error.is_empty());
+    }
+    #[test]
+    fn only_offered_remote_branches_can_be_selected() {
+        let mut s = project();
+        s.branches();
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"local":[{"name":"main"}],"remote":["origin/main","origin/topic/x"]}}}));
+        assert_eq!(remote_branches(s.data("branches")).collect::<Vec<_>>(), ["origin/topic/x"]);
+        s.switch_branch("origin/main");
+        s.switch_branch("origin/invented");
+        assert_eq!(s.modal.as_deref(), Some("branches"));
+        s.switch_branch("origin/topic/x");
+        assert_eq!(s.modal.as_deref(), Some("switch-branch"));
+        s.confirm_git();
+        assert_eq!(s.outbox.last().unwrap()["args"][2], json!({"branch":"origin/topic/x"}));
     }
     #[test]
     fn branch_names_exclude_git_ref_syntax() {

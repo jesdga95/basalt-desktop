@@ -7,6 +7,7 @@ mod card_view;
 mod changes_panel;
 mod conversation;
 mod engine_view;
+mod file_image;
 mod fit_view;
 mod markdown;
 mod model_editor;
@@ -39,6 +40,9 @@ pub(crate) struct Desktop {
     preview: preview::Slot,
     host: Option<basalt_desktop::host::Session>,
     pub(crate) s: State,
+    source: Entity<Input>,
+    file_image: file_image::Slot,
+    thought_clocks: [replies::ThoughtClock; 2],
     focus: FocusHandle,
     focused_modal: Option<String>,
     pub(crate) transcripts: [ScrollHandle; 2],
@@ -159,7 +163,15 @@ impl Desktop {
                 input.set_mono(
                     matches!(
                         key,
-                        "prefix" | "salty-prefix" | "user" | "host" | "address" | "config" | "path" | "options"
+                        "branch-name"
+                            | "prefix"
+                            | "salty-prefix"
+                            | "user"
+                            | "host"
+                            | "address"
+                            | "config"
+                            | "path"
+                            | "options"
                     ) || CODES.contains(&key),
                 );
                 input.set_font_size(if CODES.contains(&key) {
@@ -169,6 +181,14 @@ impl Desktop {
                 } else {
                     15.
                 });
+                if key == "commit" {
+                    input.newline_on_enter();
+                    input.set_font_size(14.);
+                    input.set_row_limits(2, 2, 21.);
+                }
+                if key == "message" {
+                    input.set_row_limits(1, 9, 22.5);
+                }
                 if key == "salty" {
                     input.set_font_size(14.);
                     input.set_row_limits(1, 4, 20.)
@@ -255,12 +275,16 @@ impl Desktop {
             .detach();
             inputs.insert(key, field);
         }
+        let source = cx.new(Input::source);
         let artwork = |format, bytes: &[u8]| {
             Image::from_bytes(format, bytes.to_vec()).to_image_data(cx.svg_renderer()).expect("embedded artwork")
         };
         Self {
             #[cfg(target_os = "macos")]
             preview: Default::default(),
+            source,
+            file_image: Default::default(),
+            thought_clocks: Default::default(),
             host: None,
             s: State::default(),
             inputs,
@@ -280,6 +304,10 @@ impl Desktop {
         }
     }
     pub(crate) fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
+        for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
+            clock.observe(&mut self.s, index == 1);
+        }
+        self.sync_file(cx);
         self.sync_toast(cx);
         let hint = if self.s.project.changes.drafting { "Writing a message" } else { "Commit message" };
         self.inputs["commit"].update(cx, |i, cx| i.placeholder(hint, cx));
@@ -326,12 +354,12 @@ impl Desktop {
                 });
             }));
         }
-        for packet in self.s.outbox.drain(..) {
-            if let Some(host) = &self.host
-                && host.requests.try_send(packet).is_err()
-            {
-                self.s.error = "Desktop services stopped. Restart Basalt.".into();
-                break;
+        if let Some(host) = &self.host {
+            for packet in self.s.outbox.drain(..) {
+                if host.requests.try_send(packet).is_err() {
+                    self.s.error = "Desktop services stopped. Restart Basalt.".into();
+                    break;
+                }
             }
         }
         cx.notify()
@@ -522,5 +550,10 @@ impl AssetSource for Icons {
         Ok(data.map(|s| Cow::Borrowed(s.as_bytes())))
     }
 }
+#[cfg(test)]
+#[path = "../tests/support/scenes.rs"]
+mod parity_scenes;
+#[cfg(test)]
+mod project_tests;
 #[cfg(test)]
 mod window_tests;

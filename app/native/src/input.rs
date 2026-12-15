@@ -40,6 +40,8 @@ pub struct Input {
     focus: FocusHandle,
     buffer: Buffer,
     placeholder: SharedString,
+    read_only: bool,
+    newline_on_enter: bool,
     mono: bool,
     replace_on_paste: bool,
     font_size: f32,
@@ -67,6 +69,8 @@ impl Input {
             focus: cx.focus_handle(),
             buffer: Buffer::default(),
             placeholder: SharedString::default(),
+            read_only: false,
+            newline_on_enter: false,
             mono: false,
             replace_on_paste: false,
             font_size: 15.,
@@ -81,6 +85,15 @@ impl Input {
         }
     }
 
+    pub fn source(cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(cx);
+        input.set_multiline(true);
+        input.read_only = true;
+        input.mono = true;
+        input.font_size = 12.5;
+        input.line_height = px(21.25);
+        input
+    }
     pub fn text(&self) -> &str {
         self.buffer.text()
     }
@@ -88,6 +101,9 @@ impl Input {
     // Silent writes allow forms to normalize a value in response to Changed.
     pub fn set_text(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         if self.buffer.reset(value.into()) {
+            if self.read_only {
+                self.buffer.select(0..0);
+            }
             self.layout = None;
             self.reveal(cx);
         }
@@ -113,6 +129,11 @@ impl Input {
             }
             self.layout = None;
         }
+    }
+
+    pub fn newline_on_enter(&mut self) {
+        self.set_multiline(true);
+        self.newline_on_enter = true;
     }
 
     pub fn replace_on_paste(&mut self) {
@@ -197,11 +218,14 @@ impl Input {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
+        if self.read_only && matches!(key, "enter" | "backspace" | "delete" | "tab" | "escape") {
+            return;
+        }
         let word = if cfg!(target_os = "macos") { m.alt } else { m.control };
         let line = cfg!(target_os = "macos") && m.platform;
         let mut goal = self.goal;
         match key {
-            "enter" if m.shift && self.buffer.multiline => self.insert("\n", cx),
+            "enter" if (self.newline_on_enter || m.shift) && self.buffer.multiline => self.insert("\n", cx),
             "enter" => cx.emit(InputEvent::Submit),
             "escape" => cx.emit(InputEvent::Escape),
             "tab" => cx.emit(InputEvent::Tab(m.shift)),
@@ -262,7 +286,9 @@ impl Input {
 
 impl Render for Input {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.blink(window, cx);
+        if !self.read_only {
+            self.blink(window, cx);
+        }
         div()
             .w_full()
             .min_w_0()
@@ -271,18 +297,22 @@ impl Render for Input {
             .cursor_text()
             .font_family(if self.mono { "Geist Mono" } else { "Geist" })
             .text_size(px(self.font_size))
-            .text_color(rgb(0xe9eaec))
+            .text_color(rgb(if self.read_only { 0xd7d9dc } else { 0xe9eaec }))
+            .when(self.read_only, |d| d.h_full())
             .key_context("BasaltInput")
             .track_focus(&self.focus)
             .on_action(cx.listener(|input, _: &Copy, _, cx| {
                 input.copy(cx);
             }))
             .on_action(cx.listener(|input, _: &Cut, _, cx| {
-                if input.copy(cx) {
+                if !input.read_only && input.copy(cx) {
                     input.insert("", cx)
                 }
             }))
             .on_action(cx.listener(|input, _: &Paste, _, cx| {
+                if input.read_only {
+                    return;
+                }
                 let Some(item) = cx.read_from_clipboard() else { return };
                 if let Some(value) = item.text() {
                     if input.replace_on_paste {
@@ -344,7 +374,7 @@ impl EntityInputHandler for Input {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.buffer.replace(range, text, false, None) {
+        if !self.read_only && self.buffer.replace(range, text, false, None) {
             self.edited(cx)
         }
     }
@@ -357,7 +387,7 @@ impl EntityInputHandler for Input {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.buffer.replace(range, text, true, selection) {
+        if !self.read_only && self.buffer.replace(range, text, true, selection) {
             self.edited(cx)
         }
     }

@@ -21,6 +21,17 @@ pub struct Notifications {
     timer: Option<Task<()>>,
 }
 impl Desktop {
+    pub fn copy_text(&mut self, value: String, notice: &str, cx: &mut Cx) {
+        cx.write_to_clipboard(ClipboardItem::new_string(value));
+        self.s.notice = notice.into();
+        // Restart the timer even when consecutive copies have the same message.
+        if self.s.error.is_empty() {
+            self.notifications.visible = None;
+        }
+        self.sync_toast(cx);
+        cx.notify();
+    }
+
     pub fn sync_toast(&mut self, cx: &mut Cx) {
         let current = Toast::current(&self.s);
         if self.notifications.visible == current {
@@ -41,7 +52,7 @@ impl Desktop {
             })
         });
     }
-    pub fn toast_layer(&self, cx: &Cx) -> Div {
+    pub fn toast_layer(&self, window: &Window, cx: &Cx) -> Div {
         let Some(t) = &self.notifications.visible else { return div() };
         let prefix = if t.error { "That did not work. " } else { "" };
         let message = format!("{prefix}{}", t.message);
@@ -57,7 +68,16 @@ impl Desktop {
                 strikethrough: None,
             })
             .collect();
-        div().absolute().right(px(20.)).bottom(px(20.)).max_w(px(420.)).child(action(
+        // A native web view composites above the GPUI layer.
+        let right = if self.s.panel == Panel::Files
+            && self.s.data("preview-html").is_string()
+            && self.s.data("view-source") != true
+        {
+            super::panels::panel_width(compact_panel(&self.s, window)) + 20.
+        } else {
+            20.
+        };
+        div().absolute().right(px(right)).bottom(px(20.)).max_w(px(420.)).child(action(
             cx,
             "dismiss",
             div()
@@ -78,13 +98,29 @@ impl Desktop {
         ))
     }
 }
+// The shared popover dismisses on outside mouse-down. An open trigger must not
+// queue another click for mouse-up after that dismissal has re-rendered it.
+pub fn menu_trigger(
+    cx: &Cx,
+    id: &'static str,
+    body: Div,
+    open: bool,
+    show: impl Fn(&mut State) + 'static,
+) -> Stateful<Div> {
+    if open { body.measure(id, cx).id(id).cursor_pointer() } else { action(cx, id, body, show) }
+}
 pub fn popover(content: Div, cx: &Cx) -> Div {
     col()
         .w(px(300.))
         .max_w_full()
         .bg(rgb(0x1e1f23))
         .rounded(px(10.))
-        .shadow_lg()
+        .shadow(vec![BoxShadow {
+            color: rgba(0x00000080).into(),
+            offset: point(px(0.), px(12.)),
+            blur_radius: px(40.),
+            spread_radius: px(0.),
+        }])
         .p(px(6.))
         .occlude()
         .debug_selector(|| "popover".into())
@@ -104,11 +140,11 @@ pub fn menu_option(symbol: &'static str, title: &'static str, hint: &'static str
         .rounded(px(8.))
         .when(selected, |d| d.bg(rgb(HOVER)))
         .hover(|d| d.bg(rgb(HOVER)))
-        .child(icon(symbol).mt(px(2.)).size(px(15.)))
+        .child(icon(symbol).mt(px(2.)).size(px(16.)).text_color(rgb(0x74777e)))
         .child(
             col()
                 .min_w_0()
-                .child(label(title, 14., FG).font_family("BasaltMedium"))
-                .when(!hint.is_empty(), |d| d.child(label(hint, 13., SOFT).mt(px(2.)))),
+                .child(label(title, 14., 0xe9eaec).font_family("BasaltMedium").line_height(px(21.7)))
+                .when(!hint.is_empty(), |d| d.child(label(hint, 13., SOFT).line_height(px(20.15)))),
         )
 }

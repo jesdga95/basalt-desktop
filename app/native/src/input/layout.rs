@@ -138,10 +138,18 @@ impl Layout {
             }
         }
         let mut pos = origin;
-        for line in &self.lines {
+        for (index, line) in self.lines.iter().enumerate() {
             let height = line.size(self.height).height;
             if pos.y > self.bounds.bottom() {
                 break;
+            }
+            if input.read_only && pos.y + height >= self.bounds.top() {
+                let value: SharedString = (index + 1).to_string().into();
+                let mut run = window.text_style().to_run(value.len());
+                run.color = rgb(0x74777e).into();
+                let number = window.text_system().shape_line(value, px(input.font_size), &[run], None);
+                let _ =
+                    number.paint(point(self.bounds.left() - px(14.) - number.width, pos.y), self.height, window, cx);
             }
             if pos.y + height >= self.bounds.top()
                 && let Err(e) = line.paint(pos, self.height, TextAlign::Left, None, window, cx)
@@ -150,7 +158,7 @@ impl Layout {
             }
             pos.y += height;
         }
-        if focused && range.is_empty() && input.caret_visible {
+        if !input.read_only && focused && range.is_empty() && input.caret_visible {
             let pos = origin + self.position(input.buffer.caret());
             window.paint_quad(fill(
                 Bounds::new(pos + point(px(0.), px(1.)), size(CARET, self.height - px(2.))),
@@ -170,6 +178,7 @@ pub(super) struct DisplayText {
     runs: Vec<TextRun>,
     size: Pixels,
     multiline: bool,
+    source: bool,
 }
 
 impl DisplayText {
@@ -190,17 +199,72 @@ impl DisplayText {
             run.len = value.len() - marked.end;
         }
         runs.push(run);
-        Self { value, runs, size: px(input.font_size), multiline: input.buffer.multiline }
+        Self { value, runs, size: px(input.font_size), multiline: input.buffer.multiline, source: input.read_only }
     }
 
     fn shape(&self, width: Pixels, window: &Window) -> Vec<WrappedLine> {
-        let wrap = self.multiline.then_some((width - CARET).max(self.size));
-        window
+        let wrap = (self.multiline && !self.source).then_some((width - CARET).max(self.size));
+        let mut lines = window
             .text_system()
             .shape_text(self.value.clone(), self.size, &self.runs, wrap, None)
             .expect("valid UTF-8 input text and runs")
-            .into_vec()
+            .into_vec();
+        if self.source {
+            for line in &mut lines {
+                if line.width() > width {
+                    **line = std::sync::Arc::new(wrap_source(line, width));
+                }
+            }
+        }
+        lines
     }
+}
+
+// Match pre-wrap in the source viewer. Prefer Unicode line breaks and split an
+// oversized token only when needed. Keep the original offsets for selection.
+fn wrap_source(line: &WrappedLine, width: Pixels) -> WrappedLineLayout {
+    let mut layout = WrappedLineLayout {
+        unwrapped_layout: line.unwrapped_layout.clone(),
+        wrap_width: Some(width),
+        ..Default::default()
+    };
+    let text = line.text.as_bytes();
+    let mut breaks = unicode_linebreak::linebreaks(&line.text)
+        .map(|(i, _)| i)
+        .filter(|&i| i < text.len() && !(text[i - 1].is_ascii() && text[i].is_ascii()))
+        .peekable();
+    let mut glyphs = line
+        .runs()
+        .iter()
+        .enumerate()
+        .flat_map(|(run_ix, run)| {
+            run.glyphs.iter().enumerate().map(move |(glyph_ix, g)| (WrapBoundary { run_ix, glyph_ix }, g))
+        })
+        .peekable();
+    let mut start = px(0.);
+    let mut candidate = None;
+    while let Some((boundary, glyph)) = glyphs.next() {
+        let x = glyph.position.x;
+        // In markup, keep paths and attribute values intact. Adjacent tags
+        // may break between the closing and opening angle brackets.
+        let i = glyph.index;
+        let ascii = i > 0
+            && (text[i - 1].is_ascii_whitespace() || text[i - 1] == b'-' || (text[i - 1] == b'>' && text[i] == b'<'));
+        let mut legal = ascii;
+        while breaks.next_if(|i| *i <= glyph.index).is_some() {
+            legal = true;
+        }
+        if legal && x > start {
+            candidate = Some((boundary, x))
+        }
+        let end = glyphs.peek().map_or(line.unwrapped_layout.width, |(_, g)| g.position.x);
+        if end - start > width && x > start && line.text.as_bytes()[glyph.index] != b' ' {
+            let (at, left) = candidate.take().unwrap_or((boundary, x));
+            layout.wrap_boundaries.push(at);
+            start = left;
+        }
+    }
+    layout
 }
 
 impl IntoElement for Field {
@@ -231,6 +295,10 @@ impl Element for Field {
         style.size.width = relative(1.).into();
         let text = DisplayText::new(self.0.read(cx), window);
         let height = self.0.read(cx).line_height;
+        if self.0.read(cx).read_only {
+            style.size.height = relative(1.).into();
+            return (window.request_layout(style, [], cx), text);
+        }
         if !text.multiline {
             style.size.height = height.into();
             return (window.request_layout(style, [], cx), text);
@@ -261,8 +329,13 @@ impl Element for Field {
     ) -> Option<Layout> {
         let input = self.0.read(cx);
         let previous = input.layout.as_ref().map_or(Point::default(), |l| l.scroll);
-        let mut layout = Layout::new(text.shape(bounds.size.width, window), bounds, previous, input.line_height);
-        if input.follow || input.layout.as_ref().is_none_or(|l| l.bounds.size != bounds.size) {
+        let mut content = bounds;
+        if input.read_only {
+            content.origin.x += px(54.);
+            content.size.width = (bounds.size.width - px(68.)).max(px(1.));
+        }
+        let mut layout = Layout::new(text.shape(content.size.width, window), content, previous, input.line_height);
+        if input.follow || input.layout.as_ref().is_none_or(|l| l.bounds.size != content.size) {
             layout.reveal(input.buffer.caret());
         }
         Some(layout)
@@ -294,7 +367,9 @@ impl Element for Field {
                 }
             });
         }
-        window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
+        if !self.0.read(cx).read_only {
+            window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
+        }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             self.0.update(cx, |input, cx| {
                 layout.draw(input, window, cx);

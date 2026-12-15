@@ -40,6 +40,54 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.check_salty(case)
 
+    def test_composer_requires_the_popover_and_stable_field_height(self):
+        case = dict(scene="permissions", path="test", icons=[], anchors={key: {"delta": 0} for key in report.ANCHORS})
+        report.check_composer(case)
+        case["anchors"]["chat-input"]["delta"] = 1
+        with self.assertRaisesRegex(ValueError, "chat-input"):
+            report.check_composer(case)
+        case["anchors"]["chat-input"]["delta"] = 0
+        del case["anchors"]["composer-menu"]
+        with self.assertRaisesRegex(ValueError, "composer-menu"):
+            report.check_composer(case)
+
+    def test_activity_labels_must_be_visible(self):
+        case = dict(scene="activity",path="test",icons=[],lines=[dict(delta=0)]*5,
+                    anchors={key: {"delta": 0} for key in report.ANCHORS})
+        report.check_salty(case)
+        case["lines"][2] = dict(delta=14)
+        with self.assertRaisesRegex(ValueError, "activity label"):
+            report.check_salty(case)
+
+    def test_zoom_uses_the_whole_window(self):
+        ref = dict(width=1000, height=680, anchors={"panel":[640,52,360,628],"zoom-image":[260,140,480,400]})
+        self.assertEqual(report.screen_box("image", ref), (0, 0, 1000, 680))
+
+    def test_project_checks_controls_and_text_after_layout(self):
+        case = dict(scene="history", path="test", icons=[], lines=[], anchors={key: {"delta": 0} for key in report.ANCHORS})
+        with self.assertRaisesRegex(ValueError, "missing text"):
+            report.check_project(case)
+        ref = dict(anchors={}, nodes=[dict(box=[0,0,100,20], text=[{"value":"Title"}], visible=True,
+            attrs={"class":"gs"}, style={"lineHeight":"20px"})])
+        reference = Image.new("RGB", (100,20), "black")
+        reference.putpixel((85,10), (240,240,240))
+        case["lines"] = report.text_extents(reference, reference, ref, 1)
+        report.check_project(case)
+        clipped = Image.new("RGB", (100,20), "black")
+        clipped.putpixel((15,10), (240,240,240))
+        case["lines"] = report.text_extents(reference, clipped, ref, 1)
+        with self.assertRaisesRegex(ValueError, "commit subject"):
+            report.check_project(case)
+        case["scene"] = "svg"
+        case["lines"] = []
+        del case["anchors"]["view-source"]
+        with self.assertRaisesRegex(ValueError, "view-source"):
+            report.check_project(case)
+        case["scene"] = "clean"
+        case["anchors"]["git-menu"]["delta"] = 8
+        with self.assertRaisesRegex(ValueError, "git-menu"):
+            report.check_project(case)
+
     def test_nonpath_icons_use_the_same_svg_geometry(self):
         svg = '<svg><rect height="10" width="10" x="7" y="7" rx="1.5"></rect></svg>'
         self.assertEqual(report.icon_names()[report.artwork(svg)], "stop")

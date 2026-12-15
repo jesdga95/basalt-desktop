@@ -71,11 +71,11 @@ impl State {
                         || live["load"].is_object()))
     }
     pub fn message_hint(&self) -> String {
-        if self.chat.folder.is_null() && self.chat.turns.is_empty() {
-            return "Pick a folder to start".into();
-        }
         if !crate::chat::held(&self.chat.turns).is_empty() {
             return "Answer the request above first".into();
+        }
+        if self.chat.folder.is_null() {
+            return "Pick a folder to start".into();
         }
         let m = self.chat_model();
         if m.is_empty() {

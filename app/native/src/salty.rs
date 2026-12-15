@@ -41,6 +41,7 @@ impl State {
         if self.salty.streaming {
             self.stop(true);
         }
+        self.cache.retain(|key, _| !key.starts_with("work/true/") && !key.starts_with("thought/true/"));
         let old = std::mem::take(&mut self.salty);
         self.salty = Conversation { generation: old.generation + 1, files: old.files, ..Default::default() };
         self.discard_salty(&old.id);

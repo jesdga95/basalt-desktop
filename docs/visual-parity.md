@@ -46,6 +46,18 @@ Salty checks require exact panel and composer geometry, up to one logical pixel 
 rounding and no blank reference icon positions. Neither the pixel metric nor these checks
 establishes full parity.
 
+The Salty reference replays a documentation search, a read and two thoughts. Check the
+closed summary, expanded rows, thought and result separately. Label checks compare the
+painted text ends so a clipped target cannot pass on row geometry alone. The chat checks
+cover the title bar, folder selection, composer growth and both permissions choices.
+The interaction replay also checks closing a menu by clicking its trigger again.
+
+Files and Git checks cover the tree, source and image views, HTML, project status,
+branch and action menus, and history. Image captures wait for painted content.
+Native replays exercise the asynchronous image path and stop destructive Git actions
+at a confirmation or an isolated request. Files deliberately uses Salty’s “Copied.”
+toast even though the Electron file viewer copies silently.
+
 Use `python3 -B test/parity/report.py SCREEN --migration Partial --note "remaining work"`
 to update progress. To record explicit feedback use the same command with
 `--review Approved` or `--review "Changes requested"` in place of the migration option.

@@ -32,6 +32,7 @@ struct Paragraph {
     body: String,
     runs: Vec<TextRun>,
     links: Vec<(Range<usize>, String)>,
+    inline_code: Vec<usize>,
     depth: usize,
     quote: bool,
 }
@@ -69,13 +70,16 @@ impl Paragraph {
         })
     }
     fn view(self, id: String, compact: bool) -> Div {
-        let styled = StyledText::new(self.body).with_runs(self.runs);
         let d = div()
             .text_size(px(if compact { 14. } else { 15. }))
             .line_height(px(if compact { 21.7 } else { 24. }))
             .min_w_0()
             .ml(px(18. * self.depth as f32))
             .when(self.quote, |d| d.pl(px(12.)).border_l_2().border_color(rgb(HOVER)));
+        if compact && !self.inline_code.is_empty() {
+            return d.child(InlineParagraph { text: self, id });
+        }
+        let styled = StyledText::new(self.body).with_runs(self.runs);
         if self.links.is_empty() {
             return d.child(styled);
         }
@@ -86,6 +90,243 @@ impl Paragraph {
         )
     }
 }
+// A GPUI text run shares its paragraph's font size. Inline code needs a smaller
+// face and horizontal padding that participate in the same wrapping decisions.
+struct InlineParagraph {
+    text: Paragraph,
+    id: String,
+}
+
+const LEADING: Pixels = px(21.7);
+const PAD: Pixels = px(6.);
+
+struct InlineGlyph {
+    bytes: Range<usize>,
+    run: usize,
+    width: Pixels,
+    break_after: bool,
+    space: bool,
+    newline: bool,
+}
+
+fn rows(glyphs: &[InlineGlyph], width: Pixels) -> Vec<Range<usize>> {
+    let mut rows = Vec::new();
+    let (mut start, mut next) = (0, 0);
+    let mut x = px(0.);
+    let mut boundary = None;
+    while next < glyphs.len() {
+        let glyph = &glyphs[next];
+        if glyph.newline {
+            rows.push(start..next);
+            next += 1;
+            start = next;
+            x = px(0.);
+            boundary = None;
+            continue;
+        }
+        if !glyph.space && next > start && x + glyph.width > width {
+            let end = boundary.take().unwrap_or(next);
+            rows.push(start..end);
+            start = end;
+            next = end;
+            x = px(0.);
+            continue;
+        }
+        x += glyph.width;
+        next += 1;
+        if glyph.break_after {
+            boundary = Some(next);
+        }
+    }
+    rows.push(start..next);
+    rows
+}
+
+impl InlineParagraph {
+    fn code(&self, index: usize) -> bool {
+        self.text.inline_code.binary_search(&index).is_ok()
+    }
+
+    fn glyphs(&self, window: &Window) -> Vec<InlineGlyph> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut glyphs = vec![];
+        let mut breaks = unicode_linebreak::linebreaks(&self.text.body).map(|(i, _)| i).peekable();
+        let mut offset = 0;
+        for (run, style) in self.text.runs.iter().enumerate() {
+            let code = self.code(run);
+            let end = offset + style.len;
+            let content = &self.text.body[offset..end];
+            if content == "\n" {
+                glyphs.push(InlineGlyph {
+                    bytes: offset..end,
+                    run,
+                    width: px(0.),
+                    break_after: true,
+                    space: false,
+                    newline: true,
+                });
+                offset = end;
+                continue;
+            }
+            let mut style = style.clone();
+            if code {
+                style.font.weight = FontWeight::NORMAL
+            }
+            let shape = window.text_system().shape_line(
+                content.replace('\n', " ").into(),
+                px(if code { 13. } else { 14. }),
+                &[style],
+                None,
+            );
+            let mut positions = shape.runs.iter().flat_map(|r| r.glyphs.iter()).peekable();
+            let mut left = px(0.);
+            for (i, cluster) in content.grapheme_indices(true) {
+                let stop = i + cluster.len();
+                while positions.next_if(|g| g.index < stop).is_some() {}
+                let right = positions.peek().map_or(shape.width, |g| g.position.x);
+                let mut width = right - left;
+                left = right;
+                if code && i == 0 {
+                    width += PAD;
+                }
+                if code && stop == content.len() {
+                    width += PAD;
+                }
+                let bytes = offset + i..offset + stop;
+                while breaks.next_if(|b| *b < bytes.end).is_some() {}
+                let break_after = breaks.next_if_eq(&bytes.end).is_some();
+                glyphs.push(InlineGlyph {
+                    bytes,
+                    run,
+                    width,
+                    break_after,
+                    space: cluster == " ",
+                    newline: cluster == "\n",
+                });
+            }
+            offset = end;
+        }
+        glyphs
+    }
+}
+
+impl IntoElement for InlineParagraph {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl Element for InlineParagraph {
+    type RequestLayoutState = Arc<Vec<InlineGlyph>>;
+    type PrepaintState = Vec<AnyElement>;
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let glyphs = Arc::new(self.glyphs(window));
+        let measure = glyphs.clone();
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        let layout = window.request_measured_layout(style, move |known, available, _, _| {
+            let width = known.width.unwrap_or_else(|| match available.width {
+                AvailableSpace::Definite(width) => width,
+                _ => measure.iter().fold(px(0.), |sum, g| sum + g.width),
+            });
+            size(width, LEADING * rows(&measure, width).len())
+        });
+        (layout, glyphs)
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        glyphs: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let mut elements = vec![];
+        for (i, row) in rows(glyphs, bounds.size.width).into_iter().enumerate() {
+            let mut origin = bounds.origin + point(px(0.), LEADING * i);
+            let mut at = row.start;
+            while at < row.end {
+                let run = glyphs[at].run;
+                let start = glyphs[at].bytes.start;
+                let first = at == 0 || glyphs[at - 1].run != run;
+                let mut width = px(0.);
+                while at < row.end && glyphs[at].run == run {
+                    width += glyphs[at].width;
+                    at += 1;
+                }
+                let end = glyphs[at - 1].bytes.end;
+                let mut style = self.text.runs[run].clone();
+                let code = self.code(run);
+                style.len = end - start;
+                style.background_color = None;
+                if code {
+                    style.font.weight = FontWeight::NORMAL;
+                }
+                if style.color == rgb(FG).into() {
+                    style.color = rgb(0xe9eaec).into();
+                }
+                let text = StyledText::new(self.text.body[start..end].to_owned()).with_runs(vec![style]);
+                let mut part = div()
+                    .w(width)
+                    .whitespace_nowrap()
+                    .text_size(px(if code { 13. } else { 14. }))
+                    .line_height(LEADING)
+                    .when(code, |d| {
+                        d.rounded(px(5.)).bg(rgb(CARD)).h(px(19.)).line_height(px(19.)).when(first, |d| d.pl(PAD))
+                    })
+                    .child(text)
+                    .into_any_element();
+                if let Some((_, href)) = self.text.links.iter().find(|(range, _)| range.contains(&start)) {
+                    let href = href.clone();
+                    part = div()
+                        .id(SharedString::from(format!("{}-{start}", self.id)))
+                        .cursor_pointer()
+                        .child(part)
+                        .on_click(move |_, _, cx| cx.open_url(&href))
+                        .into_any_element();
+                }
+                let pos = if code { origin + point(px(0.), px(1.5)) } else { origin };
+                part.prepaint_as_root(
+                    pos,
+                    size(AvailableSpace::Definite(width), AvailableSpace::Definite(LEADING)),
+                    window,
+                    cx,
+                );
+                elements.push(part);
+                origin.x += width;
+            }
+        }
+        elements
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        elements: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for element in elements {
+            element.paint(window, cx);
+        }
+    }
+}
+
 enum Block {
     Text(Paragraph),
     Code { lang: String, raw: String },
@@ -191,7 +432,10 @@ fn blocks(source: &str) -> Vec<Block> {
                 }
             }
             Event::Html(s) | Event::InlineHtml(s) => line.add(&s, &fmt, false),
-            Event::Code(s) => line.add(&s, &fmt, true),
+            Event::Code(s) => {
+                line.inline_code.push(line.runs.len());
+                line.add(&s, &fmt, true);
+            }
             Event::SoftBreak | Event::HardBreak => line.add("\n", &fmt, false),
             Event::Rule => {
                 flush(&mut out, &mut line);
@@ -230,31 +474,85 @@ fn fence(id: String, lang: String, raw: String, cx: &Cx) -> Div {
         });
     col().overflow_hidden().rounded_md().bg(rgb(CARD)).child(code).child(bar)
 }
-pub fn render(source: &str, turn: &str, cx: &Cx) -> Div {
-    message(source, turn, false, cx)
-}
 pub fn message(source: &str, turn: &str, compact: bool, cx: &Cx) -> Div {
-    col().w_full().min_w_0().gap(px(8.)).children(blocks(source).into_iter().enumerate().map(|(i, b)| {
-        let id = format!("{turn}-{i}");
-        match b {
-            Block::Text(p) => p.view(id, compact),
-            Block::Code { lang, raw } => fence(id, lang, raw, cx),
-            Block::Rule => div().h(px(1.)).bg(rgb(HOVER)),
-            Block::Row(cells, header) => {
-                row().items_start().border_b_1().border_color(rgb(HOVER)).when(header, |d| d.bg(rgb(CARD))).children(
-                    cells
-                        .into_iter()
-                        .enumerate()
-                        .map(|(j, p)| div().min_w_0().flex_1().px(px(6.)).child(p.view(format!("{id}-{j}"), compact))),
-                )
+    let content = blocks(source);
+    let mixed = compact && content.iter().any(|b| matches!(b,Block::Text(p) if !p.inline_code.is_empty()));
+    col().w_full().min_w_0().gap(px(if mixed { 12. } else { 8. })).children(content.into_iter().enumerate().map(
+        |(i, b)| {
+            let id = format!("{turn}-{i}");
+            match b {
+                Block::Text(p) => p.view(id, compact),
+                Block::Code { lang, raw } => fence(id, lang, raw, cx),
+                Block::Rule => div().h(px(1.)).bg(rgb(HOVER)),
+                Block::Row(cells, header) => {
+                    row()
+                        .items_start()
+                        .border_b_1()
+                        .border_color(rgb(HOVER))
+                        .when(header, |d| d.bg(rgb(CARD)))
+                        .children(cells.into_iter().enumerate().map(|(j, p)| {
+                            div().min_w_0().flex_1().px(px(6.)).child(p.view(format!("{id}-{j}"), compact))
+                        }))
+                }
             }
-        }
-    }))
+        },
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, blocks, split};
+    use super::{Block, InlineGlyph, blocks, px, rows, split};
+    #[gpui::test]
+    fn compact_code_draws_at_measured_width_with_both_insets(cx: &mut gpui::TestAppContext) {
+        use gpui::{AvailableSpace, point, size};
+        let cx = cx.add_empty_window();
+        let source = "Use `peer` or `split`.\nNext line.";
+        let Block::Text(text) = blocks(source).remove(0) else { panic!() };
+        let style = text.runs[1].clone();
+        let expected = cx
+            .update(|window, _| window.text_system().shape_line("peer".into(), px(13.), &[style], None).width)
+            + px(12.);
+        for width in [360., 320., 50.] {
+            let Block::Text(text) = blocks(source).remove(0) else { panic!() };
+            let (glyphs, parts) = cx.draw(
+                point(px(0.), px(0.)),
+                size(AvailableSpace::Definite(px(width)), AvailableSpace::MaxContent),
+                |_, _| super::InlineParagraph { text, id: "test".into() },
+            );
+            let measured = glyphs.iter().filter(|g| g.run == 1).fold(px(0.), |sum, g| sum + g.width);
+            assert!((measured - expected).abs() < px(0.01));
+            assert!(parts.len() >= 5);
+            assert!(rows(&glyphs, px(width)).len() >= 2);
+        }
+    }
+
+    #[test]
+    fn mixed_paragraph_ranges_keep_code_and_links_separate() {
+        let data = blocks("Use `peer` and [`split`](https://example.org).");
+        let Block::Text(p) = &data[0] else { panic!() };
+        assert_eq!(p.body, "Use peer and split.");
+        assert_eq!(p.inline_code, [1, 3]);
+        assert_eq!(&p.body[p.links[0].0.clone()], "split");
+    }
+
+    #[test]
+    fn inline_wrapping_prefers_spaces_then_breaks_long_words() {
+        let chars = "ab cdef\nx";
+        let glyphs = chars
+            .char_indices()
+            .map(|(i, c)| InlineGlyph {
+                bytes: i..i + 1,
+                run: 0,
+                width: px(5.),
+                break_after: c == ' ',
+                space: c == ' ',
+                newline: c == '\n',
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows(&glyphs, px(15.)), [0..3, 3..6, 6..7, 8..9]);
+        assert_eq!(rows(&glyphs, px(35.)), [0..7, 8..9]);
+        assert_eq!(rows(&glyphs, px(0.)).last(), Some(&(8..9)));
+    }
     #[test]
     fn only_http_links_are_active_and_html_remains_literal() {
         let data = blocks(

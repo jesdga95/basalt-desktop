@@ -24,20 +24,124 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
     s.page = Page::Chat;
     s.cache.insert("git".into(), a["/a/v1/folders/demo/git"].clone());
     match scene {
-        "recent" => (),
-        "server" => s.menu = true,
-        "clean" => s.panel = Panel::Changes,
-        "tree" | "back" | "text" | "svg" | "svg-source" => {
+        "recent" | "chat-title" => (),
+        "no-folder" | "selected-folder" | "compose" | "compose-lines" | "permissions" | "automatic" | "thinking" => {
+            s.chat = Default::default();
+            s.cache.remove("git");
+            s.panel = Panel::Closed;
+            if matches!(scene, "selected-folder" | "compose-lines") {
+                s.chat.folder = c["folder"].clone();
+                s.focus = Some("message");
+            }
+            if scene == "compose-lines" {
+                s.fields.insert("message", "one\ntwo\nthree\nfour".into());
+            }
+            if scene == "automatic" {
+                s.fields.insert("mode", "auto".into());
+            }
+            if matches!(scene, "permissions" | "automatic") {
+                s.modal = Some("mode".into());
+            }
+            if scene == "thinking" {
+                s.modal = Some("think".into());
+            }
+        }
+        "files-no-folder" | "git-no-folder" | "empty-tree" | "no-repository" => {
+            s.panel = if matches!(scene, "empty-tree" | "files-no-folder") { Panel::Files } else { Panel::Changes };
+            s.cache.remove("git");
+            if scene.ends_with("no-folder") {
+                s.chat = Default::default();
+            } else {
+                s.cache.insert("tree".into(), json!({"entries":[]}));
+                s.cache.insert("git-error".into(), json!("not a git repository"));
+            }
+        }
+        "server" => {
+            s.menu = true;
+            s.cache.insert("git".into(), f["dirty"].clone());
+        }
+        "clean" | "branches" | "actions" | "history" | "revision" | "dirty" | "collapsed" => {
+            s.panel = Panel::Changes;
+            match scene {
+                "branches" => {
+                    s.branches();
+                    s.cache.insert("branches".into(), a["/a/v1/folders/demo/git/branches"].clone());
+                }
+                "actions" => s.git_menu(),
+                "history" | "revision" => {
+                    s.project.changes.history = true;
+                    let history = &a["/a/v1/folders/demo/git/commits"];
+                    s.cache.insert("history".into(), history.clone());
+                    if scene == "revision" {
+                        let hash = text(&history["commits"][0]["hash"]);
+                        s.revision(hash);
+                        s.cache.insert("revision".into(), a[format!("/a/v1/folders/demo/git/commits/{hash}")].clone());
+                    }
+                }
+                "dirty" | "collapsed" => {
+                    s.cache.insert("git".into(), f["dirty"].clone());
+                    let message = text(&a["/a/v1/folders/demo/git/message"]["message"]).to_owned();
+                    s.project.changes.drafted = message.clone();
+                    s.fields.insert("commit", message);
+                    if scene == "dirty" {
+                        s.toggle_diff("staged", "notes.txt");
+                        s.cache.insert("diff/staged/notes.txt".into(), a["/a/v1/folders/demo/git/diff"].clone());
+                    }
+                }
+                _ => (),
+            }
+        }
+        "tree" | "back" | "expanded" | "modified" | "text" | "svg" | "svg-source" | "zoom" | "large" | "missing"
+        | "html" | "html-source" | "raster" => {
             s.panel = Panel::Files;
             s.cache.insert("tree".into(), a["/a/v1/folders/demo/tree"].clone());
-            if matches!(scene, "tree" | "back") {
-                return;
-            }
-            let (path, suffix) = if scene == "text" { ("notes.txt", "") } else { ("colors.svg", "&bytes=true") };
-            s.fields.insert("view-path", path.into());
-            s.cache.insert("viewer".into(), a[format!("/a/v1/folders/demo/file?path={path}{suffix}")].clone());
-            if scene == "svg-source" {
+            let path = match scene {
+                "tree" | "back" => return,
+                "expanded" => {
+                    s.toggle_dir("src".into());
+                    s.cache.insert("tree/src".into(), a["/a/v1/folders/demo/tree?path=src&depth=1"].clone());
+                    return;
+                }
+                "modified" => {
+                    s.cache.insert("git".into(), f["dirty"].clone());
+                    return;
+                }
+                "text" => "notes.txt",
+                "raster" => "sample.png",
+                "large" => "large.png",
+                "missing" => "missing.txt",
+                "html" | "html-source" => "demo.html",
+                _ => "colors.svg",
+            };
+            s.open_file(path.into());
+            let call = s.outbox.last().unwrap();
+            let answer = &a[text(&call["args"][1])];
+            assert!(!answer.is_null() || scene == "missing");
+            s.receive(json!({"id":call["id"],"reply":{"ok":scene!="missing","value":answer,"error":"This file is unavailable."}}));
+            if scene.ends_with("-source") {
                 s.cache.insert("view-source".into(), json!(true));
+            }
+            if scene == "zoom" {
+                s.modal = Some("file-zoom".into())
+            }
+        }
+        "activity" | "folded" | "thought" | "tool-result" => {
+            s.panel = Panel::Salty;
+            s.focus = Some("salty");
+            s.salty.id = "salty".into();
+            s.salty.turns = list(&f["activity"]).to_vec();
+            for at in [1, 5] {
+                s.cache.insert(format!("thought/true/salty/{at}"), json!(0.4));
+            }
+            let key = "work/true/salty/1";
+            if scene != "folded" {
+                s.cache.insert(key.into(), json!(true));
+            }
+            if scene == "thought" {
+                s.cache.insert(format!("{key}/0"), json!(true));
+            }
+            if scene == "tool-result" {
+                s.cache.insert(format!("{key}/1"), json!(true));
             }
         }
         "greeting" | "stream" | "reply" | "long" => {
