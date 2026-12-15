@@ -671,3 +671,18 @@ fn benchmark_confirm_and_escape_do_not_start_measurement(cx: &mut TestAppContext
         assert!(s.bench.saved.is_null());
     });
 }
+#[gpui::test]
+fn install_failure_leaves_space_below_retry(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Install);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.setup.steps = vec![json!({"step":"Find the bundled Manager","failed":true})];
+            ui.s.error = "Could not prepare the Manager.".into();
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let actions = cx.debug_bounds("install-actions").unwrap();
+    let error = cx.debug_bounds("setup-error").unwrap();
+    assert!(error.top() - actions.bottom() >= gpui::px(18.));
+}

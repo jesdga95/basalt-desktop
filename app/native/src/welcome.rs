@@ -153,7 +153,9 @@ impl Desktop {
                         }))
                     })
                     .when(!done, |d| d.child(link(cx, "Back", |s| s.go(Machines))));
-                header.child(steps::checklist(&t.steps, elapsed)).child(actions)
+                header
+                    .child(steps::checklist(&t.steps, elapsed))
+                    .child(actions.debug_selector(|| "install-actions".into()))
             }
             Checking => l
                 .intro(
@@ -251,7 +253,13 @@ impl Desktop {
                             .max_w(px(if self.s.page == Ready { 820. } else { 700. }))
                             .flex_none()
                             .child(self.content(&l, cx))
-                            .when(!self.s.error.is_empty(), |d| d.child(label(self.s.error.clone(), 15., 0xff9b78))),
+                            .when(!self.s.error.is_empty(), |d| {
+                                d.child(
+                                    label(self.s.error.clone(), 15., 0xff9b78)
+                                        .mt(px(18.))
+                                        .debug_selector(|| "setup-error".into()),
+                                )
+                            }),
                     ),
             )
             .child(
