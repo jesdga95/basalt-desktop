@@ -16,6 +16,14 @@ interface EngineInfo { active: string | null; previous: string | null; running: 
 /** What the current config means to a version, from the Manager. */
 interface Fit { kind: "reads" | "migrate" | "unreadable" | "unknown"; keys?: string[]; from?: number; to?: number }
 
+/** A Manager job's step as the row says it: "download" is "Downloading", never the raw word. */
+export const STEP_LABELS: Record<string, string> = {
+  download: "Downloading", python: "Setting up Python", unpack: "Unpacking", check: "Checking the download",
+  stop: "Stopping the engine", swap: "Switching", start: "Starting", health: "Waiting for the engine",
+};
+export const stepLabel = (step: string | undefined): string =>
+  (step && STEP_LABELS[step]) || (step ? step[0].toUpperCase() + step.slice(1) : "Working");
+
 /** Compares two version tags such as v0.7.3 by their numbers: positive when `a` is newer. */
 export function newer(a: string, b: string): number {
   const n = (t: string) => t.replace(/^v/, "").split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
@@ -195,9 +203,12 @@ export function engineView(): View {
       const sw = jobs.find((j) => j.id === `switch-${r.tag}` && j.state === "running");
       const dl = jobs.find((j) => j.id === `engine-${r.tag}` && j.state === "running");
       let right: string;
+      let bar = "";
       if (sw || dl) {
-        const step = dl && dl.step === "download" && dl.total ? `Downloading ${Math.floor((dl.done / dl.total) * 100)}%` : (dl?.step === "python" ? "Setting up Python" : sw?.step || dl?.step || "");
-        right = `<span class="tag busy">${esc(step)}</span>`;
+        const job = dl || sw!;
+        const pct = dl && dl.step === "download" && dl.total ? Math.floor((dl.done / dl.total) * 100) : -1;
+        right = `<span class="tag busy">${esc(pct >= 0 ? `Downloading ${pct}%` : stepLabel(job.step))}</span>`;
+        bar = pct >= 0 ? `<div class="vbar"><i style="width:${pct}%"></i></div>` : "";
       } else if (info?.active === r.tag) {
         right = `<span class="tag">${info.running === r.tag ? "Running" : "Current"}</span>`;
       } else if (inst || r.pick) {
@@ -206,7 +217,7 @@ export function engineView(): View {
         right = `<span class="tag dim">${esc((r.problems || ["No build for this server"])[0])}</span>`;
       }
       const facts = [r.date?.slice(0, 10), inst ? "installed" : r.pick ? size(r.pick.size) : "", info?.previous === r.tag ? "previous" : "", r.notes || ""].filter(Boolean).join(" · ");
-      return `<div class="mrow two${info?.active === r.tag ? " cur" : ""}"><div><b>Basalt ${esc(r.tag)}</b><span title="${esc(facts)}">${esc(facts)}</span></div><div class="acts2">${right}</div></div>`;
+      return `<div class="mrow two${info?.active === r.tag ? " cur" : ""}"><div><b>Basalt ${esc(r.tag)}</b><span title="${esc(facts)}">${esc(facts)}</span></div><div class="acts2">${right}</div>${bar}</div>`;
     });
     html(box, `<p class="h2 gap">Versions</p><p class="pnull" style="padding-top:0">${esc(`${info.installed.length} installed. Switching to one of them needs no download; the current one and the ${info.keep} most recent others are kept.`)}</p>`
       + (switchError ? `<p class="err">${esc(switchError)}</p>` : "")
