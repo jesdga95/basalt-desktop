@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 #[derive(Default)]
 pub struct Project {
     open: BTreeSet<String>,
+    pub changes: crate::changes::Changes,
     requests: HashMap<String, u64>,
     serial: u64,
 }
@@ -14,10 +15,12 @@ fn tree_key(dir: &str) -> String {
 impl State {
     pub(crate) fn reset_project(&mut self) {
         self.project.open.clear();
+        self.project.changes = Default::default();
         self.project.requests.clear();
         self.cache.retain(|key, _| {
             !key.starts_with("tree/")
-                && !matches!(key.as_str(), "tree" | "git" | "diff" | "history" | "revision" | "viewer")
+                && !key.starts_with("diff/")
+                && !matches!(key.as_str(), "tree" | "git" | "git-error" | "history" | "revision" | "viewer")
         });
         for key in ["commit", "hash", "view-path"] {
             self.fields.remove(key);
@@ -28,6 +31,23 @@ impl State {
         self.project.requests.remove(key);
     }
     pub fn project_get(&mut self, route: &str, key: &str) {
+        let dest = key.to_owned();
+        self.project_read(route, key, move |s, r| match r {
+            Ok(v) => {
+                s.cache.insert(dest, v);
+            }
+            Err(e) => {
+                s.cache.remove(&dest);
+                s.error = e;
+            }
+        });
+    }
+    pub(crate) fn project_read(
+        &mut self,
+        route: &str,
+        key: &str,
+        done: impl FnOnce(&mut State, Result<V, String>) + 'static,
+    ) {
         let id = text(&self.chat.folder["id"]).to_owned();
         if id.is_empty() {
             return;
@@ -42,15 +62,7 @@ impl State {
                 return;
             }
             s.project.requests.remove(&key);
-            match r {
-                Ok(v) => {
-                    s.cache.insert(key, v);
-                }
-                Err(e) => {
-                    s.cache.remove(&key);
-                    s.error = e;
-                }
-            }
+            done(s, r);
         });
     }
     fn load_dir(&mut self, dir: &str) {
@@ -68,7 +80,7 @@ impl State {
         for dir in self.project.open.clone() {
             self.load_dir(&dir);
         }
-        self.project_get("git", "git");
+        self.refresh_changes();
     }
     pub fn file_rows(&self) -> Vec<(&V, usize, bool)> {
         let mut rows = vec![];

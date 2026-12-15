@@ -151,11 +151,19 @@ fn local_machine_to_approval() {
     wait(&mut s, "approved edit", |s| !s.chat.streaming && held(&s.chat.turns).is_empty());
     assert_eq!(read(), "Hi world\n");
     s.show_panel(Panel::Changes);
-    wait(&mut s, "git status and history", |s| {
-        !list(&s.data("git")["unstaged"]).is_empty() && !list(&s.data("history")["commits"]).is_empty()
+    wait(&mut s, "first change expands automatically", |s| {
+        text(&s.data("diff/unstaged/greet.txt")["diff"]).contains("+Hi world")
     });
-    s.project_get("git/diff?path=greet.txt&staged=false", "diff");
-    wait(&mut s, "edit diff", |s| text(&s.data("diff")["diff"]).contains("+Hi world"));
+    s.toggle_history();
+    wait(&mut s, "commit history", |s| !list(&s.data("history")["commits"]).is_empty());
+    let hash = text(&s.data("history")["commits"][0]["hash"]).to_owned();
+    s.revision(&hash);
+    wait(&mut s, "revision files", |s| s.data("revision")["files"][0]["path"] == "greet.txt");
+    s.toggle_diff(&hash, "greet.txt");
+    wait(&mut s, "revision diff", |s| {
+        text(&s.data(&format!("diff/{}/greet.txt", s.field("hash")))["diff"]).contains("+Hello world")
+    });
+    s.toggle_history();
     s.git("stage", serde_json::json!({"paths":["greet.txt"]}));
     wait(&mut s, "stage file", |s| !list(&s.data("git")["staged"]).is_empty());
     s.git("unstage", serde_json::json!({"paths":["greet.txt"]}));

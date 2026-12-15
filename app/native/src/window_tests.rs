@@ -229,3 +229,24 @@ fn files_panel_expands_changed_files(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|_, app| assert_eq!(view.read(app).s.file_rows().len(), 2));
 }
+
+#[gpui::test]
+fn changes_panel_keeps_both_sides_of_a_partially_staged_file(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.chat.folder=json!({"id":"folder"});
+        ui.s.panel=super::Panel::Changes;
+        ui.s.cache.insert("git".into(),json!({"branch":"main","staged":[{"path":"src/lib.rs","added":2}],"unstaged":[{"path":"src/lib.rs","removed":1}]}));
+        for side in ["staged","unstaged"]{
+            ui.s.toggle_diff(side,"src/lib.rs");
+            ui.s.cache.insert(format!("diff/{side}/src/lib.rs"),json!({"diff":"-old\n+new"}));
+        }
+        ui.sync(w,cx);
+    }));
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.diff_open("staged", "src/lib.rs"));
+        assert!(s.diff_open("unstaged", "src/lib.rs"));
+    });
+}

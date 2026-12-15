@@ -106,32 +106,10 @@ impl State {
     pub fn refresh_panel(&mut self) {
         match self.panel {
             Panel::Files => self.refresh_tree(),
-            Panel::Changes => {
-                self.project_get("git", "git");
-                self.project_get("git/commits?skip=0&limit=50", "history")
-            }
+            Panel::Changes => self.refresh_changes(),
             Panel::Salty => self.focus = Some("salty"),
             _ => {}
         }
-    }
-    pub fn git(&mut self, op: &str, body: V) {
-        let id = text(&self.chat.folder["id"]).to_owned();
-        if id.is_empty() {
-            return;
-        }
-        let generation = self.chat.generation;
-        let path = format!("/a/v1/folders/{}/git/{op}", encode(&id));
-        let commit = op == "commit";
-        self.post(&path, body, move |s, _| {
-            if generation != s.chat.generation || s.chat.folder["id"] != id {
-                return;
-            }
-            if commit {
-                s.fields.remove("commit");
-            }
-            s.clear_project_item("diff");
-            s.refresh_panel()
-        })
     }
 }
 #[cfg(test)]

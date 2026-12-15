@@ -1,4 +1,5 @@
 mod attachments;
+mod changes_panel;
 mod conversation;
 mod markdown;
 mod pages;
