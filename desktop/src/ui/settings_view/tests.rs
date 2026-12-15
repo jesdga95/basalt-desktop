@@ -8,6 +8,36 @@ fn long_paths_keep_the_name_and_the_root() {
     assert_eq!(cut("/a/🍎/世界/model", 11), "/a/🍎...odel");
 }
 #[gpui::test]
+fn config_header_keeps_ask_salty_at_the_right_edge(cx: &mut TestAppContext) {
+    for (width, path) in [(1280., "/etc".to_owned()), (960., "/long/path".repeat(12))] {
+        let (view, win) = window(cx, Page::Settings);
+        win.simulate_resize(size(px(width), px(680.)));
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.server = json!({"state":"running"});
+                ui.s.frame = json!({"engine":{"model":"demo"}});
+                ui.s.config = json!({"text":"{}", "path":format!("{path}/basalt_config.json")});
+                ui.s.discard_settings_draft();
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+        let path = win.debug_bounds("settings-file-path").unwrap();
+        let copy = win.debug_bounds("settings-copy").unwrap();
+        let ask = win.debug_bounds("settings-salty").unwrap();
+        assert_eq!(copy.left() - path.right(), px(10.));
+        assert!(copy.right() < ask.left());
+        assert_eq!(ask.right(), win.debug_bounds("settings-code").unwrap().right());
+        win.simulate_click(ask.center(), Default::default());
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert_eq!(s.panel, super::Panel::Salty);
+            assert_eq!(s.salty.queued.as_ref().unwrap()["files"][0]["name"], "basalt_config.json");
+        });
+    }
+}
+#[gpui::test]
 fn settings_typing_and_discard_are_local(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Settings);
     win.simulate_resize(size(px(1000.), px(680.)));

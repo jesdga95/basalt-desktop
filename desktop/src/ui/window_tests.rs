@@ -191,6 +191,9 @@ fn paste_image_in_composer_keeps_draft_text(cx: &mut TestAppContext) {
     });
     let slot = cx.debug_bounds("draft-image-false-0").unwrap();
     let name = cx.debug_bounds("draft-name-false-0").unwrap();
+    let attachments = cx.debug_bounds("chat-attachments").unwrap();
+    let input = cx.debug_bounds("chat-input").unwrap();
+    assert_eq!(input.top() - attachments.bottom(), px(8.));
     assert_eq!(slot.size, size(px(28.), px(28.)));
     assert!(slot.right() < name.left());
     // GPUI can paint outside the layout bounds even when the slot itself fits.
