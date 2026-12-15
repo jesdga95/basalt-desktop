@@ -163,6 +163,24 @@ async fn engine_lanes(
     Ok(engine)
 }
 
+/// Refuse up front when the disk holding `at` cannot take `need` bytes and a gigabyte to spare.
+fn enough_disk(machine: &crate::hw::Machine, at: &std::path::Path, need: u64) -> Result<(), String> {
+    if need == 0 {
+        return Ok(());
+    }
+    let Some(free) = crate::hw::free_mib_at(machine, at) else { return Ok(()) };
+    let need_mib = (need >> 20) + 1024;
+    if need_mib > free {
+        return Err(format!(
+            "not enough disk: {} needs {:.1} GB and has {:.1} GB free",
+            at.display(),
+            need_mib as f64 / 1024.0,
+            free as f64 / 1024.0
+        ));
+    }
+    Ok(())
+}
+
 /// Decide what to fetch, and refuse up front what cannot work: no engine for this machine, or too little disk. No index
 /// plans the engine and cuBLAS alone.
 async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
@@ -170,6 +188,7 @@ async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
     let mut need: u64 = 0;
     let Some(index) = index else {
         let engine = engine_lanes(app, &mut lanes, &mut need, true).await?;
+        enough_disk(&api::probe().await, &app.paths.engines(), need)?;
         let cuda = cuda::ready(&app.paths).is_none();
         return Ok(Plan { setup: None, alias: None, model_name: None, cuda, local: None, remote: None, engine, lanes });
     };
@@ -205,17 +224,7 @@ async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
                 total: file.size,
             });
             need += left;
-            if let Some(free) = crate::hw::free_mib_at(&machine, &into) {
-                let need_mib = (need >> 20) + 1024;
-                if need_mib > free {
-                    return Err(format!(
-                        "not enough disk: {} needs {:.1} GB and has {:.1} GB free",
-                        into.display(),
-                        need_mib as f64 / 1024.0,
-                        free as f64 / 1024.0
-                    ));
-                }
-            }
+            enough_disk(&machine, &into, need)?;
             Some((repo, file, into))
         }
     };
@@ -383,6 +392,35 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         panic!("the setup did not finish");
+    }
+
+    #[test]
+    fn the_disk_check_names_the_folder_and_the_sizes() {
+        let disk = |free_mib| crate::hw::Disk { mount: "/".into(), total_mib: 100_000, free_mib };
+        let m = |free_mib| crate::hw::Machine {
+            os: "linux".into(),
+            os_name: "x".into(),
+            arch: "x86_64".into(),
+            glibc: None,
+            cpu: "x".into(),
+            cores: 1,
+            ram_mib: 1,
+            ram_free_mib: 1,
+            disks: vec![disk(free_mib)],
+            gpus: vec![],
+            driver: None,
+            cuda: None,
+            problems: vec![],
+        };
+        let at = std::path::Path::new("/data/engines");
+        // 3 GiB of engine and libraries needs 4 GiB with the spare gigabyte
+        assert!(super::enough_disk(&m(4096), at, 3 << 30).is_ok());
+        // nothing to fetch needs no space
+        assert!(super::enough_disk(&m(10), at, 0).is_ok());
+        assert_eq!(
+            super::enough_disk(&m(2048), at, 3 << 30).unwrap_err(),
+            "not enough disk: /data/engines needs 4.0 GB and has 2.0 GB free"
+        );
     }
 
     #[tokio::test]
