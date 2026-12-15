@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn requested_pack_must_match_inventory_and_catalog_id() {
+    let file = |name: &str| models::LocalPack {
+        file: name.into(),
+        path: name.into(),
+        dir: PathBuf::new(),
+        size: 42,
+        writable: true,
+        model: Some("m".into()),
+        name: None,
+    };
+    let files = || vec![file("first"), file("second")];
+    assert_eq!(local_choice(files(), "m", Some(Path::new("second"))).unwrap(), Some("second".into()));
+    assert!(local_choice(files(), "other", Some(Path::new("second"))).is_err());
+    assert!(local_choice(files(), "m", Some(Path::new("gone"))).is_err());
+    assert_eq!(local_choice(files(), "m", None).unwrap(), Some("first".into()));
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_fit_stubs_are_sparse_before_writing_distant_sections() {
@@ -349,6 +367,7 @@ fn gpu(index: u32, vram: u64, used: u64, engine: Option<u64>) -> crate::sample::
         power_w: None,
         temp_c: None,
         engine_mib: engine,
+        engine_usage_unknown: false,
     }
 }
 
@@ -373,19 +392,46 @@ fn the_running_engines_memory_counts_as_free_and_is_passed_to_the_plan() {
     assert_eq!(c.free, [(0, 32111), (1, 15911)]);
     assert_eq!(c.reclaim_flag().as_deref(), Some("0:21504,1:3100"));
     // stopped: the same cards free, nothing to reclaim; a sample from before the stop counts nothing either
-    let stopped = hw(vec![gpu(0, 32607, 500, None), gpu(1, 16311, 400, None)]);
+    let stopped = hw(vec![gpu(0, 32607, 496, None), gpu(1, 16311, 400, None)]);
     let s = Cards::of(Some(&stopped), false);
     assert_eq!(s.reclaim_flag(), None);
-    assert!(s.close_to(&c), "the engine starting or stopping does not change the plan");
+    assert_eq!(s.free, c.free);
+    assert_ne!(s, c, "restart assumptions changed");
     assert_eq!(Cards::of(Some(&running), false).reclaim_flag(), None);
-    // another program taking more than a bucket does
-    let other = hw(vec![gpu(0, 32607, 500 + BUCKET_MIB, None), gpu(1, 16311, 400, None)]);
-    assert!(!Cards::of(Some(&other), false).close_to(&s));
-    let little = hw(vec![gpu(0, 32607, 500 + BUCKET_MIB / 2, None), gpu(1, 16311, 400, None)]);
-    assert!(Cards::of(Some(&little), false).close_to(&s));
-    // another set of cards
-    assert!(!Cards::of(Some(&hw(vec![gpu(0, 32607, 500, None)])), false).close_to(&s));
     assert_eq!(Cards::of(None, false), Cards::default());
+}
+
+#[test]
+fn missing_card_samples_are_unknown_even_when_cuda_lists_the_card() {
+    for samples in [vec![], vec![gpu(3, 8192, 3000, None)]] {
+        let cards = Cards::of(Some(&hw(samples.clone())), true);
+        let mut a = json!({"memory":{"verdict":"no"},"cards":[{"smi":3},{"smi":5}]});
+        cards.describe_restart(&mut a);
+        assert_eq!(a["restart"]["unknown_vram"], if samples.is_empty() { json!([3, 5]) } else { json!([5]) });
+    }
+}
+
+#[test]
+fn changing_ram_engine_or_telemetry_invalidates_even_a_recent_plan() {
+    let mut h = hw(vec![gpu(0, 8192, 500, Some(7200))]);
+    h.ram_total_mib = 32768;
+    h.ram_used_mib = 16000;
+    let c = Cards::of(Some(&h), true);
+    assert_eq!(c.reclaim_flag(), None);
+    let mut answer = json!({"memory":{"verdict":"no"}});
+    c.describe_restart(&mut answer);
+    assert_eq!(answer["restart"]["unknown_vram"], json!([0]));
+    assert_eq!(answer["memory"]["verdict"], "no");
+    let p = Plans::default();
+    p.put("p".into(), c.clone(), answer);
+    for used in [15999, 16001] {
+        h.ram_used_mib = used;
+        assert!(p.get("p", &Cards::of(Some(&h), true)).is_none());
+    }
+    assert!(p.get("p", &Cards { pid: Some(44), ..c.clone() }).is_none());
+    assert!(p.get("p", &Cards { unknown: vec![], ..c.clone() }).is_none());
+    p.0.lock().unwrap().get_mut("p").unwrap().0 -= PLAN_TTL;
+    assert!(p.get("p", &c).is_none());
 }
 
 #[test]
@@ -403,10 +449,7 @@ fn a_plan_is_kept_until_the_engine_the_pack_or_the_cards_change() {
     p.put(k.clone(), cards.clone(), json!({"memory": 1}));
     assert_eq!(p.get(&k, &cards), Some(json!({"memory": 1})));
     assert_eq!(p.get(&key(&bin, &pack, &args), &cards), Some(json!({"memory": 1})), "the same inputs");
-    assert!(
-        p.get(&k, &Cards { free: vec![(0, 30000 - BUCKET_MIB)], ..Default::default() }).is_none(),
-        "the cards moved"
-    );
+    assert!(p.get(&k, &Cards { free: vec![(0, 30000 - 1)], ..Default::default() }).is_none(), "the cards moved");
     assert_ne!(key(&other_bin, &pack, &args), k, "another engine version");
     assert_ne!(key(&bin, &pack, &["--kv".into(), "fp16".into()]), k, "other flags");
     // the pack downloaded over (another size), or deleted
@@ -415,6 +458,16 @@ fn a_plan_is_kept_until_the_engine_the_pack_or_the_cards_change() {
     let now = key(&bin, &pack, &args);
     std::fs::remove_file(&pack).unwrap();
     assert_ne!(key(&bin, &pack, &args), now);
+}
+
+#[tokio::test]
+async fn engine_switch_while_waiting_aborts_before_invoking_the_engine() {
+    let before = Cards { engine: true, pid: Some(1), ..Default::default() };
+    let result = plan(Path::new("unused"), None, Path::new("unused"), &json!({}), &before, Urgency::Now, |_| async {
+        Ok(Cards { engine: true, pid: Some(2), ..Default::default() })
+    })
+    .await;
+    assert!(result.unwrap_err().contains("engine changed"));
 }
 
 #[cfg(unix)]
@@ -433,12 +486,12 @@ async fn plans_once_per_inputs_and_tells_the_engine_what_it_reclaims() {
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let entry = json!({"kv": "int8"});
     let stopped = Cards { free: vec![(0, 30000)], ..Default::default() };
-    let running = Cards { free: vec![(0, 30100)], reclaim: vec![(0, 21504)], engine: true };
-    let a = plan(&bin, None, &pack, &entry, &running, Urgency::Now, || async { running.clone() }).await.unwrap();
+    let running = Cards { free: vec![(0, 30100)], reclaim: vec![(0, 21504)], engine: true, ..Default::default() };
+    let a = plan(&bin, None, &pack, &entry, &running, Urgency::Now, |_| async { Ok(running.clone()) }).await.unwrap();
     assert_eq!(a["memory"]["verdict"], "fits");
-    // asked again with the engine's memory moved a little: kept
-    let more = Cards { free: vec![(0, 30200)], reclaim: vec![(0, 21600)], engine: true };
-    plan(&bin, None, &pack, &entry, &more, Urgency::Background, || async { more.clone() }).await.unwrap();
+    // An identical measurement can still be shared with a background request.
+    let more = running.clone();
+    plan(&bin, None, &pack, &entry, &more, Urgency::Background, |_| async { Ok(more.clone()) }).await.unwrap();
     let runs = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
         runs.lines().collect::<Vec<_>>(),
@@ -448,7 +501,9 @@ async fn plans_once_per_inputs_and_tells_the_engine_what_it_reclaims() {
     );
     // stopped: planned once more, without the flag, then kept too
     for _ in 0..2 {
-        plan(&bin, None, &pack, &entry, &stopped, Urgency::Background, || async { stopped.clone() }).await.unwrap();
+        plan(&bin, None, &pack, &entry, &stopped, Urgency::Background, |_| async { Ok(stopped.clone()) })
+            .await
+            .unwrap();
     }
     let runs = std::fs::read_to_string(&log).unwrap();
     assert_eq!(runs.lines().count(), 2, "{runs}");

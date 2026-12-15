@@ -8,6 +8,8 @@ use serde_json::{Value as V, json};
 pub struct Editor {
     pub id: String,
     pub original: V,
+    pack: V,
+    pid: V,
     pub draft: V,
     pub plan: V,
     pub kv: V,
@@ -24,6 +26,14 @@ pub struct Editor {
     existing: bool,
 }
 impl Editor {
+    pub(crate) fn invalidate_preview(&mut self) {
+        self.plan = V::Null;
+        self.pending_since = None;
+        self.tested.clear();
+        self.peer_max = 0;
+        self.unsupported.clear();
+        self.learned = false;
+    }
     pub fn mode_problem(&self, mode: &str, count: usize) -> Option<String> {
         if mode == "peer" && self.peer_max > 0 && count > self.peer_max {
             Some(format!("Max {} cards", self.peer_max))
@@ -62,7 +72,9 @@ impl Editor {
         let cfg = config(source)?;
         let matching: Vec<_> = list(&cfg["models"])
             .iter()
-            .filter(|m| m["alias"] == self.original["alias"] || m["model"] == self.original["model"])
+            .filter(|m| {
+                m["alias"] == self.original["alias"] || (!self.existing && m["model"] == self.original["model"])
+            })
             .collect();
         if (self.existing && matching != [&self.original]) || (!self.existing && !matching.is_empty()) {
             return Err("The model entry changed. Reopen settings before saving.".into());
@@ -187,7 +199,7 @@ impl State {
         self.plans.pending = true;
         let mut entry = self.editor.draft.clone();
         entry.as_object_mut().unwrap().extend(probe.changes.as_object().unwrap().clone());
-        let body = json!({"model":self.editor.id,"entry":entry});
+        let body = json!({"model":self.editor.id,"entry":entry,"pack":self.editor.pack});
         self.request("manager:request", json!(["POST", "/m/v1/models/fit", body, serial]), move |s, r| {
             if s.plans.serial != serial || s.modal.as_deref() != Some("model-settings") {
                 return;
@@ -232,7 +244,10 @@ impl State {
                 return;
             }
         };
-        let existing = list(&cfg["models"]).iter().find(|e| e["model"] == p["path"]);
+        let existing = list(&cfg["models"])
+            .iter()
+            .filter(|e| self.inventory_path(e) == p["path"].as_str())
+            .min_by_key(|e| !text(&e["alias"]).eq_ignore_ascii_case(self.model()));
         let original = match existing {
             Some(e) => e.clone(),
             None => match pack_draft(source, p).and_then(|s| config(&s)) {
@@ -245,6 +260,8 @@ impl State {
         };
         let mut editor = Editor {
             id: id.into(),
+            pack: p["path"].clone(),
+            pid: self.server["pid"].clone(),
             existing: existing.is_some(),
             running: self.server["state"] == "running",
             pool: original["kv-pool"] == "full",
@@ -349,6 +366,10 @@ impl State {
         if !self.editor.valid {
             return;
         }
+        if self.ambiguous_legacy_pack(&self.editor.id) {
+            self.editor.plan = json!({"update":"Update the Manager to check a specific model file."});
+            return;
+        }
         if self.editor.draft["gpu"] == "all" {
             self.editor.draft["gpu"] = json!(self.selected_cards().join(","))
         }
@@ -368,7 +389,7 @@ impl State {
         self.editor.pending_since = Some(std::time::Instant::now());
         let serial = self.plans.serial;
         self.plans.pending = true;
-        let body = json!({"model":self.editor.id,"entry":self.editor.draft});
+        let body = json!({"model":self.editor.id,"entry":self.editor.draft,"pack":self.editor.pack});
         self.request("manager:request", json!(["POST", "/m/v1/models/fit", body, serial]), move |s, r| {
             if s.plans.serial != serial || s.modal.as_deref() != Some("model-settings") {
                 return;
@@ -425,11 +446,12 @@ impl State {
                 }
             };
             let restart = s.editor.running;
-            if restart != (s.server["state"] == "running") {
+            if restart != (s.server["state"] == "running") || (restart && s.editor.pid != s.server["pid"]) {
                 s.editor.saving = false;
                 s.error = "The engine state changed. Reopen settings before saving.".into();
                 return;
             }
+            let pid = s.editor.pid.clone();
             s.request("manager:request", json!(["PUT","/m/v1/config",{"text":source}]), move |s, r| {
                 s.editor.saving = false;
                 if let Err(e) = r {
@@ -443,7 +465,20 @@ impl State {
                 s.notice = "Saved model settings.".into();
                 s.refresh_models();
                 if restart {
-                    s.restart_engine();
+                    if s.server["state"] == "running"
+                        && pid.is_u64()
+                        && s.server["pid"] == pid
+                        // Older Managers ignore expected_pid. Only the new protocol includes launch bindings.
+                        && s.server.get("launched_packs").is_some()
+                        && (!s.plans.waiting_frame || s.connected)
+                        && !s.stream_failed
+                    {
+                        s.restart_engine();
+                    } else {
+                        s.notice =
+                            "Model settings saved. The original engine could not be confirmed and was not restarted."
+                                .into();
+                    }
                 }
             });
         });
@@ -466,6 +501,46 @@ mod tests {
     fn reply(s: &mut State, value: V) {
         let id = s.outbox.last().unwrap()["id"].clone();
         s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}))
+    }
+    #[test]
+    fn editing_an_alias_preserves_its_relative_path_and_sibling() {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        s.frame = json!({"models":[{"id":"active","status":{"value":"loaded"}}]});
+        let path = r"C:\server\models\b.basalt";
+        s.models = json!({"configured":{"models/b.basalt":path},"local":[{"model":"m","path":"/a"},{"model":"m","path":path}]});
+        let mut cfg = json!({"models":[{"alias":"other","model":"models/b.basalt"},{"alias":"active","model":"models/b.basalt","kv":"fp16"}]});
+        s.config = json!({"text":cfg.to_string()});
+        s.open_model("m");
+        assert_eq!(s.editor.pack, path);
+        assert_eq!(s.editor.original["alias"], "active");
+        s.editor.draft["kv"] = json!("int8");
+        let saved = config(&s.editor.merge(&cfg.to_string()).unwrap()).unwrap();
+        assert_eq!(saved["models"][0], cfg["models"][0]);
+        assert_eq!(saved["models"][1]["kv"], "int8");
+        assert_eq!(saved["models"][1]["model"], "models/b.basalt");
+        cfg["models"][1]["kv"] = json!("nvfp4");
+        assert!(s.editor.merge(&cfg.to_string()).is_err());
+    }
+    #[test]
+    fn editor_discards_late_plans_and_does_not_restart_a_replacement_process() {
+        let mut s = editor();
+        let old = s.outbox.last().unwrap()["id"].clone();
+        let draft = s.editor.draft.clone();
+        s.receive(json!({"event":"stream:message","data":{"type":"server","state":"running","pid":7}}));
+        s.receive(json!({"id":old,"reply":{"ok":true,"value":{"memory":{"verdict":"fits"}}}}));
+        assert!(s.editor.plan.is_null());
+        assert_eq!(s.editor.draft, draft);
+        s.receive(json!({"event":"stream:message","data":{"type":"state","data":{"models":[]}}}));
+        assert_ne!(s.outbox.last().unwrap()["id"], old);
+        s.close_model();
+        s.open_model("tiny");
+        s.server["pid"] = json!(8);
+        let cfg = s.config.clone();
+        s.save_model();
+        reply(&mut s, cfg);
+        assert!(s.error.contains("engine state changed"));
+        assert!(!s.outbox.iter().any(|q| q["args"][0] == "PUT"));
     }
     #[test]
     fn only_the_latest_valid_typed_context_is_measured() {
@@ -551,7 +626,9 @@ mod tests {
     #[test]
     fn save_preserves_unrelated_settings_and_restarts_only_after_write() {
         let mut s = editor();
-        s.server = json!({"state":"running"});
+        s.server = json!({"state":"running","pid":7,"launched_packs":{}});
+        s.connected = true;
+        s.plans.waiting_frame = true;
         s.open_model("tiny");
         s.choose_setting("kv-pool", "full");
         s.choose_setting("kv-pool", "");
@@ -567,9 +644,47 @@ mod tests {
         assert_eq!(saved["models"][0]["kv-pool"], 42);
         assert!(saved["models"][0].get("kv").is_none());
         reply(&mut s, V::Null);
-        assert_eq!(s.outbox.last().unwrap()["args"][1], "/m/v1/server/stop");
+        assert_eq!(s.outbox.last().unwrap()["args"][1], "/m/v1/server/stop?expected_pid=7");
         reply(&mut s, V::Null);
         assert_eq!(s.outbox.last().unwrap()["args"][1], "/m/v1/server/start");
+    }
+    #[test]
+    fn a_legacy_manager_can_save_without_stopping_an_unverified_process() {
+        for server in [json!({"state":"running"}), json!({"state":"running","pid":7})] {
+            let mut s = editor();
+            s.close_model();
+            s.server = server;
+            s.open_model("tiny");
+            s.save_model();
+            let cfg = s.config.clone();
+            reply(&mut s, cfg);
+            reply(&mut s, V::Null);
+            assert!(s.notice.contains("not restarted"));
+            assert!(!s.outbox.iter().any(|q| text(&q["args"][1]).starts_with("/m/v1/server/stop")));
+        }
+    }
+    #[test]
+    fn a_successful_write_cannot_restart_a_replacement_or_stopped_process() {
+        for event in [json!({"type":"server","state":"running","pid":8}), json!({"type":"server","state":"stopped"})] {
+            let mut s = editor();
+            s.close_model();
+            s.server = json!({"state":"running","pid":7});
+            s.open_model("tiny");
+            s.save_model();
+            let cfg = s.config.clone();
+            reply(&mut s, cfg);
+            let put = s.outbox.last().unwrap().clone();
+            assert_eq!(put["args"][0], "PUT");
+            s.receive(json!({"event":"stream:message","data":event}));
+            s.receive(json!({"id":put["id"],"reply":{"ok":true,"value":{}}}));
+            assert!(s.notice.contains("not restarted"));
+            assert!(
+                !s.outbox
+                    .iter()
+                    .any(|q| text(&q["args"][1]).starts_with("/m/v1/server/stop")
+                        || q["args"][1] == "/m/v1/server/start")
+            );
+        }
     }
     #[test]
     fn changed_entry_or_failed_write_cannot_restart() {

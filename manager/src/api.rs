@@ -605,9 +605,9 @@ async fn models_list(State(app): S) -> R {
     let mut local = models::local_found(&dirs, &cat);
     let config = store(&app).path;
     let text = std::fs::read_to_string(&config).unwrap_or_default();
-    models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), &cat, &mut local);
+    let configured = models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), &cat, &mut local);
     Ok(Json(json!({
-        "dirs": dirs, "local": local, "catalog": cat,
+        "dirs": dirs, "local": local, "catalog": cat, "configured":configured,
         "downloading": app.downloads.running(),
         "paused": partials.into_iter().map(|(f, n)| json!({"file": f, "done": n})).collect::<Vec<_>>(),
     })))
@@ -816,8 +816,13 @@ pub(crate) async fn start_engine(app: &App) -> Result<(), String> {
     })
 }
 
-async fn server_stop(State(app): S) -> R {
-    app.sup.stop().await.map_err(bad)?;
+#[derive(Deserialize)]
+struct StopQuery {
+    expected_pid: Option<u32>,
+}
+
+async fn server_stop(State(app): S, Query(q): Query<StopQuery>) -> R {
+    app.sup.stop_if(q.expected_pid).await.map_err(bad)?;
     Ok(Json(json!(app.sup.status())))
 }
 
@@ -849,8 +854,9 @@ async fn stream(State(app): S, ws: WebSocketUpgrade) -> Response {
 
 async fn relay(app: Arc<App>, mut socket: WebSocket) {
     let mut rx = app.hub.subscribe();
+    let status = app.sup.status();
     let mut first = vec![
-        json!({"type": "server", "state": app.sup.status().state, "error": app.sup.status().error}),
+        json!({"type": "server", "state": status.state, "pid":status.pid, "launched_packs":status.launched_packs, "error": status.error}),
         json!({"type": "log", "lines": app.hub.recent_logs(300)}),
     ];
     first.extend(app.hub.last_state());

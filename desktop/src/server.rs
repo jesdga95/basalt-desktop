@@ -5,18 +5,29 @@ use serde_json::json;
 mod settings_config;
 impl State {
     pub fn refresh_models(&mut self) {
+        self.invalidate_fit(false);
+        self.plans.config_request += 1;
+        let request = self.plans.config_request;
         self.plans.inventory_ready = false;
         self.plans.config_ready = false;
         self.inventory();
         self.get("/m/v1/recommend", |s, v| s.setup.choices = v);
         self.fetch("/m/v1/speeds");
-        self.request("manager:request", json!(["GET", "/m/v1/config"]), |s, r| {
+        self.request("manager:request", json!(["GET", "/m/v1/config"]), move |s, r| {
+            if request != s.plans.config_request {
+                return;
+            }
             match r {
                 Ok(v) => s.config = v,
-                Err(e) => s.error = e,
+                Err(e) => {
+                    s.error = e;
+                    return;
+                }
             }
             s.plans.config_ready = true;
-            s.plan_models();
+            if s.plans.inventory_ready {
+                s.invalidate_fit(true);
+            }
         });
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
     }
@@ -173,7 +184,10 @@ impl State {
     }
     pub(crate) fn restart_engine(&mut self) {
         self.cache.insert("engine-busy".into(), json!(true));
-        self.request("manager:request", json!(["POST", "/m/v1/server/stop"]), |s, r| {
+        let stop = self.server["pid"]
+            .as_u64()
+            .map_or_else(|| "/m/v1/server/stop".to_owned(), |pid| format!("/m/v1/server/stop?expected_pid={pid}"));
+        self.request("manager:request", json!(["POST", stop]), |s, r| {
             s.cache.remove("engine-busy");
             match r {
                 Ok(_) => s.server_op("start"),

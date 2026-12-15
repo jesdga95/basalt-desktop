@@ -174,7 +174,12 @@ impl State {
             "stream:status" => {
                 self.connected = v["state"] == "open";
                 self.stream_failed = !self.connected && !text(&v["error"]).is_empty();
+                if self.connected && self.plans.waiting_frame && self.page == Page::Models {
+                    self.refresh_models();
+                }
                 if !self.connected {
+                    self.plans.waiting_frame = true;
+                    self.invalidate_fit(false);
                     self.clear_engine_models();
                     self.error = text(&v["error"]).into()
                 }
@@ -187,19 +192,33 @@ impl State {
     }
     fn stream(&mut self, v: &V) {
         match text(&v["type"]) {
-            "state" => self.frame = v["data"].clone(),
+            "state" => {
+                let previous = self.model().to_owned();
+                let changed_file = self.frame["engine"]["model"] != v["data"]["engine"]["model"];
+                self.frame = v["data"].clone();
+                let reconnect = std::mem::take(&mut self.plans.waiting_frame);
+                if reconnect || changed_file || previous != self.model() {
+                    self.invalidate_fit(true);
+                }
+            }
             "hardware" => self.hardware = v["data"].clone(),
             "server" => {
+                let changed = self.server["pid"] != v["pid"] || self.server["state"] != v["state"];
                 self.server = v.clone();
-                if v["state"] != "running" {
+                if v["state"] != "running" || changed {
                     self.frame = V::Null;
+                }
+                if changed || (self.plans.waiting_frame && v["state"] != "running") {
+                    self.plans.waiting_frame = v["state"] == "running";
+                    self.invalidate_fit(!self.plans.waiting_frame);
                 }
                 self.send_queued();
             }
             "setup" => self.setup_update(v.clone()),
+            "config" if self.page == Page::Models => self.refresh_models(),
             "config" => self.get("/m/v1/config", |s, v| {
                 s.config = v;
-                s.plan_models();
+                s.invalidate_fit(true);
             }),
             "log" => {
                 for l in list(&v["lines"]) {
@@ -441,6 +460,46 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fit_answers_follow_the_live_alias_across_restarts_and_reconnects() {
+        let mut s = State {
+            page: Page::Models,
+            models: json!({"configured":{},"catalog":{"models":[{"id":"m"}]},"local":[{"model":"m","path":"/a"},{"model":"m","path":"/b"}]}),
+            config: json!({"text":json!({"models":[{"alias":"first","model":"/a"},{"alias":"second","model":"/b"}]}).to_string()}),
+            ..Default::default()
+        };
+        s.plans.inventory_ready = true;
+        s.plans.config_ready = true;
+        let frame = |alias: &str| json!({"type":"state","data":{"models":[{"id":alias,"status":{"value":"loaded"}}]}});
+        let request = |s: &State| s.outbox.iter().rev().find(|q| q["args"][1] == "/m/v1/models/fit").unwrap().clone();
+        s.stream(&json!({"type":"server","state":"running","pid":1}));
+        s.stream(&frame("first"));
+        let old = request(&s);
+        assert_eq!(old["args"][2]["pack"], "/a");
+        s.stream(&frame("second"));
+        assert_eq!(request(&s)["args"][2]["pack"], "/b");
+        s.receive(json!({"id":old["id"],"reply":{"ok":true,"value":{"memory":{"verdict":"no"}}}}));
+        assert!(s.plans.answers.is_empty());
+        let current = request(&s);
+        s.stream(&frame("second"));
+        assert_eq!(request(&s)["id"], current["id"]);
+        s.receive(json!({"event":"stream:status","data":{"state":"closed"}}));
+        assert!(s.running_pack().is_none());
+        s.receive(json!({"event":"stream:status","data":{"state":"open"}}));
+        let reply = |s: &mut State, endpoint: &str, value: V| {
+            let id = s.outbox.iter().rev().find(|q| q["args"][1] == endpoint).unwrap()["id"].clone();
+            s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}));
+        };
+        let (cfg, models) = (s.config.clone(), s.models.clone());
+        reply(&mut s, "/m/v1/config", cfg);
+        reply(&mut s, "/m/v1/models", models);
+        assert_eq!(request(&s)["id"], current["id"]);
+        s.stream(&json!({"type":"server","state":"running","pid":2}));
+        s.stream(&frame("first"));
+        s.receive(json!({"id":current["id"],"reply":{"ok":true,"value":{"memory":{"verdict":"ram"}}}}));
+        assert!(s.plans.answers.is_empty());
+        assert_eq!(request(&s)["args"][2]["pack"], "/a");
+    }
     #[test]
     fn opening_route_matches_the_machine() {
         let mut s = State::default();

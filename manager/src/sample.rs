@@ -26,7 +26,8 @@ pub struct GpuNow {
     pub util: Option<u32>,
     pub power_w: Option<f64>,
     pub temp_c: Option<u32>,
-    /// The VRAM the engine's processes hold on this card; None when the engine is not on it.
+    /// Dedicated VRAM attributed to the engine. Unknown usage is distinct from measured zero.
+    pub engine_usage_unknown: bool,
     pub engine_mib: Option<u64>,
 }
 
@@ -81,6 +82,7 @@ pub fn parse_gpus(csv: &str) -> Vec<(GpuNow, String)> {
                     power_w: num(f[6]),
                     temp_c: num(f[7]),
                     engine_mib: None,
+                    engine_usage_unknown: false,
                 },
                 f[1].to_string(),
             ))
@@ -89,23 +91,27 @@ pub fn parse_gpus(csv: &str) -> Vec<(GpuNow, String)> {
 }
 
 /// Rows of `nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader,nounits`.
-pub fn parse_apps(csv: &str) -> Vec<(u32, String, u64)> {
+type AppUsage = (u32, String, Option<u64>);
+pub fn parse_apps(csv: &str) -> Vec<AppUsage> {
     csv.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split(',').map(str::trim).collect();
-            (f.len() >= 3).then(|| Some((num(f[0])?, f[1].to_string(), num(f[2]).unwrap_or(0))))?
+            (f.len() >= 3).then(|| Some((num(f[0])?, f[1].to_string(), num(f[2]))))?
         })
         .collect()
 }
 
 /// The cards with the VRAM the engine's processes (`pids`) hold on each.
-pub fn mark_engine(gpus: Vec<(GpuNow, String)>, apps: &[(u32, String, u64)], pids: &HashSet<u32>) -> Vec<GpuNow> {
+pub fn mark_engine(gpus: Vec<(GpuNow, String)>, apps: &[AppUsage], pids: &HashSet<u32>) -> Vec<GpuNow> {
     gpus.into_iter()
         .map(|(mut g, uuid)| {
-            let mine: Vec<u64> =
-                apps.iter().filter(|(pid, u, _)| *u == uuid && pids.contains(pid)).map(|(_, _, m)| *m).collect();
-            if !mine.is_empty() {
-                g.engine_mib = Some(mine.iter().sum());
+            let mut mine = apps.iter().filter(|(pid, u, _)| *u == uuid && pids.contains(pid)).peekable();
+            if mine.peek().is_some() {
+                // WDDM can list a PID with no byte count. A partial sum is not a measurement.
+                g.engine_mib = mine
+                    .try_fold(0u64, |total, (_, _, m)| total.checked_add((*m)?))
+                    .filter(|&m| m <= g.used_mib && g.used_mib <= g.vram_mib);
+                g.engine_usage_unknown = g.engine_mib.is_none();
             }
             g
         })
@@ -155,12 +161,18 @@ impl Sampler {
         );
         let pids = engine_pids(&sys, engines, engine_pid);
         let engine_ram = resident_mib(&sys, &pids);
+        let mut gpus = mark_engine(
+            gpus_csv.as_deref().map(parse_gpus).unwrap_or_default(),
+            &apps_csv.as_deref().map(parse_apps).unwrap_or_default(),
+            &pids,
+        );
+        if apps_csv.is_none() && engine_pid.is_some() {
+            for g in &mut gpus {
+                g.engine_usage_unknown = true;
+            }
+        }
         let hw = Hardware {
-            gpus: mark_engine(
-                gpus_csv.as_deref().map(parse_gpus).unwrap_or_default(),
-                &apps_csv.as_deref().map(parse_apps).unwrap_or_default(),
-                &pids,
-            ),
+            gpus,
             cpu: sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default(),
             cores: sys.cpus().len(),
             cpu_load: (sys.global_cpu_usage() as f64 * 10.0).round() / 10.0,
@@ -299,9 +311,22 @@ mod tests {
                 power_w: Some(92.3),
                 temp_c: Some(41),
                 engine_mib: Some(27000),
+                engine_usage_unknown: false,
             }
         );
         assert_eq!((g[1].name.as_str(), g[1].engine_mib, g[1].power_w), ("RTX 5060 Ti", None, None));
+    }
+
+    #[test]
+    fn missing_partial_or_inconsistent_usage_is_not_zero() {
+        for count in ["[N/A]", "bad", "28000"] {
+            let apps = parse_apps(&format!("1, GPU-aaa, {count}\n2, GPU-aaa, 20\n1, GPU-bbb, 0\n3, GPU-bbb, 2"));
+            let g = mark_engine(parse_gpus(GPUS), &apps, &HashSet::from([1, 2]));
+            assert!(g[0].engine_usage_unknown);
+            assert_eq!(g[0].engine_mib, None);
+            assert_eq!(g[1].engine_mib, Some(0));
+            assert!(!g[1].engine_usage_unknown);
+        }
     }
 
     #[test]

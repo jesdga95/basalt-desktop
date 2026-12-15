@@ -179,6 +179,7 @@ fn hardware_lines(src: &Sources, l: &mut Vec<String>) {
                 d.push(format!("{} °C", n(x)));
             }
             d.push(match (mib(&g["engine_mib"]), model.is_empty()) {
+                _ if g["engine_usage_unknown"] == true => "engine usage unknown".into(),
                 (Some(e), true) => format!("the engine holds {} GiB", gib(e)),
                 (Some(e), false) => format!("used by {model} ({} GiB)", gib(e)),
                 (None, true) => "not used".into(),
@@ -361,7 +362,7 @@ pub fn suggest(src: &Sources, doctor: &Value) -> Vec<String> {
             .map(|a| a.iter().collect())
             .unwrap_or_default();
         let used = gpus.iter().filter(|g| !g["engine_mib"].is_null()).count();
-        if used >= 1 && used < gpus.len() {
+        if used >= 1 && used < gpus.len() && !gpus.iter().any(|g| g["engine_usage_unknown"] == true) {
             out.push(if gpus.len() == 2 {
                 format!("Can {loaded} use both GPUs?")
             } else {
@@ -666,6 +667,13 @@ mod tests {
         let loaded =
             json!({"engine": {"max_context": 131072}, "models": [{"id": "qwen4", "status": {"value": "loaded"}}]});
         let two = json!([{"index": 0, "engine_mib": 20000}, {"index": 1, "engine_mib": null}]);
+        let mut unknown = two.clone();
+        unknown[1]["engine_usage_unknown"] = json!(true);
+        let report = box_with(loaded.clone(), unknown, cfg, json!([q4.clone()]), "running");
+        let mut lines = Vec::new();
+        hardware_lines(&report, &mut lines);
+        assert!(lines.join(" ").contains("engine usage unknown"));
+        assert!(!suggest(&report, &Value::Null).iter().any(|s| s.contains("both GPUs")));
         // a model that failed comes first, then the pack the config does not name
         let failed = json!({"models": [{"id": "qwen4", "status": {"value": "failed", "error": "oom"}}]});
         assert_eq!(

@@ -70,10 +70,7 @@ impl Model<'_> {
         self.local.map_or_else(String::new, |p| format!("{} · {}", text(&p["file"]), file_size(number(&p["size"]))))
     }
     fn speed(&self, s: &State) -> Option<(f64, bool)> {
-        if self.catalog.is_none()
-            || self.paused.is_some() && self.local.is_none()
-            || s.plans.answers.get(self.id()).is_some_and(|a| a["memory"]["verdict"] == "no")
-        {
+        if self.catalog.is_none() || self.paused.is_some() && self.local.is_none() {
             return None;
         }
         let best = number(&s.frame["best"]["decode"]["tok_s"]);
@@ -90,11 +87,12 @@ fn inventory(s: &State) -> Vec<Model<'_>> {
         .iter()
         .map(|m| Model { catalog: Some(m), ..Default::default() })
         .collect::<Vec<_>>();
-    let loaded = s.loaded_pack();
+    let selected = s.loaded_pack();
+    let loaded = s.running_pack();
     for p in list(&s.models["local"]) {
         let current = loaded.is_some() && loaded.as_deref() == p["path"].as_str();
         if let Some(row) = rows.iter_mut().find(|r| r.catalog.is_some() && p["model"] == r.id()) {
-            if current || row.local.is_none() {
+            if selected.as_ref().is_some_and(|path| p["path"] == *path) || row.local.is_none() {
                 row.local = Some(p);
                 row.loaded = current
             }
@@ -151,6 +149,9 @@ fn paused_word(done: f64, size: f64) -> String {
 
 pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     let memory = &plan["memory"];
+    if let Some(warning) = basalt_desktop::fit::restart_warning(plan) {
+        return ("Restart uncertain".into(), warning.into(), WARN);
+    }
     if !memory.is_object() {
         let title = if let Some(update) = plan["update"].as_str().filter(|v| !v.is_empty()) {
             update.to_owned()
@@ -182,8 +183,16 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     (verdict(plan), title, color)
 }
 
-fn fit_cell(i: usize, plan: Option<&V>, plannable: bool, cx: &Cx) -> AnyElement {
+fn fit_cell(i: usize, plan: Option<&V>, plannable: bool, running: bool, cx: &Cx) -> AnyElement {
     let cell = row().min_w_0().flex_none().w(px(230.)).gap(px(10.)).measure(format!("model-fit-{i}"), cx);
+    if running {
+        return cell
+            .child(steps::hexagon(GREEN))
+            .child(label("Running", 13., SOFT).line_height(px(20.15)))
+            .id(("fit-cell", i))
+            .tooltip(|_, cx| cx.new(|_| Tip("Loaded now. The preview estimates a restart.".into())).into())
+            .into_any_element();
+    }
     let Some(plan) = plan else {
         if !plannable {
             return cell.into_any_element();
@@ -437,7 +446,7 @@ impl Desktop {
             .bg(rgb(if r.loaded { SELECTED } else { CARD }))
             .measure(format!("model-{i}"), cx)
             .child(info)
-            .when(r.catalog.is_some(), |d| d.child(fit_cell(i, plan, r.published() || r.local.is_some(), cx)))
+            .when(r.catalog.is_some(), |d| d.child(fit_cell(i, plan, r.published() || r.local.is_some(), r.loaded, cx)))
             .child(self.model_speed_cell(i, r, size, cx))
             .child(self.model_actions(i, r, setup, cx));
         if plan.is_some_and(|p| p["memory"].is_object()) {
@@ -487,6 +496,35 @@ mod tests {
         assert_eq!(rows[2].details("Lab", 3e9), "Text · 1M context · 3.0 GB");
     }
 
+    #[test]
+    fn running_speed_survives_a_negative_estimate_but_not_sleep_or_disconnect() {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        s.frame = json!({"models":[{"id":"one","status":{"value":"loaded"}}],"best":{"decode":{"tok_s":42}}});
+        s.models = json!({"catalog":{"models":[{"id":"one"}]},"local":[{"path":"/packs/one","model":"one"}]});
+        s.plans.answers.insert("one".into(), json!({"memory":{"verdict":"no"}}));
+        assert_eq!(inventory(&s)[0].speed(&s), Some((42., true)));
+        s.frame["models"][0]["asleep"] = json!(true);
+        assert!(!inventory(&s)[0].loaded);
+        assert_eq!(inventory(&s)[0].speed(&s), None);
+        s.frame["models"][0]["asleep"] = json!(false);
+        s.server["state"] = json!("stopped");
+        assert!(!inventory(&s)[0].loaded);
+    }
+    #[test]
+    fn the_server_launch_path_selects_the_same_variant_even_when_asleep() {
+        let mut s = State::default();
+        let path = r"C:\models\a.basalt";
+        s.server = json!({"state":"running","launched_packs":{"active":path}});
+        s.frame = json!({"models":[{"id":"active","status":{"value":"loaded"}}]});
+        s.models = json!({"catalog":{"models":[{"id":"m"}]},"local":[{"model":"m","path":r"C:\models\b.basalt"},{"model":"m","path":path}]});
+        assert!(inventory(&s)[0].loaded);
+        s.frame["models"][0]["asleep"] = json!(true);
+        let rows = inventory(&s);
+        assert!(!rows[0].loaded);
+        assert_eq!(rows[0].local.unwrap()["path"], path);
+        assert_eq!(s.local_pack("m").unwrap()["path"], path);
+    }
     #[test]
     fn imports_follow_the_catalog_and_filter_by_file_or_header_name() {
         let mut s = State::default();

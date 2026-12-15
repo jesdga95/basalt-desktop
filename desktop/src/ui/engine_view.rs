@@ -125,7 +125,9 @@ pub(crate) fn hardware(s: &State, width: f32, cx: &Cx) -> Div {
         if width > 640. && !power.is_empty() {
             d = d.child(value(power));
         }
-        let usage = if g["engine_mib"].is_null() {
+        let usage = if g["engine_usage_unknown"] == true {
+            "Engine usage unknown".into()
+        } else if g["engine_mib"].is_null() {
             "Not used".into()
         } else if s.model().is_empty() {
             "Used by the engine".into()

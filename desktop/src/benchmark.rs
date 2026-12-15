@@ -50,10 +50,28 @@ impl State {
         if model.is_empty() {
             return None;
         }
+        // A saved edit does not change the file already loaded in this process.
+        let file = text(&self.frame["engine"]["model"]);
+        if file.ends_with(".basalt") && list(&self.models["local"]).iter().any(|p| p["path"] == file) {
+            return Some(file.to_owned());
+        }
+        if let Some(launched) = self.server["launched_packs"].as_object()
+            && let Some(path) = launched.get(&model.to_ascii_lowercase()).and_then(|v| v.as_str())
+        {
+            return Some(path.to_owned());
+        }
+        if file.ends_with(".basalt") {
+            let mut candidates = list(&self.models["local"]).iter().filter(|p| p["file"] == file);
+            if let Some(p) = candidates.next()
+                && candidates.next().is_none()
+            {
+                return p["path"].as_str().map(str::to_owned);
+            }
+        }
         if let Ok(cfg) = config(text(&self.config["text"]))
             && let Some(entry) = list(&cfg["models"]).iter().find(|m| text(&m["alias"]).eq_ignore_ascii_case(model))
         {
-            return entry["model"].as_str().map(str::to_owned);
+            return self.inventory_path(entry).map(str::to_owned);
         }
         list(&self.models["local"]).iter().find(|p|!text(&p["model"]).is_empty() && short_alias(text(&p["model"])).eq_ignore_ascii_case(model))?["path"].as_str().map(str::to_owned)
     }
@@ -216,6 +234,28 @@ mod tests {
         let mut s = fixture();
         s.config = json!({"text":json!({"models":[{"alias":"Tiny","model":"/model.basalt"}]}).to_string()});
         assert_eq!(s.loaded_pack().as_deref(), Some("/model.basalt"));
+    }
+    #[test]
+    fn a_replacement_with_the_same_filename_cannot_take_over_the_running_alias() {
+        let mut s = fixture();
+        s.server = json!({"state":"running","launched_packs":{"tiny":"/old/model.basalt"}});
+        s.frame = json!({"models":[{"id":"tiny","status":{"value":"loaded"}}],"engine":{"model":"model.basalt"}});
+        s.models = json!({"local":[{"path":"/new/model.basalt","file":"model.basalt","model":"tiny"}]});
+        assert_eq!(s.running_pack().as_deref(), Some("/old/model.basalt"));
+        s.frame["engine"]["model"] = json!("/new/model.basalt");
+        assert_eq!(s.running_pack().as_deref(), Some("/new/model.basalt"));
+    }
+    #[test]
+    fn a_saved_alias_change_does_not_move_the_running_model() {
+        let mut s = fixture();
+        s.server = json!({"state":"running","pid":123,"launched_packs":{"tiny":"/a.basalt"}});
+        s.config = json!({"text":json!({"models":[{"alias":"tiny","model":"/b.basalt"}]}).to_string()});
+        s.models = json!({"local":[{"path":"/b.basalt","model":"tiny"},{"path":"/a.basalt","model":"tiny"}]});
+        assert_eq!(s.running_pack().as_deref(), Some("/a.basalt"));
+        assert_eq!(s.local_pack("tiny").unwrap()["path"], "/a.basalt");
+        s.frame["models"] = json!([{"id":"tiny","status":{"value":"loaded"}}]);
+        s.frame["engine"]["model"] = json!("/b.basalt");
+        assert_eq!(s.running_pack().as_deref(), Some("/b.basalt"));
     }
     #[test]
     fn cancelled_request_cannot_advance_a_run() {

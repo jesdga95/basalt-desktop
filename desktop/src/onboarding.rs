@@ -241,7 +241,14 @@ impl State {
         list(&self.models["catalog"]["models"]).iter().find(|m| m["id"] == id).unwrap_or(&V::Null)
     }
     pub fn local_pack(&self, id: &str) -> Option<&V> {
-        list(&self.models["local"]).iter().find(|p| p["model"] == id)
+        let mut matches = list(&self.models["local"]).iter().filter(|p| p["model"] == id);
+        let first = matches.next()?;
+        if let Some(path) = self.loaded_pack()
+            && let Some(active) = matches.find(|p| p["path"] == path)
+        {
+            return Some(active);
+        }
+        Some(first)
     }
     pub fn choose(&mut self, index: usize) {
         let choice = &self.setup.choices["setups"][index];

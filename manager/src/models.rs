@@ -37,6 +37,11 @@ pub fn match_model(file: &str, catalog: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Clients compare paths as strings. Use the server's separators even when the client is remote.
+pub(crate) fn inventory_path(path: PathBuf) -> PathBuf {
+    path.components().collect()
+}
+
 pub fn local(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
     let mut out = Vec::new();
     for d in dirs {
@@ -53,7 +58,7 @@ pub fn local(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
             out.push(LocalPack {
                 model: match_model(&file, catalog),
                 name: None,
-                path: e.path(),
+                path: inventory_path(e.path()),
                 dir: d.path.clone(),
                 size,
                 writable: d.writable,
@@ -86,12 +91,17 @@ pub fn local_found(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
 /// Adds the packs the config names to `local`: one outside the models folders (added from the file picker) joins
 /// the list, and each gets the model name from its header (or its file name when the header has none). Only the
 /// files the config names are looked at.
-pub fn add_configured(config: &str, config_dir: &Path, catalog: &Value, local: &mut Vec<LocalPack>) {
+pub fn add_configured(
+    config: &str,
+    config_dir: &Path,
+    catalog: &Value,
+    local: &mut Vec<LocalPack>,
+) -> HashMap<String, PathBuf> {
+    let mut paths = HashMap::new();
     let v: Value = serde_json::from_str(&crate::config::strip_comments(config)).unwrap_or(Value::Null);
     for m in v["models"].as_array().into_iter().flatten() {
-        let Some(path) = m["model"].as_str().filter(|p| p.ends_with(".basalt")).map(|p| config_dir.join(p)) else {
-            continue;
-        };
+        let Some(raw) = m["model"].as_str().filter(|p| p.ends_with(".basalt")) else { continue };
+        let path = inventory_path(config_dir.join(raw));
         let Ok(meta) = std::fs::metadata(&path) else { continue };
         if !meta.is_file() || meta.len() == 0 {
             continue;
@@ -99,7 +109,10 @@ pub fn add_configured(config: &str, config_dir: &Path, catalog: &Value, local: &
         let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let name =
             || basalt_common::browse::pack_name(&path).unwrap_or_else(|| file.trim_end_matches(".basalt").to_string());
-        match local.iter_mut().find(|p| p.path == path) {
+        // Use the inventory spelling, including the server's path separators.
+        let existing = local.iter_mut().find(|p| p.path == path);
+        paths.insert(raw.to_string(), existing.as_ref().map_or(&path, |p| &p.path).clone());
+        match existing {
             Some(p) if p.name.is_none() => p.name = Some(name()),
             Some(_) => {}
             None => local.push(LocalPack {
@@ -113,6 +126,7 @@ pub fn add_configured(config: &str, config_dir: &Path, catalog: &Value, local: &
             }),
         }
     }
+    paths
 }
 
 pub fn writable_dir(dirs: &[ModelDir]) -> Option<&ModelDir> {
@@ -341,7 +355,8 @@ mod tests {
     }
 
     fn pack(dir: &Path, id: &str, bytes: u64) {
-        std::fs::File::create(dir.join(format!("{id}-NVFP4.basalt"))).unwrap().set_len(bytes).unwrap();
+        // The fixture only tests logical size. Do not allocate dozens of GiB on Windows.
+        crate::fit::write_sparse(&dir.join(format!("{id}-NVFP4.basalt")), bytes, &[]).unwrap();
     }
 
     #[test]
@@ -390,6 +405,9 @@ mod tests {
             "{{\"models\": [{{\"alias\": \"q\", \"model\": {inside:?}}}, // ours\n {{\"alias\": \"g\", \"model\": {added:?}}}, {{\"alias\": \"x\", \"model\": \"/gone.basalt\"}}]}}"
         );
         add_configured(&cfg, Path::new("/"), &catalog(), &mut have);
+        let relative = r#"{"models":[{"alias":"q","model":"Qwen4-35B-A3B-NVFP4.basalt"}]}"#;
+        let paths = add_configured(relative, own.path(), &catalog(), &mut have);
+        assert_eq!(paths["Qwen4-35B-A3B-NVFP4.basalt"], inside);
         assert_eq!(have.len(), 2, "the pack in the models folder is not listed twice, a missing one not at all");
         assert_eq!(have[0].name.as_deref(), Some("Qwen4-35B-A3B-NVFP4"), "a configured pack gets its name");
         let extra = &have[1..];
