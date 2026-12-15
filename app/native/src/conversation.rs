@@ -1,9 +1,5 @@
 use super::{shell::*, *};
 use basalt_desktop::chat::{edit_key, held};
-fn toggle(key: String, s: &mut State) {
-    let enabled = s.data(&key) != true;
-    s.cache.insert(key, json!(enabled));
-}
 impl Desktop {
     fn empty_chat(&self, cx: &Cx) -> Div {
         let s = &self.s;
@@ -50,17 +46,13 @@ impl Desktop {
                 .when(!start, |d| d.child(row().child(button(cx, "Open Models", |s| s.go(Page::Models)))))
             })
     }
-    fn turn(&self, salty: bool, i: usize, t: &V, cx: &Cx) -> Div {
+    pub fn turn(&self, salty: bool, i: usize, end: usize, cx: &Cx) -> Div {
         let c = self.s.conv(salty);
+        let t = &c.turns[i];
         let mine = t["role"] == "user";
-        let key = format!("reasoning-{}-{i}", c.id);
-        let open = self.s.data(&key) == true;
-        let (thought, body, closed) = if t["role"] == "assistant" {
-            markdown::split(text(&t["reasoning"]), text(&t["content"]))
-        } else {
-            ("", text(&t["content"]), true)
-        };
-        let content = body.to_owned();
+        let content =
+            if mine { text(&t["content"]) } else { markdown::split(text(&t["reasoning"]), text(&t["content"])).1 }
+                .to_owned();
         let mut d = col().w_full().flex_none().gap(px(6.)).when(mine, |d| d.items_end());
         if mine && !list(&t["files"]).is_empty() {
             d = d.child(attachments::sent(list(&t["files"]), &format!("{}-{i}", c.id), cx))
@@ -82,25 +74,7 @@ impl Desktop {
                     }),
             );
         }
-        if !thought.is_empty() {
-            d = d
-                .child(action(
-                    cx,
-                    SharedString::from(key.clone()),
-                    control(if open { "down" } else { "chev" }, if closed { "Thought" } else { "Thinking" }),
-                    move |s| toggle(key.clone(), s),
-                ))
-                .when(open, |d| d.child(label(thought.to_owned(), 14., SOFT)));
-        }
-        if t["role"] == "tool" {
-            d = d.child(label(text(&t["note"]).to_owned(), 13., SOFT));
-            if t["edit"]["diff"].is_string() {
-                d = d.child(code_block(text(&t["edit"]["diff"])))
-            }
-            if t["command"].is_string() {
-                d = d.child(code_block(&format!("{}\n{}", text(&t["command"]), text(&t["output"]))))
-            }
-        } else if !content.is_empty() || mine || t["error"].is_string() || t["stopped"] == true {
+        if !content.is_empty() || mine || t["error"].is_string() || t["stopped"] == true {
             d = d
                 .child(if mine {
                     label(content.clone(), 15., FG)
@@ -112,43 +86,45 @@ impl Desktop {
                 } else {
                     markdown::render(&content, &format!("reply-{}-{i}", c.id), cx)
                 })
-                .child(
-                    row()
-                        .child(
-                            control("copy", "")
-                                .id((if salty { "salty-copy" } else { "copy" }, i))
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(content.clone()))
-                                }),
-                        )
-                        .when(mine && !c.streaming && c.queued.is_none(), |d| {
-                            d.child(action(
-                                cx,
-                                (if salty { "salty-edit" } else { "edit" }, i),
-                                control("edit", ""),
-                                move |s| s.begin_edit(salty, i),
-                            ))
-                        })
-                        .when(!mine && !c.streaming && c.queued.is_none(), |d| {
-                            d.child(action(
-                                cx,
-                                (if salty { "salty-regen" } else { "regen" }, i),
-                                control("redo", ""),
-                                move |s| s.regenerate(salty, i),
-                            ))
-                        })
-                        .when(!mine && !salty && !c.streaming, |d| {
-                            d.child(action(cx, ("branch", i), control("fork", ""), move |s| {
-                                s.post(
-                                    "/a/v1/chats",
-                                    json!({"folder":s.chat.folder,"turns":&s.chat.turns[..=i]}),
-                                    |s, v| s.open_chat(text(&v["id"]).to_owned()),
-                                )
-                            }))
-                        })
-                        .child(label(text(&t["stats"]).to_owned(), 12., SOFT)),
-                );
+                .when(mine || !c.streaming, |d| {
+                    d.child(
+                        row()
+                            .child(
+                                control("copy", "")
+                                    .id((if salty { "salty-copy" } else { "copy" }, i))
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(content.clone()))
+                                    }),
+                            )
+                            .when(mine && !c.streaming && c.queued.is_none(), |d| {
+                                d.child(action(
+                                    cx,
+                                    (if salty { "salty-edit" } else { "edit" }, i),
+                                    control("edit", ""),
+                                    move |s| s.begin_edit(salty, i),
+                                ))
+                            })
+                            .when(!mine && !c.streaming && c.queued.is_none(), |d| {
+                                d.child(action(
+                                    cx,
+                                    (if salty { "salty-regen" } else { "regen" }, i),
+                                    control("redo", ""),
+                                    move |s| s.regenerate(salty, i),
+                                ))
+                            })
+                            .when(!mine && !salty && !c.streaming, |d| {
+                                d.child(action(cx, ("branch", i), control("fork", ""), move |s| {
+                                    s.post(
+                                        "/a/v1/chats",
+                                        json!({"folder":s.chat.folder,"turns":&s.chat.turns[..end]}),
+                                        |s, v| s.open_chat(text(&v["id"]).to_owned()),
+                                    )
+                                }))
+                            })
+                            .child(label(text(&t["stats"]).to_owned(), 12., SOFT)),
+                    )
+                });
         }
         d.when(t["error"].is_string(), |d| d.child(label(text(&t["error"]).to_owned(), 14., RED)))
             .when(t["stopped"] == true, |d| d.child(label("Stopped", 13., SOFT)))
@@ -258,14 +234,8 @@ impl Desktop {
                 self.empty_chat(cx)
             });
         } else {
-            messages = messages.child(
-                col()
-                    .w_full()
-                    .max_w(px(760.))
-                    .gap(px(15.))
-                    .flex_none()
-                    .children(c.turns.iter().enumerate().map(|(i, t)| self.turn(salty, i, t, cx))),
-            );
+            messages = messages
+                .child(col().w_full().max_w(px(760.)).gap(px(15.)).flex_none().children(self.transcript(salty, cx)));
         }
         let composer = col()
             .w_full()

@@ -250,3 +250,26 @@ fn changes_panel_keeps_both_sides_of_a_partially_staged_file(cx: &mut TestAppCon
         assert!(s.diff_open("unstaged", "src/lib.rs"));
     });
 }
+
+#[gpui::test]
+fn grouped_reply_renders_nested_steps_and_a_live_thought(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.chat.id="c".into();
+        ui.s.chat.streaming=true;
+        ui.s.chat.turns=vec![json!({"role":"user","content":"inspect"}),json!({"role":"assistant","content":"checking","tool_calls":[{"id":"a","function":{"name":"task","arguments":"{}"}}]}),json!({"role":"tool","tool_call_id":"a","content":"complete","steps":[{"call":{"function":{"name":"read","arguments":"{}"}},"res":{"content":"hello"}}]}),json!({"role":"assistant","content":"<think>look"})];
+        ui.s.cache.insert("work/false/c/1".into(),json!(true));
+        ui.s.cache.insert("work/false/c/1/1".into(),json!(true));
+        ui.sync(w,cx)
+    }));
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        view.update(app, |ui, cx| {
+            assert_eq!(ui.transcript(false, cx).len(), 2);
+            ui.s.answer_now();
+            ui.s.answer_now();
+            assert_eq!(ui.s.outbox.len(), 1);
+            assert_eq!(ui.s.outbox[0]["args"][1], "/a/v1/chats/c/answer_now");
+        })
+    });
+}

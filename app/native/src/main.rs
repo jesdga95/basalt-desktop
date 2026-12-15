@@ -4,6 +4,7 @@ mod conversation;
 mod markdown;
 mod pages;
 mod panels;
+mod replies;
 use basalt_desktop::state::list;
 mod input;
 mod shell;

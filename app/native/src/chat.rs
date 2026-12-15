@@ -13,6 +13,7 @@ pub struct Conversation {
     pub edit: Option<usize>,
     pub approval: crate::approvals::Approval,
     pub generation: u64,
+    pub answering: bool,
     pub opened_files: std::collections::HashSet<String>,
 }
 pub fn edit_key(salty: bool) -> &'static str {
@@ -85,6 +86,7 @@ impl State {
         self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
         self.fields.remove("message");
         self.fields.remove("edit-message");
+        self.cache.retain(|key, _| !key.starts_with("work/false/"));
         self.reset_project();
         if id.is_empty() {
             return;
@@ -270,6 +272,22 @@ impl State {
             }
         });
     }
+    pub fn answer_now(&mut self) {
+        if self.chat.answering || !self.chat.streaming || self.chat.id.is_empty() {
+            return;
+        }
+        let generation = self.chat.generation;
+        self.chat.answering = true;
+        let path = format!("/a/v1/chats/{}/answer_now", encode(&self.chat.id));
+        self.request("agent:request", json!(["POST", path, {}]), move |s, result| {
+            if s.chat.generation == generation
+                && let Err(error) = result
+            {
+                s.chat.answering = false;
+                s.error = error;
+            }
+        });
+    }
     pub fn stop(&mut self, salty: bool) {
         let id = &self.conv(salty).id;
         if !id.is_empty() {
@@ -339,6 +357,7 @@ impl State {
                 let was = c.streaming;
                 c.streaming = v["streaming"] == true;
                 if was && !c.streaming {
+                    c.answering = false;
                     if v["stopped"] == true {
                         self.restore_queue(salty);
                     }
