@@ -1,3 +1,4 @@
+pub mod agent_settings;
 pub mod approvals;
 pub mod cache_settings;
 pub mod changes;

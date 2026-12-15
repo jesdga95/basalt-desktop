@@ -217,6 +217,7 @@ impl Desktop {
             let (title, content) = match mode {
                 "server-folder" | "server-pack" | "folder" | "attach" => self.picker_view(mode, cx),
                 "model-settings" => self.model_editor(cx),
+                "agent-settings" | "agent-edit" => self.agent_dialog(mode, cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
                 "plus" | "chat-options" | "delete-chat" | "think" | "mode" => self.chat_dialog(mode, cx),

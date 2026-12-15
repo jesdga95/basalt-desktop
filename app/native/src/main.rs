@@ -1,3 +1,4 @@
+mod agent_view;
 mod attachments;
 mod changes_panel;
 mod conversation;
@@ -47,6 +48,8 @@ struct Desktop {
     inputs: HashMap<&'static str, Entity<Input>>,
 }
 const FIELDS: &[(&str, &str)] = &[
+    ("agent-rounds", "0 for no limit"),
+    ("agent-prompt", "Instructions for the agent"),
     ("cache-limit", "MiB"),
     ("engine-keep", "0 to 50"),
     ("model-context", "Default"),
@@ -136,7 +139,10 @@ impl Desktop {
         for &(key, hint) in FIELDS {
             let field = cx.new(|cx| {
                 let mut input = Input::new(cx);
-                input.set_multiline(matches!(key, "edit-message" | "edit-salty" | "message" | "salty" | "config"));
+                input.set_multiline(matches!(
+                    key,
+                    "agent-prompt" | "edit-message" | "edit-salty" | "message" | "salty" | "config"
+                ));
                 if CODES.contains(&key) {
                     input.replace_on_paste();
                 }
@@ -189,6 +195,7 @@ impl Desktop {
                         "query" => ui.s.open_result(ui.s.search.selected),
                         "filter" => ui.s.picker_enter(),
                         "path" => ui.s.browse(ui.s.field(key).into()),
+                        "agent-rounds" | "agent-prompt" => ui.s.save_agent_edit(),
                         "cache-limit" => ui.s.review_limit(),
                         "engine-keep" => ui.s.save_keep(),
                         "model-context" => ui.s.save_model(),
@@ -290,6 +297,11 @@ impl Desktop {
     fn back(&mut self) {
         use Page::*;
         let s = &mut self.s;
+        if s.modal.as_deref() == Some("agent-edit") {
+            s.modal = Some("agent-settings".into());
+            s.error.clear();
+            return;
+        }
         if s.modal.as_deref() == Some("model-settings") {
             s.close_model();
             return;

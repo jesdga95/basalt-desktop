@@ -337,7 +337,12 @@ impl Desktop {
             }
             return (
                 "Chat options".into(),
-                d.child(action(cx, "attach", control("clip", "Attach files"), |s| s.picker("attach"))),
+                d.child(action(cx, "attach", control("clip", "Attach files"), |s| s.picker("attach"))).child(action(
+                    cx,
+                    "agent-settings",
+                    control("sliders", "Agent settings"),
+                    State::agent_settings,
+                )),
             );
         }
         if matches!(mode, "mode" | "think") {

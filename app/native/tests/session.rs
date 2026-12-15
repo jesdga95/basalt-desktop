@@ -179,6 +179,18 @@ fn local_machine_to_approval() {
     wait(&mut s, "writable folder listing", |s| s.data("listing")["writable"] == true);
     s.confirm_picker();
     wait(&mut s, "local workspace", |s| s.chat.folder.is_object());
+    s.agent_settings();
+    wait(&mut s, "agent preferences", |s| s.data("/a/v1/settings")["command_output_kb"].is_number());
+    let original = s.data("/a/v1/settings")["command_output_kb"].clone();
+    assert_ne!(original, 64);
+    s.patch_agent("command_output_kb", V::from(64));
+    wait(&mut s, "isolated command output preference", |s| s.data("/a/v1/settings")["command_output_kb"] == 64);
+    s.agent_settings();
+    wait(&mut s, "reload agent preferences", |s| s.data("/a/v1/settings")["command_output_kb"] == 64);
+    s.patch_agent("command_output_kb", original.clone());
+    wait(&mut s, "restore fixture preference", |s| s.data("agent-saving").is_null());
+    assert_eq!(s.data("/a/v1/settings")["command_output_kb"], original);
+    s.modal = None;
     s.show_panel(Panel::Files);
     wait(&mut s, "file tree", |s| !list(&s.data("tree")["entries"]).is_empty());
     s.open_file("greet.txt".into());

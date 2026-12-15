@@ -46,7 +46,7 @@ pub(crate) fn patch(turns: &mut Vec<V>, event: &V) -> bool {
 impl State {
     pub fn load_chats(&mut self) {
         self.get("/a/v1/chats", |s, v| s.chats = v["chats"].clone());
-        self.get("/a/v1/folders", |s, v| s.folders = v["folders"].clone());
+        self.load_folders();
     }
     pub fn folder(&mut self, path: String) {
         let generation = self.chat.generation;

@@ -546,3 +546,24 @@ fn model_menu_and_thinking_level_follow_the_selected_model(cx: &mut TestAppConte
         })
     });
 }
+
+#[gpui::test]
+fn agent_rounds_reject_invalid_values_and_escape_returns_to_settings(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.cache.insert("/a/v1/settings".into(),json!({"tool_rounds":0,"subagent_rounds":1,"command_timeout_s":300,"command_output_kb":16,"system_prompt":"test","read_agents_md":true}));
+        ui.s.modal=Some("agent-settings".into());
+        ui.sync(w,cx)
+    }));
+    cx.run_until_parked();
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.edit_agent("tool_rounds");
+            ui.sync(w, cx)
+        })
+    });
+    cx.simulate_keystrokes("cmd-a 1 0 0 0 1 enter");
+    cx.update(|_, app| assert!(view.read(app).s.error.contains("10,000")));
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("agent-settings")));
+}
