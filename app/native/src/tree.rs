@@ -22,7 +22,10 @@ impl State {
         self.cache.retain(|key, _| {
             !key.starts_with("tree/")
                 && !key.starts_with("diff/")
-                && !matches!(key.as_str(), "tree" | "git" | "git-error" | "history" | "revision" | "viewer")
+                && !matches!(
+                    key.as_str(),
+                    "tree" | "git" | "git-target" | "branches" | "git-error" | "history" | "revision" | "viewer"
+                )
         });
         for key in ["commit", "hash", "view-path"] {
             self.fields.remove(key);

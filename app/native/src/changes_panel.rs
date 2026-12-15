@@ -26,6 +26,15 @@ impl Desktop {
             line = line.child(label(text(&f["code"]).to_owned(), 12., SOFT));
         }
         if matches!(side, "staged" | "unstaged") {
+            if !staged {
+                let path = text(&f["path"]).to_owned();
+                line = line.child(action(
+                    cx,
+                    SharedString::from(format!("discard/{key}")),
+                    control("undo", ""),
+                    move |s| s.ask_discard(Some(&path)),
+                ));
+            }
             let op = if staged { "unstage" } else { "stage" };
             let body = json!({"paths":paths(std::slice::from_ref(f),staged)});
             line = line.child(action(
@@ -65,7 +74,13 @@ impl Desktop {
         let top = row()
             .px(px(10.))
             .justify_between()
-            .child(control("branch", text(&g["branch"]).to_owned()).min_w_0().flex_1())
+            .child(action(
+                cx,
+                "branch-menu",
+                control("branch", text(&g["branch"]).to_owned()).min_w_0().flex_1(),
+                State::branches,
+            ))
+            .child(action(cx, "git-menu", control("dots", ""), State::git_menu))
             .child(action(
                 cx,
                 "git-view",
@@ -91,6 +106,21 @@ impl Desktop {
                     move |s| s.revision(&hash),
                 ));
                 if open {
+                    let from = text(&c["hash"]).to_owned();
+                    let copy = from.clone();
+                    body = body.child(
+                        row()
+                            .flex_wrap()
+                            .child(control("copy", "").id(("copy-hash", i)).cursor_pointer().on_click(
+                                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
+                            ))
+                            .child(action(cx, ("branch-from", i), control("branch", "New branch"), move |s| {
+                                s.new_branch(Some(&from))
+                            }))
+                            .when(i == 0 && (c["unpushed"] == true || g["remote"] == false), |d| {
+                                d.child(button(cx, "Undo commit", State::ask_undo))
+                            }),
+                    );
                     body = body.children(
                         list(&s.data("revision")["files"]).iter().map(|f| self.changed_file(s.field("hash"), f, cx)),
                     );
@@ -117,6 +147,11 @@ impl Desktop {
                         row()
                             .justify_between()
                             .child(label(format!("{title}  {}", files.len()), 13., SOFT))
+                            .when(side == "unstaged", |d| {
+                                d.child(action(cx, "discard-all", control("undo", "Discard all"), |s| {
+                                    s.ask_discard(None)
+                                }))
+                            })
                             .child(action(cx, all, control("", all), move |s| s.git(op, payload.clone()))),
                     )
                     .children(files.iter().map(|f| self.changed_file(side, f, cx)));
@@ -143,5 +178,119 @@ impl Desktop {
             }
         }
         col().flex_1().min_h_0().child(top).child(body)
+    }
+}
+
+impl Desktop {
+    pub fn git_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
+        use basalt_desktop::git_actions::enabled;
+        let s = &self.s;
+        let g = s.data("git");
+        let detail = &s.data("git-target")["detail"];
+        let mut body = col().gap(px(10.)).min_h_0();
+        match mode {
+            "branches" => {
+                let branches = s.data("branches");
+                if branches.is_null() {
+                    body = body.child(label("Reading branches…", 14., SOFT));
+                } else {
+                    body = body.child(scroll("local-branches").flex_initial().max_h(px(350.)).children(
+                        list(&branches["local"]).iter().enumerate().map(|(i, b)| {
+                            let name = text(&b["name"]).to_owned();
+                            let mut item = control(if b["current"] == true { "check" } else { "branch" }, name.clone())
+                                .justify_between()
+                                .flex_none();
+                            if let Some(upstream) = b["upstream"].as_str() {
+                                item = item.child(label(
+                                    format!("{upstream} · {} ahead · {} behind", b["ahead"], b["behind"]),
+                                    13.,
+                                    SOFT,
+                                ));
+                            }
+                            action(cx, ("branch", i), item, move |s| s.switch_branch(&name))
+                        }),
+                    ));
+                }
+                return (
+                    "Branches".into(),
+                    body.child(action(cx, "new-branch", control("plus", "New branch"), |s| s.new_branch(None))),
+                );
+            }
+            "git-menu" => {
+                for (op, title, icon, key) in [
+                    ("fetch", "Fetch", "cloud", ""),
+                    ("pull", "Pull", "pull", "behind"),
+                    ("push", "Push", "up", "ahead"),
+                    ("stash", "Stash changes", "archive", ""),
+                ] {
+                    let title = if number(&g[key]) > 0. { format!("{title} · {}", g[key]) } else { title.into() };
+                    let item = control(icon, title);
+                    body = if enabled(g, op) {
+                        body.child(action(cx, op, item, move |s| s.git_action(op)))
+                    } else {
+                        body.child(item.opacity(0.4))
+                    };
+                }
+                return ("Git actions".into(), body);
+            }
+            "new-branch" => {
+                let start = detail.as_str().unwrap_or_else(|| text(&g["branch"]));
+                return (
+                    "New branch".into(),
+                    body.child(label(format!("It starts from {start} and becomes the current branch."), 14., SOFT))
+                        .child(self.field("branch-name"))
+                        .child(
+                            row()
+                                .justify_end()
+                                .gap(px(10.))
+                                .child(button(cx, "Cancel", |s| s.modal = None))
+                                .child(button(cx, "Create", State::create_branch)),
+                        ),
+                );
+            }
+            _ => {}
+        }
+        let (title, message, yes) = match mode {
+            "switch-branch" => (
+                format!("Switch to {}?", text(detail)),
+                "Your uncommitted changes come along to this branch.".to_owned(),
+                "Switch",
+            ),
+            "undo-commit" => (
+                "Undo this commit?".into(),
+                format!("“{}” comes off {}. Its changes stay staged.", text(&detail["subject"]), text(&g["branch"])),
+                "Undo commit",
+            ),
+            _ => {
+                let files = list(detail);
+                let fresh = files.iter().filter(|f| f["code"] == "U").count();
+                let deleting = files.len() == 1 && fresh == 1;
+                let title = if files.len() == 1 {
+                    format!("{} {}?", if deleting { "Delete" } else { "Discard changes to" }, text(&files[0]["path"]))
+                } else {
+                    format!("Discard {} changes?", files.len())
+                };
+                let message = if deleting {
+                    "Git does not track this file. Discarding it deletes it. This cannot be undone.".into()
+                } else if fresh > 0 {
+                    format!(
+                        "Untracked files to delete: {fresh}. Other files return to their staged or committed versions. This cannot be undone."
+                    )
+                } else {
+                    "Changes return to their staged or committed versions. This cannot be undone.".into()
+                };
+                (title, message, if deleting { "Delete" } else { "Discard" })
+            }
+        };
+        (
+            title,
+            body.child(label(message, 14., FG)).child(
+                row().justify_end().gap(px(10.)).child(button(cx, "Cancel", |s| s.modal = None)).child(button(
+                    cx,
+                    yes,
+                    State::confirm_git,
+                )),
+            ),
+        )
     }
 }

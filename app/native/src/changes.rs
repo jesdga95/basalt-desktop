@@ -145,7 +145,10 @@ impl State {
         }
         let generation = self.chat.generation;
         self.project.changes.busy = true;
+        self.error.clear();
+        let op = op.to_owned();
         let commit = op == "commit";
+        let tip = self.data("history")["commits"][0].clone();
         let path = format!("/a/v1/folders/{}/git/{op}", encode(&id));
         self.request("agent:request", json!(["POST", path, body]), move |s, r| {
             if generation != s.chat.generation || s.chat.folder["id"] != id {
@@ -157,6 +160,32 @@ impl State {
                     if commit && s.field("commit").trim() == text(&body["message"]) {
                         s.fields.remove("commit");
                     }
+                    if op == "undo" && s.field("commit").is_empty() {
+                        let message = [text(&tip["subject"]), text(&tip["body"])]
+                            .into_iter()
+                            .filter(|v| !v.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        s.fields.insert("commit", message);
+                    }
+                    if matches!(op.as_str(), "switch" | "undo" | "pull" | "stash") {
+                        s.project.changes.history = false;
+                        s.clear_project_item("revision");
+                        s.fields.remove("hash");
+                        s.clear_project_item("history");
+                        s.project.changes.loading = false;
+                        s.clear_project_item("viewer");
+                    }
+                    s.notice = match op.as_str() {
+                        "switch" => format!("Switched to {}", text(&body["branch"])),
+                        "stash" => "Stashed every change".into(),
+                        "fetch" => "Fetched".into(),
+                        "pull" => "Pulled".into(),
+                        "push" => "Pushed".into(),
+                        "commit" => "Committed".into(),
+                        "undo" => "Commit undone".into(),
+                        _ => String::new(),
+                    };
                     s.project.changes.initialized = false;
                 }
                 Err(e) => s.error = e,

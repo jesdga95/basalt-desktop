@@ -589,3 +589,33 @@ fn context_indicators_use_each_conversations_token_count(cx: &mut TestAppContext
         assert!(!s.context_usage(true).unwrap().counted);
     })
 }
+
+#[gpui::test]
+fn git_dialog_validates_branch_and_escape_cancels_discard(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.folder = json!({"id":"test"});
+            ui.s.panel = basalt_desktop::state::Panel::Changes;
+            ui.s.cache.insert("git".into(), json!({"branch":"main","unstaged":[{"path":"a","code":"U"}]}));
+            ui.s.branches();
+            ui.s.new_branch(None);
+            ui.sync(w, cx)
+        })
+    });
+    cx.simulate_keystrokes("a space b enter");
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            assert!(ui.s.error.contains("name"));
+            ui.s.ask_discard(Some("a"));
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert!(!s.project.changes.busy);
+    });
+}

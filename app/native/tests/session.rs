@@ -271,6 +271,26 @@ fn local_machine_to_approval() {
     wait(&mut s, "stage file", |s| !list(&s.data("git")["staged"]).is_empty());
     s.git("unstage", serde_json::json!({"paths":["greet.txt"]}));
     wait(&mut s, "unstage file", |s| list(&s.data("git")["staged"]).is_empty());
+    let original_branch = text(&s.data("git")["branch"]).to_owned();
+    s.branches();
+    wait(&mut s, "fixture branches", |s| !list(&s.data("branches")["local"]).is_empty());
+    s.new_branch(None);
+    s.fields.insert("branch-name", "fixture/review".into());
+    s.create_branch();
+    wait(&mut s, "create local fixture branch", |s| s.data("git")["branch"] == "fixture/review");
+    s.branches();
+    wait(&mut s, "fixture branch list after create", |s| list(&s.data("branches")["local"]).len() == 2);
+    s.switch_branch(&original_branch);
+    assert_eq!(s.modal.as_deref(), Some("switch-branch"));
+    s.confirm_git();
+    wait(&mut s, "return to original fixture branch", |s| {
+        !s.project.changes.busy && s.data("git")["branch"] != "fixture/review"
+    });
+    assert_eq!(s.data("git")["branch"], original_branch);
+    s.ask_discard(Some("greet.txt"));
+    assert_eq!(s.modal.as_deref(), Some("discard"));
+    s.modal = None;
+    assert_eq!(read(), "Hi world\n");
     let id = s.chat.id.clone();
     s.open_chat(String::new());
     s.open_chat(id);

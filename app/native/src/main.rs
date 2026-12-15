@@ -48,6 +48,7 @@ struct Desktop {
     inputs: HashMap<&'static str, Entity<Input>>,
 }
 const FIELDS: &[(&str, &str)] = &[
+    ("branch-name", "topic"),
     ("agent-rounds", "0 for no limit"),
     ("agent-prompt", "Instructions for the agent"),
     ("cache-limit", "MiB"),
@@ -195,6 +196,7 @@ impl Desktop {
                         "query" => ui.s.open_result(ui.s.search.selected),
                         "filter" => ui.s.picker_enter(),
                         "path" => ui.s.browse(ui.s.field(key).into()),
+                        "branch-name" => ui.s.create_branch(),
                         "agent-rounds" | "agent-prompt" => ui.s.save_agent_edit(),
                         "cache-limit" => ui.s.review_limit(),
                         "engine-keep" => ui.s.save_keep(),
