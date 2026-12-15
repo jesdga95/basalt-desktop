@@ -79,6 +79,7 @@ fn local_machine_to_approval() {
     wait(&mut s, "model inventory", |s| list(&s.models["local"]).iter().any(|p| p["file"] == "fake.basalt"));
     wait(&mut s, "installed pack plan", |s| s.plans.answers.contains_key("fake"));
     let plan = &s.plans.answers["fake"];
+    let original_entry = plan["entry"].clone();
     assert_eq!(plan["from"], "here", "{plan}");
     assert!(plan["memory"]["cards"].is_array(), "{plan}");
     assert_eq!(plan["entry"]["alias"], "fake");
@@ -91,6 +92,23 @@ fn local_machine_to_approval() {
     wait(&mut s, "saved draft in isolated config", |s| {
         s.modal.is_none() && s.plans.answers.get("fake").is_some_and(|a| a["entry"]["max-context"] == 4096)
     });
+    s.go(Page::Settings);
+    wait(&mut s, "config history after model save", |s| !list(s.data("/m/v1/config/history")).is_empty());
+    let id = text(&s.data("/m/v1/config/history")[0]["id"]).to_owned();
+    s.view_save(&id);
+    wait(&mut s, "saved config diff", |s| s.modal.as_deref() == Some("saved"));
+    assert!(text(&s.data("saved")["diff"]).contains("max-context"));
+    s.ask_rollback();
+    assert_eq!(s.modal.as_deref(), Some("rollback"));
+    s.rollback();
+    wait(&mut s, "restore isolated config", |s| {
+        s.modal.is_none()
+            && !text(&s.config["text"]).contains("max-context")
+            && list(s.data("/m/v1/config/history")).len() >= 2
+    });
+    s.go(Page::Models);
+    wait(&mut s, "fit after rollback", |s| s.plans.answers.contains_key("fake"));
+    assert_eq!(s.plans.answers["fake"]["entry"], original_entry);
     assert!(s.paused("fake.basalt"));
     s.ask_cancel_pack("fake.basalt");
     assert_eq!(s.modal.as_deref(), Some("cancel-pack"));

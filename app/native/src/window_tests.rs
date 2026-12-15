@@ -415,3 +415,23 @@ fn model_context_validation_and_cancel(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.update(|_, app| assert!(view.read(app).s.modal.is_none()));
 }
+
+#[gpui::test]
+fn escape_from_rollback_sends_no_write(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Settings);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.cache.insert("saved".into(), json!({"id":"123","diff":"-old\n+new"}));
+            ui.s.modal = Some("saved".into());
+            ui.s.ask_rollback();
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert!(s.data("config-busy").is_null());
+    });
+}

@@ -96,13 +96,82 @@ impl State {
             self.error = "Check the current config before saving.".into();
             return;
         }
+        if self.modal.as_deref() != Some("config") {
+            return;
+        }
         let args = json!(["PUT","/m/v1/config",{"text":self.field("config")}]);
-        self.call("manager:request", args, |s, _| {
-            s.modal = None;
-            s.notice = "Config saved.".into();
-            s.get("/m/v1/config", |s, v| s.config = v);
-            s.fetch("/m/v1/config/history")
+        self.write_config(args, self.server["state"] == "running");
+    }
+    pub(crate) fn restart_engine(&mut self) {
+        self.cache.insert("engine-busy".into(), json!(true));
+        self.request("manager:request", json!(["POST", "/m/v1/server/stop"]), |s, r| {
+            s.cache.remove("engine-busy");
+            match r {
+                Ok(_) => s.server_op("start"),
+                Err(e) => {
+                    s.error = format!("Config saved, but the engine could not stop. {e}");
+                    s.get("/m/v1/server", |s, v| s.server = v)
+                }
+            }
         });
+    }
+    fn write_config(&mut self, args: serde_json::Value, restart: bool) {
+        if self.data("config-busy") == true || self.data("engine-busy") == true {
+            return;
+        }
+        let modal = self.modal.clone();
+        self.cache.insert("config-busy".into(), json!(true));
+        self.error.clear();
+        self.request("manager:request", args, move |s, r| {
+            s.cache.remove("config-busy");
+            if let Err(e) = r {
+                s.error = e;
+                return;
+            }
+            s.plans.answers.clear();
+            if s.modal == modal {
+                s.modal = None;
+            }
+            s.notice =
+                if modal.as_deref() == Some("rollback") { "Restored the saved config." } else { "Config saved." }
+                    .into();
+            s.get("/m/v1/config", |s, v| s.config = v);
+            s.fetch("/m/v1/config/history");
+            if restart {
+                s.restart_engine()
+            }
+        });
+    }
+    pub fn view_save(&mut self, id: &str) {
+        if self.page != Page::Settings || id.is_empty() {
+            return;
+        }
+        self.cache.insert("view-save".into(), json!(id));
+        let id = id.to_owned();
+        self.get(&format!("/m/v1/config/history/{}", encode(&id)), move |s, v| {
+            if s.page == Page::Settings && s.modal.is_none() && s.data("view-save") == &id && v["id"] == id {
+                s.cache.insert("saved".into(), v);
+                s.modal = Some("saved".into())
+            }
+        });
+    }
+    pub fn ask_rollback(&mut self) {
+        if self.modal.as_deref() != Some("saved") || text(&self.data("saved")["diff"]).is_empty() {
+            return;
+        }
+        self.cache.insert("rollback-id".into(), self.data("saved")["id"].clone());
+        self.modal = Some("rollback".into());
+    }
+    pub fn rollback(&mut self) {
+        let id = text(self.data("rollback-id"));
+        if self.modal.as_deref() != Some("rollback")
+            || self.page != Page::Settings
+            || id.is_empty()
+            || self.data("saved")["id"] != id
+        {
+            return;
+        }
+        self.write_config(json!(["POST","/m/v1/config/rollback",{"id":id}]), false);
     }
 }
 #[cfg(test)]
@@ -126,5 +195,41 @@ mod tests {
         s.add_pack(&json!({"path":"/packs/q.basalt","file":"q.basalt"}));
         assert!(s.field("config").contains("port"));
         assert!(s.outbox.is_empty());
+    }
+
+    #[test]
+    fn rollback_requires_the_reviewed_save_and_ignores_double_submit() {
+        let mut s = State::default();
+        s.page = Page::Settings;
+        s.view_save("1");
+        s.view_save("2");
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"id":"1","diff":"older"}}}));
+        assert!(s.modal.is_none());
+        s.receive(json!({"id":2,"reply":{"ok":true,"value":{"id":"2","diff":"newer"}}}));
+        s.rollback();
+        assert_eq!(s.outbox.len(), 2);
+        s.ask_rollback();
+        s.rollback();
+        s.rollback();
+        assert_eq!(s.outbox.len(), 3);
+        assert_eq!(s.outbox[2]["args"], json!(["POST","/m/v1/config/rollback",{"id":"2"}]));
+        s.receive(json!({"id":3,"reply":{"ok":false,"error":"refused"}}));
+        assert_eq!(s.error, "refused");
+        assert_eq!(s.modal.as_deref(), Some("rollback"));
+    }
+    #[test]
+    fn failed_stop_after_save_does_not_send_start() {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        s.edit_config("{}".into());
+        s.check_config();
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":true}}}));
+        s.save_config();
+        s.receive(json!({"id":2,"reply":{"ok":true,"value":{}}}));
+        let stop = s.outbox.last().unwrap();
+        assert_eq!(stop["args"][1], "/m/v1/server/stop");
+        s.receive(json!({"id":stop["id"],"reply":{"ok":false,"error":"busy"}}));
+        assert!(s.error.contains("busy"));
+        assert!(s.outbox.iter().all(|v| v["args"][1] != "/m/v1/server/start"));
     }
 }

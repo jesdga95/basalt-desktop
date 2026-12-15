@@ -1,4 +1,5 @@
 use super::{shell::*, *};
+use chrono::{Local, TimeZone};
 pub(crate) fn line(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
     row()
         .w_full()
@@ -157,14 +158,23 @@ impl Desktop {
                 "Edit config",
                 |s| s.edit_config(text(&s.config["text"]).to_owned()),
             )))
-            .children(list(s.data("/m/v1/config/history")).iter().enumerate().map(|(i, v)| {
+            .child(head("Earlier saves"))
+            .when(list(s.data("/m/v1/config/history")).is_empty(), |d| {
+                d.child(label("No earlier saves yet. The running file is kept here before every save.", 14., SOFT))
+            })
+            .children(list(s.data("/m/v1/config/history")).iter().take(12).enumerate().map(|(i, v)| {
                 let id = text(&v["id"]).to_owned();
-                action(cx, ("saved", i), control("clock", id.clone()), move |s| {
-                    s.get(&format!("/m/v1/config/history/{}", encode(&id)), |s, v| {
-                        s.cache.insert("saved".into(), v);
-                        s.modal = Some("saved".into())
-                    })
-                })
+                let date = v["time"]
+                    .as_i64()
+                    .and_then(|t| Local.timestamp_opt(t, 0).single())
+                    .map(|d| d.format("%b %e, %Y at %H:%M:%S").to_string())
+                    .unwrap_or_else(|| id.clone());
+                line(date, bytes(number(&v["size"]))).child(action(
+                    cx,
+                    ("saved", i),
+                    control("clock", "View"),
+                    move |s| s.view_save(&id),
+                ))
             }))
             .child(head("Storage"))
             .children(list(&storage["drives"]).iter().map(|v| {
@@ -249,11 +259,45 @@ impl Desktop {
                     ),
                 )
             }
-            "saved" => (
-                "Saved configuration".into(),
-                col().child(
-                    scroll("saved").max_h(px(400.)).flex_initial().child(code_block(text(&s.data("saved")["diff"]))),
-                ),
+            "saved" => {
+                let diff = text(&s.data("saved")["diff"]);
+                (
+                    "Saved configuration".into(),
+                    section()
+                        .child(scroll("saved").max_h(px(400.)).flex_initial().child(code_block(if diff.is_empty() {
+                            "Same as the current config."
+                        } else {
+                            diff
+                        })))
+                        .child(
+                            row()
+                                .justify_end()
+                                .gap(px(10.))
+                                .child(button(cx, "Back", |s| s.modal = None))
+                                .when(!diff.is_empty(), |d| {
+                                    d.child(button(cx, "Roll back to this save", State::ask_rollback))
+                                }),
+                        ),
+                )
+            }
+            "rollback" => (
+                "Roll back the config?".into(),
+                section()
+                    .child(label(
+                        "This restores the selected save and keeps the current file in Earlier saves.",
+                        14.,
+                        FG,
+                    ))
+                    .when(s.server["state"] == "running", |d| {
+                        d.child(label("Restart the engine to use the restored settings.", 14., SOFT))
+                    })
+                    .child(
+                        row()
+                            .justify_end()
+                            .gap(px(10.))
+                            .child(button(cx, "Cancel", |s| s.modal = Some("saved".into())))
+                            .child(button(cx, "Roll back", State::rollback)),
+                    ),
             ),
             "config" => {
                 let check = s.data("check");
@@ -273,14 +317,16 @@ impl Desktop {
                                     .child(code_block(text(&check["diff"]))),
                             )
                         })
-                        .child(
-                            row()
-                                .gap(px(10.))
-                                .child(button(cx, "Check", State::check_config))
-                                .when(current && check["valid"] == true, |d| {
-                                    d.child(button(cx, "Save", State::save_config))
-                                }),
-                        ),
+                        .child(row().gap(px(10.)).child(button(cx, "Check", State::check_config)).when(
+                            current && check["valid"] == true,
+                            |d| {
+                                d.child(button(
+                                    cx,
+                                    if s.server["state"] == "running" { "Save and restart" } else { "Save" },
+                                    State::save_config,
+                                ))
+                            },
+                        )),
                 )
             }
             _ => unreachable!(),

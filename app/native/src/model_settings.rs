@@ -237,7 +237,7 @@ impl State {
                 s.notice = "Saved model settings.".into();
                 s.refresh_models();
                 if restart {
-                    s.call("manager:request", json!(["POST", "/m/v1/server/stop"]), |s, _| s.server_op("start"));
+                    s.restart_engine();
                 }
             });
         });
