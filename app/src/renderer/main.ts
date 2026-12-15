@@ -60,7 +60,8 @@ let panel: Panel | null = null;
 let parked: Panel | null = null;
 
 function go(p: Page, arg?: unknown): void {
-  if (!S.machine && p !== "machines") p = "machines";
+  // the welcome may open before this PC is paired: it shows what is happening until the pairing ends
+  if (!S.machine && p !== "machines" && p !== "first") p = "machines";
   if (p === "chat") {
     const a = arg as { open?: string; fresh?: boolean } | undefined;
     if (a?.open) chat().open(a.open);
@@ -332,9 +333,9 @@ async function connect(): Promise<void> {
     return;
   }
   unsubscribe = api.manager.onStream(handle, (st) => { S.connected = st.state === "open"; S.streamError = st.error || ""; emit("stream"); });
-  await refreshServer();
-  // a machine with no engine or no model in its config starts at the setup page
-  const [engine, config] = await Promise.all([
+  // a machine with no engine or no model in its config starts at the setup page; the three calls go out together
+  const [, engine, config] = await Promise.all([
+    refreshServer(),
     req<{ active: string | null }>("GET", "/m/v1/engine").catch(() => null),
     req<{ text: string }>("GET", "/m/v1/config").catch(() => null),
   ]);

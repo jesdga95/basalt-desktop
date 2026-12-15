@@ -130,14 +130,22 @@ export function firstView(): View {
     return g ? shortCard(g.name) : "GPU";
   };
 
-  async function load(): Promise<void> {
+  /** What the screen is waiting for, said in a sentence while it loads. */
+  let note = "Reading the machine.";
+  let basics = false;
+
+  async function load(quiet = false): Promise<void> {
+    if (!quiet) { note = "Reading the machine."; basics = false; draw(); }
+    // every call starts at once; the sentence moves on as the machine answers, then the screen fills when the rest has
     const [m, r, ms, eng, st] = await Promise.all([
-      req<Machine>("GET", "/m/v1/machine"), req<{ setups: Setup[] }>("GET", "/m/v1/recommend"),
+      req<Machine>("GET", "/m/v1/machine").then((x) => { machine = x; if (!basics) { note = `Finding the fastest model for your ${card()}.`; draw(); } return x; }),
+      req<{ setups: Setup[] }>("GET", "/m/v1/recommend"),
       req<ModelsAnswer>("GET", "/m/v1/models"), req<{ active: string | null; cuda?: boolean }>("GET", "/m/v1/engine"),
       req<SetupState>("GET", "/m/v1/setup"),
     ]);
     machine = m; setups = r.setups; models = ms; engineTag = eng.active; cudaReady = !!eng.cuda;
     if (st.state !== "idle") S.setup = st;
+    basics = true;
     draw();
     const [rel] = await Promise.all([
       engineTag ? Promise.resolve([] as Release[]) : req<Release[]>("GET", "/m/v1/engine/releases").catch(() => [] as Release[]),
@@ -249,11 +257,17 @@ export function firstView(): View {
     (st.state === "done" ? `<div class="actions"><button type="button" class="btn primary" data-primary data-continue>Continue</button></div>` : "")
     + (st.state === "failed" ? `<p class="err">${esc(st.error || "The setup stopped.")}</p><div class="actions"><button type="button" class="btn primary" data-primary data-setup>Try again</button><span class="note">Finished parts are kept, and downloads resume where they stopped.</span></div>` : "");
 
+  /** The progress screen's headline and sentence: what is going on, or that it is done and waits for Continue. */
+  const progressText = (st: SetupState): { title: string; lede: string } => st.state === "done"
+    ? { title: `Basalt is set up on ${where()}.`,
+        lede: `Everything is downloaded, checked and loaded into the ${card()}. Continue when you are ready.` }
+    : { title: `Setting up ${where()}.`, lede: S.machine?.kind === "local" ? "If you close Basalt, downloads pick up where they stopped next time." : `You can close this window. Setup keeps going on ${where()}.` };
+
   /** The setup progress, made once: every part has its own row, and later progress only patches the rows (patchProgress). */
   function progress(st: SetupState): string {
     const rows = partsOf(st).map((p) => `<div class="${partClass(p)}" data-part="${esc(p.id)}"><span class="pl">${esc(p.label)}</span><em><span class="hx">${p.busy ? hexLoad(13) : ""}</span><span class="rt">${esc(p.right)}</span></em><div class="track"><i style="width:${p.pct}%"></i></div></div>`).join("");
-    const lede = S.machine?.kind === "local" ? "If you close Basalt, downloads pick up where they stopped next time." : `You can close this window. Setup keeps going on ${where()}.`;
-    return `<section class="screen" data-progress><h1>Setting up ${esc(where())}.</h1><p class="lede">${esc(lede)}</p><div class="parts">${rows}</div><div class="foot">${progressFoot(st)}</div></section>`;
+    const t = progressText(st);
+    return `<section class="screen" data-progress><h1 data-ph>${esc(t.title)}</h1><p class="lede" data-pl>${esc(t.lede)}</p><div class="parts">${rows}</div><div class="foot">${progressFoot(st)}</div></section>`;
   }
 
   /** Move each part's bar, figure and state in its own row. False when the screen is not the progress, or its parts differ. */
@@ -271,6 +285,11 @@ export function firstView(): View {
       if ((hx.firstChild !== null) !== p.busy) hx.innerHTML = p.busy ? hexLoad(13) : "";
       r.querySelector<HTMLElement>(".track i")!.style.width = `${p.pct}%`;
     });
+    const t = progressText(st);
+    for (const [sel, v] of [["[data-ph]", t.title], ["[data-pl]", t.lede]] as const) {
+      const n = el.querySelector(sel)!;
+      if (n.textContent !== v) n.textContent = v;
+    }
     const foot = el.querySelector<HTMLElement>("[data-progress] .foot")!;
     const markup = progressFoot(st);
     if (foot.innerHTML !== markup) foot.innerHTML = markup;
@@ -340,8 +359,21 @@ export function firstView(): View {
     demoOn = false;
   }
 
+  /** The screen's own skeleton while the machine and its setups are read: what is happening, and the shape of what comes. */
+  function loading(): string {
+    return `<section class="screen" data-loading><h1 class="wait">${hexLoad(26)}<span>${esc(note)}</span></h1>`
+      + `<p class="lede">Nothing is downloaded or changed yet.</p>`
+      + `<div class="mcard sk" aria-hidden="true"><div class="mtext"><i class="b1"></i><i class="b2"></i></div><div class="size"><i class="b3"></i></div></div>`
+      + `<div class="actions"><button type="button" class="btn primary" disabled>Get started</button></div></section>`;
+  }
+
   function draw(): void {
-    if (!machine) { html(el, `<div class="screen"><p class="lede">${hexLoad(14)} Reading the machine.</p></div>`); return; }
+    if (!machine || (!basics && !blocker())) {
+      // the sentence changes in place, so the loader keeps running and the screen does not fade in again
+      const at = el.querySelector("[data-loading] h1 span");
+      if (at) { if (at.textContent !== note) at.textContent = note; } else html(el, loading());
+      return;
+    }
     const st = S.setup;
     const busy = !!st && (st.state === "running" || st.state === "failed" || (st.state === "done" && stage !== "ready"));
     if (busy) { if (!patchProgress(st!)) html(el, progress(st!)); return; }
@@ -390,10 +422,12 @@ export function firstView(): View {
     el,
     mount: () => {
       document.body.classList.add("onboarding");
+      // first launch on a PC with a GPU: this PC is being paired, and the screen opens again once it is
+      if (!S.machine) { note = "Setting up this PC."; draw(); return; }
       void act(load);
       document.addEventListener("keydown", onKey);
       // a failed check reads the machine again by itself, so an updated driver shows without a click
-      timer = setInterval(() => { if (machine && !S.setup && blocker()) void load().catch(() => {}); }, 5000);
+      timer = setInterval(() => { if (machine && !S.setup && blocker()) void load(true).catch(() => {}); }, 5000);
     },
     unmount: () => { if (timer) clearInterval(timer); stopDemo(); document.body.classList.remove("onboarding"); document.removeEventListener("keydown", onKey); },
     update: (why) => {

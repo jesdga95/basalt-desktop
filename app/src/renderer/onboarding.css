@@ -66,6 +66,14 @@
 .onb .mcard .size { text-align: right; font-size: 14px; color: var(--o-fg2); white-space: nowrap; }
 .onb .mcard .size b { display: block; font: 600 30px / 1 var(--o-sans); letter-spacing: -.03em; color: var(--o-fg); font-variant-numeric: tabular-nums; }
 
+/* waiting: the headline is what is happening, the card is the shape of what comes */
+.onb h1.wait { display: flex; align-items: center; gap: 14px; font-size: clamp(22px, 2.6vw, 30px); letter-spacing: -.03em; white-space: nowrap; }
+.onb h1.wait .hl { flex: none; }
+.onb .mcard.sk i { display: block; height: 14px; border-radius: 4px; background: var(--o-line); }
+.onb .mcard.sk .b1 { width: 11em; height: 20px; margin-bottom: 10px; }
+.onb .mcard.sk .b2 { width: 16em; max-width: 100%; }
+.onb .mcard.sk .b3 { width: 5em; height: 26px; margin-left: auto; }
+
 /* setup progress: one row per part, a thin bar under each */
 .onb .parts { display: grid; gap: clamp(10px, 2.4vh, 16px); margin: 4px 0 0; }
 .onb .part { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; font-size: 15px; }
