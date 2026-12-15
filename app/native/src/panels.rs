@@ -198,6 +198,27 @@ impl Desktop {
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                     )
                 });
+            #[cfg(target_os = "macos")]
+            let bar = if preview::html(s) && viewer["text"].is_string() && viewer["too_large"] != true {
+                let source = s.data("view-source") == true;
+                let bar =
+                    bar.child(action(cx, "view-source", control(if source { "eye" } else { "code" }, ""), move |s| {
+                        s.cache.insert("view-source".into(), json!(!source));
+                    }));
+                if !source {
+                    return col()
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(10.))
+                        .child(bar.child(action(cx, "reload-preview", control("redo", ""), |s| {
+                            s.open_file(s.field("view-path").to_owned())
+                        })))
+                        .child(self.preview_area(cx));
+                }
+                bar
+            } else {
+                bar
+            };
             let contents = if viewer["too_large"] == true {
                 label("This file is too large to preview.", 14., SOFT)
             } else if let Some(bytes) = viewer["base64"].as_str() {

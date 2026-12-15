@@ -298,3 +298,29 @@ fn keyboard_picker_filters_and_attaches_the_matching_file(cx: &mut TestAppContex
     cx.simulate_keystrokes("enter");
     cx.update(|_, app| assert!(view.read(app).s.modal.is_none()));
 }
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn html_source_mode_keeps_the_page_inert_and_resets_on_file_change(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.folder = json!({"id":"folder"});
+            ui.s.panel = super::Panel::Files;
+            ui.s.fields.insert("view-path", "demo.HTML".into());
+            ui.s.cache.insert("viewer".into(), json!({"text":"<button>Try</button>"}));
+            ui.s.cache.insert("view-source".into(), json!(true));
+            ui.sync(w, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        view.update(app, |ui, _| {
+            assert!(super::preview::html(&ui.s));
+            ui.s.open_file("notes.txt".into());
+            assert!(!super::preview::html(&ui.s));
+            assert!(ui.s.data("view-source").is_null());
+            assert!(ui.s.data("viewer").is_null());
+        })
+    });
+}

@@ -4,6 +4,8 @@ mod conversation;
 mod markdown;
 mod pages;
 mod panels;
+#[cfg(target_os = "macos")]
+mod preview;
 mod replies;
 use basalt_desktop::state::list;
 mod input;
@@ -26,6 +28,8 @@ use std::{
 };
 type Cx<'a> = Context<'a, Desktop>;
 struct Desktop {
+    #[cfg(target_os = "macos")]
+    preview: preview::Slot,
     out: Box<dyn Write>,
     s: State,
     focus: FocusHandle,
@@ -202,6 +206,8 @@ impl Desktop {
             inputs.insert(key, field);
         }
         Self {
+            #[cfg(target_os = "macos")]
+            preview: Default::default(),
             out,
             s: State::default(),
             inputs,
@@ -294,6 +300,8 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        self.reconcile_preview();
         let body = if self.s.page.shell() { self.shell(cx) } else { self.welcome(w, cx) };
         div()
             .size_full()

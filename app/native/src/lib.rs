@@ -14,3 +14,5 @@ pub mod search;
 pub mod server;
 pub mod state;
 pub mod tree;
+#[cfg(target_os = "macos")]
+pub mod web_preview;

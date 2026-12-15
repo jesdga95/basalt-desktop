@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 pub struct Project {
     open: BTreeSet<String>,
     pub changes: crate::changes::Changes,
+    pub viewer_generation: u64,
     requests: HashMap<String, u64>,
     serial: u64,
 }
@@ -110,7 +111,9 @@ impl State {
             "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "avif" | "ico"
         );
         let suffix = if image { "&bytes=true" } else { "" };
+        self.project.viewer_generation += 1;
         self.clear_project_item("viewer");
+        self.cache.remove("view-source");
         self.project_get(&format!("file?path={}{suffix}", encode(&path)), "viewer");
         self.fields.insert("view-path", path);
     }
