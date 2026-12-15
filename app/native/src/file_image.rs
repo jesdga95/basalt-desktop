@@ -28,39 +28,34 @@ impl SvgTarget {
 }
 
 fn vector(data: &[u8], target: SvgTarget) -> anyhow::Result<(Arc<RenderImage>, u32, u32)> {
-    static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
-        let mut db = usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        if cfg!(target_os = "macos") {
-            // LastResort claims every character. A single missing emoji can
-            // otherwise make the shaper replace the whole run with boxes.
-            let mut faces: Vec<_> = db.faces().filter(|face| face.post_script_name != "LastResort").cloned().collect();
-            // The fallback search visits faces in insertion order. Try the
-            // system emoji font before scanning the rest of the collection.
-            faces.sort_by_key(|face| !face.post_script_name.starts_with("AppleColorEmoji"));
-            db = usvg::fontdb::Database::new();
-            for face in faces {
-                db.push_face_info(face);
+    static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
+        usvg::FontdbResolver::new(|| {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            if cfg!(target_os = "macos") {
+                // LastResort claims every character. A single missing emoji can
+                // otherwise make the shaper replace the whole run with boxes.
+                let mut faces: Vec<_> =
+                    db.faces().filter(|face| face.post_script_name != "LastResort").cloned().collect();
+                // The fallback search visits faces in insertion order. Try the
+                // system emoji font before scanning the rest of the collection.
+                faces.sort_by_key(|face| !face.post_script_name.starts_with("AppleColorEmoji"));
+                db = usvg::fontdb::Database::new();
+                for face in faces {
+                    db.push_face_info(face);
+                }
+                db.set_sans_serif_family("Helvetica");
+                db.set_serif_family("Times");
+                db.set_monospace_family("Menlo");
             }
-            db.set_sans_serif_family("Helvetica");
-            db.set_serif_family("Times");
-            db.set_monospace_family("Menlo");
-        }
-        Arc::new(db)
+            db
+        })
     });
-    let xml = usvg::roxmltree::Document::parse_with_options(
-        std::str::from_utf8(data)?,
-        usvg::roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() },
-    )?;
-    let mut options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() },
-        ..Default::default()
+    let resolvers = usvg::Resolvers {
+        font: &*FONTS,
+        image_href: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _, _| None), ..Default::default() },
     };
-    // A drawing with no text or embedded images never needs the system font catalog.
-    if xml.descendants().any(|n| n.has_tag_name("text") || n.has_tag_name("image")) {
-        options.fontdb = FONTS.clone();
-    }
-    let tree = usvg::Tree::from_xmltree(&xml, &options)?;
+    let tree = usvg::Tree::from_str(std::str::from_utf8(data)?, &usvg::Options::default(), &resolvers)?;
     let size = tree.size();
     let (width, height) = (size.width(), size.height());
     let scale = target.scale(width, height);
@@ -242,6 +237,26 @@ pub fn checks() -> impl IntoElement {
 mod tests {
     use super::{Picture, SvgTarget, px, size, vector};
     const PANEL: SvgTarget = SvgTarget { density: 2., zoom: false };
+
+    #[test]
+    fn displacement_uses_the_svg_scale_once_at_each_display_density() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                <feFlood flood-color="white" result="white"/>
+                <feDisplacementMap in="SourceGraphic" in2="white" scale="4"/>
+            </filter>
+            <rect x="16" y="16" width="20" height="20" filter="url(#shift)"/>
+        </svg>"##;
+        for density in [1, 2] {
+            let target = SvgTarget { density: density as f32, zoom: true };
+            let (image, _, _) = vector(svg, target).unwrap();
+            let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+            let first = pixels.iter().position(|pixel| pixel[3] > 128).unwrap();
+            // White has alpha one, so the displacement is half of the specified scale.
+            let stride = 64 * density;
+            assert_eq!((first % stride, first / stride), (14 * density, 14 * density));
+        }
+    }
 
     #[test]
     fn svg_raster_budget_tracks_display_size_and_keeps_intrinsic_dimensions() {
