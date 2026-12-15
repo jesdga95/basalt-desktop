@@ -220,12 +220,19 @@ describe("the full list inside onboarding", () => {
     v.unmount?.();
   });
 
-  it("picking a non-recommended pack starts the setup with it and stays in onboarding", async () => {
+  it("picking a non-recommended pack shows its can-run screen; only its button starts the setup, in onboarding", async () => {
     go.mockClear(); api.manager.request.mockClear();
     const v = await openAll();
     await click(v, "[data-models]");
     await click(v, "[data-allpacks]");
     await click(v, '[data-get="1"]');
+    await tick();
+    expect(posts()).toEqual([]);
+    expect(text(v.el, ".lede")).not.toMatch(/^The fastest model/);
+    const start = v.el.querySelector<HTMLButtonElement>("[data-setup]")!;
+    expect(start.textContent).toMatch(/^Get .+ and start$/);
+    expect(start.textContent).not.toContain("Qwen4");
+    await click(v, "[data-setup]");
     await tick();
     expect(posts()).toEqual([{ setup: 1 }]);
     expect(go).not.toHaveBeenCalled();

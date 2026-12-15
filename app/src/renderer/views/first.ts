@@ -215,7 +215,7 @@ export function firstView(): View {
     const facts = [inputs(c?.input || []), ctx ? `${Math.round(ctx / 1024)}K context` : "", s.fit === "ram" ? "experts in RAM" : ""].filter(Boolean).join(" · ");
     const there = local()
       ? `${short} is already downloaded, so one click gets the engine and NVIDIA's libraries, each file checked.`
-      : `The fastest model that fits your ${card()}. One click gets the engine, NVIDIA's libraries and the model, each file checked.`;
+      : `${pick === 0 ? "The fastest model that fits" : `${short} fits`} your ${card()}. One click gets the engine, NVIDIA's libraries and the model, each file checked.`;
     const have = loaded && !bytes;
     const dl = !loaded ? "..." : bytes ? (bytes / 1e9).toFixed(1) + " GB" : "Already downloaded";
     return `<section class="screen"><h1>Your ${esc(card())} can run ${esc(short)}${s.speed_tps ? ` at up to ${s.speed_tps} tok/s` : ""}.</h1>`
@@ -419,7 +419,9 @@ export function firstView(): View {
       const i = Number(get.dataset.get), s = setups[i];
       if (s?.fit === "no") { nofit = `${catOf(s.model)?.name || s.model} does not fit ${where()}: ${s.fit_note}.`; draw(); return; }
       pick = i; stage = "welcome"; nofit = "";
-      void act(async () => { await fetchFiles(); await begin(); });
+      // a pick from a list comes back to the can-run screen for that model; only its button starts the setup
+      draw();
+      void act(fetchFiles).then(draw);
     }
     if (t.closest("[data-setup]")) void begin();
     if (t.closest("[data-recheck]")) void act(load);
