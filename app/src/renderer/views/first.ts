@@ -377,7 +377,17 @@ export function firstView(): View {
     const st = S.setup;
     const busy = !!st && (st.state === "running" || st.state === "failed" || (st.state === "done" && stage !== "ready"));
     if (busy) { if (!patchProgress(st!)) html(el, progress(st!)); return; }
-    html(el, stage === "ready" ? ready() : stage === "models" ? modelList() : welcome());
+    show(stage === "ready" ? "ready" : stage === "models" ? "models" : "welcome", stage === "ready" ? ready() : stage === "models" ? modelList() : welcome());
+  }
+
+  // A screen fades in once: redrawn with new facts (a size, a speed) it keeps still, and only a different screen fades.
+  let shown = "";
+  function show(key: string, markup: string): void {
+    const before = el.innerHTML;
+    html(el, markup);
+    if (el.innerHTML === before) return;
+    if (key === shown) el.querySelector(".screen")?.classList.add("still");
+    shown = key;
   }
 
   async function begin(): Promise<void> {

@@ -94,6 +94,28 @@ describe("the can-run screen", () => {
   });
 });
 
+describe("the can-run screen's fade", () => {
+  it("fades in once; redrawn when the model's files arrive it keeps still", async () => {
+    let release!: () => void;
+    const late = new Promise<void>((r) => { release = r; });
+    const plain = api.manager.request.getMockImplementation()!;
+    api.manager.request.mockImplementation(async (m: string, p: string) => {
+      if (p.startsWith("/m/v1/models/files")) await late;
+      return plain(m, p);
+    });
+    const v = await open("server");
+    const first = v.el.querySelector(".screen")!;
+    expect(first.classList.contains("still")).toBe(false);
+    release();
+    await tick();
+    const again = v.el.querySelector(".screen")!;
+    expect(again).not.toBe(first);
+    expect(again.classList.contains("still")).toBe(true);
+    api.manager.request.mockImplementation(plain);
+    v.unmount?.();
+  });
+});
+
 describe("the setup progress", () => {
   const lane = (id: string, done: number, total: number, state = "running") => ({ id, label: id === "cuda" ? "CUDA 13 libraries" : id, detail: "", done, total, state });
 
