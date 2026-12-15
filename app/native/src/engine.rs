@@ -117,12 +117,15 @@ impl State {
             ));
         }
         if !list(&self.engine["installed"]).iter().any(|v| v["tag"] == tag) {
-            notes.push(format!("The Manager will download {tag}."));
+            if self.server["state"] != "running" && notes.is_empty() {
+                return "Basalt will download it and switch back if startup fails.".into();
+            }
+            notes.push("The Manager will download this version.".into());
         }
         if self.server["state"] == "running" {
             notes.push("The engine will restart.".into());
         }
-        notes.push("If it fails to start, the Manager will switch back automatically.".into());
+        notes.push("If startup fails, Basalt will switch back.".into());
         notes.join(" ")
     }
     pub fn previous_engine(&mut self) {
@@ -197,6 +200,29 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_replaces_only_versions_and_preserves_the_last_good_list_on_failure() {
+        let mut s = State::default();
+        s.page = Page::Engine;
+        let key = "/m/v1/engine/releases";
+        s.load_versions(false);
+        assert_eq!(s.outbox[0]["args"], json!(["GET", key]));
+        s.receive(json!({"id":s.outbox[0]["id"],"reply":{"ok":true,"value":[{"tag":"v0.7.3"}]}}));
+        s.load_versions(true);
+        s.load_versions(true);
+        assert_eq!(s.outbox.len(), 2);
+        assert_eq!(s.outbox[1]["args"], json!(["GET", "/m/v1/engine/releases?refresh=true"]));
+        assert_eq!(s.data(key)[0]["tag"], "v0.7.3");
+        s.receive(json!({"id":s.outbox[1]["id"],"reply":{"ok":false,"error":"offline"}}));
+        assert_eq!(s.data(key)[0]["tag"], "v0.7.3");
+        assert!(s.error.contains("offline"));
+        s.load_versions(true);
+        s.receive(json!({"id":s.outbox[2]["id"],"reply":{"ok":true,"value":[{"tag":"v0.8.0"}]}}));
+        assert_eq!(s.data(key)[0]["tag"], "v0.8.0");
+        assert!(s.data("versions-loading").is_null());
+        assert_eq!(s.notice, "Versions refreshed.");
+    }
+
     #[test]
     fn rates_ignore_cache_hits_and_short_prompts() {
         let mut f = json!({"requests":[{"prompt_tokens":1024,"reused":1000,"prompt_ms":10,"decode_tok_s":42},{"prompt_tokens":2048,"reused":1024,"prompt_ms":500,"decode_tok_s":40}]});

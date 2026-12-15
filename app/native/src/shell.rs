@@ -245,6 +245,9 @@ impl Desktop {
             if mode.starts_with("bench-") {
                 return root.child(self.bench_dialog(mode, cx));
             }
+            if mode == "switch" {
+                return root.child(self.switch_dialog(cx));
+            }
             let (title, content) = match mode {
                 "model-settings" => self.model_editor(cx),
                 "agent-settings" | "agent-edit" => self.agent_dialog(mode, cx),
@@ -324,7 +327,7 @@ pub(super) fn dialog_card() -> Div {
     col().w(px(520.)).max_w(relative(0.9)).p(px(24.)).rounded(px(12.)).gap(px(10.)).bg(rgb(CARD)).occlude()
 }
 
-pub(super) fn dialog_heading(title: &'static str) -> Div {
+pub(super) fn dialog_heading(title: impl Into<SharedString>) -> Div {
     label(title, 17., 0xe9eaec).line_height(px(22.1)).font_family("BasaltSemibold")
 }
 

@@ -210,14 +210,32 @@ fn versions(s: &State, cx: &Cx) -> Div {
         }
     }
     all.sort_by_cached_key(|v| std::cmp::Reverse(version(text(&v["tag"]))));
-    let mut section = col().flex_none().child(heading("Versions", true));
+    let loading = s.data("versions-loading") == true;
+    let title = row()
+        .flex_none()
+        .mt(px(26.))
+        .h(px(21.7))
+        .mb(px(4.))
+        .gap(px(5.))
+        .child(fact("Versions", SOFT))
+        .when(loading, |d| d.child(row().size(px(26.)).justify_center().child(steps::pulsing_hexagon(WARN, 12., 13.))))
+        .when(!loading, |d| {
+            d.child(
+                icon_button(cx, "engine-refresh-versions", "redo", "Refresh versions", |s| s.load_versions(true))
+                    .size(px(26.))
+                    .debug_selector(|| "engine-refresh-versions".into()),
+            )
+        });
+    let mut section = col().flex_none().child(title);
     if s.engine.is_null() {
         return section.child(fact("Reading the installed engines", DIM).py(px(12.)));
     }
     let keep = s.engine["keep"].as_u64().unwrap_or(2);
     let mut versions = rows().measure("engine-versions", cx);
     if all.is_empty() {
-        versions = versions.child(fact("Asking GitHub for releases", DIM).py(px(12.)));
+        versions = versions.child(
+            fact(if loading { "Asking GitHub for releases" } else { "No releases available." }, DIM).py(px(12.)),
+        );
     }
     for (i, v) in all.into_iter().enumerate() {
         let tag = text(&v["tag"]).to_owned();
@@ -232,6 +250,9 @@ fn versions(s: &State, cx: &Cx) -> Div {
         } else if v["pick"].is_object() {
             facts.push(panels::file_size(number(&v["pick"]["size"])));
         }
+        if v["unverified"] == true || installed.iter().any(|p| p["tag"] == tag && p["verified"] == false) {
+            facts.push("unverified".into());
+        }
         if s.engine["previous"] == tag {
             facts.push("previous".into());
         }
@@ -239,9 +260,7 @@ fn versions(s: &State, cx: &Cx) -> Div {
             facts.push(notes.to_owned());
         }
         let detail = SharedString::from(facts.join(" · "));
-        let mut d = line(format!("Basalt {tag}"), detail.clone())
-            .measure(format!("engine-version-{i}"), cx)
-            .when(current, |d| d.bg(rgb(SELECTED)));
+        let mut d = line(format!("Basalt {tag}"), detail.clone()).when(current, |d| d.bg(rgb(SELECTED)));
         let tag_label = |word: SharedString, color| label(word, 13., color).line_height(px(20.15)).flex_none();
         if let Some(job) = ["engine", "switch"]
             .iter()
@@ -251,10 +270,26 @@ fn versions(s: &State, cx: &Cx) -> Div {
             d = d.child(tag_label(job_label(job).into(), WARN));
             if job["step"] == "download" && number(&job["total"]) > 0. {
                 let pct = (number(&job["done"]) / number(&job["total"])).clamp(0., 1.) as f32;
-                d = d
-                    .relative()
+                // A second in-flow row keeps the track inside the same rounded card.
+                let track = div()
+                    .w_full()
+                    .flex_none()
+                    .h(px(3.))
+                    .rounded(px(2.))
                     .overflow_hidden()
-                    .child(div().absolute().bottom_0().left_0().w(relative(pct)).h(px(3.)).bg(rgb(ACCENT)));
+                    .bg(rgb(SELECTED))
+                    .measure("engine-progress", cx)
+                    .child(div().h_full().w(relative(pct)).bg(rgb(ACCENT)).measure("engine-progress-fill", cx));
+                d = col()
+                    .w_full()
+                    .flex_none()
+                    .rounded(px(10.))
+                    .bg(rgb(CARD))
+                    .px(px(18.))
+                    .py(px(17.5))
+                    .gap(px(10.))
+                    .child(d.p_0().min_h(px(43.4)))
+                    .child(track);
             }
         } else if current {
             d = d.child(tag_label(if s.engine["running"] == tag { "Running" } else { "Current" }.into(), SOFT));
@@ -274,7 +309,8 @@ fn versions(s: &State, cx: &Cx) -> Div {
             ));
         }
         versions = versions.child(
-            d.id(("version", i))
+            d.measure(format!("engine-version-{i}"), cx)
+                .id(("version", i))
                 .when(!detail.is_empty(), |d| d.tooltip(move |_, cx| cx.new(|_| Tip(detail.clone())).into())),
         );
     }
@@ -372,6 +408,30 @@ fn status(s: &State, cx: &Cx) -> Div {
 }
 
 impl Desktop {
+    pub(super) fn switch_dialog(&self, cx: &Cx) -> Div {
+        let s = &self.s;
+        let tag = text(s.data("switch-tag"));
+        let copy = s.data("fit-version")["kind"] == "unreadable";
+        let yes = if copy { "Keep a copy and switch" } else { "Switch" };
+        dialog_layer(
+            dialog_card()
+                .measure("switch-dialog", cx)
+                .child(dialog_heading(format!("Switch to Basalt {tag}?")).measure("switch-heading", cx))
+                .child(label(s.switch_info(), 14., SOFT).line_height(px(21.7)).measure("switch-summary", cx))
+                .child(
+                    dialog_actions()
+                        .child(self.dialog_action(cx, "switch-cancel", dialog_cancel(), false, |s| s.modal = None))
+                        .child(self.dialog_action(
+                            cx,
+                            "switch-confirm",
+                            dialog_accept(yes),
+                            true,
+                            State::confirm_switch,
+                        )),
+                ),
+        )
+    }
+
     pub fn engine(&self, width: f32, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
         let running = s.server["state"] == "running" && s.frame.is_object();

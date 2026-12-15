@@ -476,7 +476,7 @@ impl Desktop {
                     keys.index = 0;
                     self.focus.focus(w);
                 }
-                Some("delete-chat" | "bench-confirm" | "bench-failed") => keys.confirm.focus(w),
+                Some("delete-chat" | "bench-confirm" | "bench-failed" | "switch") => keys.confirm.focus(w),
                 Some("bench-running") => keys.cancel.focus(w),
                 _ => (),
             }
@@ -532,6 +532,15 @@ impl Desktop {
         let key = e.keystroke.key.as_str();
         let shift = e.keystroke.modifiers.shift;
         let modal = s.modal.as_deref();
+        if modal == Some("switch") {
+            match key {
+                "tab" => self.dialog_tab(shift, w, cx),
+                "enter" | "space" if k.cancel.is_focused(w) => s.modal = None,
+                "enter" | "space" => s.confirm_switch(),
+                _ => return false,
+            }
+            return true;
+        }
         if matches!(modal, Some("bench-confirm" | "bench-failed" | "bench-running")) {
             match key {
                 "tab" if modal != Some("bench-running") => self.dialog_tab(shift, w, cx),

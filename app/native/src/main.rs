@@ -320,7 +320,9 @@ impl Desktop {
             if self.s.focus.is_none()
                 && !matches!(
                     self.s.modal.as_deref(),
-                    Some("delete-chat" | "chat-options" | "bench-confirm" | "bench-failed" | "bench-running")
+                    Some(
+                        "delete-chat" | "chat-options" | "switch" | "bench-confirm" | "bench-failed" | "bench-running"
+                    )
                 )
             {
                 self.focus.focus(w)

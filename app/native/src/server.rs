@@ -22,7 +22,34 @@ impl State {
         self.inventory();
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
         self.fetch("/m/v1/engine/doctor");
-        self.fetch("/m/v1/engine/releases");
+        self.load_versions(false);
+    }
+    pub fn load_versions(&mut self, refresh: bool) {
+        const RELEASES: &str = "/m/v1/engine/releases";
+        if self.data("versions-loading") == true {
+            return;
+        }
+        if self.error.starts_with("Could not refresh versions.") {
+            self.error.clear();
+        }
+        self.cache.insert("versions-loading".into(), json!(true));
+        let route = if refresh { "/m/v1/engine/releases?refresh=true" } else { RELEASES };
+        self.request("manager:request", json!(["GET", route]), move |s, reply| {
+            s.cache.remove("versions-loading");
+            match reply {
+                Ok(list) if list.is_array() => {
+                    s.cache.insert(RELEASES.into(), list);
+                    if refresh && s.page == Page::Engine {
+                        s.notice = "Versions refreshed.".into();
+                    }
+                }
+                other if s.page == Page::Engine => {
+                    let reason = other.err().unwrap_or_else(|| "The Manager returned an invalid list.".into());
+                    s.error = format!("Could not refresh versions. {reason}");
+                }
+                _ => {}
+            }
+        });
     }
     pub fn refresh_settings(&mut self) {
         self.get("/m/v1/hardware", |s, v| s.hardware = v);

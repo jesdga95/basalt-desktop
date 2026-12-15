@@ -94,20 +94,6 @@ impl Desktop {
                     ),
                 )
             }
-            "switch" => {
-                let tag = text(s.data("switch-tag"));
-                let copy = s.data("fit-version")["kind"] == "unreadable";
-                (
-                    format!("Switch to Basalt {tag}?"),
-                    section().child(label(s.switch_info(), 14., SOFT)).child(
-                        row().justify_end().gap(px(12.)).child(button(cx, "Cancel", |s| s.modal = None)).child(button(
-                            cx,
-                            if copy { "Keep a copy and switch" } else { "Switch" },
-                            State::confirm_switch,
-                        )),
-                    ),
-                )
-            }
             "saved" => {
                 let diff = text(&s.data("saved")["diff"]);
                 (
