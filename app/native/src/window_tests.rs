@@ -551,14 +551,19 @@ fn model_menu_and_thinking_level_follow_the_selected_model(cx: &mut TestAppConte
         })
     });
     cx.run_until_parked();
-    cx.update(|w, app| {
-        view.update(app, |ui, cx| {
-            ui.s.choose_composer("think", "high");
-            ui.sync(w, cx);
-            assert!(matches!(ui.s.thinking(), basalt_desktop::composer::Thinking::Efforts { selected: "high", .. }));
-            assert_eq!(ui.s.model(), "first");
-            assert_eq!(ui.s.chat_model(), "second");
-        })
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(matches!(s.thinking(), basalt_desktop::composer::Thinking::Efforts { selected: "high", .. }));
+        assert_eq!(s.model(), "first");
+        assert_eq!(s.chat_model(), "second");
+    });
+    let off = cx.debug_bounds("think-choice-1").unwrap().center();
+    cx.simulate_click(off, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert!(matches!(s.thinking(), basalt_desktop::composer::Thinking::Efforts { selected: "none", .. }));
     });
 }
 

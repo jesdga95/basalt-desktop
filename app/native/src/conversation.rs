@@ -75,6 +75,29 @@ fn composer_submit(cx: &Cx, salty: bool, ready: bool, streaming: bool) -> AnyEle
     }
 }
 
+// Only the display text lives here. The engine's identifiers pass through unchanged.
+fn effort_copy(id: &str) -> (String, &'static str) {
+    let (name, description) = match id {
+        "max" => ("Maximum", "Thinks as deeply as possible"),
+        "xhigh" => ("Extra high", "Explores complex problems in depth"),
+        "high" => ("High", "Takes time for harder questions"),
+        "medium" => ("Medium", "Balances speed and depth"),
+        "low" => ("Low", "Keeps reasoning brief"),
+        "minimal" => ("Minimal", "Does a quick check"),
+        "none" => ("Off", "Answers without a thinking step"),
+        _ => {
+            let words = id.replace(['_', '-'], " ");
+            let mut chars = words.chars();
+            let name = match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => "Custom".to_owned(),
+            };
+            return (name, "Uses the model’s own thinking level");
+        }
+    };
+    (name.to_owned(), description)
+}
+
 fn composer_trigger(symbol: &'static str, title: &str) -> Div {
     let add = title.is_empty();
     let ink = if add { 0x5f6268 } else { SOFT };
@@ -444,7 +467,8 @@ impl Desktop {
                                 .debug_selector(|| "thinking-toggle".into()),
                             ),
                             Thinking::Efforts { selected, .. } => {
-                                d.child(self.composer_menu("think", composer_trigger("bulb", selected), cx))
+                                let (name, _) = effort_copy(selected);
+                                d.child(self.composer_menu("think", composer_trigger("bulb", &name), cx))
                             }
                         }
                     });
@@ -572,12 +596,11 @@ impl Desktop {
             };
             return col().gap(px(2.)).children(efforts.into_iter().enumerate().map(|(i, id)| {
                 let choice = id.to_owned();
-                let face = overlays::menu_option(
-                    "bulb",
-                    choice.clone(),
-                    if id == default { "Model default" } else { "" },
-                    id == selected,
-                );
+                let (mut name, description) = effort_copy(id);
+                if id == default {
+                    name.push_str(" (default)");
+                }
+                let face = overlays::menu_option("bulb", name, description, id == selected);
                 action(cx, ("think-choice", i), face, move |s| s.choose_composer("think", &choice))
                     .debug_selector(move || format!("think-choice-{i}"))
             }));
@@ -796,6 +819,30 @@ mod greeting_tests {
                 let s = &view.read(app).s;
                 assert_eq!(s.salty.queued.as_ref().unwrap()["text"], "How is my server doing?");
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::effort_copy;
+
+    #[test]
+    fn thinking_levels_have_distinct_display_copy() {
+        let mut descriptions = std::collections::HashSet::new();
+        for (id, name) in [
+            ("max", "Maximum"),
+            ("xhigh", "Extra high"),
+            ("high", "High"),
+            ("medium", "Medium"),
+            ("low", "Low"),
+            ("minimal", "Minimal"),
+            ("none", "Off"),
+            ("deep_search", "Deep search"),
+        ] {
+            let (title, hint) = effort_copy(id);
+            assert_eq!(title, name);
+            assert!(!hint.is_empty() && descriptions.insert(hint));
         }
     }
 }
