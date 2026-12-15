@@ -1,10 +1,7 @@
 /target
-node_modules/
-/app/dist/
-/app/out/
-/app/release/
+/desktop/bundle/
 *.key
 *.minisign.key
 .env
-/app/resources/bin/
-/app/node_modules
+/.parity/
+.DS_Store

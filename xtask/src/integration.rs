@@ -1,0 +1,109 @@
+// The session test runs against loopback with its own Manager, fake engine and Git project.
+use super::*;
+use serde_json::json;
+use std::{net::TcpListener, process::Stdio, thread::sleep, time::Duration};
+
+fn fixture(root: &Path, bin: &Path) -> Result<u16> {
+    for dir in [
+        "profile",
+        "work",
+        "data/engines/v9.0.1/bin",
+        "data/engines/v9.0.1/docs/models",
+        "data/models/Remote packs",
+        "data/cuda/13.1.0.3",
+    ] {
+        fs::create_dir_all(root.join(dir))?;
+    }
+    let listen = || TcpListener::bind(("127.0.0.1", 0));
+    let manager = listen()?;
+    let engine = listen()?;
+    let port = manager.local_addr()?.port();
+    let data = root.join("data");
+    let model = data.join("models/fake.basalt");
+    let name = format!("basalt{EXE}");
+    fs::copy(bin.join(&name), data.join("engines/v9.0.1/bin").join(name))?;
+    fs::write(data.join("engines/active"), "v9.0.1")?;
+    fs::write(
+        data.join("engines/v9.0.1/docs/models/models.json"),
+        json!({
+            "models":[{"id":"fake","name":"Fixture","input":["text"],"maxContext":131072}]
+        })
+        .to_string(),
+    )?;
+    fs::write(data.join("cuda/13.1.0.3/.complete"), "")?;
+    fs::write(&model, "")?;
+    fs::write(data.join("models/fake.basalt.part"), "fixture")?;
+    fs::write(data.join("models/fake.basalt.part.ranges"), "fixture\n0 7 7\n")?;
+    fs::write(data.join("basalt_config.json"), json!({"models":[{"alias":"fake","model":model}]}).to_string())?;
+    fs::write(
+        data.join("manager.json"),
+        json!({
+            "port":port,"engine_port":engine.local_addr()?.port(),"lan":false,"name":"Test server",
+            "model_dirs":[{"path":data.join("models"),"writable":true}]
+        })
+        .to_string(),
+    )?;
+    let work = root.join("work");
+    fs::write(work.join("greet.txt"), "Hello world\n")?;
+    for args in [
+        &["init", "--quiet"][..],
+        &["add", "greet.txt"],
+        &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Initial greeting"],
+    ] {
+        run(Command::new("git")
+            .current_dir(&work)
+            .args(["-c", "core.hooksPath=../empty-hooks", "-c", "commit.gpgSign=false"])
+            .args(args))?;
+    }
+    Ok(port)
+}
+
+fn pairing_code(output: &str) -> Option<&str> {
+    output.lines().map(str::trim).find(|line| {
+        let groups: Vec<_> = line.split(' ').collect();
+        groups.len() == 3
+            && groups
+                .iter()
+                .all(|part| part.len() == 3 && part.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+    })
+}
+
+pub fn test(target: &Path) -> Result<()> {
+    run(cargo("build").args(["-p", "basalt-manager", "-p", "basalt-fake-engine"]))?;
+    let bin = target.join("debug");
+    let temp = tempfile::Builder::new().prefix("basalt-session-").tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let port = fixture(&root, &bin)?;
+    let command = || {
+        let mut cmd = Command::new(bin.join(format!("basalt-manager{EXE}")));
+        cmd.arg("--data-dir").arg(root.join("data")).stdin(Stdio::null());
+        cmd
+    };
+    let mut manager = ChildGuard(command().arg("serve").stdout(Stdio::null()).spawn()?);
+    for _ in 0..60 {
+        ensure!(manager.0.try_wait()?.is_none(), "Isolated Manager stopped");
+        let output = command().arg("code").output()?;
+        if output.status.success()
+            && let Some(code) = pairing_code(&String::from_utf8_lossy(&output.stdout))
+        {
+            return run(cargo("test")
+                .args(["-p", DESKTOP, "--test", "session", "--", "--ignored", "--nocapture"])
+                .env("BASALT_E2E_USER_DATA", root.join("profile"))
+                .env("E2E_WORK_DIR", root.join("work"))
+                .env("E2E_BOX_CODE", code)
+                .env("E2E_BOX_PORT", port.to_string()));
+        }
+        sleep(Duration::from_millis(150));
+    }
+    bail!("The isolated Manager did not start")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn code_is_a_complete_line() {
+        assert_eq!(pairing_code("Ready\n ABC 123 4DX\r\n"), Some("ABC 123 4DX"));
+        assert_eq!(pairing_code("Status ABC 123 4DX\nABC 123 4Dx"), None);
+    }
+}
