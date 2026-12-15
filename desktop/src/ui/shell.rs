@@ -216,7 +216,10 @@ impl Desktop {
         }
         root = root.child(self.toast_layer(window, cx));
         if let Some(mode) = s.modal.as_deref() {
-            if matches!(mode, "mode" | "think" | "plus" | "branches" | "git-menu" | "chat-options") {
+            if matches!(
+                mode,
+                "mode" | "think" | "plus" | "branches" | "git-menu" | "chat-options" | "engine-model-menu"
+            ) {
                 return root;
             }
             if matches!(mode, "rename-chat" | "delete-chat") {

@@ -198,6 +198,9 @@ impl State {
             "server" => {
                 self.server = v.clone();
                 if v["state"] != "running" {
+                    if self.modal.as_deref() == Some("engine-model-menu") {
+                        self.modal = None;
+                    }
                     self.frame = V::Null;
                     self.history = Default::default();
                 }

@@ -1,0 +1,193 @@
+use super::*;
+use basalt_desktop::entry::{config, short_alias};
+use std::sync::LazyLock;
+
+struct Model {
+    id: String,
+    name: String,
+    status: &'static str,
+}
+
+fn display_name(s: &State, id: &str, file: &str) -> String {
+    let catalog = list(&s.models["catalog"]["models"]);
+    if let Some(name) = catalog
+        .iter()
+        .find(|m| {
+            let key = text(&m["id"]);
+            !key.is_empty() && (key.eq_ignore_ascii_case(id) || file.to_lowercase().contains(&key.to_lowercase()))
+        })
+        .or_else(|| catalog.iter().find(|m| short_alias(text(&m["id"])).eq_ignore_ascii_case(id)))
+        .and_then(|m| m["name"].as_str())
+    {
+        return name.into();
+    }
+    static PACK: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)[-_.](nvfp4|mxfp\d|fp\d+|bf16|f16|i?q\d\w*)([-_.].*)?$").unwrap());
+    let base = if file.is_empty() { id } else { file }.rsplit(['/', '\\']).next().unwrap_or_default();
+    let base = base.strip_suffix(".basalt").unwrap_or(base);
+    PACK.replace(base, "").split(['-', '_']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn rows_for(s: &State, power: Power) -> Vec<Model> {
+    let mut rows = Vec::new();
+    if power == Power::Running {
+        for m in list(&s.frame["models"]) {
+            let id = text(&m["id"]);
+            if id.is_empty() {
+                continue;
+            }
+            let status = match text(&m["status"]["value"]) {
+                "loaded" if m["asleep"] == true => "Sleeping",
+                "loaded" => "Loaded",
+                "loading" => "Loading",
+                "failed" => "Failed",
+                "unloaded" => "Unloaded",
+                _ => "Checking",
+            };
+            rows.push(Model { id: id.into(), name: display_name(s, id, ""), status });
+        }
+        if rows.is_empty() && !s.model().is_empty() {
+            rows.push(Model {
+                id: String::new(),
+                name: display_name(s, s.model(), text(&s.frame["engine"]["model"])),
+                status: "Loaded",
+            });
+        }
+    }
+    if rows.is_empty()
+        && let Ok(cfg) = config(text(&s.config["text"]))
+    {
+        for m in list(&cfg["models"]) {
+            let file = text(&m["model"]);
+            if file.is_empty() {
+                continue;
+            }
+            let name = display_name(s, text(&m["alias"]), file);
+            let status = match power {
+                Power::Running => "Unloaded",
+                Power::Starting => "Starting",
+                Power::Stopping => "Stopping",
+                _ => "Configured",
+            };
+            rows.push(Model { id: String::new(), name, status });
+        }
+    }
+    rows
+}
+
+pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
+    let models = rows_for(s, power);
+    let mut body = rows().measure("engine-status", cx);
+    if power == Power::Failed {
+        let msg = s.server["error"].as_str().filter(|m| !m.is_empty()).unwrap_or("The engine stopped with an error.");
+        body = body.child(label(msg.to_owned(), 14., RED).mb(px(10.)));
+    }
+    if models.is_empty() {
+        return body.child(match power {
+            Power::Stopped | Power::Failed => {
+                line("No model configured", "Choose a model on the Models page to get started.")
+            }
+            Power::Running => fact("No model loaded", SOFT),
+            _ => fact(power.status().0, SOFT),
+        });
+    }
+    body.child(row().gap(px(9.)).child(pages::section_title("Models")).child(label(
+        models.len().to_string(),
+        12.,
+        SOFT,
+    )))
+    .children(models.into_iter().enumerate().map(|(i, m)| {
+        let color = match m.status {
+            "Loaded" => GREEN,
+            "Failed" => RED,
+            "Starting" | "Stopping" | "Loading" | "Sleeping" => WARN,
+            _ => SOFT,
+        };
+        info_row()
+            .measure(format!("engine-model-{i}"), cx)
+            .child(pages::line_name(m.name).min_w_0().flex_1())
+            .child(row().gap(px(7.)).child(steps::status_hexagon(color, 8., 9.)).child(label(m.status, 13., color)))
+    }))
+}
+
+fn operation(cx: &Cx, index: usize, id: &str, op: &'static str, title: &'static str) -> Stateful<Div> {
+    let key = if index == 0 { format!("engine-{op}") } else { format!("engine-{op}-{index}") };
+    let target = (!id.is_empty()).then(|| id.to_owned());
+    let face = label(title, 13., INK).px(px(9.)).line_height(px(32.)).rounded(px(6.)).hover(|d| d.bg(rgb(0x303135)));
+    page_action(cx, key, face, move |s| {
+        s.modal = None;
+        s.ask_engine_for(op, target.as_deref());
+    })
+}
+
+pub(super) fn controls(s: &State, cx: &Cx) -> Div {
+    let count = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).count();
+    let open = s.modal.as_deref() == Some("engine-model-menu");
+    if !open && !s.frame.is_object() {
+        return row();
+    }
+    if !open && count == 0 && s.model().is_empty() {
+        return row().child(operation(cx, 0, "", "load", "Load model"));
+    }
+    let word = if count <= 1 { "1 model".to_owned() } else { format!("{count} models") };
+    let trigger = row()
+        .gap(px(8.))
+        .px(px(8.))
+        .h(px(34.))
+        .rounded(px(6.))
+        .hover(|d| d.bg(rgb(HOVER)))
+        .child(label(word, 13., 0xc7c9ce))
+        .child(fields_view::chevron());
+    let trigger = overlays::menu_trigger(cx, "engine-model-toggle", trigger, open, |s| {
+        s.modal = Some("engine-model-menu".into())
+    })
+    .debug_selector(|| "engine-model-toggle".into());
+    let root = div().relative().flex_none().child(trigger);
+    if !open {
+        return root;
+    }
+    let models = rows_for(s, Power::Running);
+    let items = scroll("engine-model-items")
+        .flex_initial()
+        .w_full()
+        .max_h(px(300.))
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .when(models.is_empty(), |d| d.child(fact("No model loaded", SOFT).p(px(10.))))
+        .children(models.into_iter().enumerate().map(|(i, m)| {
+            let op = |key, title| operation(cx, i, &m.id, key, title);
+            let name = if m.id.is_empty() { m.name } else { m.id.clone() };
+            let line =
+                row().flex_none().py(px(5.)).pl(px(10.)).gap(px(4.)).child(ellipsized(name, "BasaltMedium", 13., INK));
+            match m.status {
+                "Loaded" | "Sleeping" => line
+                    .child(if m.status == "Sleeping" { op("wake", "Wake") } else { op("sleep", "Sleep") })
+                    .child(op("unload", "Unload")),
+                "Unloaded" | "Failed" => line.child(op("load", "Load")),
+                _ => line.child(label(m.status, 13., SOFT).mr(px(8.))),
+            }
+        }));
+    let menu = overlays::popover(div().child(items), cx).w(px(344.)).measure("engine-model-menu", cx);
+    root.child(div().absolute().top(px(40.)).right_0().child(deferred(
+        anchored().anchor(Corner::TopRight).snap_to_window_with_margin(Edges::all(px(8.))).child(menu),
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Power, State, json, rows_for};
+
+    #[test]
+    fn configured_models_and_live_models_are_separate_from_the_heading() {
+        let mut s = State::default();
+        s.models = json!({"catalog":{"models":[{"id":"Qwen4-35B-A3B","name":"Qwen4 35B A3B"}]}});
+        s.config = json!({"text":r#"{"models":[{"model":"Qwen4-35B-A3B.basalt"},{"model":"/models/Local-Pack-NVFP4.basalt"}]}"#});
+        let configured = rows_for(&s, Power::Stopped);
+        assert_eq!(configured[0].name, "Qwen4 35B A3B");
+        assert_eq!(configured[1].name, "Local Pack");
+        s.frame = json!({"models":[{"id":"qwen4","status":{"value":"loaded"}},{"id":"demo","status":{"value":"loaded"},"asleep":true}]});
+        let live = rows_for(&s, Power::Running);
+        assert_eq!(live[0].status, "Loaded");
+        assert_eq!(live[1].status, "Sleeping");
+        assert_eq!(live[1].id, "demo");
+    }
+}

@@ -107,14 +107,22 @@ impl State {
         });
     }
     pub fn server_op(&mut self, op: &str) {
+        self.server_op_for(op, None)
+    }
+    pub(crate) fn server_op_for(&mut self, op: &str, model: Option<&str>) {
         if self.data("engine-busy") == true {
             return;
         }
         let route = format!("/m/v1/server/{op}");
-        let args = match op {
-            "stop" | "start" => json!(["POST", route]),
-            "load" => json!(["POST", route, {}]),
-            "unload" | "wake" | "sleep" => json!(["POST",route,{"model":self.model()}]),
+        let args = match (op, model) {
+            ("stop" | "start", None) => {
+                self.cache.insert("engine-power".into(), json!(op));
+                json!(["POST", route])
+            }
+            // The unversioned engine load routes operate on the last used model.
+            ("load" | "unload", Some(id)) => json!(["POST",format!("/v1/{op}"),{"model":id}]),
+            ("load", None) => json!(["POST", route, {}]),
+            ("unload" | "wake" | "sleep", id) => json!(["POST",route,{"model":id.unwrap_or_else(|| self.model())}]),
             _ => {
                 self.error = "Unknown engine action.".into();
                 return;
@@ -124,8 +132,16 @@ impl State {
         self.cache.insert("engine-busy".into(), json!(true));
         self.request("manager:request", args, |s, r| {
             s.cache.remove("engine-busy");
-            if let Err(e) = r {
-                s.error = e;
+            let power = s.cache.remove("engine-power");
+            match r {
+                Ok(v) if power.is_some() && v["state"].is_string() => {
+                    // A stream event can already have advanced beyond the start reply.
+                    if !(v["state"] == "starting" && s.server["state"] == "running") {
+                        s.server = v;
+                    }
+                }
+                Err(e) => s.error = e,
+                _ => {}
             }
             s.get("/m/v1/server", |s, v| s.server = v);
         });

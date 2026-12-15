@@ -1,9 +1,10 @@
+use self::core::Power;
 use super::{pages::line, shell::*, *};
-use basalt_desktop::entry::short_alias;
-use std::sync::LazyLock;
 mod chart;
+mod core;
 mod hardware;
 mod log;
+mod models;
 mod readouts;
 pub(super) use hardware::system;
 pub(super) use readouts::{request_info, slot_info};
@@ -27,42 +28,6 @@ fn card_name(g: &V) -> &str {
     let name = name.strip_prefix("NVIDIA ").unwrap_or(name);
     name.strip_prefix("GeForce ").unwrap_or(name)
 }
-fn subtitle(s: &State) -> String {
-    let model = s.model();
-    let f = &s.frame;
-    let file = text(&f["engine"]["model"]);
-    let catalog = list(&s.models["catalog"]["models"]);
-    let model_name = if model.is_empty() {
-        format!("Nothing loaded on {}", s.name())
-    } else if let Some(name) = catalog
-        .iter()
-        .find(|m| {
-            let id = text(&m["id"]);
-            !id.is_empty()
-                && (id.eq_ignore_ascii_case(model)
-                    || short_alias(id).eq_ignore_ascii_case(model)
-                    || file.to_lowercase().contains(&id.to_lowercase()))
-        })
-        .and_then(|m| m["name"].as_str())
-    {
-        name.into()
-    } else {
-        static PACK: LazyLock<regex::Regex> =
-            LazyLock::new(|| regex::Regex::new(r"(?i)[-_.](nvfp4|mxfp\d|fp\d+|bf16|f16|i?q\d\w*)([-_.].*)?$").unwrap());
-        let base = if file.is_empty() { model } else { file }.rsplit(['/', '\\']).next().unwrap_or_default();
-        let base = base.rsplit_once('.').map_or(base, |p| p.0);
-        PACK.replace(base, "").split(['-', '_']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
-    };
-    let gpus =
-        if f["hardware_static"]["gpus"].is_array() { &f["hardware_static"]["gpus"] } else { &f["hardware"]["gpus"] };
-    let mut cards: Vec<_> = list(gpus).iter().map(card_name).filter(|v| !v.is_empty()).collect();
-    match cards.pop() {
-        None => model_name,
-        Some(last) if cards.is_empty() => format!("{model_name} · {last}"),
-        Some(last) => format!("{model_name} · {} and {last}", cards.join(", ")),
-    }
-}
-
 pub(super) fn check_link(s: &State, narrow: bool, cx: &Cx) -> Stateful<Div> {
     let checks = list(&s.data("/m/v1/engine/doctor")["lines"]);
     let issues = checks.iter().filter(|v| v["level"] != "ok").count();
@@ -155,117 +120,54 @@ fn page_action(cx: &Cx, id: impl Into<SharedString>, face: Div, f: impl Fn(&mut 
     action(cx, id.clone(), div().flex_none().child(face).measure(id, cx), f)
 }
 
-pub(super) fn header(s: &State, cx: &Cx) -> (String, Div, Div) {
-    let running = s.server["state"] == "running";
-    let model = s.model();
-    let asleep = list(&s.frame["models"]).iter().any(|v| v["id"] == model && v["asleep"] == true);
-    let (status, color) = match text(&s.server["state"]) {
-        "running" if asleep => ("Sleeping", WARN),
-        "running" => ("Running", GREEN),
-        "starting" => ("Starting", WARN),
-        "failed" => ("Failed", RED),
-        "stopping" => ("Stopping", WARN),
-        _ => ("Stopped", SOFT),
-    };
-    let title = if running && !model.is_empty() {
-        subtitle(s).split(" · ").next().unwrap_or(model).to_owned()
-    } else if running {
-        "No model loaded".into()
-    } else {
-        "Basalt Engine".into()
-    };
+pub(super) fn header(s: &State, width: f32, cx: &Cx) -> (String, Div, Div) {
+    let power = Power::read(s);
+    let (status, color) = power.status();
     let version = text(&s.engine["active"]);
-    let meta = row().gap(px(8.)).child(steps::status_hexagon(color, 9., 10.)).child(label(status, 13., color)).when(
-        !version.is_empty(),
-        |d| {
+    let meta = row()
+        .flex_wrap()
+        .gap(px(8.))
+        .child(steps::status_hexagon(color, 9., 10.))
+        .child(label(status, 13., color))
+        .when(!version.is_empty(), |d| {
             d.child(div().w(px(1.)).h(px(12.)).mx(px(3.)).bg(rgb(0x38393e))).child(pages::tab_link(
                 cx,
                 "active-version",
                 format!("Basalt {version}"),
                 ServerTab::Versions,
             ))
-        },
-    );
-    let mut tools = row().flex_none().gap(px(10.)).flex_wrap().measure("engine-actions", cx);
-    if running {
-        let op = |key: &'static str, title: &'static str| {
-            page_action(
-                cx,
-                format!("engine-{key}"),
-                label(title, 14., INK)
-                    .font_family("BasaltMedium")
-                    .px(px(14.))
-                    .line_height(px(34.))
-                    .rounded(px(7.))
-                    .hover(|d| d.bg(rgb(0x303135))),
-                move |s| s.ask_engine(key),
-            )
-        };
-        let mut group = row().rounded(px(8.)).border_1().border_color(rgb(0x343539)).bg(rgb(0x202125));
-        group = if model.is_empty() {
-            group.child(op("load", "Load model"))
-        } else {
-            group
-                .child(if asleep { op("wake", "Wake") } else { op("sleep", "Sleep") })
-                .child(div().w(px(1.)).h(px(14.)).bg(rgb(0x414246)))
-                .child(op("unload", "Unload"))
-        };
-        tools = tools.child(group).child(page_action(
-            cx,
-            "engine-stop",
-            pages::tool("Stop engine", None).text_color(rgb(0xf29a87)).bg(rgb(0x312322)).border_color(rgb(0x573733)),
-            |s| s.ask_engine("stop"),
-        ));
-    }
-    (title, meta, tools)
-}
-fn status(s: &State, cx: &Cx) -> Div {
-    let state = text(&s.server["state"]);
-    let missing = state != "starting" && !s.configured();
-    let (title, detail, action_id, word) = if missing {
-        ("The server needs a model before it can start.", "Add one on the Models page.", "engine-models", "Open Models")
-    } else if state == "starting" {
-        ("The engine is starting", "Loading the model; the numbers appear when it is ready.", "engine-cancel", "Stop")
+        });
+    let compact = width < 420.;
+    let meta = if compact && power == Power::Running {
+        col().child(meta).child(row().child(models::controls(s, cx)))
     } else {
-        (
-            if state == "failed" { "The engine stopped with an error" } else { "The engine is stopped" },
-            "It runs basalt_config.json on this server.",
-            "engine-start",
-            "Start the engine",
-        )
+        meta
     };
-    let detail = if missing { detail } else { s.server["error"].as_str().filter(|x| !x.is_empty()).unwrap_or(detail) };
-    let face = if action_id == "engine-cancel" {
-        page_button(word, INK).hover(|d| d.border_color(rgb(0x404146)))
-    } else {
-        page_button(word, 0x111111)
-            .border_color(rgb(ACCENT))
-            .bg(rgb(ACCENT))
-            .hover(|d| d.bg(rgb(0xff8643)).border_color(rgb(0xff8643)))
-    };
-    line(title, detail.to_owned()).measure("engine-status", cx).child(page_action(cx, action_id, face, move |s| {
-        match action_id {
-            "engine-models" => s.go(Page::Models),
-            "engine-cancel" => s.ask_engine("stop"),
-            _ => s.ask_engine("start"),
-        }
-    }))
+    let tools = row()
+        .flex_none()
+        .gap(px(18.))
+        .measure("engine-actions", cx)
+        .when(!compact && power == Power::Running, |d| d.child(models::controls(s, cx)))
+        .child(power.button(s, cx));
+    ("Basalt Engine".into(), meta, tools)
 }
 
 impl Desktop {
     pub(super) fn engine_confirmation(&self, cx: &Cx) -> Div {
-        let (title, description, verb) = match text(&self.s.data("engine-confirm")["op"]) {
+        let request = self.s.data("engine-confirm");
+        let model = request["target"].as_str().unwrap_or("the model");
+        let (title, description, verb) = match text(&request["op"]) {
             "sleep" => (
-                "Put the model to sleep?",
+                format!("Put {model} to sleep?"),
                 "This frees VRAM. The model wakes on the next request, which may take a little longer.",
                 "Sleep",
             ),
             "unload" => (
-                "Unload the model?",
-                "The engine stays running. Chats will wait until you load a model again.",
+                format!("Unload {model}?"),
+                "The engine stays running. This model will need to load again before it can respond.",
                 "Unload",
             ),
-            _ => ("Stop the engine?", "This interrupts active requests and unloads the model.", "Stop engine"),
+            _ => ("Stop the engine?".into(), "This interrupts active requests and unloads all models.", "Stop engine"),
         };
         action_dialog(
             prompt_card().measure("engine-confirmation", cx),
@@ -335,12 +237,16 @@ impl Desktop {
             ServerTab::Requests => readouts::activity(s, width, false, cx),
             _ => {
                 let mut body = col().gap(px(24.));
-                if s.server["state"] != "running" {
-                    body = body.child(status(s, cx))
-                } else if s.frame.is_object() {
-                    body = body.child(readouts::summary(s, width, cx))
-                } else {
-                    body = body.child(fact("Waiting for engine data…", SOFT))
+                let power = Power::read(s);
+                if power == Power::Running {
+                    body = body.child(if s.frame.is_object() {
+                        readouts::summary(s, width, cx)
+                    } else {
+                        fact("Waiting for engine data…", SOFT)
+                    });
+                }
+                if power != Power::Running || s.frame.is_object() {
+                    body = body.child(models::overview(s, power, cx));
                 }
                 let half = hardware::column_width(width);
                 let pair = div()
@@ -354,20 +260,5 @@ impl Desktop {
                 body.child(pair).child(hardware::footer(s, cx))
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{State, json, subtitle};
-    #[test]
-    fn engine_heading_uses_the_catalog_and_card_names() {
-        let mut s = State::default();
-        s.server = json!({"state":"running"});
-        s.frame = json!({"models":[{"id":"qwen4","status":{"value":"loaded"}}],"hardware_static":{"gpus":[{"name":"NVIDIA GeForce RTX 5090"},{"name":"NVIDIA RTX 5060 Ti"}]}});
-        s.models = json!({"catalog":{"models":[{"id":"Qwen4-35B-A3B","name":"Qwen4 35B A3B"}]}});
-        assert_eq!(subtitle(&s), "Qwen4 35B A3B · RTX 5090 and RTX 5060 Ti");
-        s.frame = json!({"engine":{"model":"/models/Local-Pack-NVFP4.basalt"}});
-        assert_eq!(subtitle(&s), "Local Pack");
     }
 }

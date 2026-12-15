@@ -17,7 +17,7 @@ impl Choice {
         Self { key: key.into(), label: label.into(), hint: hint.into(), picked, disabled: false }
     }
 }
-fn chevron() -> impl IntoElement {
+pub(super) fn chevron() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |bounds, _, window, _| {

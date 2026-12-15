@@ -121,16 +121,42 @@ pub fn job_label(job: &V) -> String {
 }
 impl State {
     pub fn ask_engine(&mut self, op: &str) {
-        if self.data("engine-busy") == true {
+        self.ask_engine_for(op, None)
+    }
+    pub fn ask_engine_for(&mut self, op: &str, id: Option<&str>) {
+        if self.data("engine-busy") == true || self.switching() {
+            return;
+        }
+        if let Some(id) = id
+            && !self.model_action_available(op, id)
+        {
+            self.notice = "The model changed. Check its current state before continuing.".into();
             return;
         }
         if matches!(op, "stop" | "sleep" | "unload") {
-            self.cache
-                .insert("engine-confirm".into(), json!({"op":op,"model":self.model(),"state":self.server["state"]}));
+            self.cache.insert(
+                "engine-confirm".into(),
+                json!({
+                    "op":op,"model":self.model(),"target":id,"state":self.server["state"]
+                }),
+            );
             self.modal = Some("engine-confirm".into());
         } else {
-            self.server_op(op)
+            self.server_op_for(op, id)
         }
+    }
+    fn model_action_available(&self, op: &str, id: &str) -> bool {
+        self.server["state"] == "running"
+            && !id.is_empty()
+            && list(&self.frame["models"]).iter().any(|m| {
+                m["id"] == id
+                    && match (op, text(&m["status"]["value"])) {
+                        ("sleep", "loaded") => m["asleep"] != true,
+                        ("wake", "loaded") => m["asleep"] == true,
+                        ("unload", "loaded") | ("load", "unloaded" | "failed") => true,
+                        _ => false,
+                    }
+            })
     }
     pub fn confirm_engine(&mut self) {
         if self.modal.as_deref() != Some("engine-confirm") {
@@ -140,11 +166,17 @@ impl State {
         let Some(target) = self.cache.remove("engine-confirm") else {
             return;
         };
-        if target["state"] != self.server["state"] || target["model"] != self.model() {
+        let op = text(&target["op"]);
+        let id = target["target"].as_str();
+        let valid = match id {
+            Some(id) => self.model_action_available(op, id),
+            None => op == "stop" || target["model"] == self.model(),
+        };
+        if self.switching() || target["state"] != self.server["state"] || !valid {
             self.notice = "The engine changed. Check its current state before continuing.".into();
             return;
         }
-        self.server_op(text(&target["op"]));
+        self.server_op_for(op, id);
     }
     pub fn switching(&self) -> bool {
         self.engine["switching"] == true
@@ -337,6 +369,34 @@ mod tests {
         let f = json!({"engine":{"spill":true},"requests":[{"hit_rate":0.5,"pcie_share":0.25,"ssd_share":0.125}]});
         assert_eq!(tiers(&f), Some([0.375, 0.25, 0.25, 0.125]));
         assert!(tiers(&json!({"experts_map":{"kind":"weights"}})).is_none());
+    }
+    #[test]
+    fn named_model_controls_do_not_follow_the_first_loaded_model() {
+        for (op, status, asleep, route) in [
+            ("sleep", "loaded", false, "/m/v1/server/sleep"),
+            ("wake", "loaded", true, "/m/v1/server/wake"),
+            ("unload", "loaded", false, "/v1/unload"),
+            ("load", "unloaded", false, "/v1/load"),
+        ] {
+            let mut s = State::default();
+            s.server = json!({"state":"running"});
+            s.frame = json!({"models":[
+                {"id":"first","status":{"value":"loaded"}},
+                {"id":"other","status":{"value":status},"asleep":asleep}
+            ]});
+            s.ask_engine_for(op, Some("other"));
+            if matches!(op, "sleep" | "unload") {
+                assert!(s.outbox.is_empty());
+                s.frame["models"][1]["id"] = json!("replacement");
+                s.confirm_engine();
+                assert!(s.outbox.is_empty());
+                s.frame["models"][1]["id"] = json!("other");
+                s.ask_engine_for(op, Some("other"));
+                s.confirm_engine();
+            }
+            assert_eq!(s.outbox.len(), 1);
+            assert_eq!(s.outbox[0]["args"], json!(["POST", route, {"model":"other"}]));
+        }
     }
     #[test]
     fn a_confirmation_cannot_unload_a_new_model() {

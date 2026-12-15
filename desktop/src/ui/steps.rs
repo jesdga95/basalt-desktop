@@ -158,7 +158,7 @@ fn draw_hexagon(width: f32, height: f32, outline: bool, color: Option<u32>) -> i
     .flex_none()
 }
 
-fn reduce_motion() -> bool {
+pub(super) fn reduce_motion() -> bool {
     #[cfg(target_os = "macos")]
     {
         objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()

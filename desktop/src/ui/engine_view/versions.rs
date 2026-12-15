@@ -63,9 +63,12 @@ pub(super) fn versions(s: &State, cx: &Cx) -> Div {
             .child(ellipsized(summary.clone(), "Geist", 13., if status.error().is_some() { 0xf38d7f } else { SOFT }))
             .id("details")
             .when(!summary.is_empty(), |d| d.tooltip(move |_, cx| cx.new(|_| Tip(summary.clone().into())).into()));
-        let mut card = pages::line_card()
+        let content = row()
+            .w_full()
+            .gap(px(12.))
             .child(col().flex_1().min_w_0().child(title).child(description))
             .child(status.indicator(i, tag, switching, cx));
+        let mut card = pages::line_card().flex_col().gap(px(10.)).child(content);
         if let Some(fraction) = status.progress() {
             let track = div()
                 .w_full()
@@ -83,7 +86,7 @@ pub(super) fn versions(s: &State, cx: &Cx) -> Div {
                         .bg(rgb(ACCENT))
                         .measure("engine-progress-fill", cx),
                 );
-            card = col().w_full().flex_none().py(px(17.5)).gap(px(10.)).child(card.p_0().min_h(px(43.4))).child(track);
+            card = card.child(track);
         }
         let card = card.px(px(14.)).rounded(px(9.)).measure(format!("engine-version-{i}"), cx);
         let id = ("version", i);

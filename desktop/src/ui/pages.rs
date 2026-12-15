@@ -117,7 +117,7 @@ fn header(s: &State, width: f32, cx: &Cx) -> Div {
         |s| s.open_tab(ServerTab::Connections),
     );
     let (title, detail, tools) = match s.page {
-        Page::Engine => engine_view::header(s, cx),
+        Page::Engine => engine_view::header(s, width, cx),
         Page::Models => {
             let mut meta =
                 row().gap(px(10.)).child(label(format!("{} installed", list(&s.models["local"]).len()), 13., SOFT));
@@ -162,20 +162,21 @@ fn header(s: &State, width: f32, cx: &Cx) -> Div {
             )
         }
     };
-    let stacked = width < 640.;
+    let stacked = s.page != Page::Engine && width < 640.;
+    let compact = s.page == Page::Engine && width < 310.;
     let identity = col()
         .gap(px(4.))
         .min_w_0()
         .when(!stacked, |d| d.flex_1())
         .child(
-            label(title, 30., FG)
+            label(title, if compact { 22. } else { 30. }, FG)
                 .font_family("BasaltSemibold")
                 .line_height(px(37.))
                 .truncate()
                 .measure("page-title", cx),
         )
         .child(detail.measure("page-sub", cx));
-    let top = if stacked { col().gap(px(14.)) } else { row().gap(px(12.)) };
+    let top = if stacked { col().gap(px(14.)) } else { row().w_full().gap(px(12.)) };
     col()
         .w_full()
         .flex_none()

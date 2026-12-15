@@ -284,6 +284,127 @@ fn version_rows_and_hexagons_share_the_switch_confirmation(cx: &mut TestAppConte
     });
 }
 #[gpui::test]
+fn engine_download_adds_only_the_track_and_gap_above_the_row_divider(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    for (width, height) in [(1000., 680.), (1280., 800.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        let render = |win: &mut VisualTestContext, step: &str| {
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    ui.s.server_tab = super::ServerTab::Versions;
+                    ui.s.engine = json!({"active":"v0.8.0","installed":[{"tag":"v0.8.0"}]});
+                    ui.s.cache.insert(
+                        "/m/v1/engine/releases".into(),
+                        json!([
+                            {"tag":"v0.6.1","unverified":true,"pick":{"size":100}},
+                            {"tag":"v0.6.0","pick":{"size":100}}
+                        ]),
+                    );
+                    ui.s.receive(json!({"event":"stream:message","data":{
+                        "type":"job","id":"engine-v0.6.1","state":"running","step":step,"total":100,"done":42
+                    }}));
+                    ui.sync(w, cx);
+                })
+            });
+            win.run_until_parked();
+            win.debug_bounds("engine-version-1").unwrap()
+        };
+        let normal = render(win, "check");
+        let active = render(win, "download");
+        let track = win.debug_bounds("engine-progress").unwrap();
+        let fill = win.debug_bounds("engine-progress-fill").unwrap();
+        let next = win.debug_bounds("engine-version-2").unwrap();
+        assert_eq!(active.top(), normal.top());
+        assert!((active.size.height - normal.size.height - track.size.height - px(10.)).abs() <= px(1.));
+        assert!((active.bottom() - track.bottom() - px(13.)).abs() <= px(1.));
+        assert_eq!(track.left() - active.left(), px(14.));
+        assert_eq!(active.right() - track.right(), px(14.));
+        assert!((fill.size.width - track.size.width * 0.42).abs() <= px(1.));
+        assert!(track.bottom() < active.bottom() && active.bottom() <= next.top());
+        assert_eq!(render(win, "unpack"), normal);
+        assert!(win.debug_bounds("engine-progress").is_none());
+    }
+}
+
+#[gpui::test]
+fn engine_core_stays_in_the_header_and_drives_the_same_tab(cx: &mut TestAppContext) {
+    use super::ServerTab;
+    let (view, win) = window(cx, Page::Engine);
+    for width in [1000., 1280.] {
+        win.simulate_resize(size(px(width), px(720.)));
+        for &tab in ServerTab::for_page(Page::Engine) {
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    ui.s.server_tab = tab;
+                    ui.s.server = json!({"state":"stopped"});
+                    ui.s.config = json!({"text":r#"{"models":[{"model":"demo.basalt"}]}"#});
+                    ui.s.outbox.clear();
+                    ui.sync(w, cx);
+                })
+            });
+            win.run_until_parked();
+            let core = win.debug_bounds("engine-core").unwrap();
+            assert_eq!(core.size, size(px(66.), px(66.)));
+            assert!(core.left() >= win.debug_bounds("page-title").unwrap().right());
+            assert!(core.bottom() < win.debug_bounds("tab-Overview").unwrap().top());
+            win.simulate_click(core.center(), Default::default());
+            win.run_until_parked();
+            win.simulate_click(core.center(), Default::default());
+            win.run_until_parked();
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    assert_eq!(ui.s.tab(), tab);
+                    assert_eq!(ui.s.outbox.len(), 1);
+                    assert_eq!(ui.s.outbox[0]["args"], json!(["POST", "/m/v1/server/start"]));
+                    let id = ui.s.outbox[0]["id"].clone();
+                    ui.s.receive(json!({"id":id,"reply":{"ok":true,"value":{"state":"running"}}}));
+                    ui.sync(w, cx);
+                })
+            });
+            win.run_until_parked();
+            assert_eq!(win.debug_bounds("engine-core"), Some(core));
+            win.simulate_click(core.center(), Default::default());
+            win.run_until_parked();
+            win.update(|_, app| {
+                let s = &view.read(app).s;
+                assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
+                assert_eq!(s.data("engine-confirm")["op"], "stop");
+                assert_eq!(s.tab(), tab);
+            });
+            win.simulate_keystrokes("escape");
+        }
+    }
+}
+
+#[gpui::test]
+fn engine_model_menu_targets_the_selected_model(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.simulate_resize(size(px(1000.), px(680.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({"models":[
+                {"id":"first","status":{"value":"loaded"}},
+                {"id":"second","status":{"value":"loaded"}}
+            ]});
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    for id in ["engine-model-toggle", "engine-unload-1", "operation-accept"] {
+        let pos = win.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).center();
+        win.simulate_click(pos, Default::default());
+        win.run_until_parked();
+    }
+    win.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.outbox[0]["args"], json!(["POST","/v1/unload",{"model":"second"}]));
+    });
+}
+
+#[gpui::test]
 fn engine_confirmations_and_scrollable_checks_have_fixed_actions(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Engine);
     win.simulate_resize(size(px(1000.), px(680.)));
@@ -308,6 +429,9 @@ fn engine_confirmations_and_scrollable_checks_have_fixed_actions(cx: &mut TestAp
         win.run_until_parked()
     };
     for id in ["engine-sleep", "engine-unload", "engine-stop"] {
+        if id != "engine-stop" {
+            click(win, "engine-model-toggle");
+        }
         click(win, id);
         let card = win.debug_bounds("engine-confirmation").unwrap();
         let accept = win.debug_bounds("operation-accept").unwrap();
