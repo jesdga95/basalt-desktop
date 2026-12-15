@@ -1,0 +1,272 @@
+//! Service boundary for the native desktop. Requests and events never leave the process.
+mod bench;
+mod pair;
+mod process;
+mod ssh;
+mod transport;
+mod vault;
+use crate::{
+    bundle::LOCAL,
+    state::{list, text},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value as V, json};
+use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use tokio::{process::Child, sync::Mutex, task::JoinHandle, time::sleep};
+use transport::Remote;
+pub use vault::{System, Vault};
+
+type Events = async_channel::Sender<V>;
+async fn push(out: &Events, event: &str, data: V) -> Result<()> {
+    out.send(json!({"event":event,"data":data})).await.map_err(|_| anyhow::anyhow!("Window closed."))
+}
+fn port(v: &V) -> Result<u16> {
+    v.as_u64().and_then(|v| u16::try_from(v).ok()).filter(|v| *v != 0).context("Invalid Manager port.")
+}
+struct Connection {
+    remote: Arc<Remote>,
+    tunnel: Option<Child>,
+}
+struct Host {
+    out: Events,
+    name: String,
+    profile: PathBuf,
+    agent: Mutex<Option<process::Agent>>,
+    local: Mutex<Option<Child>>,
+    store: Mutex<vault::Store>,
+    connections: Mutex<HashMap<String, Arc<Mutex<Option<Connection>>>>>,
+}
+impl Host {
+    async fn connection(&self, id: &str) -> Result<Arc<Remote>> {
+        let slot = self.connections.lock().await.entry(id.into()).or_default().clone();
+        let mut conn = slot.lock().await;
+        if let Some(c) = conn.as_mut() {
+            let alive = match c.tunnel.as_mut() {
+                Some(t) => t.try_wait()?.is_none(),
+                None => true,
+            };
+            if alive {
+                return Ok(c.remote.clone());
+            }
+        }
+        let (m, token) = {
+            let store = self.store.lock().await;
+            (store.find(id)?.clone(), store.token(id)?)
+        };
+        let mut ep = json!({"host":m["host"],"port":m["port"],"fingerprint":m["fingerprint"],"token":token});
+        let mut tunnel = None;
+        if m["kind"] == "local" {
+            self.local().await?;
+        }
+        if m["kind"] == "ssh" && m["lan"] != true {
+            let (p, t) = ssh::tunnel(&m).await?;
+            ep["host"] = json!("127.0.0.1");
+            ep["port"] = json!(p);
+            tunnel = Some(t);
+        }
+        let remote = Arc::new(Remote::new(ep)?);
+        *conn = Some(Connection { remote: remote.clone(), tunnel });
+        Ok(remote)
+    }
+    async fn current(&self) -> Result<Arc<Remote>> {
+        let id = self.store.lock().await.doc["current"].clone();
+        self.connection(text(&id)).await
+    }
+    async fn peek(&self, id: &str) -> Result<V> {
+        let c = self.connection(id).await?;
+        let server = c.call("GET", "/m/v1/server", &V::Null).await?;
+        let mut result = json!({"state":server["state"],"model":""});
+        if server["state"] == "running"
+            && let Ok(f) = c.call("GET", "/m/v1/state", &V::Null).await
+        {
+            result["model"] = list(&f["models"])
+                .iter()
+                .find(|m| m["status"]["value"] == "loaded")
+                .map(|m| m["id"].clone())
+                .unwrap_or_else(|| f["engine"]["model"].clone());
+        }
+        Ok(result)
+    }
+    async fn call(&self, ch: &str, args: &V) -> Result<V> {
+        match ch {
+            "machines:list" => Ok(self.store.lock().await.doc["machines"].clone()),
+            "machines:current" => Ok(self.store.lock().await.current()),
+            "machines:select" | "machines:remove" => {
+                let id = text(&args[0]);
+                self.store.lock().await.change(id, ch == "machines:remove")?;
+                self.connections.lock().await.remove(id);
+                Ok(V::Null)
+            }
+            "machines:peek" => Ok(tokio::time::timeout(Duration::from_secs(4), self.peek(text(&args[0])))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_else(|| json!({"state":"offline","model":""}))),
+            "machines:discover" => pair::discover().await,
+            "pair:gpu" => Ok(json!(process::gpu().await)),
+            "pair:local" | "pair:lan" | "pair:ssh" => {
+                let m = match ch {
+                    "pair:local" => self.pair_local().await?,
+                    "pair:lan" => pair::lan(args, &self.name).await?,
+                    _ => ssh::install(self, args).await?,
+                };
+                self.store.lock().await.add(m)
+            }
+            "agent:request" => self.agent_request(args).await,
+            "manager:request" => self.current().await?.call(text(&args[0]), text(&args[1]), &args[2]).await,
+            "benchmark:plan" => Ok(bench::plan(&args[0])),
+            "benchmark:step" => bench::step(self.current().await?.as_ref(), args).await,
+            _ => bail!("Unknown desktop operation."),
+        }
+    }
+    async fn subscribe(&self) {
+        let mut delay = 500;
+        loop {
+            let start = std::time::Instant::now();
+            let result = match self.current().await {
+                Ok(c) => c.stream(&self.out).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result
+                && push(&self.out, "stream:status", json!({"state":"reconnecting","error":format!("{e:#}")}))
+                    .await
+                    .is_err()
+            {
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                delay = 500;
+            }
+            sleep(Duration::from_millis(delay)).await;
+            delay = (delay * 2).min(15000);
+        }
+    }
+    async fn reply(&self, id: &V, r: Result<V>) {
+        let reply = match r {
+            Ok(v) => json!({"ok":true,"value":v}),
+            Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+        };
+        let _ = self.out.send(json!({"id":id,"reply":reply})).await;
+    }
+    async fn dispatch(self: Arc<Self>, rx: async_channel::Receiver<V>) {
+        let mut stream: Option<JoinHandle<()>> = None;
+        let mut agent = None;
+        let mut active = HashMap::<i64, (V, JoinHandle<()>)>::new();
+        let mut scoped = Vec::<JoinHandle<()>>::new();
+        while let Ok(p) = rx.recv().await {
+            let host = self.clone();
+            let ch = text(&p["channel"]);
+            let a = &p["args"];
+            let id = &p["id"];
+            active.retain(|_, (_, j)| !j.is_finished());
+            scoped.retain(|j| !j.is_finished());
+            match ch {
+                "agent:subscribe" => {
+                    agent.get_or_insert_with(|| {
+                        tokio::spawn(async move {
+                            loop {
+                                if let Err(e) = host.events().await {
+                                    eprintln!("Agent event stream: {e}");
+                                }
+                                sleep(Duration::from_millis(500)).await;
+                            }
+                        })
+                    });
+                }
+                "stream:subscribe" => {
+                    stream.get_or_insert_with(|| {
+                        tokio::spawn(async move {
+                            host.subscribe().await;
+                        })
+                    });
+                }
+                "machines:select" | "machines:remove" => {
+                    if let Some(t) = stream.take() {
+                        t.abort();
+                        let _ = t.await;
+                    }
+                    for (_, (_, t)) in active.drain() {
+                        t.abort();
+                    }
+                    for t in scoped.drain(..) {
+                        t.abort();
+                    }
+                    self.reply(id, self.call(ch, a).await).await;
+                    continue;
+                }
+                "manager:abort" => {
+                    if let Some(k) = a[0].as_i64()
+                        && let Some((pending, job)) = active.remove(&k)
+                    {
+                        job.abort();
+                        if job.await.is_err() {
+                            self.reply(&pending, Err(anyhow::anyhow!("Request cancelled."))).await;
+                        }
+                    }
+                }
+                _ => {
+                    let key = match ch {
+                        "manager:request" => a[3].as_i64(),
+                        "benchmark:step" => a[2].as_i64(),
+                        _ => None,
+                    };
+                    if key.is_some_and(|k| active.contains_key(&k)) {
+                        self.reply(id, Err(anyhow::anyhow!("Duplicate request number."))).await;
+                        continue;
+                    }
+                    let bound = ch == "manager:request" || ch == "agent:request" && a[3] == true;
+                    let pending = id.clone();
+                    let job = tokio::spawn(async move {
+                        let r = host.call(text(&p["channel"]), &p["args"]).await;
+                        host.reply(&p["id"], r).await;
+                    });
+                    if let Some(k) = key {
+                        active.insert(k, (pending, job));
+                    } else if bound {
+                        scoped.push(job);
+                    }
+                    continue;
+                }
+            }
+            self.reply(id, Ok(V::Null)).await;
+        }
+    }
+}
+pub struct Session {
+    pub requests: async_channel::Sender<V>,
+    pub events: async_channel::Receiver<V>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Session {
+    pub fn start(profile: PathBuf, vault: Box<dyn Vault>) -> Result<Self> {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (requests, rx) = async_channel::unbounded();
+        let (out, events) = async_channel::bounded(256);
+        let store = vault::Store::new(&profile, vault)?;
+        let host = Arc::new(Host {
+            out,
+            profile,
+            name: sysinfo::System::host_name()?,
+            agent: Mutex::default(),
+            local: Mutex::default(),
+            store: Mutex::new(store),
+            connections: Mutex::default(),
+        });
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build()?;
+        let thread = std::thread::Builder::new().name("desktop-services".into()).spawn(move || {
+            rt.block_on(host.dispatch(rx));
+            rt.shutdown_timeout(Duration::from_secs(3));
+        })?;
+        Ok(Self { requests, events, thread: Some(thread) })
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.requests.close();
+        self.events.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}

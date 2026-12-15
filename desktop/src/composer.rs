@@ -1,0 +1,328 @@
+use crate::state::*;
+use serde_json::{Value as V, json};
+use std::{fs, path::PathBuf};
+
+#[derive(Debug, PartialEq)]
+pub enum Thinking<'a> {
+    Hidden,
+    Switch { on: bool },
+    Efforts { efforts: Vec<&'a str>, selected: &'a str, default: &'a str },
+}
+#[derive(Default)]
+pub struct Composer {
+    file: Option<PathBuf>,
+    choices: V,
+    rows: V,
+    roster: V,
+    generation: u64,
+}
+impl Composer {
+    fn store(&self) -> std::io::Result<()> {
+        let Some(path) = &self.file else { return Ok(()) };
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&tmp, self.choices.to_string())?;
+        fs::rename(tmp, path)
+    }
+}
+
+impl State {
+    pub fn load_composer(&mut self, file: PathBuf) {
+        let v = match fs::read(&file) {
+            Ok(b) => match serde_json::from_slice::<V>(&b) {
+                Ok(v) if v.is_object() && (v["thinking"].is_null() || v["thinking"].is_object()) => v,
+                _ => {
+                    self.error = "The saved chat preferences could not be read.".into();
+                    return;
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(e) => {
+                self.error = e.to_string();
+                return;
+            }
+        };
+        if v["mode"] == "auto" {
+            self.fields.insert("mode", "auto".into());
+        }
+        self.side_off = v["side_off"] == true;
+        self.composer.file = Some(file);
+        self.composer.choices = v;
+    }
+    pub fn toggle_sidebar(&mut self) {
+        self.side_off = !self.side_off;
+        self.menu = false;
+        if self.modal.as_deref() == Some("chat-options") {
+            self.modal = None;
+        }
+        self.composer.choices["side_off"] = json!(self.side_off);
+        if let Err(e) = self.composer.store() {
+            self.error = e.to_string();
+        }
+    }
+    pub fn chat_model(&self) -> &str {
+        let id = &self.chat.picked;
+        if !id.is_empty() && list(&self.frame["models"]).iter().any(|m| m["id"] == *id) { id } else { self.model() }
+    }
+    pub fn pick_model(&mut self, id: &str) {
+        if !id.is_empty() && list(&self.frame["models"]).iter().any(|m| m["id"] == id) {
+            self.chat.picked = id.into();
+            self.modal = None;
+            self.focus = Some("message");
+            self.send_queued();
+        } else {
+            self.error = "The model list changed. Choose a model again.".into()
+        }
+    }
+    pub fn model_coming(&self) -> bool {
+        let live = &self.frame["live"];
+        self.model().is_empty()
+            && (self.server["state"] == "starting"
+                || self.server["state"] == "running"
+                    && (self.frame.is_null()
+                        || matches!(text(&live["state"]), "loading" | "starting")
+                        || live["load"].is_object()))
+    }
+    pub fn message_hint(&self) -> String {
+        if !crate::chat::held(&self.chat.turns).is_empty() {
+            return "Answer the request above first".into();
+        }
+        if self.chat.folder.is_null() {
+            return "Pick a folder to start".into();
+        }
+        let m = self.chat_model();
+        if m.is_empty() {
+            return if self.model_coming() { "Type now. It sends when the model is ready" } else { "Message" }.into();
+        }
+        let title = m.split([' ', '_', '-']).next().filter(|n| !n.is_empty()).unwrap_or(m);
+        format!("Message {title}")
+    }
+    pub fn model_images(&self, id: &str) -> Option<bool> {
+        let row = list(&self.frame["models"]).iter().find(|m| m["id"] == id)?;
+        Some(list(&row["architecture"]["input_modalities"]).iter().any(|v| v == "image"))
+    }
+    // /v1/models is the engine's list. The Manager's /m/v1/models is the pack catalog.
+    // Refresh only on a model/status change or a new connection, never per token.
+    pub(crate) fn sync_engine_models(&mut self) {
+        if self.server["state"] != "running" || self.frame.is_null() {
+            self.clear_engine_models();
+            return;
+        }
+        let rows = list(&self.frame["models"]);
+        let roster: Vec<_> = rows.iter().map(|r| (text(&r["id"]), text(&r["status"]["value"]))).collect();
+        let signature = json!([self.server["pid"], self.frame["engine"]["model"], roster]);
+        if self.composer.roster == signature {
+            return;
+        }
+        self.clear_engine_models();
+        self.composer.roster = signature;
+        let request = self.composer.generation;
+        self.request("manager:request", json!(["GET", "/v1/models"]), move |s, result| {
+            if request != s.composer.generation {
+                return;
+            }
+            if let Ok(v) = result
+                && v["data"].is_array()
+            {
+                s.composer.rows = v["data"].clone();
+            }
+            if s.modal.as_deref() == Some("think") && !matches!(s.thinking(), Thinking::Efforts { .. }) {
+                s.modal = None;
+            }
+        });
+    }
+    pub(crate) fn clear_engine_models(&mut self) {
+        self.composer.generation += 1;
+        self.composer.rows = V::Null;
+        self.composer.roster = V::Null;
+    }
+    pub fn thinking(&self) -> Thinking<'_> {
+        let id = self.chat_model();
+        if id.is_empty() {
+            return Thinking::Hidden;
+        }
+        let row = list(&self.composer.rows)
+            .iter()
+            .find(|m| m["id"] == id)
+            .or_else(|| list(&self.frame["models"]).iter().find(|m| m["id"] == id));
+        let saved = text(&self.composer.choices["thinking"][id]);
+        let reasoning = row.map(|m| &m["reasoning"]).unwrap_or(&V::Null);
+        match reasoning.get("default_effort") {
+            None => Thinking::Switch { on: saved != "off" },
+            Some(V::String(default)) => {
+                let efforts: Vec<_> = list(&reasoning["supported_efforts"]).iter().filter_map(V::as_str).collect();
+                if efforts.is_empty() {
+                    return Thinking::Hidden;
+                }
+                let selected = if efforts.contains(&saved) { saved } else { default.as_str() };
+                Thinking::Efforts { efforts, selected, default }
+            }
+            Some(_) => Thinking::Hidden,
+        }
+    }
+    pub(crate) fn think_value(&self) -> Option<V> {
+        match self.thinking() {
+            Thinking::Hidden | Thinking::Switch { on: true } => None,
+            Thinking::Switch { on: false } => Some(json!("off")),
+            Thinking::Efforts { selected, efforts, .. } => {
+                efforts.contains(&selected).then(|| json!({"effort":selected}))
+            }
+        }
+    }
+    pub fn choose_composer(&mut self, key: &str, value: &str) {
+        match key {
+            "mode" if matches!(value, "ask" | "auto") => {
+                self.fields.insert("mode", value.into());
+                self.composer.choices["mode"] = json!(value);
+            }
+            "think" => {
+                let supported = match self.thinking() {
+                    Thinking::Hidden => false,
+                    Thinking::Switch { .. } => matches!(value, "off" | "on"),
+                    Thinking::Efforts { efforts, .. } => efforts.contains(&value),
+                };
+                if !supported {
+                    return;
+                }
+                let id = self.chat_model().to_owned();
+                self.composer.choices["thinking"][id] = json!(value);
+            }
+            _ => return,
+        }
+        if let Err(e) = self.composer.store() {
+            self.error = e.to_string()
+        }
+        self.modal = None;
+        self.focus = Some("message");
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn ready() -> State {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        s.frame = json!({"models":[{"id":"qwen4","status":{"value":"loaded"},"architecture":{"input_modalities":["image"]}},{"id":"gemma4"},{"id":"old"}]});
+        s.chat.id = "chat".into();
+        s.chat.folder = json!({"id":"f"});
+        s.sync_engine_models();
+        let fetch = s.outbox.pop().unwrap();
+        assert_eq!(fetch["args"], json!(["GET", "/v1/models"]));
+        let rows = json!([
+            {"id":"qwen4","architecture":{"input_modalities":["image"]},"reasoning":{"supported_efforts":["max","high","low","none"],"default_effort":"high"}},
+            {"id":"gemma4","reasoning":{"supported_efforts":["none"],"default_effort":null}},
+            {"id":"old","reasoning":{"supported_efforts":["max","low","none"]}}
+        ]);
+        s.receive(json!({"id":fetch["id"],"reply":{"ok":true,"value":{"data":rows}}}));
+        s
+    }
+    fn send(s: &mut State) -> V {
+        s.fields.insert("message", "hi".into());
+        s.send(false);
+        let req = s.outbox.pop().unwrap();
+        assert_eq!(req["args"][1], "/a/v1/chats/chat/send");
+        req["args"][2].clone()
+    }
+    #[test]
+    fn qwen4_uses_the_advertised_order_and_default_and_passes_none_verbatim() {
+        let mut s = ready();
+        assert_eq!(
+            s.thinking(),
+            Thinking::Efforts { efforts: vec!["max", "high", "low", "none"], selected: "high", default: "high" }
+        );
+        let body = send(&mut s);
+        assert_eq!(body["model"], "qwen4");
+        assert_eq!(body["think"], json!({"effort":"high"}));
+        assert_eq!(body["vision"], true);
+        let mut s = ready();
+        s.choose_composer("think", "none");
+        assert_eq!(send(&mut s)["think"], json!({"effort":"none"}));
+    }
+    #[test]
+    fn gemma4_null_default_hides_the_control_and_sends_no_thinking_fields() {
+        let mut s = ready();
+        s.pick_model("gemma4");
+        s.choose_composer("think", "none");
+        assert_eq!(s.thinking(), Thinking::Hidden);
+        assert!(send(&mut s).get("think").is_none());
+    }
+    #[test]
+    fn older_engines_only_have_a_switch_even_when_they_list_efforts() {
+        let mut s = ready();
+        s.pick_model("old");
+        s.choose_composer("think", "max");
+        assert_eq!(s.thinking(), Thinking::Switch { on: true });
+        s.choose_composer("think", "off");
+        assert_eq!(s.think_value(), Some(json!("off")));
+        s.choose_composer("think", "on");
+        assert!(send(&mut s).get("think").is_none());
+    }
+    #[test]
+    fn model_picks_survive_chat_changes_without_aliasing_or_leaking_to_another_model() {
+        let mut s = ready();
+        s.choose_composer("think", "low");
+        s.chat.id = "other".into();
+        s.pick_model("old");
+        s.choose_composer("think", "off");
+        s.pick_model("qwen4");
+        assert_eq!(s.think_value(), Some(json!({"effort":"low"})));
+        s.composer.rows[0]["reasoning"] = json!({"supported_efforts":["deep","none"],"default_effort":"deep"});
+        assert_eq!(s.think_value(), Some(json!({"effort":"deep"})));
+        s.pick_model("old");
+        assert_eq!(s.think_value(), Some(json!("off")));
+        assert_eq!(s.model(), "qwen4");
+    }
+
+    #[test]
+    fn repeated_frames_do_not_refetch_and_stale_model_lists_cannot_overwrite_newer_ones() {
+        let mut s = ready();
+        s.sync_engine_models();
+        assert!(s.outbox.is_empty());
+        s.server["pid"] = json!(1);
+        s.sync_engine_models();
+        let first = s.outbox.pop().unwrap()["id"].clone();
+        s.server["pid"] = json!(2);
+        s.sync_engine_models();
+        let second = s.outbox.pop().unwrap()["id"].clone();
+        s.receive(json!({"id":second,"reply":{"ok":true,"value":{"data":[{"id":"qwen4","reasoning":{"default_effort":null}}]}}}));
+        s.receive(json!({"id":first,"reply":{"ok":true,"value":{"data":[{"id":"qwen4"}]}}}));
+        assert_eq!(s.thinking(), Thinking::Hidden);
+    }
+
+    #[test]
+    fn running_without_a_model_is_not_a_loading_queue() {
+        let mut s = ready();
+        s.frame = json!({"models":[]});
+        s.fields.insert("message", "wait".into());
+        s.send(false);
+        assert!(s.chat.queued.is_none());
+        assert_eq!(s.field("message"), "wait");
+        s.frame["live"] = json!({"state":"loading"});
+        s.send(false);
+        assert!(s.chat.queued.is_some());
+    }
+
+    #[test]
+    fn profile_round_trip_keeps_levels_and_mode_without_chat_contents() {
+        let root = std::env::temp_dir().join(format!(
+            "basalt-composer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("composer.json");
+        let mut s = ready();
+        s.load_composer(path.clone());
+        s.fields.insert("message", "draft".into());
+        s.toggle_sidebar();
+        s.choose_composer("mode", "auto");
+        s.choose_composer("think", "max");
+        let mut reopened = ready();
+        reopened.load_composer(path.clone());
+        assert!(reopened.side_off);
+        assert_eq!(reopened.think_value(), Some(json!({"effort":"max"})));
+        assert_eq!(reopened.field("mode"), "auto");
+        assert!(!fs::read_to_string(&path).unwrap().contains("draft"));
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+}
