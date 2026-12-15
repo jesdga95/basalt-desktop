@@ -206,17 +206,19 @@ describe("the full list inside onboarding", () => {
   }
   const click = async (v: { el: Element }, sel: string) => { (v.el.querySelector(sel) as HTMLElement).click(); await tick(); };
 
-  it("opens from All packs and quants without leaving onboarding, and Back returns to the short list", async () => {
+  it("is one list: the models that fit, then the ones that do not, dimmed with the reason; Back returns to the can-run screen", async () => {
     go.mockClear();
     const v = await openAll();
     await click(v, "[data-models]");
-    await click(v, "[data-allpacks]");
     expect(go).not.toHaveBeenCalled();
-    expect(text(v.el, "h1")).toBe("All packs and quants.");
-    expect(v.el.querySelectorAll(".row").length).toBe(3);
-    expect(v.el.querySelector(".row.off")?.textContent).toContain("Does not fit");
-    await click(v, "[data-back]");
     expect(text(v.el, "h1")).toBe("Choose a model.");
+    expect(v.el.querySelector("[data-allpacks]")).toBeNull();
+    const rows = [...v.el.querySelectorAll(".row")];
+    expect(rows.length).toBe(3);
+    expect(rows[2].classList.contains("off")).toBe(true);
+    expect(rows[2].textContent).toContain("Does not fit");
+    await click(v, "[data-back]");
+    expect(v.el.querySelector("[data-setup]")).not.toBeNull();
     v.unmount?.();
   });
 
@@ -224,7 +226,6 @@ describe("the full list inside onboarding", () => {
     go.mockClear(); api.manager.request.mockClear();
     const v = await openAll();
     await click(v, "[data-models]");
-    await click(v, "[data-allpacks]");
     await click(v, '[data-get="1"]');
     await tick();
     expect(posts()).toEqual([]);
@@ -243,7 +244,6 @@ describe("the full list inside onboarding", () => {
     go.mockClear(); api.manager.request.mockClear();
     const v = await openAll();
     await click(v, "[data-models]");
-    await click(v, "[data-allpacks]");
     await click(v, '[data-get="2"]');
     expect(text(v.el, ".err")).toContain("does not fit");
     expect(posts()).toEqual([]);
@@ -251,12 +251,13 @@ describe("the full list inside onboarding", () => {
     v.unmount?.();
   });
 
-  it("the no-measured-setup screen's Choose a model opens the list in onboarding", async () => {
+  it("with no model that fits, See the models opens the list in onboarding", async () => {
     go.mockClear();
-    const v = await open("server", "ssh", machine, []);
-    await click(v, "[data-allpacks]");
+    const v = await open("server", "ssh", machine, [big]);
+    await click(v, "[data-models]");
     expect(go).not.toHaveBeenCalled();
-    expect(text(v.el, "h1")).toBe("All packs and quants.");
+    expect(text(v.el, "h1")).toBe("Choose a model.");
+    expect(v.el.querySelector(".row.off")).not.toBeNull();
     v.unmount?.();
   });
 
