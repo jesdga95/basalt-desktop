@@ -80,8 +80,8 @@
 /* setup progress: one row per part, a thin bar under each */
 .onb .parts { display: grid; gap: clamp(10px, 2.4vh, 16px); margin: 4px 0 0; }
 .onb .part { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; font-size: 15px; }
-.onb .part em { font-style: normal; color: var(--o-fg2); font-variant-numeric: tabular-nums; }
-.onb .part em .hl { margin-right: 8px; vertical-align: -2px; }
+.onb .part em { font-style: normal; color: var(--o-fg2); font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; white-space: nowrap; }
+.onb .part em .hx { display: inline-flex; }
 .onb .part em .hx:empty { display: none; }
 .onb .part.done em { color: #8fc79a; }
 .onb .part.wait { opacity: .6; }
