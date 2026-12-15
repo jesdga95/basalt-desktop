@@ -126,11 +126,12 @@ async fn fetch_from(
 }
 
 /// Whether an archive entry is a library the engine loads: the shared objects under `lib/` on Linux (the static
-/// libraries and headers stay out), the DLLs under `bin/` on Windows.
+/// libraries and headers stay out), the DLLs under `bin/` or `bin/x64/` on Windows.
 fn wanted(rel: &Path) -> Option<String> {
     let name = rel.file_name()?.to_str()?;
-    let folder = rel.parent()?.file_name()?.to_str()?;
-    let keep = (folder == "lib" && name.contains(".so")) || (folder == "bin" && name.ends_with(".dll"));
+    let folder = rel.parent()?;
+    let keep = (folder.ends_with("lib") && name.contains(".so"))
+        || ((folder.ends_with("bin") || folder.ends_with("bin/x64")) && name.ends_with(".dll"));
     keep.then(|| name.to_string())
 }
 
@@ -183,6 +184,31 @@ fn link(_: &std::ffi::OsStr, at: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpacks_windows_cublas_from_bin_x64() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("cublas.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        for path in [
+            "archive/bin/x64/cublas64_13.dll",
+            "archive/bin/x64/cublasLt64_13.dll",
+            "archive/bin/x64/skip.lib",
+            "archive/bin/arm64/skip.dll",
+            "archive/other/x64/skip.dll",
+        ] {
+            zip.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"library").unwrap();
+        }
+        zip.finish().unwrap();
+        let into = root.path().join("cuda");
+        unpack(&archive, &into).unwrap();
+        assert_eq!(std::fs::read(into.join("cublas64_13.dll")).unwrap(), b"library");
+        assert_eq!(std::fs::read(into.join("cublasLt64_13.dll")).unwrap(), b"library");
+        assert_eq!(std::fs::read_dir(&into).unwrap().count(), 2);
+        assert_eq!(wanted(Path::new("archive/bin/cublas.dll")).as_deref(), Some("cublas.dll"));
+    }
 
     fn tar_xz() -> Vec<u8> {
         let mut b = tar::Builder::new(liblzma::write::XzEncoder::new(Vec::new(), 1));
