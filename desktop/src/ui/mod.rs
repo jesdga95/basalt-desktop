@@ -598,6 +598,14 @@ fn card() -> Div {
 pub(crate) fn default_window_size() -> Size<Pixels> {
     size(px(1280.), px(800.))
 }
+fn main_titlebar() -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some("Basalt".into()),
+        // On Windows GPUI hides the native caption buttons with a transparent title bar.
+        appears_transparent: !cfg!(windows),
+        traffic_light_position: Some(point(px(18.), px(20.))),
+    }
+}
 pub(crate) fn run() {
     launch(default_window_size(), true, Desktop::new)
 }
@@ -630,11 +638,7 @@ pub(crate) fn launch(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(960.), px(640.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Basalt".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(18.), px(20.))),
-                }),
+                titlebar: Some(main_titlebar()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| build(window, cx)),
