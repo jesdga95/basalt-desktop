@@ -13,6 +13,7 @@ fn isolated_ssh_install_uses_the_embedded_linux_manager() {
             "ssh",
             r#"#!/bin/sh
 case "$*" in
+*adsa*) echo probe >> "$FIXTURE/probes"; echo "ssh: Could not resolve hostname adsa: nodename nor servname provided, or not known" >&2; exit 255;;
 *uname*) echo 'Linux x86_64';;
 *mkdir*) echo '/fixture/bin';;
 *sha256sum*) if [ -x /usr/bin/sha256sum ]; then /usr/bin/sha256sum "$FIXTURE/upload"; else /usr/bin/shasum -a 256 "$FIXTURE/upload"; fi;;
@@ -48,6 +49,9 @@ if [ -n "$BASALT_TEST_BAD_UPLOAD" ]; then echo damaged >>"$FIXTURE/upload"; fi
     assert_eq!(fs::read(expected).unwrap(), fs::read(dir.path().join("upload")).unwrap());
     let saved = fs::read_to_string(dir.path().join("paired-machines.json")).unwrap();
     assert!(!saved.contains("fixture-secret"));
+    assert!(run.env("BASALT_TEST_DNS", "1").status().unwrap().success());
+    assert_eq!(fs::read_to_string(dir.path().join("probes")).unwrap(), "probe\n");
+    run.env_remove("BASALT_TEST_DNS");
     assert!(run.env("BASALT_TEST_BAD_UPLOAD", "1").status().unwrap().success());
     assert_eq!(saved, fs::read_to_string(dir.path().join("paired-machines.json")).unwrap());
 }
@@ -58,12 +62,19 @@ fn installer_child() {
     let Some(path) = std::env::var_os("FIXTURE") else { return };
     assert_eq!(Some(&path), std::env::var_os("PATH").as_ref());
     let host = Session::start(path.into(), Box::<Memory>::default()).unwrap();
-    host.requests.send_blocking(json!({"id":1,"channel":"pair:ssh","args":["fixture",[],7]})).unwrap();
+    let dns = std::env::var_os("BASALT_TEST_DNS").is_some();
+    let target = if dns { "demo@adsa" } else { "fixture" };
+    host.requests.send_blocking(json!({"id":1,"channel":"pair:ssh","args":[target,[],7]})).unwrap();
     let mut complete = vec![];
     loop {
         let event = host.events.recv_blocking().unwrap();
         assert!(!event.to_string().contains("fixture-secret"));
         if event["id"] == 1 {
+            if dns {
+                assert!(complete.is_empty());
+                assert_eq!(event["reply"]["error"], "Couldn’t find “adsa”. Check the hostname or try its IP address.");
+                return;
+            }
             if std::env::var_os("BASALT_TEST_BAD_UPLOAD").is_some() {
                 assert_eq!(event["reply"]["ok"], false);
                 assert!(text(&event["reply"]["error"]).contains("checksum"));

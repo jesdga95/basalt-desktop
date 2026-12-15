@@ -72,11 +72,36 @@ impl<'a> Target<'a> {
         c.args(["-o", "BatchMode=yes"]).args(self.args.iter().map(|&a| if scp && a == "-p" { "-P" } else { a }));
         c
     }
-    async fn run(&self, script: &str, windows: bool) -> Result<String> {
+    async fn execute(&self, script: &str, windows: bool) -> Result<std::process::Output> {
         let line = if windows { ps(script) } else { format!("sh -c {}", quote(script)) };
-        let o = self.cmd(false).arg(self.name).arg(line).output().await?;
-        ensure!(o.status.success(), "SSH failed. {}", String::from_utf8_lossy(&o.stderr).trim());
+        Ok(self.cmd(false).arg(self.name).arg(line).output().await?)
+    }
+    fn answer(&self, o: std::process::Output) -> Result<String> {
+        if !o.status.success() {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            let host = self.name.rsplit('@').next().unwrap_or(self.name);
+            if o.status.code() == Some(255) {
+                let reason = stderr.to_ascii_lowercase();
+                if reason.contains("could not resolve hostname") {
+                    bail!("Couldn’t find “{host}”. Check the hostname or try its IP address.");
+                }
+                if reason.contains("permission denied") {
+                    bail!("SSH couldn’t sign in to “{host}”. Check the username and SSH key.");
+                }
+                if reason.contains("connection timed out") || reason.contains("operation timed out") {
+                    bail!("The connection to “{host}” timed out. Check the address and network.");
+                }
+                if reason.contains("connection refused") {
+                    bail!("“{host}” refused the connection. Check that SSH is running and the port is correct.");
+                }
+            }
+            ensure!(!stderr.trim().is_empty(), "SSH failed on “{host}” ({}).", o.status);
+            bail!("{}", stderr.trim());
+        }
         Ok(String::from_utf8(o.stdout)?.trim().into())
+    }
+    async fn run(&self, script: &str, windows: bool) -> Result<String> {
+        self.answer(self.execute(script, windows).await?)
     }
     async fn upload(&self, bin: &Path, path: &str) -> Result<()> {
         let o = self.cmd(true).arg(bin).arg(format!("{}:{path}", self.name)).output().await?;
@@ -84,12 +109,11 @@ impl<'a> Target<'a> {
         Ok(())
     }
     async fn detect(&self) -> Result<(&'static str, &'static str)> {
-        let answer = match self.run("uname -sm", false).await {
-            Ok(v) => v,
-            Err(e) => self
-                .run("[Environment]::OSVersion.Platform; $env:PROCESSOR_ARCHITECTURE", true)
-                .await
-                .with_context(|| format!("Check that SSH can log in without a password prompt. {e}"))?,
+        let probe = self.execute("uname -sm", false).await?;
+        // OpenSSH exits with 255 on connection failure. Only try PowerShell if the remote command ran.
+        let answer = match probe.status.code() {
+            Some(0 | 255) | None => self.answer(probe)?,
+            _ => self.run("[Environment]::OSVersion.Platform; $env:PROCESSOR_ARCHITECTURE", true).await?,
         };
         let mut parts = answer.split_whitespace();
         let os = match parts.next() {
