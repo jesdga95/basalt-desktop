@@ -200,7 +200,7 @@ impl State {
             let server = s.modal.as_deref() == Some("server-folder");
             s.modal = None;
             if server {
-                s.call("manager:request", json!(["PATCH","/m/v1/settings",{"model_dir":path}]), |s, _| s.go(s.page))
+                s.patch_preferences(json!({"model_dir":path}))
             } else {
                 s.folder(path);
             }

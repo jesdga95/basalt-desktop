@@ -12,6 +12,7 @@ pub mod machines;
 pub mod model_settings;
 pub mod onboarding;
 pub mod picker;
+pub mod preferences;
 pub mod progress;
 pub mod project;
 pub mod recommendation;

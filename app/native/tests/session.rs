@@ -72,6 +72,15 @@ fn local_machine_to_approval() {
             && s.data("/m/v1/storage").is_object()
             && s.data("/m/v1/devices").is_array()
     });
+    s.edit_keep();
+    s.fields.insert("engine-keep", "5".into());
+    s.save_keep();
+    wait(&mut s, "isolated engine retention", |s| s.modal.is_none() && s.data("/m/v1/settings")["engine_keep"] == 5);
+    s.picker("server-folder");
+    wait(&mut s, "current models folder", |s| s.data("listing")["writable"] == true);
+    assert_eq!(s.data("listing")["path"], s.data("/m/v1/settings")["model_dirs"][0]["path"]);
+    s.confirm_picker();
+    wait(&mut s, "confirm fixture models folder", |s| s.modal.is_none() && s.notice == "Models folder changed.");
     s.edit_config(text(&s.config["text"]).to_owned());
     s.check_config();
     wait(&mut s, "config validation", |s| s.data("check")["valid"] == true);

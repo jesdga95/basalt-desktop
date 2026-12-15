@@ -77,6 +77,7 @@ pub struct State {
     pub config: V,
     pub models: V,
     pub logs: VecDeque<V>,
+    pub removal: Option<crate::preferences::Removal>,
     pub editor: crate::model_settings::Editor,
     pub plans: crate::fit::Plans,
     pub transfers: crate::downloads::Transfers,
@@ -259,6 +260,30 @@ impl State {
             }
         });
     }
+    pub(crate) fn forget_machine(&mut self, id: &str) {
+        if self.selecting || !self.can_switch() {
+            return;
+        }
+        self.selecting = true;
+        self.request("machines:remove", json!([id]), |s, r| {
+            if let Err(e) = r {
+                s.selecting = false;
+                s.error = e;
+                s.call("stream:subscribe", json!([]), |_, _| {});
+                return;
+            }
+            s.request("machines:current", json!([]), |s, r| {
+                s.selecting = false;
+                match r {
+                    Ok(m) => s.connect(m),
+                    Err(e) => {
+                        s.connect(V::Null);
+                        s.error = e
+                    }
+                }
+            });
+        });
+    }
     fn connect(&mut self, m: V) {
         // Late replies from the previous server cannot populate the new view.
         self.pending.clear();
@@ -293,10 +318,15 @@ impl State {
         self.transfers = Default::default();
         self.plans = Default::default();
         self.editor = Default::default();
+        self.removal = None;
         self.error.clear();
         self.modal = None;
         self.panel = Panel::Closed;
         self.call("machines:list", json!([]), |s, v| s.machines = v);
+        if self.machine.is_null() {
+            self.discover();
+            return;
+        }
         self.call("stream:subscribe", json!([]), |_, _| {});
         self.load_chats();
         self.connecting = 4;

@@ -1,5 +1,5 @@
 use super::{shell::*, *};
-use chrono::{Local, TimeZone};
+
 pub(crate) fn line(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
     row()
         .w_full()
@@ -136,63 +136,10 @@ impl Desktop {
             })
         }))
     }
-    fn settings(&self, cx: &Cx) -> Div {
-        let s = &self.s;
-        let settings = s.data("/m/v1/settings");
-        let storage = s.data("/m/v1/storage");
-        section()
-            .child(head("Server"))
-            .child(line(s.name().to_owned(), if s.connected { "Connected" } else { "Disconnected" }).child(button(
-                cx,
-                "Add a server",
-                State::add_server,
-            )))
-            .child(head("Models"))
-            .children(list(&settings["model_dirs"]).iter().map(|v| {
-                line(text(&v["path"]).to_owned(), if v["writable"] == true { "Downloads" } else { "Read only" })
-            }))
-            .child(row().child(button(cx, "Add a folder", |s| s.picker("server-folder"))))
-            .child(head("Configuration"))
-            .child(line("basalt_config.json", text(&s.config["path"]).to_owned()).child(button(
-                cx,
-                "Edit config",
-                |s| s.edit_config(text(&s.config["text"]).to_owned()),
-            )))
-            .child(head("Earlier saves"))
-            .when(list(s.data("/m/v1/config/history")).is_empty(), |d| {
-                d.child(label("No earlier saves yet. The running file is kept here before every save.", 14., SOFT))
-            })
-            .children(list(s.data("/m/v1/config/history")).iter().take(12).enumerate().map(|(i, v)| {
-                let id = text(&v["id"]).to_owned();
-                let date = v["time"]
-                    .as_i64()
-                    .and_then(|t| Local.timestamp_opt(t, 0).single())
-                    .map(|d| d.format("%b %e, %Y at %H:%M:%S").to_string())
-                    .unwrap_or_else(|| id.clone());
-                line(date, bytes(number(&v["size"]))).child(action(
-                    cx,
-                    ("saved", i),
-                    control("clock", "View"),
-                    move |s| s.view_save(&id),
-                ))
-            }))
-            .child(head("Storage"))
-            .children(list(&storage["drives"]).iter().map(|v| {
-                line(
-                    text(&v["mount"]).to_owned(),
-                    format!(
-                        "{} free of {}",
-                        bytes(number(&v["free_mib"]) * 1048576.),
-                        bytes(number(&v["total_mib"]) * 1048576.)
-                    ),
-                )
-            }))
-            .child(head("Devices"))
-            .children(list(s.data("/m/v1/devices")).iter().map(|v| line(text(&v["name"]).to_owned(), "Paired")))
-    }
     pub fn server_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
         let s = &self.s;
         match mode {
+            "engine-keep" | "remove-setting" => self.preference_dialog(mode, cx),
             "model-fit" => self.fit_dialog(),
             "cancel-pack" => {
                 let file = text(&s.data("cancel-pack")["file"]);

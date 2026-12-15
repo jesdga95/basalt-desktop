@@ -435,3 +435,37 @@ fn escape_from_rollback_sends_no_write(cx: &mut TestAppContext) {
         assert!(s.data("config-busy").is_null());
     });
 }
+
+#[gpui::test]
+fn settings_reject_invalid_retention_and_escape_cancels_revoke(cx: &mut TestAppContext) {
+    use basalt_desktop::preferences::Removal;
+    let (view, cx) = window(cx, Page::Settings);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.cache.insert(
+                "/m/v1/settings".into(),
+                json!({"engine_keep":3,"model_dirs":[{"path":"/fixture","writable":true}]}),
+            );
+            ui.s.cache.insert("/m/v1/devices".into(), json!([{"name":"Tablet","id":"demo"}]));
+            ui.s.edit_keep();
+            ui.sync(w, cx);
+        })
+    });
+    cx.simulate_keystrokes("cmd-a 9 9 enter");
+    cx.update(|_, app| assert!(view.read(app).s.error.contains("50")));
+    cx.simulate_keystrokes("escape");
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.ask_removal(Removal::Device(ui.s.data("/m/v1/devices")[0].clone()));
+            ui.sync(w, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert!(s.data("settings-busy").is_null());
+        assert_eq!(s.data("/m/v1/devices")[0]["name"], "Tablet");
+    });
+}

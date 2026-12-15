@@ -12,6 +12,7 @@ mod preview;
 mod replies;
 use basalt_desktop::state::list;
 mod input;
+mod settings_view;
 mod shell;
 mod steps;
 mod welcome;
@@ -36,6 +37,7 @@ struct Desktop {
     out: Box<dyn Write>,
     s: State,
     focus: FocusHandle,
+    focused_modal: Option<String>,
     transcripts: [ScrollHandle; 2],
     engine_log: ScrollHandle,
     recheck: Option<Task<()>>,
@@ -44,6 +46,7 @@ struct Desktop {
     inputs: HashMap<&'static str, Entity<Input>>,
 }
 const FIELDS: &[(&str, &str)] = &[
+    ("engine-keep", "0 to 50"),
     ("model-context", "Default"),
     ("address", "192.168.1.40 or server.local"),
     ("host", "server.local"),
@@ -181,6 +184,7 @@ impl Desktop {
                         "query" => ui.s.open_result(ui.s.search.selected),
                         "filter" => ui.s.picker_enter(),
                         "path" => ui.s.browse(ui.s.field(key).into()),
+                        "engine-keep" => ui.s.save_keep(),
                         "model-context" => ui.s.save_model(),
                         "config" => ui.s.check_config(),
                         _ => ui.s.advance(),
@@ -229,6 +233,7 @@ impl Desktop {
             engine_log: Default::default(),
             recheck: None,
             focus,
+            focused_modal: None,
             started: Instant::now(),
             art: Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/contours.png").to_vec())),
         }
@@ -238,6 +243,12 @@ impl Desktop {
             let val = self.s.field(k);
             if e.read(cx).text() != val {
                 e.update(cx, |i, cx| i.set_text(val, cx));
+            }
+        }
+        if self.focused_modal != self.s.modal {
+            self.focused_modal = self.s.modal.clone();
+            if self.s.focus.is_none() {
+                self.focus.focus(w)
             }
         }
         if let Some(k) = self.s.focus.take()

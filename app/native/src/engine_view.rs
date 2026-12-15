@@ -162,7 +162,7 @@ fn requests(s: &State) -> Div {
                 .child(label(parts.join(" · "), 14., SOFT))
         }))
 }
-fn hardware(s: &State) -> Div {
+pub(crate) fn hardware(s: &State) -> Div {
     let h = &s.hardware;
     let mem = |used: &V, total: &V| format!("{:.1} of {:.1} GB", number(used) / 1024., number(total) / 1024.);
     let mut body = section().child(head("Hardware"));
