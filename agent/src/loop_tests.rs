@@ -802,3 +802,31 @@ async fn a_failed_docs_tool_says_which_tool_and_why() {
     assert!(p.contains("Tell the user which tool failed and why"), "{p}");
     assert!(p.contains("not finding something is not evidence it is absent"));
 }
+
+#[tokio::test]
+async fn removing_active_chat_stays_removed() {
+    basalt_common::fetch::install_tls_provider();
+    let data = tempfile::tempdir().unwrap();
+    let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(l, crate::api::router(app.clone()))));
+    let c = reqwest::Client::new();
+    let call = |m: reqwest::Method, p: &str| c.request(m, format!("{base}{p}")).bearer_auth("tok");
+    let made: Value =
+        call(reqwest::Method::POST, "/a/v1/chats").json(&json!({})).send().await.unwrap().json().await.unwrap();
+    let id = made["id"].as_str().unwrap().to_string();
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let body = json!({"text":"testing","agent":"none","model":"m","endpoint":{"host":"127.0.0.1","port":slow.local_addr().unwrap().port(),"token":"t"}});
+    assert!(call(reqwest::Method::POST, &format!("/a/v1/chats/{id}/send"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    let _conn = tokio::time::timeout(Duration::from_secs(5), slow.accept()).await.unwrap().unwrap();
+    assert!(call(reqwest::Method::DELETE, &format!("/a/v1/chats/{id}")).send().await.unwrap().status().is_success());
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(app.chats.get(&id).is_err(), "Chat reappeared after DELETE");
+}
