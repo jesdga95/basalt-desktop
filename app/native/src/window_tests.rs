@@ -373,3 +373,26 @@ fn pack_picker_accepts_only_basalt_files(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down enter");
     cx.update(|_, app| assert!(view.read(app).s.picks.chosen.contains("model.basalt")));
 }
+
+#[gpui::test]
+fn live_engine_draws_metrics_and_cancel_leaves_the_model_loaded(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Engine);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.server=json!({"state":"running"});
+        ui.s.frame=json!({"models":[{"id":"fixture","status":{"value":"loaded"}}],"requests":[{"prompt_ms":500,"prompt_tokens":2048,"reused":512,"decode_tok_s":55},{"prompt_ms":200,"prompt_tokens":600,"decode_tok_s":22}],"slots":[{"state":"prefill","ctx_used":4096}]});
+        ui.s.hardware=json!({"gpus":[{"name":"Fixture","util":42,"power_w":65,"temp_c":45,"used_mib":2048,"vram_mib":4096}],"cpu":"Test","cores":4});
+        ui.s.engine=json!({"installed":[{"tag":"v1.2"},{"tag":"v1.10"}],"active":"v1.2"});
+        ui.s.cache.insert("show-versions".into(),json!(true));
+        ui.s.ask_engine("unload");
+        ui.sync(w,cx)
+    }));
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("engine-confirm")));
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert_eq!(s.model(), "fixture");
+        assert!(s.data("engine-busy").is_null());
+    });
+}

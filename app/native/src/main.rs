@@ -1,6 +1,7 @@
 mod attachments;
 mod changes_panel;
 mod conversation;
+mod engine_view;
 mod fit_view;
 mod markdown;
 mod pages;
@@ -35,6 +36,7 @@ struct Desktop {
     s: State,
     focus: FocusHandle,
     transcripts: [ScrollHandle; 2],
+    engine_log: ScrollHandle,
     recheck: Option<Task<()>>,
     art: Arc<Image>,
     started: Instant,
@@ -95,6 +97,11 @@ impl Desktop {
                             {
                                 scroll.scroll_to_bottom();
                             }
+                        }
+                        if event["type"] == "log"
+                            && ui.engine_log.max_offset().height + ui.engine_log.offset().y < px(30.)
+                        {
+                            ui.engine_log.scroll_to_bottom();
                         }
                         ui.s.receive(packet);
                         ui.sync(w, cx)
@@ -213,6 +220,7 @@ impl Desktop {
             s: State::default(),
             inputs,
             transcripts: Default::default(),
+            engine_log: Default::default(),
             recheck: None,
             focus,
             started: Instant::now(),

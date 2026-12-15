@@ -1,5 +1,5 @@
 use super::{shell::*, *};
-fn line(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
+pub(crate) fn line(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
     row()
         .w_full()
         .gap(px(12.))
@@ -127,60 +127,6 @@ impl Desktop {
             })
         }))
     }
-    fn engine(&self, cx: &Cx) -> Div {
-        let s = &self.s;
-        let status = text(&s.server["state"]);
-        let running = status == "running";
-        let active = text(&s.engine["active"]);
-        let mut body = section()
-            .child(
-                row()
-                    .gap(px(16.))
-                    .child(head(format!("Basalt {active}")))
-                    .child(label(status.to_owned(), 14., if running { GREEN } else { SOFT }))
-                    .child(div().flex_1())
-                    .child(button(cx, if running { "Stop" } else { "Start" }, move |s| {
-                        s.server_op(if running { "stop" } else { "start" })
-                    })),
-            )
-            .when(!s.model().is_empty(), |d| {
-                d.child(line(s.model().to_owned(), "Loaded").child(button(cx, "Unload", |s| s.server_op("unload"))))
-            })
-            .when(!s.configured(), |d| d.child(row().child(button(cx, "Open Models", |s| s.go(Page::Models)))))
-            .child(head("Hardware"));
-        for gpu in list(&s.hardware["gpus"]) {
-            body = body.child(line(
-                text(&gpu["name"]).to_owned(),
-                format!(
-                    "{} of {} · {}% GPU",
-                    bytes(number(&gpu["used_mib"]) * 1048576.),
-                    bytes(number(&gpu["vram_mib"]) * 1048576.),
-                    number(&gpu["util_pct"])
-                ),
-            ));
-        }
-        body = body.child(head("Versions"));
-        let installed = list(&s.engine["installed"]);
-        let releases = list(s.data("/m/v1/engine/releases"));
-        for (i, v) in installed
-            .iter()
-            .chain(releases.iter().filter(|v| v["pick"].is_object() && !installed.iter().any(|p| p["tag"] == v["tag"])))
-            .enumerate()
-        {
-            let tag = text(&v["tag"]).to_owned();
-            body = body.child(
-                line(
-                    tag.clone(),
-                    if v["pick"].is_object() { bytes(number(&v["pick"]["size"])) } else { "Installed".to_owned() },
-                )
-                .when(tag == active, |d| d.child(label("Active", 14., GREEN)))
-                .when(tag != active, |d| {
-                    d.child(action(cx, ("switch", i), control("redo", "Switch"), move |s| s.switch_version(&tag)))
-                }),
-            );
-        }
-        body.child(head("Logs")).child(code_block(&s.logs.iter().cloned().collect::<Vec<_>>().join("\n")))
-    }
     fn settings(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let settings = s.data("/m/v1/settings");
@@ -254,35 +200,45 @@ impl Desktop {
                         ),
                 )
             }
+            "engine-confirm" => {
+                let (title, detail, yes) = match text(&s.data("engine-confirm")["op"]) {
+                    "sleep" => (
+                        "Put the model to sleep?",
+                        "Its VRAM is freed. It wakes on the next question, which takes a little longer.",
+                        "Sleep",
+                    ),
+                    "unload" => {
+                        ("Unload the model?", "It leaves the GPU. Chats wait until a model is loaded again.", "Unload")
+                    }
+                    _ => (
+                        "Stop the engine?",
+                        "Replies in progress end, and the model leaves the GPU until you start it again.",
+                        "Stop",
+                    ),
+                };
+                (
+                    title.into(),
+                    section().child(label(detail, 14., SOFT)).child(
+                        row().justify_end().gap(px(12.)).child(button(cx, "Cancel", |s| s.modal = None)).child(button(
+                            cx,
+                            yes,
+                            State::confirm_engine,
+                        )),
+                    ),
+                )
+            }
             "switch" => {
-                let tag = text(s.data("switch-tag")).to_owned();
-                let fit = s.data("fit-version");
-                let copy = fit["kind"] == "unreadable";
-                let keys = list(&fit["keys"]).iter().map(text).collect::<Vec<_>>().join(", ");
+                let tag = text(s.data("switch-tag"));
+                let copy = s.data("fit-version")["kind"] == "unreadable";
                 (
                     format!("Switch to Basalt {tag}?"),
-                    section()
-                        .child(label(
-                            if copy {
-                                format!("This version cannot read {keys}. Keep a separate copy without those settings?")
-                            } else {
-                                "The engine will restart if it is running.".into()
-                            },
-                            14.,
-                            SOFT,
-                        ))
-                        .child(row().child(button(
+                    section().child(label(s.switch_info(), 14., SOFT)).child(
+                        row().justify_end().gap(px(12.)).child(button(cx, "Cancel", |s| s.modal = None)).child(button(
                             cx,
                             if copy { "Keep a copy and switch" } else { "Switch" },
-                            move |s| {
-                                s.modal = None;
-                                s.post(
-                                    "/m/v1/engine/switch",
-                                    json!({"tag":tag,"config":if copy{"copy"}else{"ask"}}),
-                                    |s, _| s.refresh_engine(),
-                                )
-                            },
-                        ))),
+                            State::confirm_switch,
+                        )),
+                    ),
                 )
             }
             "saved" => (

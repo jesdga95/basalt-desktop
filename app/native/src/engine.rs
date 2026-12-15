@@ -1,0 +1,231 @@
+use crate::state::*;
+use serde_json::{Value as V, json};
+
+pub fn prompt_rate(r: &V) -> f64 {
+    let ms = number(&r["prompt_ms"]);
+    if ms > 0. { (number(&r["prompt_tokens"]) - number(&r["reused"])).max(0.) * 1000. / ms } else { 0. }
+}
+pub fn rates(f: &V) -> (f64, f64) {
+    let live = &f["live"];
+    let requests = list(&f["requests"]);
+    let writing = number(&live["tok_s"]);
+    let reading = number(&live["prefill_tok_s_mean"]);
+    (
+        if writing > 0. { writing } else { number(&f["requests"][0]["decode_tok_s"]) },
+        if reading > 0. && live["state"] == "reading" {
+            reading
+        } else {
+            requests
+                .iter()
+                .find(|r| number(&r["prompt_ms"]) > 0. && number(&r["prompt_tokens"]) - number(&r["reused"]) >= 512.)
+                .map_or(0., prompt_rate)
+        },
+    )
+}
+pub fn series(f: &V, reading: bool) -> Vec<f64> {
+    list(&f["requests"])
+        .iter()
+        .take(20)
+        .rev()
+        .map(|r| if reading { prompt_rate(r) } else { number(&r["decode_tok_s"]) })
+        .filter(|v| *v > 0.)
+        .collect()
+}
+pub fn tiers(f: &V) -> Option<[f64; 4]> {
+    let e = &f["engine"];
+    let r = &f["requests"][0];
+    if f["experts_map"]["kind"] == "weights" {
+        return None;
+    }
+    let resident = e["spill"] != true
+        && number(&e["expert_total"]) > 0.
+        && number(&e["expert_slots"]) >= number(&e["expert_total"]);
+    let hit = if resident { 1. } else { r["hit_rate"].as_f64()? };
+    let peer = number(&r["pcie_share"]);
+    let disk = if e["spill"] == true { number(&r["ssd_share"]) } else { 0. };
+    Some([hit * (1. - peer), peer, ((1. - hit) * (1. - peer) - disk).max(0.), disk])
+}
+pub fn version(tag: &str) -> Vec<u64> {
+    tag.trim_start_matches('v').split(['.', '-']).map(|x| x.parse().unwrap_or_default()).collect()
+}
+pub fn job_label(job: &V) -> String {
+    match text(&job["step"]) {
+        "download" if number(&job["total"]) > 0. => {
+            return format!(
+                "Downloading {}%",
+                (100. * number(&job["done"]) / number(&job["total"])).clamp(0., 100.).floor()
+            );
+        }
+        "download" => "Downloading",
+        "python" => "Setting up Python",
+        "unpack" => "Unpacking",
+        "check" => "Checking the download",
+        "stop" => "Stopping the engine",
+        "swap" => "Switching",
+        "start" => "Starting",
+        "health" => "Waiting for the engine",
+        _ => "Working",
+    }
+    .into()
+}
+impl State {
+    pub fn ask_engine(&mut self, op: &str) {
+        if self.data("engine-busy") == true {
+            return;
+        }
+        if matches!(op, "stop" | "sleep" | "unload") {
+            self.cache
+                .insert("engine-confirm".into(), json!({"op":op,"model":self.model(),"state":self.server["state"]}));
+            self.modal = Some("engine-confirm".into());
+        } else {
+            self.server_op(op)
+        }
+    }
+    pub fn confirm_engine(&mut self) {
+        if self.modal.as_deref() != Some("engine-confirm") {
+            return;
+        }
+        self.modal = None;
+        let Some(target) = self.cache.remove("engine-confirm") else {
+            return;
+        };
+        if target["state"] != self.server["state"] || target["model"] != self.model() {
+            self.notice = "The engine changed. Check its current state before continuing.".into();
+            return;
+        }
+        self.server_op(text(&target["op"]));
+    }
+    pub fn switching(&self) -> bool {
+        self.engine["switching"] == true
+            || self.data("switch-busy") == true
+            || self.cache.iter().any(|(k, v)| k.starts_with("job/switch-") && v["state"] == "running")
+    }
+    pub fn switch_info(&self) -> String {
+        let tag = text(self.data("switch-tag"));
+        let fit = self.data("fit-version");
+        if fit["kind"] == "unreadable" {
+            let keys = list(&fit["keys"]).iter().map(text).collect::<Vec<_>>().join(", ");
+            return format!(
+                "{tag} cannot read {keys} in your config. Keep a copy without them for {tag}? Your config stays as it is."
+            );
+        }
+        let mut notes = vec![];
+        if fit["kind"] == "migrate" {
+            notes.push(format!(
+                "The migration tool moves your config from v{} to v{} and keeps the current file.",
+                fit["from"], fit["to"]
+            ));
+        }
+        if !list(&self.engine["installed"]).iter().any(|v| v["tag"] == tag) {
+            notes.push(format!("The Manager will download {tag}."));
+        }
+        if self.server["state"] == "running" {
+            notes.push("The engine will restart.".into());
+        }
+        notes.push("If it fails to start, the Manager will switch back automatically.".into());
+        notes.join(" ")
+    }
+    pub fn confirm_switch(&mut self) {
+        if self.modal.as_deref() != Some("switch") || self.switching() {
+            return;
+        }
+        self.modal = None;
+        let tag = text(self.data("switch-tag")).to_owned();
+        if tag.is_empty() {
+            return;
+        }
+        let copy = self.data("fit-version")["kind"] == "unreadable";
+        self.cache.insert("switch-busy".into(), json!(true));
+        self.request(
+            "manager:request",
+            json!(["POST","/m/v1/engine/switch",{"tag":tag,"config":if copy{"copy"}else{"ask"}}]),
+            move |s, r| {
+                s.cache.remove("switch-busy");
+                match r {
+                    Ok(v) => {
+                        let key = format!("job/{}", text(&v["job"]));
+                        s.cache.entry(key).or_insert_with(|| json!({"state":"running","step":"swap"}));
+                        s.get("/m/v1/engine", |s, v| s.engine = v);
+                    }
+                    Err(e) => {
+                        if !copy
+                            && let Some((_, keys)) = e.split_once("cannot read these keys of your config: ")
+                            && s.page == Page::Engine
+                            && s.modal.is_none()
+                        {
+                            s.cache.insert(
+                                "fit-version".into(),
+                                json!({"kind":"unreadable","keys":keys.split(", ").collect::<Vec<_>>()}),
+                            );
+                            s.modal = Some("switch".into());
+                        } else {
+                            s.error = e;
+                        }
+                    }
+                }
+            },
+        );
+    }
+    pub(crate) fn job_event(&mut self, v: &V) {
+        let id = text(&v["id"]);
+        self.cache.insert(format!("job/{id}"), v.clone());
+        if id.starts_with("switch-") && matches!(text(&v["state"]), "done" | "failed") {
+            if v["state"] == "failed" {
+                self.error = text(&v["error"]).into();
+            }
+            self.get("/m/v1/engine", |s, v| s.engine = v);
+            self.get("/m/v1/server", |s, v| s.server = v);
+            if self.page == Page::Engine {
+                self.fetch("/m/v1/engine/doctor");
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rates_ignore_cache_hits_and_short_prompts() {
+        let mut f = json!({"requests":[{"prompt_tokens":1024,"reused":1000,"prompt_ms":10,"decode_tok_s":42},{"prompt_tokens":2048,"reused":1024,"prompt_ms":500,"decode_tok_s":40}]});
+        assert_eq!(rates(&f), (42., 2048.));
+        assert_eq!(series(&f, true), [2048., 2400.]);
+        f["live"] = json!({"state":"reading","prefill_tok_s_mean":1000,"tok_s":12});
+        assert_eq!(rates(&f), (12., 1000.));
+    }
+    #[test]
+    fn tiers_separate_peer_ram_and_disk() {
+        let f = json!({"engine":{"spill":true},"requests":[{"hit_rate":0.5,"pcie_share":0.25,"ssd_share":0.125}]});
+        assert_eq!(tiers(&f), Some([0.375, 0.25, 0.25, 0.125]));
+        assert!(tiers(&json!({"experts_map":{"kind":"weights"}})).is_none());
+    }
+    #[test]
+    fn a_confirmation_cannot_unload_a_new_model() {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        s.frame = json!({"engine":{"model":"first"}});
+        s.ask_engine("unload");
+        s.frame["engine"]["model"] = json!("other");
+        s.confirm_engine();
+        assert!(s.outbox.is_empty());
+        s.ask_engine("sleep");
+        s.confirm_engine();
+        s.confirm_engine();
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.outbox[0]["args"][2]["model"], "other");
+    }
+    #[test]
+    fn switch_requires_a_second_choice_for_incompatible_keys() {
+        let mut s = State::default();
+        s.page = Page::Engine;
+        s.switch_version("v1.10");
+        s.confirm_switch();
+        s.receive(
+            json!({"id":1,"reply":{"ok":false,"error":"Basalt v1.10 cannot read these keys of your config: a, b"}}),
+        );
+        assert_eq!(s.modal.as_deref(), Some("switch"));
+        assert!(s.switch_info().contains("a, b"));
+        s.confirm_switch();
+        assert_eq!(s.outbox[1]["args"][2]["config"], "copy");
+        assert!(version("v1.10") > version("v1.9"));
+    }
+}

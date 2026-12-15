@@ -76,7 +76,7 @@ pub struct State {
     pub engine: V,
     pub config: V,
     pub models: V,
-    pub logs: VecDeque<String>,
+    pub logs: VecDeque<V>,
     pub plans: crate::fit::Plans,
     pub transfers: crate::downloads::Transfers,
     pub setup: Setup,
@@ -195,16 +195,14 @@ impl State {
             }),
             "log" => {
                 for l in list(&v["lines"]) {
-                    self.logs.push_back(text(&l["text"]).into());
+                    self.logs.push_back(l.clone());
                     if self.logs.len() > 2000 {
                         self.logs.pop_front();
                     }
                 }
             }
             "download" => self.transfer_event(v),
-            "job" => {
-                self.cache.insert(format!("job/{}", text(&v["id"])), v.clone());
-            }
+            "job" => self.job_event(v),
             _ => {}
         }
         if v["type"] == "state" {

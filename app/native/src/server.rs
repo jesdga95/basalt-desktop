@@ -33,6 +33,9 @@ impl State {
         self.get("/m/v1/engine", |s, v| s.engine = v);
     }
     pub fn server_op(&mut self, op: &str) {
+        if self.data("engine-busy") == true {
+            return;
+        }
         let route = format!("/m/v1/server/{op}");
         let args = match op {
             "stop" | "start" => json!(["POST", route]),
@@ -44,16 +47,27 @@ impl State {
             }
         };
         self.modal = None;
-        self.call("manager:request", args, |s, _| s.get("/m/v1/server", |s, v| s.server = v));
+        self.cache.insert("engine-busy".into(), json!(true));
+        self.request("manager:request", args, |s, r| {
+            s.cache.remove("engine-busy");
+            if let Err(e) = r {
+                s.error = e;
+            }
+            s.get("/m/v1/server", |s, v| s.server = v);
+        });
     }
     pub fn switch_version(&mut self, tag: &str) {
+        if self.switching() {
+            return;
+        }
+        self.cache.remove(&format!("job/switch-{tag}"));
         let installed = list(&self.engine["installed"]).iter().any(|v| v["tag"] == tag);
         self.cache.insert("switch-tag".into(), json!(tag));
         self.cache.remove("fit-version");
         if installed {
             let tag = tag.to_owned();
             self.get(&format!("/m/v1/engine/fit?tag={}", encode(&tag)), move |s, v| {
-                if s.data("switch-tag") == &tag {
+                if s.data("switch-tag") == &tag && s.page == Page::Engine && s.modal.is_none() {
                     s.cache.insert("fit-version".into(), v);
                     s.modal = Some("switch".into())
                 }

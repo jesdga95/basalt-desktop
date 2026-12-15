@@ -229,7 +229,10 @@ fn local_machine_to_approval() {
         assert_eq!(doc.matches("data:image/svg+xml;base64,").count(), 2);
         assert!(text(&s.data("viewer")["text"]).contains("click.js"));
     }
-    s.server_op("stop");
+    s.ask_engine("stop");
+    assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
+    assert!(s.outbox.is_empty());
+    s.confirm_engine();
     wait(&mut s, "engine stopped", |s| s.server["state"] == "stopped");
     drop(input);
     assert!(host.wait().unwrap().success());

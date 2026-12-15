@@ -4,6 +4,7 @@ pub mod chat;
 pub mod checks;
 pub mod demo;
 pub mod downloads;
+pub mod engine;
 pub mod entry;
 pub mod fit;
 pub mod html;
