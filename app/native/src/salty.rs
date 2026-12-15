@@ -38,10 +38,13 @@ impl State {
         self.call("agent:request", json!(["DELETE", format!("/a/v1/chats/{}", encode(id))]), |_, _| {});
     }
     pub fn reset_salty(&mut self) {
+        if self.salty.streaming {
+            self.stop(true);
+        }
         let old = std::mem::take(&mut self.salty);
-        self.salty = Conversation { generation: old.generation + 1, ..Default::default() };
+        self.salty = Conversation { generation: old.generation + 1, files: old.files, ..Default::default() };
         self.discard_salty(&old.id);
-        for key in ["salty", "edit-salty", "salty-prefix", "salty-reason"] {
+        for key in ["edit-salty", "salty-prefix", "salty-reason"] {
             self.fields.remove(key);
         }
         self.greet_salty();

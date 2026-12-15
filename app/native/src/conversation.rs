@@ -1,5 +1,20 @@
 use super::{shell::*, *};
 use basalt_desktop::chat::{edit_key, held};
+fn message_action(name: &'static str) -> Div {
+    row()
+        .size(px(28.))
+        .justify_center()
+        .rounded(px(7.))
+        .text_color(rgb(0x5f6268))
+        .hover(|d| d.bg(rgb(CARD)).text_color(rgb(0xe9eaec)))
+        .group("message-action")
+        .child(
+            icon(name)
+                .size(px(16.))
+                .text_color(rgb(0x5f6268))
+                .group_hover("message-action", |d| d.text_color(rgb(0xe9eaec))),
+        )
+}
 impl Desktop {
     fn empty_chat(&self, cx: &Cx) -> Div {
         let s = &self.s;
@@ -53,7 +68,8 @@ impl Desktop {
         let content =
             if mine { text(&t["content"]) } else { markdown::split(text(&t["reasoning"]), text(&t["content"])).1 }
                 .to_owned();
-        let mut d = col().group("turn").w_full().flex_none().gap(px(6.)).when(mine, |d| d.items_end());
+        let mut d =
+            col().group("turn").w_full().flex_none().gap(px(if salty { 4. } else { 6. })).when(mine, |d| d.items_end());
         if mine && !list(&t["files"]).is_empty() {
             d = d.child(attachments::sent(list(&t["files"]), &format!("{}-{i}", c.id), cx))
         }
@@ -77,36 +93,40 @@ impl Desktop {
         if !content.is_empty() || mine || t["error"].is_string() || t["stopped"] == true {
             d = d
                 .child(if mine {
-                    label(content.clone(), 15., FG)
-                        .max_w(relative(0.86))
-                        .bg(rgb(0x202125))
-                        .px(px(16.))
-                        .py(px(10.))
-                        .rounded(px(15.))
+                    label(content.clone(), if salty { 14. } else { 15. }, 0xe9eaec)
+                        .max_w(relative(if salty { 0.85 } else { 0.86 }))
+                        .bg(rgb(0x1e1f23))
+                        .px(px(if salty { 12. } else { 16. }))
+                        .py(px(if salty { 8. } else { 10. }))
+                        .rounded(px(if salty { 12. } else { 14. }))
+                        .when(salty && i == 0, |d| d.measure("salty-question", cx))
+                        .when(salty, |d| d.line_height(px(21.7)))
                 } else {
-                    markdown::render(&content, &format!("reply-{}-{i}", c.id), cx)
+                    markdown::message(&content, &format!("reply-{}-{i}", c.id), salty, cx)
+                        .when(salty && i == 1, |d| d.measure("salty-answer", cx))
                 })
-                .when(mine || !c.streaming, |d| {
+                .when(mine || (!salty && !c.streaming), |d| {
                     d.child(
                         row()
                             .opacity(0.)
                             .group_hover("turn", |d| d.opacity(1.))
+                            .gap(px(2.))
+                            .when(mine && (salty || (!c.streaming && c.queued.is_none())), |d| {
+                                d.child(action(
+                                    cx,
+                                    (if salty { "salty-edit" } else { "edit" }, i),
+                                    message_action("edit"),
+                                    move |s| s.begin_edit(salty, i),
+                                ))
+                            })
                             .child(
-                                control("copy", "")
+                                message_action("copy")
                                     .id((if salty { "salty-copy" } else { "copy" }, i))
                                     .cursor_pointer()
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(content.clone()))
                                     }),
                             )
-                            .when(mine && !c.streaming && c.queued.is_none(), |d| {
-                                d.child(action(
-                                    cx,
-                                    (if salty { "salty-edit" } else { "edit" }, i),
-                                    control("edit", ""),
-                                    move |s| s.begin_edit(salty, i),
-                                ))
-                            })
                             .when(!mine && !c.streaming && c.queued.is_none(), |d| {
                                 d.child(action(
                                     cx,
@@ -224,16 +244,25 @@ impl Desktop {
             .w_full()
             .items_center()
             .px(px(if salty { 20. } else { 28. }))
-            .py(px(12.));
+            .py(px(12.))
+            .when(salty, |d| d.pt(px(20.)));
         if empty {
             messages = messages
                 .when(salty, |d| d.justify_center().child(self.salty_greeting(cx)))
                 .when(!salty, |d| d.pt(px(height * 0.14 + 12.)).child(self.empty_chat(cx)));
         } else {
-            messages = messages
-                .child(col().w_full().max_w(px(704.)).gap(px(15.)).flex_none().children(self.transcript(salty, cx)));
+            messages = messages.child(
+                col()
+                    .w_full()
+                    .max_w(px(704.))
+                    .gap(px(if salty { 16. } else { 15. }))
+                    .flex_none()
+                    .children(self.transcript(salty, cx)),
+            );
         }
+        let ready = !c.streaming && (!s.field("salty").trim().is_empty() || !c.files.is_empty()) && pending.is_empty();
         let composer = col()
+            .flex_none()
             .w_full()
             .max_w(px(760.))
             .px(px(if salty { 12. } else { 28. }))
@@ -253,13 +282,20 @@ impl Desktop {
                         .px(px(8.))
                         .pl(px(14.))
                         .py(px(8.))
-                        .debug_selector(|| "salty-composer".into())
+                        .measure("salty-composer", cx)
                         .when(!c.files.is_empty(), |d| d.child(attachments::draft(&c.files, true, cx)))
                         .child(
                             row()
                                 .gap(px(8.))
                                 .items_end()
-                                .child(div().min_w_0().flex_1().py(px(2.)).child(self.inputs["salty"].clone()))
+                                .child(
+                                    div()
+                                        .measure("salty-input", cx)
+                                        .min_w_0()
+                                        .flex_1()
+                                        .py(px(4.))
+                                        .child(self.inputs["salty"].clone()),
+                                )
                                 .child(action(
                                     cx,
                                     "salty-submit",
@@ -267,12 +303,16 @@ impl Desktop {
                                         .size(px(28.))
                                         .justify_center()
                                         .rounded_full()
-                                        .bg(rgb(if c.streaming || !s.field("salty").trim().is_empty() {
-                                            ACCENT
-                                        } else {
-                                            0x1e1f23
-                                        }))
-                                        .child(icon(if c.streaming { "stop" } else { "up" }).size(px(15.))),
+                                        .bg(rgb(if ready { ACCENT } else { 0x1e1f23 }))
+                                        .child(icon(if c.streaming { "stop" } else { "up" }).size(px(15.)).text_color(
+                                            rgb(if c.streaming {
+                                                0xe9eaec
+                                            } else if ready {
+                                                0x111111
+                                            } else {
+                                                0x74777e
+                                            }),
+                                        )),
                                     |s| if s.salty.streaming { s.stop(true) } else { s.send(true) },
                                 )),
                         ),
@@ -329,20 +369,35 @@ impl Desktop {
                         ),
                 )
             });
-        col().h_full().flex_1().min_w_0().items_center().child(messages).child(composer).when(!salty, |d| {
-            d.on_drop(cx.listener(|ui, paths: &ExternalPaths, w, cx| {
-                if ui.s.modal.is_some() {
-                    return;
-                }
-                let files =
-                    paths.paths().iter().filter_map(|path| path.to_str().map(str::to_owned)).collect::<Vec<_>>();
-                if files.len() != paths.paths().len() {
-                    ui.s.error = "The file path is not valid UTF-8.".into();
-                }
-                ui.s.attach_many(files);
-                ui.sync(w, cx)
-            }))
-        })
+        let body = col();
+        #[cfg(debug_assertions)]
+        let body = if let Some(observer) = cx.try_global::<LayoutObserver>().filter(|_| salty) {
+            let report = observer.0;
+            body.on_children_prepainted(move |bounds, _, _| report("salty-turns", bounds[0]))
+        } else {
+            body
+        };
+        body.min_h_0()
+            .flex_1()
+            .min_w_0()
+            .when(!salty, |d| d.h_full())
+            .items_center()
+            .child(messages)
+            .child(composer)
+            .when(!salty, |d| {
+                d.on_drop(cx.listener(|ui, paths: &ExternalPaths, w, cx| {
+                    if ui.s.modal.is_some() {
+                        return;
+                    }
+                    let files =
+                        paths.paths().iter().filter_map(|path| path.to_str().map(str::to_owned)).collect::<Vec<_>>();
+                    if files.len() != paths.paths().len() {
+                        ui.s.error = "The file path is not valid UTF-8.".into();
+                    }
+                    ui.s.attach_many(files);
+                    ui.sync(w, cx)
+                }))
+            })
     }
     fn composer_menu(&self, mode: &'static str, trigger: Div, cx: &Cx) -> Div {
         let open = self.s.modal.as_deref() == Some(mode);
@@ -503,18 +558,24 @@ impl Desktop {
         let s = &self.s;
         let mut body = col()
             .w_full()
-            .gap(px(10.))
+            .flex_none()
+            .measure("salty-greeting", cx)
             .items_center()
-            .child(img(self.salty_art.clone()).object_fit(ObjectFit::Contain).size(px(132.)));
+            .child(img(self.salty_art.clone()).object_fit(ObjectFit::Contain).size(px(132.)).mb(px(6.75)));
         if s.model().is_empty() {
             if s.config["text"].is_string() && !s.configured() {
-                return body.child(label("Salty needs a model. Add one on the Models page.", 14., SOFT)).child(button(
+                return body.child(label("Salty needs a model. The server needs a model before it can start. Add one on the Models page.", 14., SOFT).text_center().line_height(px(21.7)).mb(px(16.))).child(button(
                     cx,
                     "Open Models",
                     |s| s.go(Page::Models),
                 ));
             }
-            body = body.child(label(format!("Salty needs a model running on {}.", s.name()), 14., SOFT));
+            body = body.child(
+                label(format!("Salty needs a model running on {}.", s.name()), 14., SOFT)
+                    .text_center()
+                    .line_height(px(21.7))
+                    .mb(px(16.)),
+            );
             if s.configured()
                 && s.engine["active"].is_string()
                 && !matches!(text(&s.server["state"]), "running" | "starting")
@@ -524,27 +585,35 @@ impl Desktop {
             }
             return body;
         }
-        body.child(head("Ask me about Basalt."))
-            .child(label(
-                format!(
-                    "I read the live state of {} and Basalt’s docs, and suggest config changes for you to save.",
-                    s.name()
-                ),
-                14.,
-                SOFT,
-            ))
+        body.child(head("Ask me about Basalt.").text_color(rgb(0xe9eaec)).mt(px(8.)).mb(px(6.)).line_height(px(23.75)))
+            .child(
+                label(
+                    format!(
+                        "I read the live state of {} and Basalt's docs, and suggest config changes for you to save.",
+                        s.name()
+                    ),
+                    14.,
+                    SOFT,
+                )
+                .line_height(px(21.7))
+                .text_center()
+                .mb(px(16.)),
+            )
             .children(list(s.data("salty-suggestions")).iter().enumerate().map(|(i, q)| {
                 let q = text(q).to_owned();
                 action(
                     cx,
                     ("salty-suggestion", i),
-                    label(q.clone(), 14., FG)
+                    label(q.clone(), 14., 0xe9eaec)
+                        .when(i == 0, |d| d.measure("salty-first", cx))
                         .w_full()
-                        .p(px(10.))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .hover(|d| d.bg(rgb(HOVER))),
+                        .line_height(px(21.7))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .mb(px(8.))
+                        .rounded(px(8.))
+                        .bg(rgb(CARD))
+                        .hover(|d| d.bg(rgb(0x1e1f23))),
                     move |s| s.ask_salty(&q),
                 )
             }))

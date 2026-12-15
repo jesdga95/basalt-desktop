@@ -492,7 +492,7 @@ fn salty_panel_has_its_own_composer_and_reset_keeps_the_project(cx: &mut TestApp
             assert_eq!(ui.s.field("salty"), "hi");
             ui.s.reset_salty();
             ui.sync(w, cx);
-            assert_eq!(ui.s.field("salty"), "");
+            assert_eq!(ui.s.field("salty"), "hi");
             assert_eq!(ui.s.field("message"), "draft");
             assert_eq!(ui.s.chat.id, "work");
         })
@@ -802,7 +802,7 @@ fn shared_overlays_leave_the_composer_in_place(cx: &mut TestAppContext) {
 #[gpui::test]
 fn salty_composer_starts_compact_and_grows_with_text(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Chat);
-    for (text, height) in [("", 44.), ("one\ntwo", 68.), ("one\ntwo\nthree\nfour", 92.)] {
+    for (text, height) in [("", 44.), ("one\ntwo", 64.), ("one\ntwo\nthree\nfour", 104.), ("1\n2\n3\n4\n5", 104.)] {
         cx.update(|w, app| {
             view.update(app, |ui, cx| {
                 ui.s.panel = basalt_desktop::state::Panel::Salty;
@@ -812,5 +812,136 @@ fn salty_composer_starts_compact_and_grows_with_text(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("salty-composer").unwrap().size.height, gpui::px(height));
+    }
+}
+
+#[gpui::test]
+fn salty_reply_preserves_composer_and_reset(cx: &mut TestAppContext) {
+    use super::Panel;
+    use gpui::{px, size};
+    let (view, cx) = window(cx, Page::Chat);
+    for (width, height, panel_width) in [(1360., 860., 400.), (1000., 680., 360.), (960., 640., 360.)] {
+        cx.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.fields.remove("salty");
+                ui.sync(w, cx)
+            })
+        });
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("Salty").unwrap();
+        cx.simulate_click(toggle.center(), Default::default());
+        cx.run_until_parked();
+        let composer = cx.debug_bounds("salty-composer").unwrap();
+        assert_eq!(composer.size.width, px(panel_width - 24.));
+        assert_eq!(composer.bottom(), px(height - 12.));
+        cx.update(|_, app| assert!(view.read(app).s.salty.turns.is_empty()));
+        cx.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.salty.id = "salty".into();
+                ui.s.salty.streaming = true;
+                ui.s.agent_event(&json!({"chat":"salty","type":"turns","from":0,"len":2,"turns":[
+                {"role":"user","content":"Question"},{"role":"assistant","content":"Reply"}]}));
+                ui.sync(w, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("salty-composer").unwrap(), composer);
+        cx.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.agent_event(&json!({"chat":"salty","type":"status","streaming":false}));
+                ui.sync(w, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("salty-composer").unwrap(), composer);
+        cx.simulate_input("one\ntwo\nthree\nfour");
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("salty-composer").unwrap().bottom(), composer.bottom());
+        let draft = cx.debug_bounds("salty-composer").unwrap();
+        let reset = cx.debug_bounds("new-salty").unwrap();
+        cx.simulate_click(reset.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("salty-composer").unwrap(), draft);
+        cx.update(|_, app| assert!(view.read(app).s.salty.turns.is_empty()));
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, app| assert!(view.read(app).s.panel == Panel::Closed));
+    }
+}
+
+#[gpui::test]
+#[ignore = "Requires measured Electron events from the visual comparison runner"]
+fn replay_salty(cx: &mut TestAppContext) {
+    use super::{Panel, V};
+    use gpui::{Focusable, point, px, size};
+    let dir = std::path::PathBuf::from(std::env::var_os("PARITY_DIR").unwrap());
+    let sizes: Vec<(u32, u32)> = serde_json::from_str(&std::env::var("PARITY_SIZES").unwrap()).unwrap();
+    let fixture: V = serde_json::from_slice(&std::fs::read(dir.join("fixture.json")).unwrap()).unwrap();
+    for (width, height) in sizes {
+        let reference: V =
+            serde_json::from_slice(&std::fs::read(dir.join(format!("{width}-reset-electron.json"))).unwrap()).unwrap();
+        let (view, win) = window(cx, Page::Chat);
+        win.simulate_resize(size(px(width as f32), px(height as f32)));
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.machine = fixture["machine"].clone();
+                ui.s.server = fixture["answers"]["/m/v1/server"].clone();
+                ui.s.frame = fixture["frame"].clone();
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+        for e in reference["events"].as_array().unwrap().iter().skip(1) {
+            let position = || point(px(e["x"].as_f64().unwrap() as f32), px(e["y"].as_f64().unwrap() as f32));
+            if let Some(sel) = e["click"].as_str() {
+                win.simulate_click(position(), Default::default());
+                win.update(|w, app| {
+                    view.update(app, |ui, cx| {
+                        assert!(ui.s.panel == Panel::Salty, "{sel} closed the drawer");
+                        match sel {
+                            "[data-p=salty]" => {
+                                ui.s.cache.insert(
+                                    "salty-suggestions".into(),
+                                    fixture["answers"]["/a/v1/salty/suggest"]["suggestions"].clone(),
+                                );
+                            }
+                            "#drawer [data-ask]" => {
+                                assert_eq!(
+                                    ui.s.salty.queued.as_ref().unwrap()["text"],
+                                    fixture["exchange"][0]["content"]
+                                );
+                                ui.s.salty.queued = None;
+                                ui.s.salty.id = "salty".into();
+                            }
+                            "#drawer textarea" => assert!(ui.inputs["salty"].read(cx).focus_handle(cx).is_focused(w)),
+                            "#drawer [data-snew]" => {
+                                assert!(ui.s.salty.turns.is_empty());
+                                assert_eq!(ui.s.field("salty"), "one\ntwo\nthree\nfour");
+                            }
+                            _ => panic!("Unhandled click {sel}"),
+                        }
+                        ui.sync(w, cx);
+                    })
+                });
+            } else if e["hover"].is_string() {
+                win.simulate_mouse_move(position(), None, Default::default());
+            } else if let Some(input) = e["input"].as_str() {
+                win.simulate_input(input);
+            } else {
+                let turns = &fixture[if e["turns"] == 2 { "exchange" } else { "long" }];
+                win.update(|w, app| {
+                    view.update(app, |ui, cx| {
+                        ui.s.agent_event(
+                            &json!({"type":"turns","chat":"salty","from":0,"len":e["turns"],"turns":turns}),
+                        );
+                        ui.s.agent_event(&json!({"type":"status","chat":"salty","streaming":e["streaming"]}));
+                        assert_eq!(ui.s.salty.turns.len(), turns.as_array().unwrap().len());
+                        ui.sync(w, cx);
+                    })
+                });
+            }
+            win.run_until_parked();
+            assert_eq!(win.debug_bounds("salty-composer").unwrap().bottom(), px(height as f32 - 12.));
+        }
     }
 }

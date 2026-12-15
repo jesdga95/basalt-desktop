@@ -10,6 +10,7 @@
     "start": "node scripts/native.mjs",
     "test": "vitest run",
     "lint": "tsc --noEmit",
+    "test:parity": "python3 -B test/parity/capture.py",
     "test:native": "node scripts/test-native.mjs",
     "dist": "node scripts/build.mjs --release",
     "verify:native": "node scripts/verify-native.mjs"

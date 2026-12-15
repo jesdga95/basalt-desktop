@@ -1,0 +1,17 @@
+{
+  "greeting":["salty","#drawer .hi [data-ask]"],
+  "stream":["salty","#drawer .send.stop"],
+  "reply":["salty","#drawer .ai p"],
+  "hover":["salty","#drawer .acts [data-act=edit]","reference-only"],
+  "long":["salty","#drawer .ai p"],
+  "multiline":["salty","#drawer textarea"],
+  "reset":["salty","#drawer .hi [data-ask]"],
+  "tree":["files","#p-files [data-file]"],
+  "text":["source","#p-files .code"],
+  "svg":["image","#p-files .imgbox img"],
+  "svg-source":["image","#p-files .code"],
+  "back":["files","#p-files [data-file]"],
+  "recent":["sidebar","#chats [data-chat]"],
+  "server":["servers","#mmenu:not([hidden])"],
+  "clean":["changes","#p-changes .ptop .gbr"]
+}

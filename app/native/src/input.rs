@@ -44,6 +44,7 @@ pub struct Input {
     replace_on_paste: bool,
     font_size: f32,
     row_limits: (usize, usize),
+    line_height: Pixels,
     layout: Option<Layout>,
     dragging: bool,
     follow: bool,
@@ -70,6 +71,7 @@ impl Input {
             replace_on_paste: false,
             font_size: 15.,
             row_limits: (2, 8),
+            line_height: px(24.),
             layout: None,
             dragging: false,
             follow: true,
@@ -99,7 +101,8 @@ impl Input {
         }
     }
 
-    pub fn set_row_limits(&mut self, min: usize, max: usize) {
+    pub fn set_row_limits(&mut self, min: usize, max: usize, height: f32) {
+        self.line_height = px(height);
         self.row_limits = (min, max)
     }
     pub fn set_multiline(&mut self, enabled: bool) {
@@ -178,7 +181,7 @@ impl Input {
 
     fn scroll(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(l) = &mut self.layout
-            && l.scroll_by(e.delta.pixel_delta(px(24.)))
+            && l.scroll_by(e.delta.pixel_delta(self.line_height))
         {
             self.follow = false;
             cx.stop_propagation();
@@ -263,7 +266,7 @@ impl Render for Input {
         div()
             .w_full()
             .min_w_0()
-            .min_h(px(24.))
+            .min_h(self.line_height)
             .overflow_hidden()
             .cursor_text()
             .font_family(if self.mono { "Geist Mono" } else { "Geist" })

@@ -1,0 +1,9 @@
+{
+  "sidebar":".side","top":".top","panel":".panel","panel-heading":".pane.on .ptop",
+  "Files":"[data-p=files]","Changes":"[data-p=changes]","Salty":"[data-p=salty]",
+  "salty-composer":"#drawer .box","salty-input":"#drawer textarea","salty-submit":"#drawer .send",
+  "salty-turns":"#drawer .pbody","new-salty":"#drawer [data-snew]","salty-greeting":"#drawer .hi",
+  "salty-question":"#drawer .me","salty-answer":"#drawer .ai","salty-first":"#drawer [data-ask]",
+  "files-back":"[data-fback]","file-attach":"[data-fadd]","file-copy":"[data-fcopy]","file-save":"[data-fsave]","view-source":"[data-fsvg]","project-image":".imgbox",
+  "machines":"#machine","settings":"#cog","server-menu":"#mmenu","new":"#new"
+}

@@ -1,0 +1,180 @@
+"""Persist per-screen evidence. A comparison never grants user approval."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+from functools import cache
+from xml.etree import ElementTree
+from PIL import Image, ImageChops, ImageOps
+
+HERE = Path(__file__).resolve().parent
+OUT = HERE.parents[2] / ".parity"
+SCREENS = json.loads((HERE / "screens.json").read_text())
+SCENES = json.loads((HERE / "scenes.json").read_text())
+ANCHORS = json.loads((HERE / "anchors.json").read_text())
+
+
+def read(path, default):
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def pixel_delta(left, right):
+    if left.size != right.size:
+        raise ValueError("Captures differ in size")
+    channels = ImageChops.difference(left.convert("RGB"), right.convert("RGB")).split()
+    delta = ImageChops.lighter(ImageChops.lighter(*channels[:2]), channels[2])
+    hist = delta.histogram()
+    return delta, round(100 * sum(hist[13:]) / sum(hist), 3)
+
+
+def artwork(svg):
+    return tuple((el.tag, tuple(sorted(el.attrib.items()))) for el in ElementTree.fromstring(svg).iter()
+                 if el.tag not in ("svg", "title"))
+
+
+@cache
+def icon_names():
+    source = (HERE.parents[1] / "src/renderer/dom.ts").read_text()
+    paths = re.findall(r"^  (\w+): '(.+)',\s*$", source, re.M)
+    return {artwork("<svg>" + markup + "</svg>"): name for name, markup in paths}
+
+
+def screen_box(screen, ref):
+    a = ref["anchors"]
+    if screen == "servers":
+        return (0, 0, 320, ref["height"])
+    if screen == "sidebar":
+        return (0, 0, a["sidebar"][2], ref["height"])
+    if "panel" in a:
+        return (a["panel"][0], 0, ref["width"], ref["height"])
+    return (0, 0, ref["width"], ref["height"])
+
+
+def inspect(folder, scene, width, height):
+    screen = SCENES[scene][0]
+    key = f"{width}-{scene}"
+    ref = read(folder / f"{key}-electron.json", {})
+    native = read(folder / f"{key}-gpui.json", {})
+    if (width, height) != (ref["width"], ref["height"]) or "top" not in native:
+        raise ValueError(f"Invalid capture {key}")
+    rect = screen_box(screen, ref)
+    left, right = [Image.open(folder / f"{key}-{kind}.png").convert("RGB") for kind in ["electron", "gpui"]]
+    scale = left.width / width
+    if left.size != right.size or left.height != height * scale:
+        raise ValueError(f"Scale mismatch in {key}")
+    crop = tuple(round(n * scale) for n in rect)
+    a, b = left.crop(crop), right.crop(crop)
+    diff, percent = pixel_delta(a, b)
+    ImageOps.colorize(diff.point(lambda x: min(255, x * 4)), "#101113", "#ff7a3d").save(folder / f"{key}-diff.png")
+    for suffix, image in [("ref", a), ("port", b)]:
+        image.save(folder / f"{key}-{suffix}.png")
+    names = icon_names()
+    icons, controls = [], []
+    for node in ref["nodes"]:
+        x, y, w, h = node["box"]
+        if not (rect[0] <= x + w/2 < rect[2] and rect[1] <= y + h/2 < rect[3] and w and h):
+            continue
+        if node["control"]:
+            controls.append({k:node[k] for k in ["attrs","box","visible","text","focus"]})
+        if "svg" not in node or not node["visible"]:
+            continue
+        box = tuple(round(n*scale) for n in (x,y,x+w,y+h))
+        l, r = left.crop(box), right.crop(box)
+        _, error = pixel_delta(l,r)
+        name = names.get(artwork(node["svg"]),node["attrs"].get("class","svg"))
+        contrast = lambda im: max(hi-lo for lo,hi in im.getextrema())
+        icons.append(dict(name=name, box=node["box"], color=node["style"]["color"], stroke=node["style"]["strokeWidth"],
+                          difference=error, blank=contrast(l)>24 and contrast(r)<12))
+    comparisons = {}
+    for name in ANCHORS:
+        first, second = ref["anchors"].get(name), native.get(name)
+        if first is None and second is None:
+            continue
+        x, y, w, h = first or second
+        if name != "top" and not (rect[0] <= x+w/2 < rect[2]):
+            continue
+        error = max(abs(u-v) for u,v in zip(first,second)) if first and second else None
+        comparisons[name] = dict(electron=first,gpui=second,delta=error)
+    details = dict(anchors=comparisons,icons=icons,controls=controls,events=ref["events"])
+    (folder / f"{key}-audit.json").write_text(json.dumps(details,indent=2))
+    return dict(scene=scene, width=width, height=height, path=f"{folder.name}/{key}", difference=percent,
+                anchors=comparisons, icons=icons, controls=len(controls), fingerprint=hashlib.sha256(
+                a.tobytes()+b.tobytes()+json.dumps(details,sort_keys=True).encode()).hexdigest())
+
+
+def review_status(entry):
+    review = entry.get("review")
+    if not review:
+        return "Pending"
+    if review["fingerprint"] != entry["fingerprint"]:
+        return "Changed since review"
+    return review["decision"]
+
+
+def report(folder, cases):
+    database = read(OUT / "status.json", {})
+    by_screen = {}
+    for scene, width, height in cases:
+        by_screen.setdefault(SCENES[scene][0],[]).append(inspect(folder,scene,width,height))
+    for screen, results in by_screen.items():
+        entry = database.setdefault(screen,{})
+        fingerprint = hashlib.sha256("".join(c["fingerprint"] for c in results).encode()).hexdigest()
+        entry.update(cases=results, fingerprint=fingerprint)
+    save(database)
+    for entry in by_screen.get("salty", []):
+        check_salty(entry)
+
+
+def check_salty(case):
+    name = case["scene"]
+    required = {"Salty", "panel", "panel-heading", "salty-input", "salty-composer", "salty-submit", "salty-turns"}
+    if name in ("greeting", "reset"):
+        required.update(["salty-first", "salty-greeting"])
+    else:
+        required.update(["new-salty", "salty-question", "salty-answer"])
+    errors = required.difference(case["anchors"])
+    for key, value in case["anchors"].items():
+        tolerance = 1 if key in ("salty-question", "salty-answer", "salty-first", "salty-greeting") else 0
+        if value["delta"] is None or value["delta"] > tolerance:
+            errors.add(key)
+    for icon in case["icons"]:
+        if icon["blank"]:
+            errors.add(icon["name"])
+    if errors:
+        raise ValueError(f"{case['path']} differs at {sorted(errors)}")
+
+
+def save(database):
+    OUT.mkdir(exist_ok=True)
+    (OUT / "status.json").write_text(json.dumps(database,indent=2)+"\n")
+    data=[]
+    for key,title,scope in SCREENS:
+        entry=database.get(key,{})
+        data.append(dict(key=key,title=title,scope=scope,review=review_status(entry),migration=entry.get("migration","Unchecked"),
+                         note=entry.get("note",""),feedback=entry.get("review",{}).get("feedback",""),cases=entry.get("cases",[])))
+    html=(HERE/"review.html").read_text().replace("/*ROWS*/",json.dumps(data).replace("<","\\u003c"))
+    (OUT / "index.html").write_text(html.replace("DEFAULT_SCREEN", ""))
+    for row in data:
+        if row["cases"]:
+            (OUT / (row["key"] + ".html")).write_text(html.replace("DEFAULT_SCREEN", row["key"]))
+    print(OUT/"index.html")
+
+
+if __name__ == "__main__":
+    parser=argparse.ArgumentParser()
+    parser.add_argument("screen",choices=[s[0] for s in SCREENS])
+    choice=parser.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--migration",choices=["Unchecked","Partial","Migrated"])
+    choice.add_argument("--review",choices=["Approved","Changes requested"])
+    parser.add_argument("--note",required=True)
+    args=parser.parse_args()
+    database=read(OUT/"status.json",{})
+    entry=database.setdefault(args.screen,{})
+    if args.review:
+        if not entry.get("cases"):
+            parser.error("Review requires captured evidence")
+        entry["review"]=dict(decision=args.review,feedback=args.note,fingerprint=entry["fingerprint"])
+    else:
+        entry.update(migration=args.migration,note=args.note)
+    save(database)

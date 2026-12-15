@@ -1,0 +1,52 @@
+# Desktop visual review
+
+The ordered inventory and interaction checklists live in `app/test/parity/screens.json`.
+For a handoff, read this file and the worktree's `.parity/status.json` first. Open
+`.parity/index.html` for the dashboard. Keep the ignored directory between sessions.
+The inventory is versioned. Local decisions, captures and measurements stay in the worktree.
+
+## Review one screen at a time
+
+1. Continue the first area awaiting feedback or changes. Handle any feedback before advancing.
+2. Add named states to `scenes.json`, real Electron events to `electron.cjs`, shared responses
+   to `fixture.cjs` and matching native states to `app/native/tests/support/scenes.rs`.
+   Mark one-sided captures with a third entry of `reference-only`.
+3. Match native controls to DOM selectors in `anchors.json`. Use the desktop's shared
+   controls and icon paths. Check dimensions in both sizes, artwork, typography, colors,
+   active, hover and disabled states, focus, shortcuts, scrolling and failure paths.
+4. Add event replay and assertions for state changes. A seeded screenshot only tests appearance.
+   Check the paired images, overlay, differences, element table and icon crops. Investigate
+   missing, extra and shifted elements even if the aggregate pixel difference is small.
+5. Record migration progress separately from review. Use Migrated only when the checklist
+   is covered. Share just that screen for review. Only enter a review decision after explicit
+   user feedback. Changed evidence reopens review. Run the full set after shared UI changes.
+
+## Running locally
+
+Use macOS with screen capture access, Swift, Python with Pillow and the native build prerequisites.
+The reference is a separate built Electron checkout. Pass its app directory with
+`--reference` if it is not the sibling checkout. The runner uses an isolated profile,
+fixture responses and the GPUI example without desktop services. It never pairs a machine.
+Electron is only required by the comparison runner.
+
+From the app directory run the following commands.
+
+```sh
+npm run test:parity -- --screen salty
+npm run test:parity
+python3 -B test/parity/test_report.py
+```
+
+Each run writes a new capture directory. The screen filter limits native capture and updates
+only that screen's results. Electron still drives the full sequence. Native layout probes use
+the real window. Interaction tests replay recorded input in GPUI's test window. Compare
+text geometry using the real window because the test font system uses different metrics.
+The dashboard reports pixels whose largest channel difference exceeds 12 out of 255.
+Salty checks require exact panel and composer geometry, up to one logical pixel of text
+rounding and no blank reference icon positions. Neither the pixel metric nor these checks
+establishes full parity.
+
+Use `python3 -B test/parity/report.py SCREEN --migration Partial --note "remaining work"`
+to update progress. To record explicit feedback use the same command with
+`--review Approved` or `--review "Changes requested"` in place of the migration option.
+The renderer stores decisions against a fingerprint of the measured evidence.

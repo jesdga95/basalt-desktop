@@ -129,7 +129,8 @@ impl Desktop {
             );
         }
         col()
-            .w(px(260.))
+            .measure("sidebar", cx)
+            .w(px(if compact_panel(s, window) { 220. } else { 260. }))
             .h_full()
             .flex_none()
             .bg(rgb(SIDE))
@@ -179,11 +180,12 @@ impl Desktop {
         let s = &self.s;
         let title = if s.page == Chat { s.chat.title.as_str() } else { "" };
         let bar = drag()
-            .border_b_1()
-            .border_color(rgb(0x1c1d20))
+            .measure("top", cx)
+            .relative()
+            .child(div().absolute().bottom_0().w_full().left_0().h(px(1.)).bg(rgb(0x1c1d20)))
             .pl(px(28.))
             .pr(px(12.))
-            .gap(px(6.))
+            .gap(px(2.))
             .when(s.side_off, |d| {
                 d.pl(px(88.)).child(action(cx, "expand", control("side", ""), |s| s.side_off = false))
             })
@@ -205,26 +207,23 @@ impl Desktop {
                 ]
                 .into_iter()
                 .filter(|(p, _, _)| *p == Panel::Salty || s.page == Chat)
-                .map(|(p, i, t)| {
-                    icon_button(cx, t, i, t, move |s| s.show_panel(p)).when(s.panel == p, |d| d.bg(rgb(HOVER)))
-                }),
+                .map(|(p, i, t)| panel_button(cx, t, i, t, s.panel == p, move |s| s.show_panel(p))),
             );
         let body = if s.page == Chat {
             self.conversation(false, window.viewport_size().height.into(), cx)
         } else {
             self.server_page(cx)
         };
-        let mut root =
-            row()
-                .size_full()
-                .relative()
-                .bg(rgb(0x0f1011))
-                .when(!s.side_off, |d| d.child(self.sidebar(window, cx)))
-                .child(col().size_full().min_w_0().child(bar).child(
-                    row().flex_1().min_h_0().child(body).when(s.panel != Panel::Closed, |d| {
-                        d.child(self.panel(window.viewport_size().height.into(), cx))
-                    }),
-                ));
+        let mut root = row()
+            .size_full()
+            .relative()
+            .bg(rgb(0x0f1011))
+            .when(!s.side_off, |d| d.child(self.sidebar(window, cx)))
+            .child(col().size_full().min_w_0().child(bar).child(
+                row().flex_1().min_h_0().child(body).when(s.panel != Panel::Closed, |d| {
+                    d.child(self.panel(window.viewport_size().height.into(), compact_panel(s, window), cx))
+                }),
+            ));
         if s.menu && !s.side_off {
             let content = col()
                 .child(label("Servers", 12., SOFT).px(px(9.)).py(px(4.)))
@@ -260,6 +259,7 @@ impl Desktop {
             root = root.child(
                 div()
                     .absolute()
+                    .measure("server-menu", cx)
                     .bottom(px(60.))
                     .left(px(10.))
                     .w(px(300.))
@@ -377,4 +377,34 @@ pub fn icon_button(
         f,
     )
     .tooltip(move |_, cx| cx.new(|_| Tip(title.clone())).into())
+}
+
+fn compact_panel(s: &State, window: &Window) -> bool {
+    s.panel != Panel::Closed && window.viewport_size().width <= px(1100.)
+}
+pub fn panel_button(
+    cx: &Cx,
+    id: &'static str,
+    symbol: &'static str,
+    title: &'static str,
+    active: bool,
+    f: impl Fn(&mut State) + 'static,
+) -> Stateful<Div> {
+    let body = row()
+        .size(px(36.))
+        .flex_none()
+        .rounded(px(8.))
+        .justify_center()
+        .group("panel-button")
+        .hover(|d| d.bg(rgb(if active { 0x1e1f23 } else { CARD })).text_color(rgb(0xe9eaec)))
+        .when(active, |d| d.bg(rgb(0x1e1f23)))
+        .child(
+            icon(symbol)
+                .size(px(20.))
+                .text_color(rgb(if active { 0xe9eaec } else { 0x5f6268 }))
+                .group_hover("panel-button", |d| d.text_color(rgb(0xe9eaec))),
+        );
+    action(cx, id, body.debug_selector(|| id.into()), f)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .tooltip(move |_, cx| cx.new(|_| Tip(title.into())).into())
 }

@@ -3,6 +3,7 @@ use super::Input;
 use gpui::*;
 use std::ops::Range;
 
+#[cfg(test)]
 const LINE: Pixels = px(24.);
 const CARET: Pixels = px(1.5);
 
@@ -16,6 +17,7 @@ struct Row {
 }
 
 pub(super) struct Layout {
+    height: Pixels,
     bounds: Bounds<Pixels>,
     lines: Vec<WrappedLine>,
     rows: Vec<Row>,
@@ -24,7 +26,7 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    fn new(lines: Vec<WrappedLine>, bounds: Bounds<Pixels>, previous: Point<Pixels>) -> Self {
+    fn new(lines: Vec<WrappedLine>, bounds: Bounds<Pixels>, previous: Point<Pixels>, height: Pixels) -> Self {
         let mut rows = vec![];
         let mut width = Pixels::ZERO;
         let mut offset = 0;
@@ -43,10 +45,10 @@ impl Layout {
         }
         let max_scroll = point(
             (width + CARET - bounds.size.width).max(px(0.)),
-            (LINE * rows.len() - bounds.size.height).max(px(0.)),
+            (height * rows.len() - bounds.size.height).max(px(0.)),
         );
         let scroll = point(previous.x.min(max_scroll.x), previous.y.min(max_scroll.y));
-        Self { bounds, lines, rows, scroll, max_scroll }
+        Self { bounds, lines, rows, scroll, max_scroll, height }
     }
 
     pub fn scroll_by(&mut self, delta: Point<Pixels>) -> bool {
@@ -67,20 +69,20 @@ impl Layout {
 
     fn position(&self, index: usize) -> Point<Pixels> {
         let i = self.row_for(index);
-        point(self.x(&self.rows[i], index), LINE * i)
+        point(self.x(&self.rows[i], index), self.height * i)
     }
 
     fn reveal(&mut self, index: usize) {
         let p = self.position(index);
         self.scroll.x = follow(self.scroll.x, p.x, CARET, self.bounds.size.width).min(self.max_scroll.x);
-        self.scroll.y = follow(self.scroll.y, p.y, LINE, self.bounds.size.height).min(self.max_scroll.y);
+        self.scroll.y = follow(self.scroll.y, p.y, self.height, self.bounds.size.height).min(self.max_scroll.y);
     }
 
     pub fn range_bounds(&self, range: Range<usize>) -> Bounds<Pixels> {
         let start = self.position(range.start);
         let end = self.position(range.end);
         let right = if start.y == end.y { end.x } else { self.bounds.size.width };
-        Bounds::new(self.bounds.origin + start - self.scroll, size((right - start.x).max(CARET), LINE))
+        Bounds::new(self.bounds.origin + start - self.scroll, size((right - start.x).max(CARET), self.height))
     }
 
     fn index_at(&self, i: usize, x: Pixels) -> usize {
@@ -95,7 +97,7 @@ impl Layout {
         if p.y < px(0.) {
             return 0;
         }
-        let i = (p.y / LINE) as usize;
+        let i = (p.y / self.height) as usize;
         if i >= self.rows.len() {
             return self.rows.last().map_or(0, |r| r.bytes.end);
         }
@@ -130,19 +132,19 @@ impl Layout {
                 }
                 let left = self.x(r, range.start.max(r.bytes.start));
                 let right = self.x(r, range.end.min(r.bytes.end));
-                let pos = origin + point(left, LINE * i);
-                let selection = Bounds::new(pos, size((right - left).max(px(3.)), LINE));
+                let pos = origin + point(left, self.height * i);
+                let selection = Bounds::new(pos, size((right - left).max(px(3.)), self.height));
                 window.paint_quad(fill(selection, rgba(if focused { 0xff7a3d59 } else { 0x59616b85 })));
             }
         }
         let mut pos = origin;
         for line in &self.lines {
-            let height = line.size(LINE).height;
+            let height = line.size(self.height).height;
             if pos.y > self.bounds.bottom() {
                 break;
             }
             if pos.y + height >= self.bounds.top()
-                && let Err(e) = line.paint(pos, LINE, TextAlign::Left, None, window, cx)
+                && let Err(e) = line.paint(pos, self.height, TextAlign::Left, None, window, cx)
             {
                 eprintln!("Could not paint input: {e}");
             }
@@ -150,8 +152,10 @@ impl Layout {
         }
         if focused && range.is_empty() && input.caret_visible {
             let pos = origin + self.position(input.buffer.caret());
-            window
-                .paint_quad(fill(Bounds::new(pos + point(px(0.), px(1.)), size(CARET, LINE - px(2.))), rgb(0xe9eaec)));
+            window.paint_quad(fill(
+                Bounds::new(pos + point(px(0.), px(1.)), size(CARET, self.height - px(2.))),
+                rgb(0xe9eaec),
+            ));
         }
     }
 }
@@ -174,7 +178,7 @@ impl DisplayText {
         let value = if placeholder { input.placeholder.clone() } else { input.text().to_owned().into() };
         let mut run = window.text_style().to_run(value.len());
         if placeholder {
-            run.color = rgb(0x7d8790).into();
+            run.color = rgb(0x74777e).into();
         }
         let mut runs = vec![];
         if let Some(marked) = &input.buffer.marked {
@@ -226,8 +230,9 @@ impl Element for Field {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let text = DisplayText::new(self.0.read(cx), window);
+        let height = self.0.read(cx).line_height;
         if !text.multiline {
-            style.size.height = LINE.into();
+            style.size.height = height.into();
             return (window.request_layout(style, [], cx), text);
         }
         let (min, max) = self.0.read(cx).row_limits;
@@ -240,7 +245,7 @@ impl Element for Field {
             let lines = measure.shape(width, w);
             let rows: usize = lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum();
             let preferred = lines.iter().map(|l| l.width()).max().unwrap_or_default();
-            size(known.width.unwrap_or(preferred), LINE * rows.clamp(min, max))
+            size(known.width.unwrap_or(preferred), height * rows.clamp(min, max))
         });
         (id, text)
     }
@@ -256,7 +261,7 @@ impl Element for Field {
     ) -> Option<Layout> {
         let input = self.0.read(cx);
         let previous = input.layout.as_ref().map_or(Point::default(), |l| l.scroll);
-        let mut layout = Layout::new(text.shape(bounds.size.width, window), bounds, previous);
+        let mut layout = Layout::new(text.shape(bounds.size.width, window), bounds, previous, input.line_height);
         if input.follow || input.layout.as_ref().is_none_or(|l| l.bounds.size != bounds.size) {
             layout.reveal(input.buffer.caret());
         }
@@ -307,7 +312,7 @@ mod tests {
     #[test]
     fn empty_paragraphs_preserve_newline_offsets_and_scrolled_ime_coordinates() {
         let bounds = Bounds::new(point(px(10.), px(20.)), size(px(180.), LINE * 2));
-        let mut layout = Layout::new(vec![WrappedLine::default(); 4], bounds, Point::default());
+        let mut layout = Layout::new(vec![WrappedLine::default(); 4], bounds, Point::default(), LINE);
         assert_eq!(layout.hit(point(px(25.), px(45.))), 1);
         layout.reveal(3);
         assert_eq!(layout.scroll.y, LINE * 2);

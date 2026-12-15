@@ -80,6 +80,7 @@ impl Desktop {
                 control("branch", text(&g["branch"]).to_owned()).min_w_0().flex_1(),
                 State::branches,
             ))
+            .child(action(cx, "git-refresh", control("redo", ""), State::refresh_panel))
             .child(action(cx, "git-menu", control("dots", ""), State::git_menu))
             .child(action(
                 cx,

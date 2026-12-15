@@ -1,60 +1,45 @@
 use super::{shell::*, *};
 
 impl Desktop {
-    pub fn panel(&self, height: f32, cx: &Cx) -> Div {
+    pub fn panel(&self, height: f32, compact: bool, cx: &Cx) -> Div {
         let s = &self.s;
-        let (title, body) = match s.panel {
-            Panel::Files => ("Files", self.files(cx)),
-            Panel::Changes => ("Changes", self.changes(cx)),
-            Panel::Salty => ("Salty", self.conversation(true, height, cx)),
+        let mut header = row()
+            .measure("panel-heading", cx)
+            .flex_none()
+            .h(px(44.))
+            .pl(px(16.))
+            .pr(px(10.))
+            .gap(px(8.))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move());
+        let body = match s.panel {
+            Panel::Salty => {
+                header = header.justify_end().when(!s.salty.turns.is_empty(), |d| {
+                    d.child(panel_button(cx, "new-salty", "plus", "New conversation", false, State::reset_salty))
+                });
+                self.conversation(true, height, cx)
+            }
+            Panel::Files | Panel::Changes => {
+                let name = text(&s.chat.folder["name"]);
+                let (symbol, title) = if name.is_empty() {
+                    if s.panel == Panel::Files { ("folder", "Files") } else { ("branch", "Changes") }
+                } else {
+                    ("folder", name)
+                };
+                header = header
+                    .child(icon(symbol).size(px(16.)).text_color(rgb(0x74777e)))
+                    .child(label(title.to_owned(), 14., 0xe9eaec).font_family("BasaltMedium").truncate());
+                if s.panel == Panel::Files { self.files(cx) } else { self.changes(cx) }
+            }
             Panel::Closed => unreachable!(),
         };
         col()
-            .w(px(400.))
+            .measure("panel", cx)
+            .w(px(if compact { 360. } else { 400. }))
             .h_full()
+            .min_h_0()
             .flex_none()
             .bg(rgb(SIDE))
-            .when(s.panel != Panel::Salty || !s.salty.turns.is_empty(), |d| {
-                d.child(
-                    row()
-                        .group("panel-heading")
-                        .gap(px(9.))
-                        .px(px(14.))
-                        .h(px(42.))
-                        .justify_between()
-                        .when(s.panel == Panel::Files, |d| d.child(icon("folder").size(px(15.))))
-                        .child(
-                            label(
-                                if s.panel == Panel::Files {
-                                    text(&s.chat.folder["name"]).to_owned()
-                                } else {
-                                    title.to_owned()
-                                },
-                                14.,
-                                FG,
-                            )
-                            .truncate()
-                            .flex_1(),
-                        )
-                        .when(s.panel == Panel::Salty && !s.salty.turns.is_empty(), |d| {
-                            d.child(action(cx, "new-salty", control("plus", "New chat"), State::reset_salty))
-                        })
-                        .when(s.panel != Panel::Salty, |d| {
-                            d.child(action(
-                                cx,
-                                "refresh-panel",
-                                control("redo", "").opacity(0.).group_hover("panel-heading", |d| d.opacity(1.)),
-                                State::refresh_panel,
-                            ))
-                        })
-                        .child(action(
-                            cx,
-                            "close-panel",
-                            control("x", "").opacity(0.).group_hover("panel-heading", |d| d.opacity(1.)),
-                            |s| s.show_panel(Panel::Closed),
-                        )),
-                )
-            })
+            .child(header)
             .child(body)
     }
     fn files(&self, cx: &Cx) -> Div {
@@ -97,12 +82,9 @@ impl Desktop {
                         .flex_1()
                         .min_h_0()
                         .px(px(10.))
-                        .child(bar.child(action(
-                            cx,
-                            "reload-preview",
-                            control("redo", "").opacity(0.).group_hover("panel-heading", |d| d.opacity(1.)),
-                            |s| s.open_file(s.field("view-path").to_owned()),
-                        )))
+                        .child(bar.child(action(cx, "reload-preview", control("redo", ""), |s| {
+                            s.open_file(s.field("view-path").to_owned())
+                        })))
                         .child(self.preview_area(cx));
                 }
                 bar

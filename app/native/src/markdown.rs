@@ -68,11 +68,11 @@ impl Paragraph {
             strikethrough: (fmt.strike > 0).then(StrikethroughStyle::default),
         })
     }
-    fn view(self, id: String) -> Div {
+    fn view(self, id: String, compact: bool) -> Div {
         let styled = StyledText::new(self.body).with_runs(self.runs);
         let d = div()
-            .text_size(px(15.))
-            .line_height(px(24.))
+            .text_size(px(if compact { 14. } else { 15. }))
+            .line_height(px(if compact { 21.7 } else { 24. }))
             .min_w_0()
             .ml(px(18. * self.depth as f32))
             .when(self.quote, |d| d.pl(px(12.)).border_l_2().border_color(rgb(HOVER)));
@@ -231,10 +231,13 @@ fn fence(id: String, lang: String, raw: String, cx: &Cx) -> Div {
     col().overflow_hidden().rounded_md().bg(rgb(CARD)).child(code).child(bar)
 }
 pub fn render(source: &str, turn: &str, cx: &Cx) -> Div {
+    message(source, turn, false, cx)
+}
+pub fn message(source: &str, turn: &str, compact: bool, cx: &Cx) -> Div {
     col().w_full().min_w_0().gap(px(8.)).children(blocks(source).into_iter().enumerate().map(|(i, b)| {
         let id = format!("{turn}-{i}");
         match b {
-            Block::Text(p) => p.view(id),
+            Block::Text(p) => p.view(id, compact),
             Block::Code { lang, raw } => fence(id, lang, raw, cx),
             Block::Rule => div().h(px(1.)).bg(rgb(HOVER)),
             Block::Row(cells, header) => {
@@ -242,7 +245,7 @@ pub fn render(source: &str, turn: &str, cx: &Cx) -> Div {
                     cells
                         .into_iter()
                         .enumerate()
-                        .map(|(j, p)| div().min_w_0().flex_1().px(px(6.)).child(p.view(format!("{id}-{j}")))),
+                        .map(|(j, p)| div().min_w_0().flex_1().px(px(6.)).child(p.view(format!("{id}-{j}"), compact))),
                 )
             }
         }

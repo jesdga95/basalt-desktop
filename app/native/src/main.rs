@@ -34,14 +34,14 @@ use input::{Input, InputEvent};
 use serde_json::{Value as V, json};
 use std::{borrow::Cow, collections::HashMap, sync::Arc, time::Instant};
 type Cx<'a> = Context<'a, Desktop>;
-struct Desktop {
+pub(crate) struct Desktop {
     #[cfg(target_os = "macos")]
     preview: preview::Slot,
     host: Option<basalt_desktop::host::Session>,
-    s: State,
+    pub(crate) s: State,
     focus: FocusHandle,
     focused_modal: Option<String>,
-    transcripts: [ScrollHandle; 2],
+    pub(crate) transcripts: [ScrollHandle; 2],
     engine_log: ScrollHandle,
     #[cfg(target_os = "macos")]
     card: card_view::Card,
@@ -142,7 +142,7 @@ impl Desktop {
         ui.sync(window, cx);
         ui
     }
-    fn build(window: &mut Window, cx: &mut Cx) -> Self {
+    pub(crate) fn build(window: &mut Window, cx: &mut Cx) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
         let mut inputs = HashMap::new();
@@ -171,7 +171,7 @@ impl Desktop {
                 });
                 if key == "salty" {
                     input.set_font_size(14.);
-                    input.set_row_limits(1, 3)
+                    input.set_row_limits(1, 4, 20.)
                 }
                 input.placeholder(hint, cx);
                 input
@@ -220,6 +220,9 @@ impl Desktop {
                     },
                     InputEvent::Escape if key == "edit-message" || key == "edit-salty" => {
                         ui.s.cancel_edit(key == "edit-salty")
+                    }
+                    InputEvent::Escape if matches!(key, "salty" | "message") && ui.s.conv(key == "salty").streaming => {
+                        ui.s.stop(key == "salty")
                     }
                     InputEvent::Escape => ui.back(),
                     InputEvent::Navigate(down) => {
@@ -276,7 +279,7 @@ impl Desktop {
             logo: artwork(ImageFormat::Png, include_bytes!("../../build/icons/64x64.png")),
         }
     }
-    fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
         self.sync_toast(cx);
         let hint = if self.s.project.changes.drafting { "Writing a message" } else { "Commit message" };
         self.inputs["commit"].update(cx, |i, cx| i.placeholder(hint, cx));
@@ -412,7 +415,33 @@ impl Render for Desktop {
             .child(body)
     }
 }
+// Test windows can observe final layout without approximating text advances in a headless font system.
+#[cfg(debug_assertions)]
+pub(crate) struct LayoutObserver(pub fn(&str, Bounds<Pixels>));
+#[cfg(debug_assertions)]
+impl Global for LayoutObserver {}
+trait Measure: InteractiveElement + ParentElement {
+    fn measure(self, name: impl Into<SharedString>, _cx: &App) -> Self {
+        #[cfg(debug_assertions)]
+        if let Some(observer) = _cx.try_global::<LayoutObserver>() {
+            let report = observer.0;
+            let name = name.into();
+            return self.child(canvas(move |bounds, _, _| report(&name, bounds), |_, _, _, _| {}).absolute().inset_0());
+        }
+        self.debug_selector(|| name.into().to_string())
+    }
+}
+impl<T: InteractiveElement + ParentElement> Measure for T {}
 fn action(cx: &Cx, id: impl Into<ElementId>, d: Div, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+    let id = id.into();
+    #[cfg(debug_assertions)]
+    let d = if let ElementId::Name(name) = &id
+        && cx.try_global::<LayoutObserver>().is_some()
+    {
+        d.measure(name.clone(), cx)
+    } else {
+        d
+    };
     d.id(id).cursor_pointer().on_click(cx.listener(move |ui, _, w, cx| {
         a(&mut ui.s);
         ui.sync(w, cx)
@@ -437,8 +466,16 @@ fn card() -> Div {
     row().w_full().justify_between().bg(rgba(0x151a1fd1)).rounded(px(8.)).border_1().border_color(rgb(LINE))
 }
 fn main() {
-    Application::new().with_assets(Icons).run(|cx: &mut App| {
+    launch(size(px(1360.), px(860.)), true, Desktop::new)
+}
+pub(crate) fn launch(
+    dimensions: Size<Pixels>,
+    activate: bool,
+    build: impl FnOnce(&mut Window, &mut Cx) -> Desktop + 'static,
+) {
+    Application::new().with_assets(Icons).run(move |cx: &mut App| {
         input::bindings(cx);
+
         cx.text_system()
             .add_fonts(vec![
                 Cow::Borrowed(include_bytes!("../assets/geist.ttf")),
@@ -448,13 +485,14 @@ fn main() {
                 Cow::Borrowed(include_bytes!("../assets/semibold.ttf")),
             ])
             .expect("Embedded Geist fonts");
+
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+        let bounds = Bounds::centered(None, dimensions, cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -466,10 +504,12 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Desktop::new(window, cx)),
+            |window, cx| cx.new(|cx| build(window, cx)),
         )
         .expect("Could not open Basalt");
-        cx.activate(true);
+        if activate {
+            cx.activate(true);
+        }
     });
 }
 struct Icons;

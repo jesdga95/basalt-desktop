@@ -46,3 +46,5 @@ Basalt Desktop is the app (Rust, GPUI) and Basalt Manager (Rust) that install, c
 ## License
 
 By contributing you agree that your contributions are licensed under the MIT license.
+
+For UI migrations, follow the [screen-by-screen visual review](docs/visual-parity.md).

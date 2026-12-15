@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Basalt · Screen review</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1400px;background:#0f1011;color:#e9eaec;font:15px/1.5 -apple-system,sans-serif;padding:24px}
+a{color:#ff9565;text-decoration:none}header,nav,.tools{display:flex;gap:12px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}
+h1,h2{line-height:1.15;letter-spacing:-.035em}h1{font-size:29px}h2{font-size:21px}p,small{color:#b5b8be}p{max-width:930px}
+button,select{font:inherit;color:inherit;padding:7px 12px;border:1px solid #363739;background:#18191c;border-radius:7px;cursor:pointer}
+button.on,button:hover{color:#ff9565;border-color:#ff9565}table{border-collapse:collapse;width:100%;font-size:14px}
+td,th{padding:9px 12px;border-bottom:1px solid #28292d;text-align:left}th{color:#999da5}td:first-child{font-weight:500}
+.strip{overflow:auto}summary{cursor:pointer;margin-top:20px}section{margin:18px 0}.pair{display:flex;gap:12px;margin:16px 0;align-items:start}
+figure{margin:0;max-width:49%;flex:1}img{display:block;width:100%;height:auto}figcaption{padding:8px 0;color:#b5b8be}
+#compare{max-width:880px}.issues{color:#ffad89}code{font-size:13px}input[type=range]{accent-color:#ff7a3d}#stat{color:#b5b8be}
+@media(max-width:680px){body{padding:12px}.pair{gap:4px}td,th{padding:7px}select{max-width:100%}h1{font-size:24px}}
+</style>
+<header><a href="index.html">Basalt &nbsp; / &nbsp; Screen inventory</a><select id="pick"></select></header>
+<main></main>
+<script>
+const rows=/*ROWS*/,main=document.querySelector("main"),pick=document.querySelector("#pick")
+const esc=s=>String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
+const table=(head,body)=>'<div class="strip"><table><tr>'+head.map(h=>'<th>'+h+'</th>').join("")+'</tr>'+body.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join("")+'</tr>').join("")+'</table></div>'
+pick.innerHTML='<option value="">All screens</option>'+rows.map(r=>'<option value="'+r.key+'">'+esc(r.title)+'</option>').join("")
+pick.onchange=()=>{if(pick.value)location.hash=pick.value;else location.href="index.html"}
+function draw(){
+ const row=rows.find(r=>r.key===(location.hash.slice(1)||"DEFAULT_SCREEN"))
+ pick.value=row?.key||""
+ if(!row){
+ main.innerHTML='<h1>Screen inventory</h1><p>'+rows.length+' review areas · '+rows.filter(r=>r.cases.length).length+' measured in part · '+rows.filter(r=>r.migration==="Migrated").length+' migrated · '+rows.filter(r=>r.review==="Approved").length+' approved</p><p>Open a screen for its interaction checklist and evidence. Measurement counts include both window sizes. Unchecked means the port has not been audited against this checklist.</p>'+table(["Screen","Measured states","Migration","Your review"],rows.map(r=>['<a href="#'+r.key+'">'+esc(r.title)+'</a>',new Set(r.cases.map(c=>c.scene)).size||"Pending",r.migration,r.review]))
+ return
+ }
+ main.innerHTML='<h1>'+esc(row.title)+'</h1><p>'+row.migration+' · Your review · '+row.review+'</p><p>'+esc(row.scope)+'</p><p class="issues">'+esc(row.note)+'</p>'+(row.feedback?'<p>Feedback · '+esc(row.feedback)+'</p>':'')+'<nav></nav><section id="compare"></section><section id="audit"></section>'
+ if(!row.cases.length)return
+ let state=row.cases[0].scene,width=row.cases[0].width,mode="Pair"
+ function render(){
+ const c=row.cases.find(x=>x.width===width&&x.scene===state)
+ const nav=main.querySelector("nav");nav.replaceChildren()
+ function buttons(list,active,change){for(let v of new Set(list)){const el=document.createElement("button");el.textContent=v;el.className=active===v?"on":"";el.onclick=()=>{change(v);render()};nav.append(el)}}
+ buttons(row.cases.map(x=>x.scene),state,v=>state=v);buttons(row.cases.map(x=>x.width),width,v=>width=v);buttons(["Pair","Overlay","Difference"],mode,v=>mode=v)
+ const img=id=>'<img alt="'+id+'" src="'+c.path+'-'+id+'.png">'
+ const compare=main.querySelector("#compare")
+ compare.innerHTML=mode==="Pair"?'<div class="pair"><figure><figcaption>Electron</figcaption>'+img("ref")+'</figure><figure><figcaption>GPUI</figcaption>'+img("port")+'</figure></div>':mode==="Overlay"?'<label>Electron <input type="range" min="0" max="100" oninput="document.querySelector(\'#overlay\').style.opacity=this.value/100"> GPUI</label><div style="position:relative;max-width:480px">'+img("ref")+'<div id="overlay" style="position:absolute;inset:0;opacity:.5">'+img("port")+'</div></div>':'<div style="max-width:480px">'+img("diff")+'</div>'
+ const rect=a=>a?a.map(n=>Math.round(n*100)/100).join(", "):"Missing"
+ const anchors=Object.entries(c.anchors),bad=anchors.filter(([k,v])=>v.delta===null||v.delta>1)
+ main.querySelector("#audit").innerHTML='<p>'+c.width+' × '+c.height+' · '+c.difference+'% of crop pixels differ by more than 12 channel levels · '+bad.length+' missing or displaced anchors over 1 px · '+c.controls+' reference controls</p><p>Differences include the caret, scrollbars, window corners and font rasterization. A low difference does not certify behavior.</p><p>'+["electron.png","gpui.png","electron.json","gpui.json","audit.json"].map(f=>'<a href="'+c.path+'-'+f+'">'+f+'</a>').join(' &nbsp; ')+'</p>'+table(["Anchor","Electron x, y, w, h","GPUI x, y, w, h","Largest Δ"],anchors.map(([k,v])=>[k,rect(v.electron),rect(v.gpui),v.delta===null?"Missing":v.delta.toFixed(2)]))+'<h2>Visible reference icons</h2>'+table(["Icon","Bounds","Color","Stroke","Crop difference"],c.icons.map(i=>[esc(i.name),rect(i.box),esc(i.color),esc(i.stroke),i.blank?"Blank in GPUI":i.difference+"%"]))
+ }
+ render()
+}
+window.onhashchange=draw;draw()
+</script>
