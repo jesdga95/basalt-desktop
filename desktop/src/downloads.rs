@@ -1,4 +1,5 @@
 use crate::{onboarding::pick_file, state::*};
+use basalt_common::packs;
 use serde_json::{Value as V, json};
 use std::collections::{BTreeMap, HashSet};
 
@@ -81,10 +82,21 @@ impl State {
                 }
             };
             let pack = match &resume {
-                Some(name) => list(&files).iter().find(|p| p["file"] == *name),
+                Some(name) => {
+                    let mut matches =
+                        list(&files).iter().filter(|p| packs::local_name(text(&p["file"])) == Some(name.as_str()));
+                    let first = matches.next();
+                    if matches.next().is_some() {
+                        s.transfers.starting.remove(&id);
+                        s.error = format!("Cannot resume {name}. Its repository lists multiple packs with that name.");
+                        return;
+                    }
+                    first
+                }
                 None => pick_file(&files, &id),
             };
-            let Some(file) = pack.and_then(|p| p["file"].as_str()).filter(|f| !f.is_empty()) else {
+            let file = pack.map_or("", |p| text(&p["file"]));
+            let Some(name) = packs::local_name(file) else {
                 s.transfers.starting.remove(&id);
                 s.error = if resume.is_some() {
                     "The paused pack is no longer listed in its repository.".into()
@@ -94,9 +106,9 @@ impl State {
                 return;
             };
             if s.catalog(&id)["repo"] != repo
-                || s.transfers.active.contains_key(file)
-                || s.transfers.removing.contains(file)
-                || (resume.is_some() && !s.paused(file))
+                || s.transfers.active.contains_key(name)
+                || s.transfers.removing.contains(name)
+                || (resume.is_some() && !s.paused(name))
             {
                 s.transfers.starting.remove(&id);
                 return;
@@ -208,6 +220,38 @@ mod tests {
         let mut s = State::default();
         s.models = json!({"catalog":{"models":[{"id":"test","repo":"org/packs"}]},"paused":[{"file":"test-F8.basalt","done":30}]});
         s
+    }
+    #[test]
+    fn nested_packs_use_local_names_and_send_the_full_remote_path() {
+        for (resume, expected) in [(None, "v/test-NVFP4.basalt"), (Some("test-F8.basalt".into()), "v/test-F8.basalt")] {
+            let mut s = sample();
+            s.get_pack("test".into(), resume);
+            s.receive(json!({"id":1,"reply":{"ok":true,"value":[
+                {"file":"v/other-NVFP4.basalt"},{"file":"nvfp4/test-F16.basalt"},
+                {"file":"v/test-F8.basalt"},{"file":"v/test-NVFP4.basalt"}
+            ]}}));
+            assert_eq!(s.outbox[1]["args"][2]["file"], expected);
+        }
+    }
+    #[test]
+    fn nested_pack_already_downloading_is_not_started_again() {
+        let mut s = sample();
+        s.get_pack("test".into(), None);
+        s.transfer_event(&json!({"id":"test-F8.basalt","state":"running"}));
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":[{"file":"v/test-F8.basalt"}]}}));
+        assert_eq!(s.outbox.len(), 1);
+        assert!(s.transfers.starting.is_empty());
+    }
+    #[test]
+    fn ambiguous_nested_resume_never_guesses_the_remote_path() {
+        let mut s = sample();
+        s.get_pack("test".into(), Some("test-F8.basalt".into()));
+        s.receive(
+            json!({"id":1,"reply":{"ok":true,"value":[{"file":"v/test-F8.basalt"},{"file":"w/test-F8.basalt"}]}}),
+        );
+        assert_eq!(s.outbox.len(), 1);
+        assert!(s.error.contains("multiple"));
+        assert!(s.transfers.starting.is_empty());
     }
     #[test]
     fn resume_never_substitutes_another_pack() {

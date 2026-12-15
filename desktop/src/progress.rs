@@ -20,16 +20,26 @@ impl Part {
         let label = text(&lane["label"]);
         let label = if label.starts_with("CUDA") { format!("NVIDIA {label}") } else { label.to_owned() };
         let done = lane["state"] == "done";
+        let damaged = lane["damaged"] == true;
+        let verifying = lane["state"] == "verifying";
         let total = number(&lane["total"]);
         let count = number(&lane["done"]);
-        let fraction = if done {
+        let fraction = if damaged {
+            0.
+        } else if done {
             1.
         } else if total > 0. {
             (count / total).clamp(0., 1.) as f32
         } else {
             0.
         };
-        let detail = if done {
+        let detail = if damaged {
+            "Verification failed".into()
+        } else if verifying {
+            "Verifying".into()
+        } else if lane["state"] == "failed" {
+            "Failed".into()
+        } else if done {
             if lane["detail"] == "Already installed" { "Already installed".into() } else { "Done".into() }
         } else {
             match text(&lane["step"]) {
@@ -41,7 +51,7 @@ impl Part {
                 }
             }
         };
-        Self { label, detail, fraction, done, waiting: false, loading: false }
+        Self { label, detail, fraction, done, waiting: false, loading: verifying }
     }
 }
 
@@ -133,6 +143,19 @@ mod tests {
         assert!(setup.parts()[3].loading);
         setup.progress["state"] = json!("done");
         assert!(setup.parts()[3].done);
+    }
+    #[test]
+    fn a_full_download_still_needs_verification() {
+        let mut lane = json!({"state":"verifying","done":100,"total":100});
+        let part = Part::transfer(&lane);
+        assert!(part.loading && !part.done);
+        assert_eq!(part.detail, "Verifying");
+        lane["state"] = json!("failed");
+        lane["damaged"] = json!(true);
+        let part = Part::transfer(&lane);
+        assert_eq!(part.fraction, 0.);
+        assert_eq!(part.detail, "Verification failed");
+        assert!(!part.done && !part.loading);
     }
     #[test]
     fn already_installed_engine_has_no_model_step() {

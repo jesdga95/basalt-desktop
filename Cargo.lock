@@ -749,6 +749,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
+ "basalt-common",
  "base64 0.22.1",
  "chrono",
  "curve25519-dalek",
