@@ -1,5 +1,6 @@
 use crate::state::*;
 use Page::*;
+use basalt_common::packs;
 use serde_json::{Value as V, json};
 
 #[derive(Default)]
@@ -76,15 +77,7 @@ impl Setup {
     }
 }
 pub fn pick_file<'a>(files: &'a V, model: &str) -> Option<&'a V> {
-    let all = list(files);
-    let mine = |f: &&V| text(&f["file"]).to_lowercase().starts_with(&model.to_lowercase());
-    let nv = |f: &&V| text(&f["file"]).to_lowercase().contains("nvfp4");
-    all.iter()
-        .filter(mine)
-        .find(nv)
-        .or_else(|| all.iter().find(mine))
-        .or_else(|| all.iter().find(nv))
-        .or_else(|| all.first())
+    packs::pick(list(files), model, |f| text(&f["file"]))
 }
 impl State {
     pub fn discover(&mut self) {
@@ -295,9 +288,10 @@ impl State {
         }
         if self.local_pack(id).is_none()
             && let Some(f) = pick_file(&self.setup.files, id)
+            && let Some(name) = packs::local_name(text(&f["file"]))
         {
             let done =
-                list(&self.models["paused"]).iter().find(|p| p["file"] == f["file"]).map_or(0., |p| number(&p["done"]));
+                list(&self.models["paused"]).iter().find(|p| p["file"] == name).map_or(0., |p| number(&p["done"]));
             n += (number(&f["size"]) - done).max(0.);
         }
         n
@@ -404,8 +398,14 @@ mod tests {
     fn prefers_the_models_own_pack_and_counts_partial_bytes() {
         let mut s = State::default();
         s.setup.choices = json!({"setups":[{"model":"Q"}]});
-        s.setup.files = json!([{"file":"A-NVFP4","size":50},{"file":"Q","size":30},{"file":"Q-NVFP4","size":20}]);
-        s.models = json!({"paused":[{"file":"Q-NVFP4","done":3}]});
-        assert_eq!(s.download_bytes(), 17.);
+        s.setup.files = json!([
+            {"file":"v/A-NVFP4.basalt","size":7_000_000_000u64},
+            {"file":"nvfp4/Q-F8.basalt","size":30_000_000_000u64},
+            {"file":"v/Q-NVFP4.basalt","size":18_000_000_000u64}
+        ]);
+        s.engine = json!({"cuda":true});
+        assert_eq!(s.download_bytes(), 18_000_000_000.);
+        s.models = json!({"paused":[{"file":"Q-NVFP4.basalt","done":3_000_000_000u64}]});
+        assert_eq!(s.download_bytes(), 15_000_000_000.);
     }
 }

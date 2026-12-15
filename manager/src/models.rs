@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::events::Hub;
 use crate::settings::ModelDir;
-use basalt_common::fetch;
+use basalt_common::{fetch, packs};
 
 #[derive(Debug, Serialize, Clone)]
 pub struct LocalPack {
@@ -157,17 +157,8 @@ pub fn parse_tree(tree: &Value, revision: &str) -> Vec<RemoteFile> {
         .collect()
 }
 
-/// The pack of `model` among a repo's files: the file names that start with the model's id, the NVFP4 one first. A repo
-/// that holds one model's packs only (no name starts with the id) falls back to its NVFP4 file, then its first.
 pub fn pick_file(files: &[RemoteFile], model: &str) -> Option<RemoteFile> {
-    let id = model.to_ascii_lowercase();
-    let mine: Vec<&RemoteFile> =
-        files.iter().filter(|f| safe_name(&f.file).is_some_and(|n| n.to_ascii_lowercase().starts_with(&id))).collect();
-    let pool: Vec<&RemoteFile> = if mine.is_empty() { files.iter().collect() } else { mine };
-    pool.iter()
-        .find(|f| safe_name(&f.file).is_some_and(|n| n.to_ascii_lowercase().contains("nvfp4")))
-        .or(pool.first())
-        .map(|f| (*f).clone())
+    packs::pick(files, model, |f| &f.file).cloned()
 }
 
 pub async fn remote_files(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
@@ -201,12 +192,6 @@ pub struct Downloads {
     running: Mutex<HashMap<String, Download>>,
 }
 
-/// A safe file name inside a repo: no parent folders or absolute paths.
-pub(crate) fn safe_name(file: &str) -> Option<&str> {
-    let name = Path::new(file).file_name()?.to_str()?;
-    (name.ends_with(".basalt") && !name.starts_with('.')).then_some(name)
-}
-
 impl Downloads {
     /// Start (or resume) a download; its progress goes to the hub as `download` events.
     pub fn start(
@@ -218,7 +203,8 @@ impl Downloads {
         into: PathBuf,
         free_mib: Option<u64>,
     ) -> Result<String, String> {
-        let name = safe_name(&remote.file).ok_or(format!("{} is not a .basalt file name", remote.file))?.to_string();
+        let name =
+            packs::local_name(&remote.file).ok_or(format!("{} is not a .basalt file name", remote.file))?.to_string();
         let dest = into.join(&name);
         if dest.exists() {
             return Err(format!("{} is already downloaded", dest.display()));
@@ -312,7 +298,7 @@ pub fn partials(dir: &Path) -> Vec<(String, u64)> {
 /// Throw away a paused download of `file` (its partial files), only inside the writable folder.
 pub fn discard_partial(dirs: &[ModelDir], file: &str) -> Result<(), String> {
     let dir = writable_dir(dirs).ok_or("no writable models folder")?;
-    let name = safe_name(file).ok_or(format!("{file} is not a .basalt file name"))?;
+    let name = packs::local_name(file).ok_or(format!("{file} is not a .basalt file name"))?;
     basalt_common::fetch::discard(&dir.path.join(name));
     Ok(())
 }
@@ -320,7 +306,7 @@ pub fn discard_partial(dirs: &[ModelDir], file: &str) -> Result<(), String> {
 /// Delete a pack, only inside the writable folder.
 pub fn delete(dirs: &[ModelDir], file: &str) -> Result<(), String> {
     let dir = writable_dir(dirs).ok_or("no writable models folder")?;
-    let name = safe_name(file).ok_or(format!("{file} is not a .basalt file name"))?;
+    let name = packs::local_name(file).ok_or(format!("{file} is not a .basalt file name"))?;
     let path = dir.path.join(name);
     if !path.exists() {
         return Err(format!("{name} is not in the writable models folder {}", dir.path.display()));

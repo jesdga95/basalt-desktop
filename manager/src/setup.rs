@@ -220,7 +220,7 @@ async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
                 .ok_or(format!("{repo} has no .basalt file for {}", setup.model))?;
             let into = models::writable_dir(&dirs).ok_or("no writable models folder in manager.json")?.path.clone();
             std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
-            let name = models::safe_name(&file.file).ok_or("invalid pack name")?;
+            let name = basalt_common::packs::local_name(&file.file).ok_or("invalid pack name")?;
             let left = file.size.saturating_sub(basalt_common::fetch::have(&into.join(name)));
             lanes.push(Lane {
                 id: name.to_owned(),
