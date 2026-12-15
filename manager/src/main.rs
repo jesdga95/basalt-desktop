@@ -132,9 +132,18 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         releases: Default::default(),
         setup: Default::default(),
         speeds: Default::default(),
+        speeds_gate: Default::default(),
         hardware: Default::default(),
     });
     sample::spawn(app.clone());
+    // the community speeds the welcome shows come from the network on a machine with no engine yet: fetch them now,
+    // while the install and the pairing still run, so the first screen after them does not wait for GitHub
+    tokio::spawn({
+        let app = app.clone();
+        async move {
+            api::speeds(&app).await;
+        }
+    });
     let tls = axum_server::tls_rustls::RustlsConfig::from_der(vec![id.cert_der], id.key_der)
         .await
         .map_err(|e| e.to_string())?;

@@ -43,6 +43,8 @@ pub struct App {
     pub setup: crate::setup::Progress,
     /// The speeds from the community runs, and when they were read (an empty answer is asked again after ten minutes).
     pub speeds: std::sync::Mutex<Option<(std::time::Instant, Arc<Vec<crate::runs::Speed>>)>>,
+    /// Held while the speeds are being fetched, so the start-up fetch and a request share one fetch.
+    pub speeds_gate: tokio::sync::Mutex<()>,
     /// The box's hardware now (sample.rs): the Engine page and Salty read it.
     pub hardware: crate::sample::Sampler,
 }
@@ -857,10 +859,18 @@ async fn proxy(State(app): S, method: Method, req: Request) -> Response {
 /// Chat speeds per model and card from Basalt's community runs: the installed engine's docs when there is one,
 /// else the newest release's run files, fetched once as data. Empty when neither is reachable: no number then.
 pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
-    if let Some((at, v)) = &*app.speeds.lock().unwrap() {
-        if !v.is_empty() || at.elapsed() < std::time::Duration::from_secs(600) {
-            return v.clone();
-        }
+    let fresh = || {
+        app.speeds.lock().unwrap().as_ref().and_then(|(at, v)| {
+            (!v.is_empty() || at.elapsed() < std::time::Duration::from_secs(600)).then(|| v.clone())
+        })
+    };
+    if let Some(v) = fresh() {
+        return v;
+    }
+    // one fetch at a time: a request that arrives while the start-up fetch runs waits for it and reads its answer
+    let _gate = app.speeds_gate.lock().await;
+    if let Some(v) = fresh() {
+        return v;
     }
     // the installed engine's own run files when its archive ships them; release archives may not, so then the runs
     // of that engine's tag (or the newest release before one is installed) are fetched as plain data
@@ -872,18 +882,21 @@ pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
     if runs.is_empty() {
         // every model the catalog lists, so Models has a speed for each, not only the ones the welcome offers
         let mut slugs: Vec<String> = crate::recommend::model_ids().iter().map(|m| m.to_lowercase()).collect();
-        for m in catalog(app).await["models"].as_array().into_iter().flatten() {
+        // the catalog and the release list do not depend on each other: ask both at once
+        let (cat, newest) = tokio::join!(catalog(app), async {
+            match &installed {
+                Some((t, _)) => Some(t.clone()),
+                None => release_list(app).await.ok().and_then(|l| l.first().map(|r| r.tag.clone())),
+            }
+        });
+        for m in cat["models"].as_array().into_iter().flatten() {
             if let Some(id) = m["id"].as_str().map(str::to_lowercase).filter(|id| !slugs.contains(id)) {
                 slugs.push(id);
             }
         }
         let repo = app.settings.read().unwrap().engine_repo.clone();
         let root = app.paths.root.join("community-runs");
-        let tag = match installed {
-            Some((t, _)) => Some(t),
-            None => release_list(app).await.ok().and_then(|l| l.first().map(|r| r.tag.clone())),
-        };
-        match tag {
+        match newest {
             Some(tag) => {
                 match crate::runs::fetch(
                     &app.http,
@@ -979,6 +992,7 @@ mod tests {
             releases: Default::default(),
             setup: Default::default(),
             speeds: Default::default(),
+            speeds_gate: Default::default(),
             hardware: Default::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
