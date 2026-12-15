@@ -945,7 +945,7 @@ async fn speeds_route(State(app): S) -> R {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -972,7 +972,7 @@ mod tests {
     }
 
     /// A Manager on a loopback port with one paired device; returns its URL, the owner token and the device token.
-    async fn serve_for_test(dir: &std::path::Path) -> (String, String, String) {
+    pub(crate) async fn serve_for_test(dir: &std::path::Path) -> (String, String, String) {
         basalt_common::fetch::install_tls_provider();
         let paths = Paths::new(dir.to_path_buf());
         let devices = Devices::load(&paths, "owner-secret".into()).unwrap();

@@ -1,5 +1,6 @@
 //! One-click setup: the engine, cuBLAS and the model pack fetched at the same time, then the config written, the engine
-//! started and its model loaded. It runs here rather than in the app, so a closed window does not stop it and a
+//! started and its model loaded. An engine-only setup fetches just the engine and cuBLAS (or finds them already there)
+//! and writes nothing else. It runs here rather than in the app, so a closed window does not stop it and a
 //! remote machine sets itself up the same way. `GET /m/v1/setup` answers where it is; `setup` events carry each change.
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,8 +51,14 @@ async fn status(State(app): State<Arc<App>>) -> Json<Value> {
 #[derive(Deserialize)]
 struct Body {
     /// The index of the recommended setup, as `/m/v1/recommend` lists them.
-    setup: usize,
+    setup: Option<usize>,
+    /// Set up the engine and its NVIDIA libraries only: no model, no config entry, nothing started.
+    #[serde(default)]
+    engine_only: bool,
 }
+
+/// The detail of a lane whose piece was already on the machine.
+const PRESENT: &str = "Already installed";
 
 struct Lane {
     id: String,
@@ -61,6 +68,11 @@ struct Lane {
 }
 
 async fn start(State(app): State<Arc<App>>, Json(b): Json<Body>) -> Response {
+    let index = match (b.setup, b.engine_only) {
+        (Some(i), false) => Some(i),
+        (None, true) => None,
+        _ => return err(StatusCode::BAD_REQUEST, "give either a setup index or engine_only, not both and not neither"),
+    };
     let before = {
         let mut cur = app.setup.0.lock().unwrap();
         if cur["state"] == "running" {
@@ -68,12 +80,16 @@ async fn start(State(app): State<Arc<App>>, Json(b): Json<Body>) -> Response {
         }
         std::mem::replace(&mut *cur, json!({"state": "running", "step": "plan", "lanes": []}))
     };
-    match plan(&app, b.setup).await {
+    match plan(&app, index).await {
         Ok(p) => {
             let snap = json!({
                 "state": "running", "step": "fetch", "model": p.model_name, "alias": p.alias, "error": null,
-                "lanes": p.lanes.iter().map(|l| json!({"id": l.id, "label": l.label, "detail": l.detail, "done": 0,
-                                                        "total": l.total, "state": "running"})).collect::<Vec<_>>(),
+                "engine_only": p.setup.is_none(), "already": p.setup.is_none() && p.engine.is_none() && !p.cuda,
+                "lanes": p.lanes.iter().map(|l| {
+                    let have = l.detail == PRESENT;
+                    json!({"id": l.id, "label": l.label, "detail": l.detail, "done": if have { l.total } else { 0 }, "total": l.total,
+                           "state": if have { "done" } else { "running" }})
+                }).collect::<Vec<_>>(),
             });
             publish(&app, snap.clone());
             let app2 = app.clone();
@@ -88,9 +104,12 @@ async fn start(State(app): State<Arc<App>>, Json(b): Json<Body>) -> Response {
 }
 
 struct Plan {
-    setup: crate::recommend::Setup,
-    alias: String,
-    model_name: String,
+    /// None for an engine-only setup.
+    setup: Option<crate::recommend::Setup>,
+    alias: Option<String>,
+    model_name: Option<String>,
+    /// The cuBLAS archive is to be fetched.
+    cuda: bool,
     /// The pack on disk, or the one to download into `into`.
     local: Option<std::path::PathBuf>,
     remote: Option<(String, models::RemoteFile, std::path::PathBuf)>,
@@ -98,21 +117,23 @@ struct Plan {
     lanes: Vec<Lane>,
 }
 
-/// Decide what to fetch, and refuse up front what cannot work: no engine for this machine, or too little disk.
-async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
-    let machine = api::probe().await;
-    let setup = api::recommend_for(app, &machine).await.into_iter().nth(index).ok_or(format!("no setup {index}"))?;
-    if setup.fit == "no" {
-        return Err(format!("{} does not fit this machine: {}", setup.model, setup.fit_note));
-    }
-    let catalog = api::catalog(app).await;
-    let entry = catalog["models"].as_array().into_iter().flatten().find(|m| m["id"] == setup.model.as_str());
-    let model_name = entry.and_then(|m| m["name"].as_str()).unwrap_or(&setup.model).to_string();
-    let dirs = app.settings.read().unwrap().model_dirs.clone();
-    let local = models::local_found(&dirs, &catalog).into_iter().find(|l| l.model.as_deref() == Some(&setup.model));
-    let mut lanes = Vec::new();
-    let mut need: u64 = 0;
-    let engine = if install::active(&app.paths).is_some() {
+/// The engine and cuBLAS lanes: what is missing is fetched. An engine-only setup also lists what is already there as
+/// finished lanes, so the screen can say it checked them.
+async fn engine_lanes(
+    app: &Arc<App>,
+    lanes: &mut Vec<Lane>,
+    need: &mut u64,
+    listed: bool,
+) -> Result<Option<(String, crate::engine::source::Asset)>, String> {
+    let engine = if let Some((tag, _)) = install::active(&app.paths) {
+        if listed {
+            lanes.push(Lane {
+                id: format!("engine-{tag}"),
+                label: format!("Engine {tag}"),
+                detail: PRESENT.into(),
+                total: 0,
+            });
+        }
         None
     } else {
         let rels = api::release_list(app).await.map_err(|e| e.1)?;
@@ -124,7 +145,7 @@ async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
             detail: asset.name.clone(),
             total: asset.size,
         });
-        need += asset.size * 3;
+        *need += asset.size * 3;
         Some((rel.tag, asset))
     };
     if cuda::ready(&app.paths).is_none() {
@@ -135,8 +156,35 @@ async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
             detail: format!("cuBLAS {} from NVIDIA", cuda::VERSION),
             total: size,
         });
-        need += size * 3;
+        *need += size * 3;
+    } else if listed {
+        lanes.push(Lane { id: "cuda".into(), label: "CUDA libraries".into(), detail: PRESENT.into(), total: 0 });
     }
+    Ok(engine)
+}
+
+/// Decide what to fetch, and refuse up front what cannot work: no engine for this machine, or too little disk. No index
+/// plans the engine and cuBLAS alone.
+async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
+    let mut lanes = Vec::new();
+    let mut need: u64 = 0;
+    let Some(index) = index else {
+        let engine = engine_lanes(app, &mut lanes, &mut need, true).await?;
+        let cuda = cuda::ready(&app.paths).is_none();
+        return Ok(Plan { setup: None, alias: None, model_name: None, cuda, local: None, remote: None, engine, lanes });
+    };
+    let machine = api::probe().await;
+    let setup = api::recommend_for(app, &machine).await.into_iter().nth(index).ok_or(format!("no setup {index}"))?;
+    if setup.fit == "no" {
+        return Err(format!("{} does not fit this machine: {}", setup.model, setup.fit_note));
+    }
+    let catalog = api::catalog(app).await;
+    let entry = catalog["models"].as_array().into_iter().flatten().find(|m| m["id"] == setup.model.as_str());
+    let model_name = entry.and_then(|m| m["name"].as_str()).unwrap_or(&setup.model).to_string();
+    let dirs = app.settings.read().unwrap().model_dirs.clone();
+    let local = models::local_found(&dirs, &catalog).into_iter().find(|l| l.model.as_deref() == Some(&setup.model));
+    let engine = engine_lanes(app, &mut lanes, &mut need, false).await?;
+    let cuda = cuda::ready(&app.paths).is_none();
     let remote = match &local {
         Some(_) => None,
         None => {
@@ -172,7 +220,16 @@ async fn plan(app: &Arc<App>, index: usize) -> Result<Plan, String> {
         }
     };
     let alias = crate::recommend::alias(&setup.model);
-    Ok(Plan { setup, alias, model_name, local: local.map(|l| l.path), remote, engine, lanes })
+    Ok(Plan {
+        setup: Some(setup),
+        alias: Some(alias),
+        model_name: Some(model_name),
+        cuda,
+        local: local.map(|l| l.path),
+        remote,
+        engine,
+        lanes,
+    })
 }
 
 fn publish(app: &App, v: Value) {
@@ -214,13 +271,13 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
         });
     }
     let model_path = match (&p.local, &p.remote) {
-        (Some(path), _) => path.clone(),
+        (Some(path), _) => Some(path.clone()),
         (None, Some((repo, file, into))) => {
             let free = crate::hw::free_mib_at(&api::probe().await, into);
             app.downloads.start(app.http.clone(), app.hub.clone(), repo.clone(), file.clone(), into.clone(), free)?;
-            into.join(&file.file)
+            Some(into.join(&file.file))
         }
-        (None, None) => return Err("no model to set up".into()),
+        (None, None) => None,
     };
     while snap["lanes"].as_array().is_some_and(|l| l.iter().any(|x| x["state"] != "done")) {
         let ev = match tokio::time::timeout(Duration::from_secs(120), rx.recv()).await {
@@ -264,6 +321,8 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
         }
         publish(app, snap.clone());
     }
+    // an engine-only setup ends with the engine and its libraries in place: no config entry, nothing started
+    let (Some(setup), Some(alias), Some(model_path)) = (&p.setup, &p.alias, model_path) else { return Ok(()) };
     snap["step"] = json!("config");
     publish(app, snap.clone());
     // one absolute path, written once: the config resolves a relative one against its own folder
@@ -271,14 +330,10 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
     let st = api::store(app);
     let current = st.read()?;
     let value: Value = serde_json::from_str(&crate::config::strip_comments(&current)).unwrap_or(json!({}));
-    let text = serde_json::to_string_pretty(&crate::recommend::apply(
-        &value,
-        &p.setup,
-        &model_path.display().to_string(),
-        &p.alias,
-    ))
-    .map_err(|e| e.to_string())?
-        + "\n";
+    let text =
+        serde_json::to_string_pretty(&crate::recommend::apply(&value, setup, &model_path.display().to_string(), alias))
+            .map_err(|e| e.to_string())?
+            + "\n";
     st.write(&text, api::schema(app).as_ref()).map_err(|problems| {
         let details = problems.iter().map(|x| x.message.clone()).collect::<Vec<_>>().join("; ");
         app.hub.log("manager", &format!("setup: the config has problems: {details}"));
@@ -298,4 +353,86 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
     snap["step"] = json!("load");
     publish(app, snap.clone());
     app.sup.wait_healthy(LOAD_TIMEOUT).await
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::api::tests::serve_for_test;
+    use crate::engine::{cuda, install, source};
+    use crate::settings::Paths;
+    use serde_json::{json, Value};
+
+    async fn post(url: &str, owner: &str, body: Value) -> reqwest::Response {
+        basalt_common::fetch::client()
+            .post(format!("{url}/m/v1/setup"))
+            .bearer_auth(owner)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn finished(url: &str, owner: &str) -> Value {
+        let c = basalt_common::fetch::client();
+        for _ in 0..100 {
+            let v: Value =
+                c.get(format!("{url}/m/v1/setup")).bearer_auth(owner).send().await.unwrap().json().await.unwrap();
+            if v["state"] != "running" {
+                return v;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the setup did not finish");
+    }
+
+    #[tokio::test]
+    async fn a_setup_needs_a_model_or_engine_only_and_never_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, owner, _) = serve_for_test(dir.path()).await;
+        for body in [json!({}), json!({"setup": 0, "engine_only": true}), json!({"setup": null, "engine_only": false})]
+        {
+            assert_eq!(post(&url, &owner, body).await.status(), 400);
+        }
+        // a refused request leaves the setup idle
+        assert_eq!(finished(&url, &owner).await["state"], "idle");
+    }
+
+    #[tokio::test]
+    async fn an_engine_only_setup_on_a_machine_that_has_both_checks_and_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, owner, _) = serve_for_test(dir.path()).await;
+        let paths = Paths::new(dir.path().to_path_buf());
+        let eng = paths.engines().join("v0.7.4");
+        let bin = source::engine_binary(&eng);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "x").unwrap();
+        install::activate(&paths, "v0.7.4").unwrap();
+        std::fs::create_dir_all(cuda::dir(&paths)).unwrap();
+        std::fs::write(cuda::dir(&paths).join(".complete"), "").unwrap();
+
+        let r = post(&url, &owner, json!({"engine_only": true})).await;
+        assert_eq!(r.status(), 200);
+        let done = finished(&url, &owner).await;
+        assert_eq!(done["state"], "done");
+        assert_eq!(done["step"], "ready");
+        assert_eq!(done["engine_only"], true);
+        assert_eq!(done["already"], true);
+        assert!(done["model"].is_null() && done["alias"].is_null());
+        let lanes = done["lanes"].as_array().unwrap();
+        assert_eq!(
+            lanes.iter().map(|l| l["label"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["Engine v0.7.4", "CUDA libraries"]
+        );
+        assert!(lanes.iter().all(|l| l["state"] == "done" && l["detail"] == "Already installed"));
+        // no model entry and no engine start
+        assert!(!paths.config().exists());
+        let c = basalt_common::fetch::client();
+        let st: Value =
+            c.get(format!("{url}/m/v1/server")).bearer_auth(&owner).send().await.unwrap().json().await.unwrap();
+        assert_ne!(st["state"], "running");
+        assert_ne!(st["state"], "starting");
+        // it can run again
+        assert_eq!(post(&url, &owner, json!({"engine_only": true})).await.status(), 200);
+        assert_eq!(finished(&url, &owner).await["state"], "done");
+    }
 }
