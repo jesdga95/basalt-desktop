@@ -166,7 +166,17 @@ impl Supervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(false);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", argv[0]))?;
+        #[cfg(windows)]
+        let job = match engine_job(&child) {
+            Ok(job) => job,
+            Err(e) => {
+                let _ = child.start_kill();
+                return Err(format!("could not supervise the engine: {e}"));
+            }
+        };
         {
             let mut st = self.status.lock().unwrap();
             st.pid = child.id();
@@ -193,6 +203,8 @@ impl Supervisor {
         let me = self.clone();
         tokio::spawn(async move {
             let status = child.wait().await;
+            #[cfg(windows)]
+            drop(job);
             let stopping = me.status().state == State::Stopping;
             match status {
                 Ok(s) if s.success() || stopping => me.set(State::Stopped, None),
@@ -374,7 +386,9 @@ fn terminate(pid: u32, force: bool) {
 
 #[cfg(windows)]
 fn terminate(pid: u32, force: bool) {
+    use std::os::windows::process::CommandExt;
     let mut c = std::process::Command::new("taskkill");
+    c.creation_flags(0x08000000);
     c.args(["/PID", &pid.to_string(), "/T"]);
     if force {
         c.arg("/F");
@@ -511,4 +525,53 @@ mod tests {
         assert_eq!(argv[argv.len() - 4..], ["--host", "0.0.0.0", "--port", "8080"]);
         assert!(!argv.contains(&"--api-key-file".to_string()));
     }
+}
+
+/// Windows can terminate the Manager without running its shutdown future.
+/// Hold a private job for the engine and its workers until the engine exits.
+#[cfg(windows)]
+fn engine_job(child: &tokio::process::Child) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::io::Error;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+
+    let process = child.raw_handle().ok_or_else(|| Error::other("engine already exited"))?;
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: the job is unnamed and non-inheritable. Transfer its only handle to OwnedHandle.
+    // The child owns the borrowed process handle and limits lives through SetInformationJobObject.
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return Err(Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        if SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), process) == 0
+        {
+            return Err(Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn closing_the_engine_job_stops_its_process() {
+    let mut child = tokio::process::Command::new("ping.exe")
+        .args(["-t", "127.0.0.1"])
+        .creation_flags(0x08000000)
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let job = engine_job(&child).unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    drop(job);
+    tokio::time::timeout(Duration::from_secs(5), child.wait()).await.unwrap().unwrap();
 }
