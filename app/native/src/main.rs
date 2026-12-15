@@ -41,6 +41,8 @@ const FIELDS: &[(&str, &str)] = &[
     ("code0", ""),
     ("code1", ""),
     ("code2", ""),
+    ("edit-message", "Edit your question"),
+    ("edit-salty", "Edit your question"),
     ("message", "Message Basalt"),
     ("salty", "Ask Salty"),
     ("config", ""),
@@ -110,7 +112,7 @@ impl Desktop {
         for &(key, hint) in FIELDS {
             let field = cx.new(|cx| {
                 let mut input = Input::new(cx);
-                input.set_multiline(matches!(key, "message" | "salty" | "config"));
+                input.set_multiline(matches!(key, "edit-message" | "edit-salty" | "message" | "salty" | "config"));
                 if CODES.contains(&key) {
                     input.replace_on_paste();
                 }
@@ -151,6 +153,7 @@ impl Desktop {
                         }
                     }
                     InputEvent::Submit => match key {
+                        "edit-message" | "edit-salty" => ui.s.submit_edit(key == "edit-salty"),
                         "message" | "salty" => ui.s.send(key == "salty"),
                         "reason" | "prefix" | "salty-reason" | "salty-prefix" => ui.s.submit_approval_field(key),
                         "query" => ui.s.open_result(ui.s.search.selected),
@@ -158,6 +161,9 @@ impl Desktop {
                         "config" => ui.s.check_config(),
                         _ => ui.s.advance(),
                     },
+                    InputEvent::Escape if key == "edit-message" || key == "edit-salty" => {
+                        ui.s.cancel_edit(key == "edit-salty")
+                    }
                     InputEvent::Escape => ui.back(),
                     InputEvent::Navigate(down) => {
                         if key == "query" {

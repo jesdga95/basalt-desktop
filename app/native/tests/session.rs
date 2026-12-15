@@ -109,6 +109,21 @@ fn local_machine_to_approval() {
     wait(&mut s, "streamed greeting", |s| {
         !s.chat.streaming && s.chat.turns.iter().any(|v| text(&v["content"]).contains("Hello from the fake engine"))
     });
+    s.fields.insert("message", "draft".into());
+    s.begin_edit(false, 0);
+    assert!(!s.can_edit_send(false));
+    s.fields.insert("edit-message", "hello again".into());
+    s.submit_edit(false);
+    wait(&mut s, "replace attached question", |s| {
+        !s.chat.streaming && s.chat.turns.len() == 2 && s.chat.turns[0]["content"] == "hello again"
+    });
+    assert_eq!(s.chat.turns[0]["files"][0]["name"], "greet.txt");
+    s.regenerate(false, 1);
+    assert!(s.chat.streaming);
+    wait(&mut s, "regenerate with original attachment", |s| {
+        !s.chat.streaming && s.chat.turns.len() == 2 && s.chat.turns[0]["files"][0]["name"] == "greet.txt"
+    });
+    assert_eq!(s.field("message"), "draft");
     s.fields.insert("message", "[diff]".into());
     s.send(false);
     wait(&mut s, "streamed diff fence", |s| {

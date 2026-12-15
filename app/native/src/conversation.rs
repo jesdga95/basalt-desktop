@@ -1,5 +1,5 @@
 use super::{shell::*, *};
-use basalt_desktop::chat::held;
+use basalt_desktop::chat::{edit_key, held};
 fn toggle(key: String, s: &mut State) {
     let enabled = s.data(&key) != true;
     s.cache.insert(key, json!(enabled));
@@ -65,6 +65,23 @@ impl Desktop {
         if mine && !list(&t["files"]).is_empty() {
             d = d.child(attachments::sent(list(&t["files"]), &format!("{}-{i}", c.id), cx))
         }
+        if mine && c.edit == Some(i) {
+            let key = edit_key(salty);
+            return d.child(div().w_full().child(self.field(key))).child(
+                row()
+                    .flex_wrap()
+                    .child(label("Sending again replaces the reply and everything after it.", 13., SOFT))
+                    .child(action(cx, ("cancel-edit", salty as usize), control("", "Cancel"), move |s| {
+                        s.cancel_edit(salty)
+                    }))
+                    .child(if self.s.can_edit_send(salty) {
+                        action(cx, ("submit-edit", salty as usize), control("", "Send"), move |s| s.submit_edit(salty))
+                            .into_any_element()
+                    } else {
+                        label("Send", 14., SOFT).into_any_element()
+                    }),
+            );
+        }
         if !thought.is_empty() {
             d = d
                 .child(action(
@@ -83,7 +100,7 @@ impl Desktop {
             if t["command"].is_string() {
                 d = d.child(code_block(&format!("{}\n{}", text(&t["command"]), text(&t["output"]))))
             }
-        } else if !content.is_empty() || mine {
+        } else if !content.is_empty() || mine || t["error"].is_string() || t["stopped"] == true {
             d = d
                 .child(if mine {
                     label(content.clone(), 15., FG)
@@ -105,12 +122,21 @@ impl Desktop {
                                     cx.write_to_clipboard(ClipboardItem::new_string(content.clone()))
                                 }),
                         )
-                        .when(mine && !salty && !c.streaming, |d| {
-                            d.child(action(cx, ("edit", i), control("edit", ""), move |s| {
-                                s.chat.edit = Some(i);
-                                s.fields.insert("message", text(&s.chat.turns[i]["content"]).to_owned());
-                                s.focus = Some("message")
-                            }))
+                        .when(mine && !c.streaming && c.queued.is_none(), |d| {
+                            d.child(action(
+                                cx,
+                                (if salty { "salty-edit" } else { "edit" }, i),
+                                control("edit", ""),
+                                move |s| s.begin_edit(salty, i),
+                            ))
+                        })
+                        .when(!mine && !c.streaming && c.queued.is_none(), |d| {
+                            d.child(action(
+                                cx,
+                                (if salty { "salty-regen" } else { "regen" }, i),
+                                control("redo", ""),
+                                move |s| s.regenerate(salty, i),
+                            ))
                         })
                         .when(!mine && !salty && !c.streaming, |d| {
                             d.child(action(cx, ("branch", i), control("fork", ""), move |s| {
@@ -260,12 +286,6 @@ impl Desktop {
                     control("folder", text(&c.folder["name"]).to_owned()),
                     |s| s.picker("folder"),
                 )))
-            })
-            .when(c.edit.is_some(), |d| {
-                d.child(button(cx, "Cancel edit", |s| {
-                    s.chat.edit = None;
-                    s.fields.remove("message");
-                }))
             })
             .child(
                 col()

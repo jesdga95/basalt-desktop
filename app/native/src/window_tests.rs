@@ -186,3 +186,28 @@ fn paste_image_in_composer_keeps_draft_text(cx: &mut TestAppContext) {
         assert_eq!(s.chat.files[0]["name"], "pasted image");
     });
 }
+
+#[gpui::test]
+fn inline_edit_escape_preserves_the_composer(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.turns = vec![json!({"role":"user","content":"original"})];
+            ui.s.fields.insert("message", "unsent".into());
+            ui.s.begin_edit(false, 0);
+            ui.sync(w, cx)
+        })
+    });
+    cx.simulate_keystrokes("x");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.can_edit_send(false));
+        assert_eq!(s.field("message"), "unsent");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.chat.edit, None);
+        assert_eq!(s.field("message"), "unsent");
+    });
+}

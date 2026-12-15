@@ -14,6 +14,9 @@ pub struct Conversation {
     pub approval: crate::approvals::Approval,
     pub generation: u64,
 }
+pub fn edit_key(salty: bool) -> &'static str {
+    if salty { "edit-salty" } else { "edit-message" }
+}
 pub fn held(turns: &[V]) -> Vec<&V> {
     turns
         .iter()
@@ -70,6 +73,7 @@ impl State {
         }
         self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
         self.fields.remove("message");
+        self.fields.remove("edit-message");
         self.cache.remove("viewer");
         self.cache.remove("tree");
         self.cache.remove("git");
@@ -97,21 +101,66 @@ impl State {
     pub(crate) fn conv_mut(&mut self, salty: bool) -> &mut Conversation {
         if salty { &mut self.salty } else { &mut self.chat }
     }
+    pub fn begin_edit(&mut self, salty: bool, i: usize) {
+        let c = self.conv(salty);
+        if c.streaming || c.queued.is_some() {
+            return;
+        }
+        let Some(t) = c.turns.get(i).filter(|t| t["role"] == "user") else { return };
+        self.fields.insert(edit_key(salty), text(&t["content"]).into());
+        self.conv_mut(salty).edit = Some(i);
+        self.focus = Some(edit_key(salty));
+    }
+    pub fn cancel_edit(&mut self, salty: bool) {
+        self.conv_mut(salty).edit = None;
+        self.fields.remove(edit_key(salty));
+        self.focus = Some(if salty { "salty" } else { "message" });
+    }
+    pub fn can_edit_send(&self, salty: bool) -> bool {
+        let c = self.conv(salty);
+        let Some(t) = c.edit.and_then(|i| c.turns.get(i)) else { return false };
+        let prompt = self.field(edit_key(salty)).trim();
+        !c.streaming
+            && c.queued.is_none()
+            && t["role"] == "user"
+            && prompt != text(&t["content"]).trim()
+            && (!prompt.is_empty() || !list(&t["files"]).is_empty())
+    }
+    pub fn submit_edit(&mut self, salty: bool) {
+        if self.can_edit_send(salty) {
+            self.enqueue(salty, self.field(edit_key(salty)).trim().into(), self.conv(salty).edit);
+        }
+    }
+    pub fn regenerate(&mut self, salty: bool, i: usize) {
+        let c = self.conv(salty);
+        if c.streaming || c.turns.get(i).is_none_or(|t| t["role"] != "assistant") {
+            return;
+        }
+        if let Some(u) = c.turns[..i].iter().rposition(|t| t["role"] == "user") {
+            self.enqueue(salty, text(&c.turns[u]["content"]).into(), Some(u));
+        }
+    }
     pub fn send(&mut self, salty: bool) {
         let key = if salty { "salty" } else { "message" };
-        let prompt = self.field(key).trim().to_owned();
+        self.enqueue(salty, self.field(key).trim().into(), None);
+    }
+    fn enqueue(&mut self, salty: bool, prompt: String, from: Option<usize>) {
         let c = self.conv(salty);
-        if (prompt.is_empty() && c.files.is_empty()) || (!salty && c.folder.is_null()) || !held(&c.turns).is_empty() {
+        let files = match from {
+            Some(i) => list(&c.turns[i]["files"]),
+            None => &c.files,
+        };
+        if (prompt.is_empty() && files.is_empty()) || (!salty && c.folder.is_null()) || !held(&c.turns).is_empty() {
             return;
         }
         if c.queued.is_some() {
             self.error = "There is already a message waiting.".into();
             return;
         }
-        let mut body = json!({"text":prompt,"files":c.files,"agent":if salty{"salty"}else{"work"},
+        let mut body = json!({"text":prompt,"files":files,"agent":if salty{"salty"}else{"work"},
             "mode":if !salty&&self.field("mode")=="auto"{"auto"}else{"ask"},
             "tz_min":-chrono::Local::now().offset().local_minus_utc()/60});
-        if let Some(i) = c.edit {
+        if let Some(i) = from {
             body["from"] = json!(i)
         }
         if !salty && !self.field("think").is_empty() {
@@ -124,11 +173,14 @@ impl State {
             self.error = "Start the engine before sending a message.".into();
             return;
         }
-        self.fields.remove(key);
-        let c = self.conv_mut(salty);
-        c.files.clear();
-        c.edit = None;
-        c.queued = Some(body);
+        if from.is_none() {
+            self.fields.remove(if salty { "salty" } else { "message" });
+            self.conv_mut(salty).files.clear();
+        }
+        if self.conv(salty).edit.is_some() {
+            self.cancel_edit(salty);
+        }
+        self.conv_mut(salty).queued = Some(body);
         self.send_queued();
     }
     pub fn send_queued(&mut self) {
@@ -168,13 +220,20 @@ impl State {
     }
     pub fn restore_queue(&mut self, salty: bool) {
         let key = if salty { "salty" } else { "message" };
+        if let Some(i) = self.conv(salty).queued.as_ref().and_then(|v| v["from"].as_u64()) {
+            let v = self.conv_mut(salty).queued.take().unwrap();
+            self.begin_edit(salty, i as usize);
+            if self.conv(salty).edit.is_some() {
+                self.fields.insert(edit_key(salty), text(&v["text"]).into());
+            }
+            return;
+        }
         if !self.field(key).is_empty() {
             return;
         }
         if let Some(v) = self.conv_mut(salty).queued.take() {
             self.fields.insert(key, text(&v["text"]).into());
             self.conv_mut(salty).files = list(&v["files"]).to_vec();
-            self.conv_mut(salty).edit = v["from"].as_u64().map(|i| i as usize);
         }
     }
     fn transmit(&mut self, salty: bool) {
