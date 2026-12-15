@@ -137,7 +137,7 @@ def design_bounds(name, anchors):
     if name in ("send", "salty-submit"):
         return [x+(w-32)/2, y+(h-32)/2, 32, 32]
     if name.startswith("server-") and "server-menu" in anchors:
-        left,_,width,_ = anchors["sidebar"]
+        left,_,width,_ = anchors["machine-row"]
         menu,_,old_width,_ = anchors["server-menu"]
         return [left+x-menu, y, w+width-old_width, h]
     return rect

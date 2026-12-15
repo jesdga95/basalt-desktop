@@ -84,7 +84,9 @@ fn sidebar_menus_toggle_dismiss_and_leave_the_right_panel_open(cx: &mut TestAppC
         win.run_until_parked();
         let menu = win.debug_bounds("server-menu").unwrap();
         let sidebar = win.debug_bounds("sidebar").unwrap();
-        assert_eq!((menu.left(), menu.right()), (sidebar.left(), sidebar.right()));
+        let trigger = win.debug_bounds("machine-row").unwrap();
+        assert_eq!((menu.left(), menu.right()), (trigger.left(), trigger.right()));
+        assert_eq!(menu.size.width, sidebar.size.width - px(20.));
     }
     win.simulate_keystrokes("escape");
     win.update(|_, cx| {

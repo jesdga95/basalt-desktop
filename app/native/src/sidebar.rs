@@ -6,6 +6,7 @@ const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x74777e;
 const ICON: u32 = 0x5f6268;
 const SELECTED: u32 = 0x1e1f23;
+const SIDEBAR_INSET: f32 = 10.;
 const CHAT_HEIGHT: f32 = 39.25;
 const DOTS: f32 = 28.;
 const DOTS_TOP: f32 = (CHAT_HEIGHT - DOTS) * 0.5;
@@ -169,7 +170,7 @@ impl Desktop {
             .h_full()
             .flex_none()
             .bg(rgb(SIDE))
-            .px(px(10.))
+            .px(px(SIDEBAR_INSET))
             .pb(px(12.))
             .child(header)
             .child(nav)
@@ -465,21 +466,27 @@ impl Desktop {
             .child(div().h(px(1.)).my(px(4.)).mx(px(2.)).bg(rgb(HOVER)).flex_none())
             .when(s.can_add_local(), |d| d.child(row_for(machines.len(), None, "laptop", "Use this PC")))
             .child(row_for(machines.len() + usize::from(s.can_add_local()), None, "plus", "Add server"));
-        div().absolute().bottom(px(61.25)).left_0().w(sidebar_width(s, window)).measure("server-menu", cx).child(
-            overlays::popover(div().child(content), cx)
-                .w_full()
-                .bg(rgb(SIDE))
-                .border_1()
-                .border_color(rgb(HOVER))
-                .p(px(4.))
-                .rounded(px(6.))
-                .shadow(vec![BoxShadow {
-                    color: rgba(0x00000099).into(),
-                    offset: point(px(0.), px(12.)),
-                    blur_radius: px(28.),
-                    spread_radius: px(0.),
-                }]),
-        )
+        div()
+            .absolute()
+            .bottom(px(61.25))
+            .left(px(SIDEBAR_INSET))
+            .w(sidebar_width(s, window) - px(2. * SIDEBAR_INSET))
+            .measure("server-menu", cx)
+            .child(
+                overlays::popover(div().child(content), cx)
+                    .w_full()
+                    .bg(rgb(SIDE))
+                    .border_1()
+                    .border_color(rgb(HOVER))
+                    .p(px(4.))
+                    .rounded(px(6.))
+                    .shadow(vec![BoxShadow {
+                        color: rgba(0x00000099).into(),
+                        offset: point(px(0.), px(12.)),
+                        blur_radius: px(28.),
+                        spread_radius: px(0.),
+                    }]),
+            )
     }
     pub(super) fn sync_sidebar(&mut self, w: &mut Window) {
         let keys = &mut self.sidebar_keys;
