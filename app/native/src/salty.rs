@@ -4,31 +4,76 @@ use crate::{
 };
 use serde_json::json;
 
+#[derive(Default)]
+pub struct Greeting {
+    model: String,
+    revision: u64,
+    pending: bool,
+    pub ready: Option<[String; 2]>,
+    shown: Option<[String; 2]>,
+    pub error: Option<String>,
+}
+
+impl Greeting {
+    pub fn questions(&self) -> [&str; 2] {
+        match &self.shown {
+            Some([a, b]) => [a, b],
+            None => ["How is my server doing?", "What can I tune for this model?"],
+        }
+    }
+}
+
 impl State {
+    // Warm the greeting without opening the panel, moving focus or starting a chat.
+    pub(crate) fn prefetch_salty(&mut self) {
+        if !self.page.shell() || self.machine.is_null() || self.greeting.model == self.model() {
+            return;
+        }
+        self.greeting =
+            Greeting { model: self.model().to_owned(), revision: self.greeting.revision + 1, ..Default::default() };
+        if !self.greeting.model.is_empty() && self.salty.turns.is_empty() && !self.salty.streaming {
+            self.request_questions();
+        }
+    }
+    fn request_questions(&mut self) {
+        if self.greeting.pending || self.model().is_empty() {
+            return;
+        }
+        self.greeting.pending = true;
+        self.greeting.error = None;
+        self.greeting.revision += 1;
+        let revision = self.greeting.revision;
+        self.request("agent:request", json!(["POST", "/a/v1/salty/suggest", {}, true]), move |s, r| {
+            if s.greeting.revision != revision {
+                return;
+            }
+            s.greeting.pending = false;
+            match r.and_then(|v| {
+                serde_json::from_value::<[String; 2]>(v["suggestions"].clone())
+                    .map_err(|e| format!("Could not read Salty’s suggestions. {e}"))
+            }) {
+                Ok(questions) => s.greeting.ready = Some(questions),
+                Err(e) => s.greeting.error = Some(e),
+            }
+        });
+    }
     pub fn greet_salty(&mut self) {
         self.focus = Some("salty");
         if !self.salty.turns.is_empty() || self.salty.streaming {
             return;
         }
-        let revision = self.data("salty-request").as_u64().unwrap_or_default() + 1;
-        self.cache.insert("salty-request".into(), json!(revision));
-        self.cache.remove("salty-suggestions");
-        self.cache.remove("salty-error");
-        self.request("agent:request", json!(["POST", "/a/v1/salty/suggest", {}, true]), move |s, r| {
-            if s.data("salty-request") != revision || !s.salty.turns.is_empty() {
-                return;
+        self.prefetch_salty();
+        if self.model().is_empty() {
+            if !self.machine.is_null() {
+                self.get("/m/v1/engine", |s, v| s.engine = v)
             }
-            match r {
-                Ok(v) => {
-                    s.cache.insert("salty-suggestions".into(), v["suggestions"].clone());
-                }
-                Err(e) => {
-                    s.cache.insert("salty-error".into(), json!(e));
-                }
-            }
-        });
-        if self.model().is_empty() && !self.machine.is_null() {
-            self.get("/m/v1/engine", |s, v| s.engine = v)
+            return;
+        }
+        // A late refresh is for the next opening. Never replace a question under the pointer.
+        let first_open = self.greeting.shown.is_none() && self.greeting.ready.is_some();
+        self.greeting.shown = self.greeting.ready.clone();
+        if !first_open {
+            self.request_questions();
         }
     }
     pub(crate) fn discard_salty(&mut self, id: &str) {
@@ -48,6 +93,7 @@ impl State {
         for key in ["edit-salty", "salty-prefix", "salty-reason"] {
             self.fields.remove(key);
         }
+        self.greeting.pending = false;
         self.greet_salty();
     }
     pub fn ask_salty(&mut self, q: &str) {
@@ -108,6 +154,53 @@ mod tests {
         s.frame = json!({"engine":{"model":"tiny"}});
         s
     }
+    fn frame(s: &mut State, model: &str) {
+        s.receive(json!({"event":"stream:message","data":{"type":"state","data":{"engine":{"model":model}}}}));
+    }
+    fn reply(s: &mut State, id: u64, name: &str) {
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":{"suggestions":[name,"Another question"]}}}));
+    }
+    #[test]
+    fn model_frames_warm_the_greeting_once_without_moving_focus() {
+        let mut s = loaded();
+        s.machine = json!({"id":"demo"});
+        s.page = Page::Chat;
+        s.focus = Some("message");
+        for _ in 0..5 {
+            frame(&mut s, "tiny");
+        }
+        assert_eq!(s.panel, Panel::Closed);
+        assert_eq!(s.focus, Some("message"));
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.outbox[0]["args"][1], "/a/v1/salty/suggest");
+        reply(&mut s, 1, "Live question");
+        s.show_panel(Panel::Salty);
+        assert_eq!(s.greeting.questions()[0], "Live question");
+        assert_eq!(s.outbox.len(), 1);
+        s.show_panel(Panel::Closed);
+        s.show_panel(Panel::Salty);
+        assert_eq!(s.greeting.questions()[0], "Live question");
+        reply(&mut s, 2, "Refreshed question");
+        assert_eq!(s.greeting.questions()[0], "Live question");
+        s.reset_salty();
+        assert_eq!(s.greeting.questions()[0], "Refreshed question");
+    }
+    #[test]
+    fn model_switch_discards_questions_and_rejects_stale_answers() {
+        let mut s = loaded();
+        s.machine = json!({"id":"demo"});
+        s.page = Page::Chat;
+        frame(&mut s, "first");
+        frame(&mut s, "second");
+        reply(&mut s, 2, "Second");
+        reply(&mut s, 1, "First");
+        s.show_panel(Panel::Salty);
+        assert_eq!(s.greeting.questions()[0], "Second");
+        frame(&mut s, "");
+        assert!(s.greeting.ready.is_none());
+        assert!(!s.greeting.questions().contains(&"Second"));
+        assert_eq!(s.outbox.len(), 2);
+    }
     #[test]
     fn greeting_uses_the_selected_endpoint_and_ignores_a_late_reply() {
         let mut s = loaded();
@@ -115,9 +208,9 @@ mod tests {
         assert_eq!(s.outbox[0]["args"], json!(["POST", "/a/v1/salty/suggest", {}, true]));
         s.reset_salty();
         for (id, q) in [(2, "new"), (1, "old")] {
-            s.receive(json!({"id":id,"reply":{"ok":true,"value":{"suggestions":[q]}}}));
+            s.receive(json!({"id":id,"reply":{"ok":true,"value":{"suggestions":[q,"another"]}}}));
         }
-        assert_eq!(s.data("salty-suggestions")[0], "new");
+        assert_eq!(s.greeting.ready.unwrap()[0], "new");
     }
     #[test]
     fn reset_during_creation_releases_only_the_old_ephemeral_chat() {

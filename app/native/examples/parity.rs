@@ -71,10 +71,6 @@ fn main() {
                     assert_eq!(event["click"], "#drawer [data-snew]");
                     view.update(app, |ui, cx| {
                         ui.s.reset_salty();
-                        ui.s.cache.insert(
-                            "salty-suggestions".into(),
-                            fixture["answers"]["/a/v1/salty/suggest"]["suggestions"].clone(),
-                        );
                         ui.sync(w, cx);
                     });
                 }

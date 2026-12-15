@@ -485,7 +485,6 @@ fn salty_panel_has_its_own_composer_and_reset_keeps_the_project(cx: &mut TestApp
             ui.s.server = json!({"state":"running"});
             ui.s.frame = json!({"engine":{"model":"tiny"}});
             ui.s.show_panel(basalt_desktop::state::Panel::Salty);
-            ui.s.cache.insert("salty-suggestions".into(), json!(["How is my server doing?", "What should I try?"]));
             ui.sync(w, cx)
         })
     });
@@ -824,7 +823,9 @@ fn salty_reply_preserves_composer_and_reset(cx: &mut TestAppContext) {
     use super::Panel;
     use gpui::{px, size};
     let (view, cx) = window(cx, Page::Chat);
-    for (width, height, panel_width) in [(1360., 860., 400.), (1000., 680., 360.), (960., 640., 360.)] {
+    for (width, height, panel_width) in
+        [(1360., 860., 400.), (1180., 740., 400.), (1000., 680., 360.), (960., 640., 360.)]
+    {
         cx.update(|w, app| {
             view.update(app, |ui, cx| {
                 ui.s.fields.remove("salty");
@@ -890,7 +891,7 @@ fn replay_salty(cx: &mut TestAppContext) {
             view.update(app, |ui, cx| {
                 ui.s.machine = fixture["machine"].clone();
                 ui.s.server = fixture["answers"]["/m/v1/server"].clone();
-                ui.s.frame = fixture["frame"].clone();
+                super::parity_scenes::warm_salty(&mut ui.s, &fixture);
                 ui.sync(w, cx);
             })
         });
@@ -904,10 +905,7 @@ fn replay_salty(cx: &mut TestAppContext) {
                         assert!(ui.s.panel == Panel::Salty, "{sel} closed the drawer");
                         match sel {
                             "[data-p=salty]" => {
-                                ui.s.cache.insert(
-                                    "salty-suggestions".into(),
-                                    fixture["answers"]["/a/v1/salty/suggest"]["suggestions"].clone(),
-                                );
+                                assert_eq!(ui.s.greeting.questions()[0], fixture["exchange"][0]["content"]);
                             }
                             "#drawer [data-ask]" => {
                                 assert_eq!(

@@ -191,12 +191,11 @@ fn local_machine_to_approval() {
     });
     wait(&mut s, "demo hidden from history", |s| s.data("after-demo")["chats"].is_array());
     assert!(list(&s.data("after-demo")["chats"]).is_empty());
+    wait(&mut s, "Salty suggestions before opening", |s| s.greeting.ready.is_some() || s.greeting.error.is_some());
+    assert!(s.greeting.error.is_none(), "{:?}", s.greeting.error);
+    let q = s.greeting.ready.as_ref().unwrap()[0].clone();
     s.show_panel(Panel::Salty);
-    wait(&mut s, "Salty live suggestions", |s| {
-        !list(s.data("salty-suggestions")).is_empty() || s.data("salty-error").is_string()
-    });
-    assert!(s.data("salty-error").is_null(), "{}", s.data("salty-error"));
-    let q = text(&s.data("salty-suggestions")[0]).to_owned();
+    assert_eq!(s.greeting.questions()[0], q);
     s.ask_salty(&q);
     wait(&mut s, "Salty temporary reply", |s| {
         !s.salty.streaming && s.salty.turns.iter().any(|t| t["role"] == "assistant")
@@ -204,7 +203,7 @@ fn local_machine_to_approval() {
     assert!(s.salty.id.starts_with("e_"));
     assert!(s.chat.id.is_empty());
     s.reset_salty();
-    wait(&mut s, "Salty fresh greeting", |s| !list(s.data("salty-suggestions")).is_empty());
+    assert!(s.greeting.questions().iter().all(|q| !q.is_empty()));
     s.get("/a/v1/chats", |s, v| {
         s.cache.insert("after-salty".into(), v);
     });

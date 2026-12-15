@@ -90,6 +90,7 @@ pub struct State {
     pub project: crate::tree::Project,
     pub search: crate::search::Search,
     pub salty: Conversation,
+    pub greeting: crate::salty::Greeting,
     pub chats: V,
     pub folders: V,
     pub error: String,
@@ -214,6 +215,9 @@ impl State {
         if v["type"] == "state" {
             self.send_queued()
         }
+        if matches!(text(&v["type"]), "state" | "server") {
+            self.prefetch_salty();
+        }
     }
     pub fn begin(&mut self) {
         self.call("agent:subscribe", json!([]), |_, _| {});
@@ -308,6 +312,7 @@ impl State {
             self.fields.remove(key);
         }
         self.salty = Conversation::default();
+        self.greeting = Default::default();
         self.fields.remove("salty");
         self.fields.remove("config");
         self.parked = Panel::Closed;
@@ -401,6 +406,7 @@ impl State {
             self.stop_plans();
         }
         self.page = page;
+        self.prefetch_salty();
         match page {
             Page::Models => self.refresh_models(),
             Page::Engine => self.refresh_engine(),

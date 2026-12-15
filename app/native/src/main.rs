@@ -521,8 +521,11 @@ fn label(s: impl Into<SharedString>, size: f32, c: u32) -> Div {
 fn card() -> Div {
     row().w_full().justify_between().bg(rgba(0x151a1fd1)).rounded(px(8.)).border_1().border_color(rgb(LINE))
 }
+pub(crate) fn default_window_size() -> Size<Pixels> {
+    size(px(1180.), px(740.))
+}
 fn main() {
-    launch(size(px(1360.), px(860.)), true, Desktop::new)
+    launch(default_window_size(), true, Desktop::new)
 }
 pub(crate) fn launch(
     dimensions: Size<Pixels>,

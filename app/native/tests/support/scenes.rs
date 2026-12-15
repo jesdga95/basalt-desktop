@@ -5,6 +5,15 @@ pub fn fixture(dir: &std::path::Path) -> Value {
     serde_json::from_slice(&std::fs::read(dir.join("fixture.json")).unwrap()).unwrap()
 }
 
+pub fn warm_salty(s: &mut State, f: &Value) {
+    s.salty = Default::default();
+    s.greeting = Default::default();
+    s.receive(json!({"event":"stream:message","data":{"type":"state","data":f["frame"]}}));
+    let request = s.outbox.last().expect("The model should prime Salty before opening");
+    assert_eq!(request["args"][1], "/a/v1/salty/suggest");
+    s.receive(json!({"id":request["id"],"reply":{"ok":true,"value":f["answers"]["/a/v1/salty/suggest"]}}));
+}
+
 pub fn load(s: &mut State, f: &Value, scene: &str) {
     let a = &f["answers"];
     s.machine = f["machine"].clone();
@@ -179,9 +188,9 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
             }
         }
         "greeting" | "stream" | "reply" | "long" | "config-entry" | "hover-config-entry" | "config-editor" => {
+            warm_salty(s, f);
             s.panel = Panel::Salty;
-            s.focus = Some("salty");
-            s.cache.insert("salty-suggestions".into(), a["/a/v1/salty/suggest"]["suggestions"].clone());
+            s.greet_salty();
             if scene == "greeting" {
                 return;
             }

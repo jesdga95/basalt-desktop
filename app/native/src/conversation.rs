@@ -656,13 +656,13 @@ impl Desktop {
                 .text_center()
                 .mb(px(16.)),
             )
-            .children(list(s.data("salty-suggestions")).iter().enumerate().map(|(i, q)| {
-                let q = text(q).to_owned();
+            .children(s.greeting.questions().into_iter().enumerate().map(|(i, q)| {
+                let q = q.to_owned();
                 action(
                     cx,
                     ("salty-suggestion", i),
                     label(q.clone(), 14., 0xe9eaec)
-                        .when(i == 0, |d| d.measure("salty-first", cx))
+                        .measure(if i == 0 { "salty-first" } else { "salty-second" }, cx)
                         .w_full()
                         .line_height(px(21.7))
                         .px(px(14.))
@@ -674,7 +674,7 @@ impl Desktop {
                     move |s| s.ask_salty(&q),
                 )
             }))
-            .when_some(s.data("salty-error").as_str(), |d, e| {
+            .when_some(s.greeting.error.as_deref(), |d, e| {
                 d.child(label(e.to_owned(), 13., SOFT)).child(button(cx, "Retry", State::greet_salty))
             })
     }
@@ -724,4 +724,48 @@ fn context_ring(usage: basalt_desktop::context_usage::Usage, salty: bool) -> imp
         .child(ring)
         .child(label(format!("{:.0}%", (fraction * 100.).round()), 12., color))
         .tooltip(move |_, cx| cx.new(|_| ContextTip(usage)).into())
+}
+
+#[cfg(test)]
+mod greeting_tests {
+    use super::super::{Page, Panel, default_window_size, json, window_tests::window};
+    use gpui::{TestAppContext, px, size};
+
+    #[gpui::test]
+    fn immediate_open_and_delayed_questions_keep_the_same_layout(cx: &mut TestAppContext) {
+        assert_eq!(default_window_size(), size(px(1180.), px(740.)));
+        for dimensions in [default_window_size(), size(px(960.), px(640.))] {
+            let (view, win) = window(cx, Page::Chat);
+            win.simulate_resize(dimensions);
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    ui.s.machine = json!({"id":"demo","name":"Studio"});
+                    ui.s.server = json!({"state":"running"});
+                    ui.s.receive(
+                        json!({"event":"stream:message","data":{"type":"state","data":{"engine":{"model":"demo"}}}}),
+                    );
+                    ui.s.show_panel(Panel::Salty);
+                    assert_eq!(ui.s.outbox.len(), 1);
+                    ui.sync(w, cx);
+                })
+            });
+            win.run_until_parked();
+            let items = ["salty-greeting", "salty-first", "salty-second", "salty-composer"];
+            let before = items.map(|key| win.debug_bounds(key).unwrap());
+            assert!(before[2].bottom() < before[3].top());
+            win.update(|w,app|view.update(app,|ui,cx| {
+                let id = ui.s.outbox[0]["id"].clone();
+                ui.s.receive(json!({"id":id,"reply":{"ok":true,"value":{"suggestions":["This delayed question is long enough to wrap onto a second line","Next"]}}}));
+                ui.sync(w,cx);
+            }));
+            win.run_until_parked();
+            assert_eq!(before, items.map(|key| win.debug_bounds(key).unwrap()));
+            win.simulate_click(before[1].center(), Default::default());
+            win.run_until_parked();
+            win.update(|_, app| {
+                let s = &view.read(app).s;
+                assert_eq!(s.salty.queued.as_ref().unwrap()["text"], "How is my server doing?");
+            });
+        }
+    }
 }
