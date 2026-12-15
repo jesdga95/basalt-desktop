@@ -112,40 +112,87 @@ impl Desktop {
         d.when(t["error"].is_string(), |d| d.child(label(text(&t["error"]).to_owned(), 14., RED)))
             .when(t["stopped"] == true, |d| d.child(label("Stopped", 13., SOFT)))
     }
-    fn approval(&self, p: &V, salty: bool, cx: &Cx) -> Div {
+    fn approval(&self, pending: &[&V], salty: bool, cx: &Cx) -> Div {
+        use basalt_desktop::approvals::{prefix_key, reason_key};
+        let p = pending[0];
+        let a = &self.s.conv(salty).approval;
         let id = text(&p["id"]).to_owned();
         let reject = id.clone();
         let always = id.clone();
-        let prefix = text(&p["prefix"]).to_owned();
         let edit = p["kind"] == "edit";
-        col()
-            .gap(px(9.))
+        let title = |v: &V| {
+            if v["kind"] != "edit" {
+                "Wants to run a command"
+            } else if v["create"] == true {
+                "Wants to create a file"
+            } else {
+                "Wants to change a file"
+            }
+        };
+        let mut body = col()
+            .gap(px(8.))
             .p(px(14.))
             .bg(rgb(CARD))
             .rounded_md()
-            .child(head(if edit {
-                format!("Allow edits to {}?", text(&p["path"]))
-            } else {
-                "Run this command?".into()
-            }))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(icon("hand"))
+                    .child(label(title(p), 14., FG).font_weight(FontWeight::SEMIBOLD))
+                    .when(pending.len() > 1, |d| d.child(label(format!("1 of {}", pending.len()), 13., SOFT))),
+            )
+            .when(edit, |d| {
+                d.child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            label(text(&p["path"]).to_owned(), 13., FG).font_family("Geist Mono").truncate().flex_1(),
+                        )
+                        .child(label(format!("+{}", number(&p["added"])), 13., GREEN))
+                        .child(label(format!("-{}", number(&p["removed"])), 13., RED)),
+                )
+            })
             .child(
                 scroll(if salty { "salty-approval" } else { "approval" })
                     .flex_initial()
-                    .max_h(px(210.))
+                    .max_h(px(170.))
                     .child(code_block(text(&p[if edit { "diff" } else { "command" }]))),
-            )
-            .child(self.field("reason"))
-            .child(
-                row()
-                    .gap(px(6.))
-                    .child(button(cx, "Allow", move |s| s.decide(salty, id.clone(), true, None)))
-                    .child(button(cx, "Deny", move |s| s.decide(salty, reject.clone(), false, None)))
-                    .when(!prefix.is_empty(), |d| {
-                        d.child(action(cx, "always", control("", format!("Always allow {prefix}")), move |s| {
-                            s.decide(salty, always.clone(), true, Some(prefix.clone()))
-                        }))
-                    }),
-            )
+            );
+        if a.sending {
+            body = body.child(label("Sending decision", 14., SOFT));
+        } else {
+            let actions = row()
+                .gap(px(6.))
+                .flex_wrap()
+                .child(button(cx, "Allow once", move |s| s.decide(salty, id.clone(), true, None)))
+                .when(!edit && !text(&p["prefix"]).is_empty(), |d| {
+                    d.child(button(cx, "Allow always", move |s| {
+                        s.decide(salty, always.clone(), true, Some(s.field(prefix_key(salty)).to_owned()))
+                    }))
+                    .child(div().flex_1().min_w(px(110.)).child(self.field(prefix_key(salty))))
+                })
+                .when(!a.denying, |d| d.child(button(cx, "Deny", move |s| s.begin_denial(salty, &reject))));
+            let target = a.id.clone();
+            body = body.child(actions).when(a.denying, |d| {
+                d.child(
+                    row()
+                        .gap(px(6.))
+                        .child(self.field(reason_key(salty)))
+                        .child(button(cx, "Deny", move |s| s.decide(salty, target.clone(), false, None))),
+                )
+            });
+        }
+        body.when(pending.len() > 1, |d| {
+            d.child(scroll(if salty { "salty-later" } else { "later" }).flex_initial().max_h(px(72.)).children(
+                pending[1..].iter().map(|p| {
+                    row().gap(px(6.)).child(icon("hand")).child(label(title(p), 13., SOFT)).child(
+                        label(text(&p[if p["kind"] == "edit" { "path" } else { "command" }]).to_owned(), 13., SOFT)
+                            .truncate()
+                            .flex_1(),
+                    )
+                }),
+            ))
+        })
     }
     pub fn conversation(&self, salty: bool, cx: &Cx) -> Div {
         let s = &self.s;
@@ -185,7 +232,7 @@ impl Desktop {
             .px(px(20.))
             .pb(px(20.))
             .gap(px(8.))
-            .when_some(pending.first(), |d, p| d.child(self.approval(p, salty, cx)))
+            .when(!pending.is_empty(), |d| d.child(self.approval(&pending, salty, cx)))
             .when_some(c.queued.as_ref(), |d, q| {
                 d.child(action(cx, "restore", control("undo", format!("Queued · {}", text(&q["text"]))), move |s| {
                     s.restore_queue(salty)

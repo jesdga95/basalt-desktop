@@ -122,3 +122,26 @@ fn no_fit_and_completed_setups_require_an_explicit_choice(cx: &mut TestAppContex
     cx.simulate_keystrokes("enter");
     cx.update(|_, app| assert_eq!(view.read(app).s.page, Page::Models));
 }
+#[gpui::test]
+fn deny_only_submits_after_the_optional_reason(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.id = "test".into();
+            ui.s.agent_event(&json!({"type":"turns","chat":"test","from":0,"len":2,"turns":[
+                {"role":"tool","pending":{"id":"first","kind":"edit","path":"demo.txt","diff":"-a\n+b"}},
+                {"role":"tool","pending":{"id":"second","kind":"run","command":"echo test"}}
+            ]}));
+            ui.s.begin_denial(false, "first");
+            assert!(ui.s.outbox.is_empty());
+            ui.sync(w, cx);
+        })
+    });
+    cx.simulate_keystrokes("n o enter");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.chat.approval.sending);
+        assert_eq!(s.field("reason"), "no");
+        assert_eq!(s.chat.approval.id, "first")
+    });
+}

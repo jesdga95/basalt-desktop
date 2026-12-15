@@ -11,7 +11,7 @@ pub struct Conversation {
     pub queued: Option<V>,
     pub files: Vec<V>,
     pub edit: Option<usize>,
-    pub deciding: Vec<String>,
+    pub approval: crate::approvals::Approval,
     pub generation: u64,
 }
 pub fn held(turns: &[V]) -> Vec<&V> {
@@ -86,6 +86,7 @@ impl State {
             s.chat.folder = v["folder"].clone();
             s.chat.turns = list(&v["turns"]).to_vec();
             s.chat.streaming = v["streaming"] == true;
+            s.sync_approval(false);
             s.refresh_panel();
             s.focus = Some("message");
         });
@@ -93,7 +94,7 @@ impl State {
     pub fn conv(&self, salty: bool) -> &Conversation {
         if salty { &self.salty } else { &self.chat }
     }
-    fn conv_mut(&mut self, salty: bool) -> &mut Conversation {
+    pub(crate) fn conv_mut(&mut self, salty: bool) -> &mut Conversation {
         if salty { &mut self.salty } else { &mut self.chat }
     }
     pub fn send(&mut self, salty: bool) {
@@ -203,29 +204,6 @@ impl State {
             self.post(&format!("/a/v1/chats/{id}/stop"), json!({}), |_, _| {})
         }
     }
-    pub fn decide(&mut self, salty: bool, id: String, approve: bool, prefix: Option<String>) {
-        let c = self.conv_mut(salty);
-        if c.deciding.contains(&id) || !held(&c.turns).iter().any(|p| p["id"] == id) {
-            return;
-        }
-        c.deciding.push(id.clone());
-        let chat = c.id.clone();
-        let mut body = json!({"id":id,"approve":approve});
-        if !approve {
-            body["reason"] = json!(self.field("reason"))
-        }
-        if let Some(prefix) = prefix {
-            body["prefix"] = json!(prefix)
-        }
-        self.request("agent:request", json!(["POST", format!("/a/v1/chats/{chat}/decide"), body]), move |s, r| {
-            if let Err(e) = r {
-                s.error = e;
-                s.conv_mut(salty).deciding.retain(|i| *i != id)
-            }
-        });
-        self.modal = None;
-        self.fields.remove("reason");
-    }
     pub fn agent_event(&mut self, v: &V) {
         let kind = text(&v["type"]);
         if kind == "folders" {
@@ -250,9 +228,12 @@ impl State {
                 if !patch(&mut c.turns, v) {
                     self.get(&format!("/a/v1/chats/{id}"), move |s, v| {
                         if s.conv(salty).id == v["id"] {
-                            s.conv_mut(salty).turns = list(&v["turns"]).to_vec()
+                            s.conv_mut(salty).turns = list(&v["turns"]).to_vec();
+                            s.sync_approval(salty)
                         }
                     });
+                } else {
+                    self.sync_approval(salty)
                 }
             }
             "status" => {

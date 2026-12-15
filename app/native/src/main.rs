@@ -42,7 +42,10 @@ const FIELDS: &[(&str, &str)] = &[
     ("message", "Message Basalt"),
     ("salty", "Ask Salty"),
     ("config", ""),
-    ("reason", "Tell Basalt why"),
+    ("reason", "Reason, optional"),
+    ("salty-reason", "Reason, optional"),
+    ("prefix", "Command prefix"),
+    ("salty-prefix", "Command prefix"),
     ("commit", "Commit message"),
     ("path", "Path"),
     ("search", "Search"),
@@ -110,7 +113,10 @@ impl Desktop {
                     input.replace_on_paste();
                 }
                 input.set_mono(
-                    matches!(key, "user" | "host" | "address" | "config" | "path" | "options") || CODES.contains(&key),
+                    matches!(
+                        key,
+                        "prefix" | "salty-prefix" | "user" | "host" | "address" | "config" | "path" | "options"
+                    ) || CODES.contains(&key),
                 );
                 input.set_font_size(if CODES.contains(&key) {
                     22.
@@ -139,6 +145,7 @@ impl Desktop {
                     }
                     InputEvent::Submit => match key {
                         "message" | "salty" => ui.s.send(key == "salty"),
+                        "reason" | "prefix" | "salty-reason" | "salty-prefix" => ui.s.submit_approval_field(key),
                         "query" => ui.s.open_result(ui.s.search.selected),
                         "path" => ui.s.browse(ui.s.field(key).into()),
                         "config" => ui.s.check_config(),

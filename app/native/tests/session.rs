@@ -106,6 +106,18 @@ fn local_machine_to_approval() {
     wait(&mut s, "streamed greeting", |s| {
         !s.chat.streaming && s.chat.turns.iter().any(|v| text(&v["content"]).contains("Hello from the fake engine"))
     });
+    s.fields.insert("message", "[create] new".into());
+    s.send(false);
+    wait(&mut s, "pending file creation", |s| !s.chat.approval.id.is_empty());
+    let created = std::path::Path::new(&env("E2E_WORK_DIR")).join("fresh.txt");
+    assert!(!created.exists());
+    s.begin_denial(false, &s.chat.approval.id.clone());
+    s.fields.insert("reason", "Do not add a file.".into());
+    s.submit_approval_field("reason");
+    wait(&mut s, "denied creation", |s| {
+        !s.chat.streaming && s.chat.approval.id.is_empty() && s.chat.turns.iter().any(|v| v["decided"] == "denied")
+    });
+    assert!(!created.exists());
     s.fields.insert("message", "[edit] greet".into());
     s.send(false);
     wait(&mut s, "edit approval", |s| !held(&s.chat.turns).is_empty());
