@@ -145,6 +145,21 @@ fn local_machine_to_approval() {
     wait(&mut s, "existing pack avoids duplicate config entry", |s| s.modal.is_none() && s.notice.contains("already"));
     s.server_op("start");
     wait(&mut s, "fake engine", |s| !s.model().is_empty());
+    s.open_benchmark();
+    wait(&mut s, "benchmark confirmation", |s| s.modal.as_deref() == Some("bench-confirm"));
+    s.run_benchmark();
+    wait(&mut s, "first benchmark step", |s| s.bench.started.is_some());
+    s.close_benchmark();
+    assert!(s.bench.saved.is_null());
+    s.open_benchmark();
+    wait(&mut s, "benchmark after cancellation", |s| s.modal.as_deref() == Some("bench-confirm"));
+    s.run_benchmark();
+    wait(&mut s, "four fake engine measurements", |s| s.modal.as_deref() == Some("bench-result"));
+    assert_eq!(s.bench.saved["rows"]["prefill"]["tps"], 10412.0);
+    for id in ["conv", "struct", "prose"] {
+        assert_eq!(s.bench.saved["rows"][id]["tps"], 548.6)
+    }
+    s.close_benchmark();
     s.go(Page::Ready);
     s.demo();
     wait(&mut s, "temporary demo reply", |s| {

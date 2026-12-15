@@ -47,7 +47,8 @@ impl State {
         self.plans.queue.clear();
     }
     pub(crate) fn plan_models(&mut self) {
-        if self.modal.as_deref() == Some("model-settings")
+        if self.bench.started.is_some()
+            || self.modal.as_deref() == Some("model-settings")
             || self.page != Page::Models
             || !self.plans.inventory_ready
             || !self.plans.config_ready

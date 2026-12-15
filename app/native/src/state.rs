@@ -82,6 +82,7 @@ pub struct State {
     pub plans: crate::fit::Plans,
     pub transfers: crate::downloads::Transfers,
     pub setup: Setup,
+    pub bench: crate::benchmark::Benchmark,
     pub composer: crate::composer::Composer,
     pub chat: Conversation,
     pub picks: crate::picker::Picker,
@@ -287,6 +288,7 @@ impl State {
     }
     fn connect(&mut self, m: V) {
         // Late replies from the previous server cannot populate the new view.
+        self.bench.reset_run();
         self.pending.clear();
         self.machine = m;
         self.page = Page::Checking;
@@ -370,6 +372,7 @@ impl State {
         }
     }
     pub fn go(&mut self, page: Page) {
+        self.close_benchmark();
         if self.page == Page::Settings {
             self.reset_share_view();
         }

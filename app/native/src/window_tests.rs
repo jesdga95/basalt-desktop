@@ -647,3 +647,27 @@ fn sharing_port_and_key_confirmation_can_be_cancelled(cx: &mut TestAppContext) {
         assert!(s.data("share-visible").is_null());
     });
 }
+
+#[gpui::test]
+fn benchmark_confirm_and_escape_do_not_start_measurement(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({"engine":{"model":"tiny"}});
+            ui.s.config = json!({"text":"{\"models\":[{\"alias\":\"tiny\",\"model\":\"/pack\"}]}"});
+            ui.s.models = json!({"local":[{"path":"/pack","file":"pack.basalt"}]});
+            ui.s.bench.result = json!({"model":"tiny","gpu":"Fixture","ready":true});
+            ui.s.modal = Some("bench-confirm".into());
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.modal.is_none());
+        assert!(s.bench.started.is_none());
+        assert!(s.bench.saved.is_null());
+    });
+}

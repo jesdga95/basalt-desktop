@@ -222,6 +222,7 @@ impl Desktop {
                     self.git_dialog(mode, cx)
                 }
                 "share-port" | "share-regenerate" => self.share_dialog(mode, cx),
+                m if m.starts_with("bench-") => self.bench_dialog(mode, cx),
                 "picture" => attachments::preview(s),
                 "switcher" => self.switcher_view(cx),
                 "plus" | "chat-options" | "delete-chat" | "think" | "mode" => self.chat_dialog(mode, cx),
@@ -244,6 +245,10 @@ impl Desktop {
                             "close-modal",
                             control("x", ""),
                             |s| {
+                                if s.modal.as_deref().is_some_and(|m| m.starts_with("bench-")) {
+                                    s.close_benchmark();
+                                    return;
+                                }
                                 if s.modal.as_deref() == Some("model-settings") {
                                     s.close_model();
                                     return;

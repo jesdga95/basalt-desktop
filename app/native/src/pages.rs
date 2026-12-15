@@ -73,7 +73,11 @@ impl Desktop {
                     })),
             );
         }
-        for (i, p) in list(&s.models["local"]).iter().enumerate() {
+        let loaded = s.loaded_pack();
+        let mut packs = list(&s.models["local"]).iter().collect::<Vec<_>>();
+        packs.sort_by_key(|p| loaded.as_deref() != p["path"].as_str());
+        for (i, p) in packs.into_iter().enumerate() {
+            let current = loaded.is_some() && loaded.as_deref() == p["path"].as_str();
             let name = p["name"].as_str().unwrap_or_else(|| text(&p["file"]));
             if !name.to_lowercase().contains(&query) {
                 continue;
@@ -97,10 +101,26 @@ impl Desktop {
                             move |s| s.open_model(&model),
                         ))
                     })
-                    .child(action(cx, ("use", i), control("use", "Use"), move |s| {
-                        s.go(Page::Settings);
-                        s.add_pack(&pack)
-                    })),
+                    .when(current, |d| {
+                        let best = number(&s.frame["best"]["decode"]["tok_s"]);
+                        d.child(label(
+                            if best > 0. { format!("Loaded · {best:.0} tok/s") } else { "Loaded".into() },
+                            13.,
+                            GREEN,
+                        ))
+                        .child(action(
+                            cx,
+                            ("benchmark", i),
+                            control("bench", "Benchmark"),
+                            State::open_benchmark,
+                        ))
+                    })
+                    .when(!current, |d| {
+                        d.child(action(cx, ("use", i), control("use", "Use"), move |s| {
+                            s.go(Page::Settings);
+                            s.add_pack(&pack)
+                        }))
+                    }),
             );
         }
 

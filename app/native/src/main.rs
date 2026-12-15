@@ -1,5 +1,6 @@
 mod agent_view;
 mod attachments;
+mod bench_view;
 mod changes_panel;
 mod conversation;
 mod engine_view;
@@ -129,7 +130,11 @@ impl Desktop {
         .detach();
         let mut ui = Self::build(window, cx, Box::new(io::stdout()));
         if let Some(profile) = std::env::var_os("BASALT_NATIVE_PROFILE") {
-            ui.s.load_composer(std::path::PathBuf::from(profile).join("composer.json"));
+            let profile = std::path::PathBuf::from(profile);
+            ui.s.load_composer(profile.join("composer.json"));
+            if let Err(e) = ui.s.bench.load(profile.join("benchmark.json")) {
+                ui.s.error = e
+            }
         }
         ui.s.begin();
         ui.sync(window, cx);
@@ -302,6 +307,10 @@ impl Desktop {
     fn back(&mut self) {
         use Page::*;
         let s = &mut self.s;
+        if s.modal.as_deref().is_some_and(|m| m.starts_with("bench-")) {
+            s.close_benchmark();
+            return;
+        }
         if s.modal.as_deref() == Some("agent-edit") {
             s.modal = Some("agent-settings".into());
             s.error.clear();
