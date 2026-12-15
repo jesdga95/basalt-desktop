@@ -19,8 +19,15 @@ fn copy_icon() -> Div {
     sidebar::icon_control("copy", 36., 36., 17., HOVER)
 }
 fn url_row(cx: &Cx, id: impl Into<ElementId>, name: &str, detail: &str, url: String) -> Div {
-    line(name.to_owned(), detail.to_owned())
-        .child(label(url.clone(), 13., SOFT).font_family("Geist Mono").max_w(px(380.)).truncate())
+    pages::line_card()
+        .child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .child(pages::line_name(name.to_owned()))
+                .child(label(url.clone(), 13., SOFT).font_family("Geist Mono").truncate())
+                .when(detail != "Base URL", |d| d.child(label(detail.to_owned(), 12., MUTED))),
+        )
         .child(copy(cx, id, copy_icon(), url))
 }
 fn toggle(cx: &Cx, saving: Option<&str>, key: &'static str, title: &str, hint: &str, on: bool) -> Stateful<Div> {
@@ -44,8 +51,8 @@ impl Desktop {
     pub fn share_section(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let sh = s.sharing();
-        let Some(on) = sh["share_api"].as_bool() else { return div() };
-        let section = col().flex_none().child(heading("API"));
+        let Some(on) = sh["share_api"].as_bool() else { return empty("Checking API access…") };
+        let section = col().flex_none();
         let saving = s.share_saving();
         let mut body = rows().child(toggle(
             cx,
@@ -59,7 +66,7 @@ impl Desktop {
             return section.child(body).child(empty("Only this computer's Basalt app can reach the engine."));
         }
         let port = sh["share_port"].as_u64().unwrap_or_default();
-        body = body.child(
+        body = body.child(heading("Connection")).child(
             line("Port", "Where apps connect")
                 .when(saving == Some("share_port") && s.modal.is_none(), |d| d.child(steps::save_indicator(SOFT)))
                 .child(self.setting_number("settings-port", 72., cx)),
@@ -97,9 +104,28 @@ impl Desktop {
                 })),
             ));
         }
+        if addresses.len() > 1 {
+            let open = s.data("share-more") == true;
+            body = body.child(expand(cx, "share-more", "Other addresses", open));
+            if open {
+                for (i, a) in addresses.iter().enumerate().skip(1) {
+                    let name = if a["kind"] == "tailscale" { "Tailscale" } else { text(&a["interface"]) };
+                    let u = format!("{}/v1", base(text(&a["address"]), port));
+                    body = body.child(url_row(cx, ("other-address", i), name, "OpenAI base URL", u));
+                }
+            }
+        }
         let require = sh["share_key"] == true;
         let key = sh["key"].as_str().filter(|_| require);
         let visible = s.data("share-visible") == true;
+        body = body.child(heading("Authentication")).child(toggle(
+            cx,
+            saving,
+            "share_key",
+            "Require a key",
+            if require { "Apps send this key with each request." } else { "Apps connect without a key." },
+            require,
+        ));
         if let Some(k) = key {
             body = body.child(
                 line("API key", "Clients send it as their API key.")
@@ -115,29 +141,10 @@ impl Desktop {
                             .child(action(cx, "share-visible", face(if visible { "Hide" } else { "Show" }), move |s| {
                                 s.cache.insert("share-visible".into(), json!(!visible));
                             }))
-                            .child(copy(cx, "copy-key", face("Copy"), k.into()))
+                            .child(copy(cx, "copy-key", copy_icon(), k.into()))
                             .child(action(cx, "share-rotate", face("Regenerate"), State::ask_regenerate)),
                     ),
             );
-        }
-        body = body.child(toggle(
-            cx,
-            saving,
-            "share_key",
-            "Require a key",
-            if require { "Apps send the key above." } else { "Apps connect without a key." },
-            require,
-        ));
-        if addresses.len() > 1 {
-            let open = s.data("share-more") == true;
-            body = body.child(expand(cx, "share-more", "Other addresses", open));
-            if open {
-                for (i, a) in addresses.iter().enumerate().skip(1) {
-                    let name = if a["kind"] == "tailscale" { "Tailscale" } else { text(&a["interface"]) };
-                    let u = format!("{}/v1", base(text(&a["address"]), port));
-                    body = body.child(url_row(cx, ("other-address", i), name, "OpenAI base URL", u));
-                }
-            }
         }
         if let Some(url) = url {
             let open = s.data("share-examples") == true;
@@ -173,34 +180,24 @@ impl Desktop {
                 d.child(empty("Windows may ask to allow Basalt through the firewall."))
             })
     }
-    pub fn share_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
-        let (title, content, yes, save): (&str, Div, &'static str, fn(&mut State)) = if mode == "share-port" {
-            (
+    pub(super) fn share_dialog(&self, mode: &str) -> DialogPrompt {
+        let prompt = if mode == "share-port" {
+            DialogPrompt::new(
                 "API port",
-                section()
-                    .child(label("Choose a port from 1024 to 65535. The engine restarts if running.", 14., SOFT))
-                    .child(self.field("share-port")),
+                "Choose a port from 1024 to 65535. The engine restarts if running.",
                 "Save",
                 State::save_share_port,
             )
+            .child(self.field("share-port"))
         } else {
-            (
+            DialogPrompt::new(
                 "Regenerate the key?",
-                section().child(label("Apps using the old key stop working until you paste the new one.", 14., FG)),
+                "Apps using the old key stop working until you paste the new one.",
                 "Regenerate",
                 State::regenerate_share_key,
             )
+            .destructive()
         };
-        (
-            title.into(),
-            content.child(
-                row()
-                    .justify_end()
-                    .gap(px(10.))
-                    .when(self.s.share_saving().is_some(), |d| d.child(steps::save_indicator(SOFT)))
-                    .child(button(cx, "Cancel", |s| s.modal = None))
-                    .child(button(cx, yes, save)),
-            ),
-        )
+        prompt.saving(self.s.share_saving().is_some())
     }
 }

@@ -36,11 +36,9 @@ fn folder_groups(dirs: &[V]) -> String {
 
 impl Desktop {
     pub(crate) fn sync_setting_numbers(&mut self) {
-        if self.s.page != Page::Settings {
-            return;
-        }
         for key in KEYS {
-            if self.s.data(&format!("typing-{key}")) == true
+            if !self.s.shows_number(key)
+                || self.s.data(&format!("typing-{key}")) == true
                 || (key == "settings-keep" && self.s.data("settings-busy") == true)
                 || (key == "settings-port" && self.s.share_saving() == Some("share_port"))
             {
@@ -63,7 +61,7 @@ impl Desktop {
             )
             .when(!error.is_empty(), |d| d.child(label(error.to_owned(), 13., RED)))
     }
-    pub(super) fn cache_section(&self, cx: &Cx) -> Div {
+    pub(crate) fn cache_section(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let running = s.server["state"] == "running";
         let dirs = list(&s.data("/m/v1/storage")["conversations"]);
@@ -87,17 +85,29 @@ impl Desktop {
         } else {
             "Nothing parked yet".into()
         };
-        let mut body = rows();
+        let mut body = rows().child(
+            line("Disk usage", "Clearing the cache keeps your chats.").child(label(storage, 14., SOFT)).when(
+                any || running,
+                |d| {
+                    d.child(action(
+                        cx,
+                        "settings-clear",
+                        face("Clear").measure("settings-clear", cx),
+                        State::ask_clear_cache,
+                    ))
+                },
+            ),
+        );
         let cfg = s.draft_cache().unwrap_or_default();
         for (i, (key, title)) in LIMITS.into_iter().enumerate() {
             let mut hint = if i == 0 {
-                "Recent conversations stay in RAM, so a chat you come back to is not read again; 0 turns it off"
+                "Keep recent conversations in memory. Set to 0 to turn off."
             } else {
-                "Kept on disk too, if you allow it; 0 turns it off"
+                "Keep conversations on disk. Set to 0 to turn off."
             }
             .to_owned();
             if s.cache_config().is_ok_and(|saved| number(&saved["engine"][key]) != number(&cfg["engine"][key])) {
-                hint = "Edited in the config file below; save it there to apply".into();
+                hint = "Save the config above to apply this change.".into();
             }
             let overrides = list(&cfg["models"])
                 .iter()
@@ -118,10 +128,11 @@ impl Desktop {
             body = body.child(
                 line(title, hint)
                     .when(i == 0, |d| d.measure("settings-ram", cx))
-                    .child(self.setting_number(key, 76., cx)),
+                    .child(self.setting_number(key, 76., cx))
+                    .child(label("MiB", 13., SOFT)),
             );
         }
-        body = body.child(line("In use", usage).child(label(storage, 13., DIM)));
+        body = body.child(line("In use", usage));
         if !dirs.is_empty() {
             let paths: SharedString = dirs.iter().map(|v| text(&v["path"])).collect::<Vec<_>>().join("\n").into();
             body = body.child(
@@ -130,16 +141,6 @@ impl Desktop {
                     .tooltip(move |_, cx| cx.new(|_| Tip(paths.clone())).into()),
             );
         }
-        col().flex_none().child(heading("Conversation cache").measure("settings-cache", cx)).child(body).when(
-            any || running,
-            |d| {
-                d.child(row().mt(px(22.)).child(action(
-                    cx,
-                    "settings-clear",
-                    row().child(quiet_button("Clear the conversation cache")),
-                    State::ask_clear_cache,
-                )))
-            },
-        )
+        col().flex_none().child(heading("Conversation cache").measure("settings-cache", cx)).child(body)
     }
 }

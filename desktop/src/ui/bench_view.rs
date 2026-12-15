@@ -26,10 +26,9 @@ impl Desktop {
             _ => ("Benchmark", format!("{model} · {gpu}")),
         };
         let confirming = matches!(mode, "bench-confirm" | "bench-failed");
-        let card = dialog_card()
-            .measure("bench-dialog", cx)
+        let body = dialog_body()
             .child(dialog_heading(title).when(confirming, |d| d.mr(px(12.))).measure("bench-heading", cx))
-            .child(label(summary, 14., SOFT).line_height(px(21.7)).measure("bench-summary", cx));
+            .child(dialog_summary(summary).measure("bench-summary", cx));
         let cancel = self.dialog_action(cx, "bench-cancel", dialog_cancel(), false, State::close_benchmark);
         let mut actions = dialog_actions().child(cancel);
         if confirming {
@@ -40,11 +39,13 @@ impl Desktop {
             }));
         }
         if mode == "bench-result" {
-            actions = actions.child(action(cx, "again-card", page_button("Run again", FG), State::prepare_benchmark));
+            actions = actions.child(action(cx, "again-card", dialog_accept("Run again"), State::prepare_benchmark));
         }
-        dialog_layer(
-            card.when(matches!(mode, "bench-running" | "bench-result"), |d| d.child(self.bench_steps(cx)))
-                .child(actions),
+        action_dialog(
+            dialog_card().measure("bench-dialog", cx),
+            body.when(matches!(mode, "bench-running" | "bench-result"), |d| d.child(self.bench_steps(cx))),
+            actions,
+            cx,
         )
     }
 

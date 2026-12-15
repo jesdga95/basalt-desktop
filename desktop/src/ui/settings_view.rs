@@ -35,38 +35,27 @@ fn cut(s: &str, max: usize) -> String {
     )
 }
 pub(super) fn heading(t: &'static str) -> Div {
-    label(t, 14., SOFT).line_height(px(21.695)).mt(px(26.)).mb(px(4.)).flex_none()
+    pages::section_title(t).mt(px(30.)).mb(px(10.))
 }
 pub(super) fn empty(t: impl Into<SharedString>) -> Div {
     label(t, 14., DIM).line_height(px(21.695)).py(px(12.)).flex_none()
 }
 pub(super) fn rows() -> Div {
-    col().w_full().gap(px(6.)).flex_none()
+    col().w_full().flex_none()
 }
 pub(super) fn face(t: &'static str) -> Div {
-    page_button(t, INK).hover(|d| d.border_color(rgb(0x404146)).text_color(rgb(0xffffff)))
+    pages::tool(t, None).h(px(32.)).text_size(px(13.)).px(px(11.)).border_color(rgb(0x24252a))
 }
 fn version(t: impl Into<SharedString>) -> Div {
     label(t, 14., INK).font_family("BasaltMedium").line_height(px(21.695)).flex_none()
 }
-fn code_path(path: &str, max: usize, id: &'static str, cx: &Cx) -> Stateful<Div> {
-    let full: SharedString = path.to_owned().into();
-    let size = if max == 48 { 13. } else { 12.5 };
-    label(cut(path, max), size, if max == 48 { SOFT } else { DIM })
-        .line_height(px(size * 1.55))
-        .font_family("Geist Mono")
-        .when(max == 48, |d| d.max_w(px(380.)))
-        .min_w_0()
-        .truncate()
-        .measure(id, cx)
-        .id(id)
-        .tooltip(move |_, cx| cx.new(|_| Tip(full.clone())).into())
-}
 impl Desktop {
     pub(super) fn sync_settings_clock(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.s.page != Page::Settings {
-            self.settings_clock = None;
+        if !self.s.shows_config() {
             self.settings_scroll.set_offset(Point::default());
+        }
+        if !self.s.shows_storage() {
+            self.settings_clock = None;
             return;
         }
         if self.host.is_none() || self.settings_clock.is_some() {
@@ -87,58 +76,81 @@ impl Desktop {
             }
         }));
     }
-    pub fn settings(&self, _width: f32, window: &Window, cx: &Cx) -> Div {
-        let s = &self.s;
-        let settings = s.data("/m/v1/settings");
-        let path = list(&settings["model_dirs"])
-            .iter()
-            .find(|d| d["writable"] == true)
-            .and_then(|d| d["path"].as_str())
-            .unwrap_or("");
-        let tag = s.engine["active"].as_str().filter(|v| !v.is_empty()).unwrap_or("None");
-        col()
-            .child(page_heading("Settings", format!("For {}.", s.name()), cx))
-            .child(
-                rows()
-                    .child(
-                        line("Models folder", format!("Where {} keeps and downloads its models", s.name()))
-                            .measure("settings-folder", cx)
-                            .child(code_path(path, 48, "settings-path", cx))
-                            .child(action(
-                                cx,
-                                "settings-change",
-                                row().child(face("Change")).measure("settings-change", cx),
-                                |s| s.picker("server-folder"),
-                            )),
-                    )
-                    .child(
-                        line("Engine version", "Updates install when nothing is running")
-                            .measure("settings-engine", cx)
-                            .child(version(tag.to_owned()))
-                            .child(action(
-                                cx,
-                                "settings-check",
-                                row().child(face("Check")).measure("settings-check", cx),
-                                |s| {
-                                    s.cache.insert("show-versions".into(), json!(true));
-                                    s.go(Page::Engine)
-                                },
-                            )),
+    pub fn settings(&self, width: f32, cx: &Cx) -> Div {
+        match self.s.tab() {
+            ServerTab::Api => self.share_section(cx),
+            ServerTab::About => col()
+                .child(line(
+                    "Basalt Desktop",
+                    format!(
+                        "Version {} · {} · {}",
+                        env!("CARGO_PKG_VERSION"),
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
                     ),
-            )
-            .child(self.settings_editor(window, cx))
-            .child(self.cache_section(cx))
-            .child(self.model_files(cx))
-            .child(self.server_details(cx))
-            .child(self.share_section(cx))
-            .child(heading("Versions"))
-            .child(
-                rows().child(line("App", "Basalt for this computer").child(version(env!("CARGO_PKG_VERSION")))).child(
-                    line("Engine versions kept", "Besides the current one, so switching back needs no download")
-                        .child(self.setting_number("settings-keep", 64., cx)),
-                ),
-            )
-            .child(support(cx))
+                ))
+                .child(support(cx)),
+            _ => self.server_details(width, cx),
+        }
+    }
+    pub(super) fn storage_page(&self, cx: &Cx) -> Div {
+        let s = &self.s;
+        let path = models_folder(s);
+        let mut body = col().flex_none();
+        let storage = s.data("/m/v1/storage");
+        let disk = model_disk(s);
+        if let (Some(free), Some(total)) = (disk["free_mib"].as_f64(), disk["total_mib"].as_f64())
+            && total > 0.
+        {
+            let bytes = |n: f64| n * 1048576.;
+            let used = bytes(total - free).max(0.);
+            let amount = |files: &V, key: &str| {
+                list(files)
+                    .iter()
+                    .filter(|p| drive_for(storage, text(&p["path"])) == Some(disk))
+                    .map(|p| number(&p[key]))
+                    .sum::<f64>()
+            };
+            let models = amount(&s.models["local"], "size").min(used);
+            let cache = amount(&storage["conversations"], "bytes").min(used - models);
+            let parts = [
+                ("Models", models, ACCENT),
+                ("Cache", cache, 0x92b1d7),
+                ("Other", used - models - cache, 0x696c75),
+                ("Free", bytes(free), 0x2d3036),
+            ];
+            body = body
+                .child(
+                    row()
+                        .justify_between()
+                        .child(
+                            label(format!("{} free", file_size(bytes(free))), 22., INK).font_family("BasaltSemibold"),
+                        )
+                        .child(label(format!("of {}", file_size(bytes(total))), 13., SOFT)),
+                )
+                .child(
+                    row().h(px(9.)).rounded(px(3.)).overflow_hidden().my(px(14.)).children(
+                        parts.map(|(_, n, c)| div().h_full().bg(rgb(c)).w(relative((n / bytes(total)) as f32))),
+                    ),
+                )
+                .child(row().gap(px(16.)).flex_wrap().mb(px(16.)).children(
+                    parts.into_iter().filter(|(_, n, _)| *n > 0.).map(|(name, n, c)| {
+                        row().gap(px(5.)).child(div().size(px(8.)).rounded(px(2.)).bg(rgb(c))).child(label(
+                            format!("{name} {}", file_size(n)),
+                            13.,
+                            SOFT,
+                        ))
+                    }),
+                ));
+        }
+        body.child(line("Models folder", path.to_owned()).measure("settings-folder", cx).child(action(
+            cx,
+            "settings-change",
+            face("Change").measure("settings-change", cx),
+            |s| s.picker("server-folder"),
+        )))
+        .child(self.model_files(cx))
+        .child(drives(s.data("/m/v1/storage"), cx))
     }
     fn model_files(&self, cx: &Cx) -> Div {
         let s = &self.s;
@@ -149,18 +161,32 @@ impl Desktop {
                 files.into_iter().enumerate().map(|(i, p)| {
                     let name = text(&p["file"]);
                     let used = if text(&s.config["text"]).contains(name) { " · in the config" } else { "" };
-                    let detail = format!("{} · {}{used}", file_size(number(&p["size"])), cut(text(&p["dir"]), 60));
+                    let title = list(&s.models["catalog"]["models"])
+                        .iter()
+                        .find(|m| m["id"] == p["model"])
+                        .and_then(|m| m["name"].as_str())
+                        .or_else(|| p["name"].as_str())
+                        .unwrap_or(name);
+                    let detail = if title == name {
+                        format!("{}{used}", cut(text(&p["dir"]), 60))
+                    } else {
+                        format!("{name}{used}")
+                    };
                     let target = Removal::Pack(p.clone());
                     let path: SharedString = text(&p["path"]).to_owned().into();
-                    line(name.to_owned(), detail)
+                    line(title.to_owned(), detail)
+                        .child(label(file_size(number(&p["size"])), 14., SOFT))
                         .id(("pack", i))
                         .tooltip(move |_, cx| cx.new(|_| Tip(path.clone())).into())
                         .when_else(
                             p["writable"] == true,
                             |d| {
-                                d.child(action(cx, ("remove-pack", i), face("Delete"), move |s| {
-                                    s.ask_removal(target.clone())
-                                }))
+                                d.child(action(
+                                    cx,
+                                    ("remove-pack", i),
+                                    sidebar::icon_control("trash", 32., 32., 16., HOVER),
+                                    move |s| s.ask_removal(target.clone()),
+                                ))
                             },
                             |d| d.child(label("Read-only", 13., DIM)),
                         )
@@ -168,37 +194,31 @@ impl Desktop {
             ),
         )
     }
-    fn server_details(&self, cx: &Cx) -> Div {
+    fn server_details(&self, width: f32, cx: &Cx) -> Div {
         let s = &self.s;
-        let mut body = col()
-            .flex_none()
-            .child(hardware(s.data("/m/v1/storage"), cx))
-            .child(heading("Servers").measure("settings-servers", cx));
+        let body = col().min_w_0().child(pages::section_title("Servers").mb(px(10.)).measure("settings-servers", cx));
         let mut servers = rows();
         for (i, m) in list(&s.machines).iter().enumerate() {
             let address = match text(&m["kind"]) {
                 "local" => "This PC".into(),
-                "ssh" => format!("Over SSH, {}", text(&m["sshTarget"])),
+                "ssh" => format!("SSH · {}", text(&m["sshTarget"])),
                 _ => format!("{}:{}", text(&m["host"]), m["port"]),
             };
-            let fingerprint = text(&m["fingerprint"]).chars().take(16).collect::<Vec<_>>();
-            let key = fingerprint
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|v| v.iter().collect::<String>())
-                .collect::<Vec<_>>()
-                .join(" ");
             let server = m.clone();
             let target = Removal::Server(m.clone());
             let current = m["id"] == s.machine["id"];
             let item = row()
                 .w_full()
-                .gap(px(20.))
-                .px(px(18.))
+                .gap(px(10.))
                 .py(px(14.))
-                .rounded(px(10.))
-                .bg(rgb(if current { SELECTED } else { CARD }))
+                .border_b_1()
+                .border_color(rgba(0xffffff10))
+                .child(
+                    icon(if m["kind"] == "local" { "laptop" } else { "server" })
+                        .size(px(16.))
+                        .text_color(rgb(SOFT))
+                        .flex_none(),
+                )
                 .child(
                     col()
                         .flex_1()
@@ -209,33 +229,20 @@ impl Desktop {
                                 .line_height(px(23.25))
                                 .truncate(),
                         )
-                        .child(
-                            label(format!("{address} · key {key}"), 13., SOFT)
-                                .font_family("Geist Mono")
-                                .line_height(px(20.15))
-                                .truncate(),
-                        ),
+                        .child(label(address, 13., SOFT).line_height(px(20.15)).truncate()),
                 )
                 .when_else(
                     current,
-                    |d| d.child(label("Current", 13., SOFT)),
+                    |d| d.child(steps::status_hexagon(GREEN, 8., 9.)).child(label("Current", 13., GREEN)),
                     |d| d.child(action(cx, ("select-server", i), face("Switch"), move |s| s.select(server.clone()))),
                 )
                 .child(action(cx, ("forget", i), face("Forget"), move |s| s.ask_removal(target.clone())));
             servers = servers.child(item)
         }
-        body = body
-            .child(servers.measure("settings-server-list", cx))
-            .child(row().mt(px(22.)).child(action(
-                cx,
-                "settings-add",
-                row().child(face("Add a server")),
-                State::add_server,
-            )))
-            .child(heading("This server"))
-            .child(facts(s).measure("settings-facts", cx));
+        let body = body.child(servers.measure("settings-server-list", cx));
         let devices = list(s.data("/m/v1/devices"));
-        body.child(heading("Paired devices").measure("settings-devices", cx))
+        let left = body
+            .child(heading("Paired devices").measure("settings-devices", cx))
             .child(
                 rows()
                     .when(devices.is_empty(), |d| d.child(empty(format!("No other device can reach {}.", s.name()))))
@@ -248,23 +255,46 @@ impl Desktop {
                         .child(action(cx, ("revoke", i), face("Revoke"), move |s| s.ask_removal(target.clone())))
                     })),
             )
-            .child(empty("A revoked device needs a new pairing code to come back."))
-    }
-    pub fn preference_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
-        if mode == "engine-keep" {
-            return (
-                "Engine versions kept".into(),
-                section()
-                    .child(label("Keep 0 to 50 versions besides the current one.", 14., SOFT))
-                    .child(self.field("engine-keep"))
-                    .child(
-                        row().justify_end().gap(px(10.)).child(button(cx, "Cancel", |s| s.modal = None)).child(button(
-                            cx,
-                            "Save",
-                            State::save_keep,
-                        )),
-                    ),
+            .child(empty("A revoked device needs a new pairing code to come back."));
+        let right = col()
+            .min_w_0()
+            .child(pages::section_title("Connection details").mb(px(10.)))
+            .child(facts(s).measure("settings-facts", cx))
+            .child(row().mt(px(12.)).child(pages::tab_link(
+                cx,
+                "settings-hardware",
+                "View hardware",
+                ServerTab::Hardware,
+            )))
+            .child(heading("Client access"))
+            .child(
+                line(
+                    "API sharing",
+                    match s.sharing()["share_api"].as_bool() {
+                        Some(true) => "Private network",
+                        Some(false) => "This computer only",
+                        None => "Checking…",
+                    },
+                )
+                .child(pages::tab_link(cx, "manage-api", "Manage", ServerTab::Api)),
             );
+        if width >= 755. {
+            div().flex().gap(px(48.)).child(left.flex_1()).child(right.w(relative(0.42)))
+        } else {
+            col().gap(px(30.)).child(left).child(right)
+        }
+    }
+    pub(super) fn preference_dialog(&self, mode: &str, cx: &Cx) -> Div {
+        if mode == "engine-keep" {
+            return DialogPrompt::new(
+                "Engine versions kept",
+                "Keep 0 to 50 versions besides the current one.",
+                "Save",
+                State::save_keep,
+            )
+            .child(self.field("engine-keep"))
+            .saving(self.s.data("settings-busy") == true)
+            .show(&self.s, cx);
         }
         let (title, detail, yes) = match self.s.removal.as_ref() {
             Some(Removal::Pack(p)) => {
@@ -290,159 +320,166 @@ impl Desktop {
                 "This app stops reaching it. Pairing again needs a new code.".into(),
                 "Forget",
             ),
-            None => return ("Selection changed".into(), section()),
+            None => {
+                return self.detail_dialog(
+                    ("Selection changed".into(), dialog_summary("Refresh Settings and try again.")),
+                    cx,
+                );
+            }
         };
-        (
-            title,
-            section().child(label(detail, 14., FG)).child(
-                row()
-                    .justify_end()
-                    .gap(px(10.))
-                    .child(button(cx, "Cancel", |s| {
-                        s.modal = None;
-                        s.removal = None
-                    }))
-                    .child(button(cx, yes, State::confirm_removal)),
-            ),
-        )
+        DialogPrompt::new(title, detail, yes, State::confirm_removal).destructive().show(&self.s, cx)
     }
-}
 
-impl Desktop {
-    pub fn cache_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
+    pub(super) fn cache_dialog(&self, mode: &str) -> DialogPrompt {
         let s = &self.s;
-        let mut d = section();
-        let (title, yes, act): (&str, &'static str, fn(&mut State)) = if mode == "cache-limit" {
+        if mode == "cache-limit" {
             let title = basalt_desktop::cache_settings::LIMITS
                 .iter()
                 .find(|(k, _)| s.data("cache-key") == *k)
                 .map_or("Cache limit", |(_, t)| *t);
-            d = d
-                .child(label(
-                    "Enter MiB or 0 to turn it off. Review and save the config to apply the change.",
-                    14.,
-                    SOFT,
-                ))
-                .child(self.field("cache-limit"));
-            (title, "Review config", State::review_limit)
+            DialogPrompt::new(
+                title,
+                "Enter MiB or 0 to turn it off. Review and save the config to apply the change.",
+                "Review config",
+                State::review_limit,
+            )
+            .child(self.field("cache-limit"))
         } else {
             let effect = if s.server["state"] == "running" { " and restarts the engine" } else { "" };
-            d = d.child(label(
+            DialogPrompt::new(
+                "Clear the conversation cache?",
                 format!(
                     "This clears {} from the managed cache{effect}. Chats and custom cache folders are kept.",
                     bytes(s.cache_size().max(0.))
                 ),
-                14.,
-                FG,
-            ));
-            ("Clear the conversation cache?", "Clear", State::confirm_clear_cache)
-        };
-        (
-            title.into(),
-            d.child(
-                row()
-                    .justify_end()
-                    .gap(px(10.))
-                    .child(button(cx, "Cancel", |s| s.modal = None))
-                    .child(button(cx, yes, act)),
-            ),
-        )
+                "Clear",
+                State::confirm_clear_cache,
+            )
+            .destructive()
+        }
     }
 }
-fn hardware(storage: &V, cx: &Cx) -> Div {
-    let hw = &storage["hardware"];
-    if !hw.is_object() && list(&storage["drives"]).is_empty() {
+fn models_folder(s: &State) -> &str {
+    let settings = s.data("/m/v1/settings");
+    list(&settings["model_dirs"]).iter().find(|d| d["writable"] == true).and_then(|d| d["path"].as_str()).unwrap_or("")
+}
+fn drive_for<'a>(storage: &'a V, path: &str) -> Option<&'a V> {
+    let drives_list = list(&storage["drives"]);
+
+    drives_list
+        .iter()
+        .filter(|d| {
+            let root = text(&d["mount"]);
+            !root.is_empty()
+                && (path == root
+                    || path
+                        .strip_prefix(root)
+                        .is_some_and(|tail| root.ends_with(['/', '\\']) || tail.starts_with(['/', '\\'])))
+        })
+        .max_by_key(|d| text(&d["mount"]).len())
+}
+pub(super) fn model_disk(s: &State) -> &V {
+    drive_for(s.data("/m/v1/storage"), models_folder(s)).unwrap_or(&s.hardware["disk"])
+}
+fn drives(storage: &V, cx: &Cx) -> Div {
+    if list(&storage["drives"]).is_empty() {
         return div();
     }
     let size = |v: &V| file_size(number(v) * 1048576.);
     let mut entries = rows();
-    for gpu in list(&hw["gpus"]) {
-        let name = text(&gpu["name"]);
-        let name = name.strip_prefix("NVIDIA GeForce ").or_else(|| name.strip_prefix("NVIDIA ")).unwrap_or(name);
-        let mut detail = format!("{} of {}", size(&gpu["used_mib"]), size(&gpu["vram_mib"]));
-        for (k, suffix) in [("util_pct", "% busy"), ("temp_c", " °C")] {
-            if !gpu[k].is_null() {
-                detail.push_str(&format!(" · {}{suffix}", gpu[k]));
-            }
-        }
-        entries = entries.child(line(format!("GPU {} · {name}", gpu["index"]), detail));
-    }
-    if hw.is_object() {
-        let used = (number(&hw["ram_mib"]) - number(&hw["ram_free_mib"])) * 1048576.;
-        entries = entries
-            .child(line("RAM", format!("{} used of {}", file_size(used), size(&hw["ram_mib"]))))
-            .child(line("CPU", format!("{} · {} threads · {}% busy", text(&hw["cpu"]), hw["cores"], hw["cpu_pct"])));
-    }
-    for drive in list(&storage["drives"]) {
+    for (i, drive) in list(&storage["drives"]).iter().enumerate() {
         let mut detail = format!("{} free of {}", size(&drive["free_mib"]), size(&drive["total_mib"]));
         let holds = list(&drive["holds"]).iter().map(text).collect::<Vec<_>>().join(", ");
         if !holds.is_empty() {
             detail.push_str(&format!(" · holds {holds}"));
         }
+        let mount = text(&drive["mount"]).to_owned();
+        let tip = SharedString::from(format!("{mount} · {detail}"));
         entries = entries.child(
             col()
+                .w_full()
+                .min_w_0()
                 .flex_none()
-                .bg(rgb(CARD))
-                .rounded(px(10.))
-                .px(px(18.))
+                .border_b_1()
+                .border_color(rgba(0xffffff10))
                 .py(px(14.))
+                .child(row().w_full().measure(format!("drive-name-{i}"), cx).child(ellipsized(
+                    mount,
+                    "Geist Mono",
+                    13.,
+                    INK,
+                )))
                 .child(
-                    label(text(&drive["mount"]).to_owned(), 13., INK)
+                    label(detail, 13., SOFT)
+                        .w_full()
+                        .whitespace_normal()
                         .line_height(px(20.15))
-                        .font_family("Geist Mono")
-                        .truncate(),
+                        .measure(format!("drive-detail-{i}"), cx),
                 )
-                .child(label(detail, 13., SOFT).line_height(px(20.15)).truncate()),
+                .id(("drive", i))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into()),
         );
     }
     col()
         .flex_none()
-        .child(heading("Drives and hardware").measure("settings-hardware", cx))
+        .child(heading("Drives").measure("settings-hardware", cx))
         .child(entries.measure("settings-hardware-rows", cx))
 }
 fn facts(s: &State) -> Div {
     let settings = s.data("/m/v1/settings");
     let m = s.data("/m/v1/machine");
-    let mut body = rows().py(px(6.));
-    let fact = |key: &'static str, value: String| {
-        let title: SharedString = value.clone().into();
+    let machine = &s.machine;
+    let os = m["os_name"].as_str().filter(|v| !v.is_empty()).unwrap_or_else(|| text(&m["os"]));
+    let system = [os, text(&m["arch"])].into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" · ");
+    let mut body = rows().child(
         row()
-            .py(px(10.))
-            .rounded(px(8.))
-            .bg(rgb(CARD))
-            .id(key)
-            .tooltip(move |_, cx| cx.new(|_| Tip(title.clone())).into())
-            .child(label(key, 14., SOFT).line_height(px(21.695)).pl(px(18.)).w(relative(0.34)))
+            .gap(px(12.))
+            .py(px(14.))
+            .mb(px(9.))
+            .border_b_1()
+            .border_color(rgba(0xffffff10))
+            .child(icon("server").size(px(22.)).text_color(rgb(SOFT)))
             .child(
-                label(value, 14., INK).line_height(px(21.695)).px(px(18.)).text_right().flex_1().min_w_0().truncate(),
-            )
+                col().min_w_0().child(pages::line_name(s.name().to_owned())).child(label(system, 13., SOFT).truncate()),
+            ),
+    );
+    let fact = |key: &'static str, value: String| {
+        let tip = SharedString::from(value.clone());
+        row()
+            .py(px(6.))
+            .gap(px(10.))
+            .id(key)
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            .child(label(key, 14., SOFT).flex_none())
+            .child(label(value, 14., INK).flex_1().min_w_0().text_right().truncate())
     };
-    if settings.is_object() {
-        let scope =
-            if settings["lan"] == true { "on this machine and the private network" } else { "on this machine only" };
-        let mut engine = format!("127.0.0.1:{}, reached only through the Manager", settings["engine_port"]);
-        let wrapper = list(&settings["engine_wrapper"]).iter().map(text).collect::<Vec<_>>().join(" ");
-        if !wrapper.is_empty() {
-            engine.push_str(&format!(", wrapped in {wrapper}"));
+    body = body.child(fact(
+        "Transport",
+        match text(&machine["kind"]) {
+            "local" => "Local",
+            "ssh" => "SSH tunnel",
+            _ => "Network",
         }
-        body = body.child(fact("Manager", format!("Port {}, {scope}", settings["port"]))).child(fact("Engine", engine));
-    }
-    if m.is_object() {
-        let os = m["os_name"].as_str().filter(|s| !s.is_empty()).unwrap_or_else(|| text(&m["os"]));
+        .into(),
+    ));
+    if settings.is_object() {
         body = body
-            .child(fact("CPU", format!("{} · {} threads", text(&m["cpu"]), m["cores"])))
-            .child(fact("System", format!("{os} · {}", text(&m["arch"]))))
-            .child(fact(
-                "Driver",
-                format!(
-                    "{} · CUDA {}",
-                    m["driver"].as_str().filter(|s| !s.is_empty()).unwrap_or("Missing"),
-                    m["cuda"].as_str().filter(|s| !s.is_empty()).unwrap_or("missing")
-                ),
-            ))
-            .children(list(&m["problems"]).iter().map(|v| label(text(v).to_owned(), 14., RED)));
+            .child(fact("Manager port", settings["port"].to_string()))
+            .child(fact("Network", if settings["lan"] == true { "Private network" } else { "Local only" }.into()));
     }
-    body
+    let fingerprint = text(&machine["fingerprint"]);
+    if !fingerprint.is_empty() {
+        let key = fingerprint
+            .chars()
+            .take(16)
+            .collect::<Vec<_>>()
+            .chunks(4)
+            .map(|c| c.iter().collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" ");
+        body = body.child(fact("Key", key));
+    }
+    body.children(list(&m["problems"]).iter().map(|v| label(text(v).to_owned(), 14., RED)))
 }
 fn support(cx: &Cx) -> Div {
     let choices = [
@@ -492,8 +529,8 @@ fn support(cx: &Cx) -> Div {
             .measure("settings-support", cx)
             .p(px(18.))
             .gap(px(16.))
-            .bg(rgb(CARD))
-            .rounded(px(10.))
+            .border_b_1()
+            .border_color(rgba(0xffffff10))
             .mb(px(8.))
             .child(label(about, 14., SOFT))
             .child(links)

@@ -5,13 +5,13 @@ use serde_json::{Value, json};
 impl State {
     pub fn refresh_settings_storage(&mut self) {
         const STORAGE: &str = "/m/v1/storage";
-        if self.page != Page::Settings || self.data("reading-storage") == true {
+        if !self.shows_storage() || self.data("reading-storage") == true {
             return;
         }
         self.cache.insert("reading-storage".into(), json!(true));
         self.request("manager:request", json!(["GET", STORAGE]), |s, reply| {
             s.cache.remove("reading-storage");
-            if s.page == Page::Settings
+            if s.shows_storage()
                 && let Ok(storage) = reply
             {
                 s.cache.insert(STORAGE.into(), storage);
@@ -20,6 +20,7 @@ impl State {
     }
     pub fn discard_settings_draft(&mut self) {
         self.settings_revision();
+        self.cache.insert("draft-base".into(), json!(text(&self.config["text"])));
         self.fields.insert("settings-draft", text(&self.config["text"]).into());
         self.cache.remove("settings-checked");
         self.cache.remove("settings-checking");
@@ -52,7 +53,7 @@ impl State {
         true
     }
     pub fn validate_settings_draft(&mut self) {
-        if self.page != Page::Settings {
+        if !self.shows_config() {
             return;
         }
         let revision = self.settings_revision();
@@ -61,16 +62,13 @@ impl State {
         }
     }
     pub fn check_settings_revision(&mut self, revision: u64) {
-        if self.page != Page::Settings
-            || self.data("settings-revision") != revision
-            || self.data("settings-checking") != true
+        if !self.shows_config() || self.data("settings-revision") != revision || self.data("settings-checking") != true
         {
             return;
         }
         let draft = self.field("settings-draft").to_owned();
         self.request("manager:request", json!(["POST","/m/v1/config/check",{"text":draft}]), move |s, result| {
-            if s.page != Page::Settings || s.data("settings-revision") != revision || draft != s.field("settings-draft")
-            {
+            if !s.shows_config() || s.data("settings-revision") != revision || draft != s.field("settings-draft") {
                 return;
             }
             s.cache.remove("settings-checking");
@@ -88,11 +86,12 @@ impl State {
 
     pub fn can_save_settings(&self) -> bool {
         let draft = self.field("settings-draft");
-        self.page == Page::Settings
+        self.shows_config()
             && self.modal.is_none()
             && self.data("settings-viewing") != true
             && self.data("engine-busy") != true
             && self.data("config-busy") != true
+            && self.data("draft-base") == &self.config["text"]
             && self.config["text"].as_str().is_some_and(|saved| saved != draft)
             && self.data("settings-checked").as_str() == Some(draft)
             && self.data("settings-check")["valid"] == true
@@ -129,7 +128,7 @@ impl State {
         self.fields.insert(key, self.setting_value(key).to_string());
     }
     pub fn commit_setting(&mut self, key: &'static str) {
-        if self.page != Page::Settings || self.modal.is_some() || self.data(&format!("typing-{key}")) != true {
+        if !self.shows_number(key) || self.modal.is_some() || self.data(&format!("typing-{key}")) != true {
             return;
         }
         let (min, max, why) = match key {
@@ -174,7 +173,8 @@ mod tests {
     #[test]
     fn settings_storage_refresh_is_single_flight_and_ignores_late_replies() {
         let mut s = State::default();
-        s.page = Page::Settings;
+        s.page = Page::Engine;
+        s.server_tab = ServerTab::Config;
         s.refresh_settings_storage();
         s.refresh_settings_storage();
         assert_eq!(s.outbox.len(), 1);
@@ -189,7 +189,8 @@ mod tests {
     #[test]
     fn inline_config_checks_ignore_stale_replies_and_guard_writes() {
         let mut s = State::default();
-        s.page = Page::Settings;
+        s.page = Page::Engine;
+        s.server_tab = ServerTab::Config;
         s.config = json!({"text":"{}"});
         s.discard_settings_draft();
         s.fields.insert("settings-draft", "{\n bad}".into());
@@ -214,11 +215,17 @@ mod tests {
     #[test]
     fn settings_numbers_validate_and_only_stage_config_limits() {
         let mut s = State::default();
-        s.page = Page::Settings;
+        s.page = Page::Engine;
+        s.server_tab = ServerTab::Config;
         s.config = json!({"text":"{\"models\":[]}"});
         s.discard_settings_draft();
         s.cache.insert("/m/v1/settings".into(), json!({"engine_keep":3}));
         let edit = |s: &mut State, key: &'static str, t: &str| {
+            if key == "settings-keep" {
+                s.server_tab = ServerTab::Versions
+            } else {
+                s.server_tab = ServerTab::Config
+            };
             s.fields.insert(key, t.into());
             s.cache.insert(format!("typing-{key}"), json!(true));
             s.commit_setting(key);

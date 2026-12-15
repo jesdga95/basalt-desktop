@@ -648,30 +648,24 @@ impl Desktop {
 }
 
 impl Desktop {
-    pub fn git_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
+    pub(super) fn git_dialog(&self, mode: &str) -> DialogPrompt {
         let s = &self.s;
         let g = s.data("git");
         let detail = &s.data("git-target")["detail"];
-        let body = col().gap(px(10.)).min_h_0();
         if mode == "new-branch" {
             let from =
                 detail.as_str().and_then(|hash| list(&s.data("history")["commits"]).iter().find(|c| c["hash"] == hash));
             let title =
                 from.map_or_else(|| "New branch".to_owned(), |c| format!("New branch from {}", text(&c["short"])));
             let start = from.map_or_else(|| text(&g["branch"]).to_owned(), |c| format!("\"{}\"", text(&c["subject"])));
-            return (
+            return DialogPrompt::new(
                 title,
-                body.child(label(format!("It starts from {start} and becomes the current branch."), 14., SOFT))
-                    .child(label("Name", 13., SOFT))
-                    .child(self.field("branch-name"))
-                    .child(
-                        row().justify_end().gap(px(10.)).child(button(cx, "Cancel", |s| s.modal = None)).child(button(
-                            cx,
-                            "Create",
-                            State::create_branch,
-                        )),
-                    ),
-            );
+                format!("It starts from {start} and becomes the current branch."),
+                "Create",
+                State::create_branch,
+            )
+            .child(label("Name", 13., SOFT))
+            .child(self.field("branch-name"));
         }
         let count = basalt_desktop::changes::count(g);
         let (title, message, yes) = match mode {
@@ -716,16 +710,8 @@ impl Desktop {
                 (title, message, if deleting { "Delete" } else { "Discard" })
             }
         };
-        (
-            title,
-            body.child(label(message, 14., FG)).child(
-                row().justify_end().gap(px(10.)).child(button(cx, "Cancel", |s| s.modal = None)).child(button(
-                    cx,
-                    yes,
-                    State::confirm_git,
-                )),
-            ),
-        )
+        let prompt = DialogPrompt::new(title, message, yes, State::confirm_git);
+        if mode == "discard" { prompt.destructive() } else { prompt }
     }
 }
 

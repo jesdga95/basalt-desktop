@@ -101,7 +101,7 @@ impl State {
         json!({"state":self.server["state"],"model":self.model(),"folders":self.data("/m/v1/storage")["conversations"]})
     }
     pub fn ask_clear_cache(&mut self) {
-        if self.page != Page::Settings
+        if !self.shows_config()
             || self.data("engine-busy") == true
             || !matches!(text(&self.server["state"]), "running" | "stopped" | "failed")
         {
@@ -111,7 +111,7 @@ impl State {
         self.modal = Some("clear-cache".into());
     }
     pub fn confirm_clear_cache(&mut self) {
-        if self.modal.as_deref() != Some("clear-cache") || self.page != Page::Settings {
+        if self.modal.as_deref() != Some("clear-cache") || !self.shows_config() {
             return;
         }
         self.modal = None;
@@ -171,7 +171,8 @@ mod tests {
     #[test]
     fn clearing_requires_confirmation_and_a_successful_stop() {
         let mut s = State::default();
-        s.page = Page::Settings;
+        s.page = Page::Engine;
+        s.server_tab = ServerTab::Config;
         s.server = json!({"state":"running"});
         s.ask_clear_cache();
         assert!(s.outbox.is_empty());

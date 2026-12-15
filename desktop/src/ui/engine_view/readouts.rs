@@ -1,5 +1,5 @@
 use super::*;
-use basalt_desktop::engine::{rates, series, tiers};
+use basalt_desktop::engine::{rates, tiers};
 use chrono::{Local, TimeZone};
 
 fn short(n: f64) -> String {
@@ -20,105 +20,55 @@ fn short(n: f64) -> String {
         n.round().to_string()
     }
 }
-fn spark(values: Vec<f64>) -> Option<AnyElement> {
-    if values.len() < 2 {
-        return None;
-    }
-    Some(
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
-                let hi = values.iter().copied().fold(0., f64::max);
-                let points: Vec<_> = values
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| {
-                        let y = if hi == lo { 0.5 } else { (hi - v) / (hi - lo) };
-                        bounds.origin
-                            + point(
-                                bounds.size.width * (i as f32 / (values.len() - 1) as f32),
-                                px(3.) + (bounds.size.height - px(6.)) * y as f32,
-                            )
-                    })
-                    .collect();
-                steps::stroke(window, &points, 1.6, rgb(ACCENT), false);
-            },
-        )
-        .h(px(28.))
-        .w_full()
-        .flex_none()
-        .into_any_element(),
-    )
-}
-fn bar(fraction: f64) -> AnyElement {
-    div()
-        .w_full()
-        .h(px(3.))
-        .flex_none()
-        .bg(rgb(SELECTED))
-        .child(div().h_full().w(relative(fraction.clamp(0., 1.) as f32)).bg(rgb(ACCENT)))
-        .into_any_element()
-}
-
 struct Stat {
     title: &'static str,
     value: String,
     unit: &'static str,
     detail: String,
-    foot: Option<AnyElement>,
 }
 impl Stat {
-    fn render(self, width: f32, index: usize, cx: &Cx) -> Div {
-        let size = ((width - 36.) * 0.15).clamp(1., 32.);
-        let mut content = col()
-            .w(px(width))
-            .px(px(18.))
-            .pt(px(14.))
-            .flex_none()
-            .child(label(self.title, 13., SOFT).line_height(px(20.15)).whitespace_nowrap());
-        if !self.value.is_empty() {
-            content = content.child(
-                row()
-                    .items_baseline()
-                    .overflow_hidden()
-                    .mt(px(2.))
-                    .gap(px(4.))
-                    .h(px(size * 1.15))
-                    .child(
-                        label(self.value, size, INK)
-                            .line_height(px(size * 1.15))
-                            .font_family("BasaltDisplay")
-                            .flex_none(),
-                    )
-                    .child(label(self.unit, 14., SOFT).font_family("BasaltMedium").line_height(px(18.)).flex_none()),
-            );
-        }
-        if !self.detail.is_empty() {
-            content = content.child(
-                row()
-                    .w(px((width - 36.).max(0.)))
-                    .h(px(20.15))
-                    .mt(px(2.))
-                    .measure(format!("engine-detail-{index}"), cx)
-                    .child(ellipsized(self.detail, "Geist", 13., DIM)),
-            );
-        }
-        col()
+    fn render(self, width: f32, index: usize, selected: usize, cx: &Cx) -> Stateful<Div> {
+        let size = (width * 0.16).clamp(18., 32.);
+        let on = selected == index;
+        let face = col()
             .w(px(width))
             .min_w_0()
             .flex_none()
-            .rounded(px(10.))
-            .bg(rgb(CARD))
-            .overflow_hidden()
+            .gap(px(3.))
+            .pr(px(8.))
+            .when(index < 2, |d| d.border_r_1().border_color(rgb(0x292a2d)))
             .measure(format!("engine-stat-{index}"), cx)
-            .child(content.pb(px(if self.foot.is_some() { 12. } else { 14. })))
-            .justify_between()
-            .children(self.foot)
+            .child(
+                row()
+                    .gap(px(7.))
+                    .child(div().w(px(12.)).h(px(3.)).rounded(px(1.)).bg(rgb(if on { ACCENT } else { 0x484a50 })))
+                    .child(label(self.title, 13., if on { INK } else { SOFT }).truncate()),
+            )
+            .child(
+                row()
+                    .items_baseline()
+                    .gap(px(5.))
+                    .child(
+                        label(if self.value.is_empty() { "—".to_string() } else { self.value }, size, INK)
+                            .line_height(px(size * 1.2))
+                            .font_family("BasaltDisplay"),
+                    )
+                    .child(label(self.unit, 13., SOFT)),
+            )
+            .child(row().h(px(20.)).measure(format!("engine-detail-{index}"), cx).child(ellipsized(
+                self.detail,
+                "Geist",
+                13.,
+                DIM,
+            )));
+        action(cx, ("metric", index), face, move |s| {
+            s.cache.insert("metric".into(), json!(index));
+        })
     }
 }
 
-pub(super) fn summary(f: &V, width: f32, cx: &Cx) -> Div {
+pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
+    let f = &s.frame;
     let (writing, reading) = rates(f);
     let best = number(&f["best"]["decode"]["tok_s"]);
     let mut dec = if writing <= 0. {
@@ -145,12 +95,11 @@ pub(super) fn summary(f: &V, width: f32, cx: &Cx) -> Div {
     } else {
         String::new()
     };
-    let speed = |title, rate, detail, read| Stat {
+    let speed = |title, rate, detail| Stat {
         title,
         value: if rate > 0. { short(rate) } else { String::new() },
         unit: "tok/s",
         detail,
-        foot: spark(series(f, read)),
     };
     let third = if let Some([gpu, peer, cpu, disk]) = tiers(f) {
         let rest = [(peer, "on the second card"), (cpu, "in RAM"), (disk, "on disk")]
@@ -163,7 +112,6 @@ pub(super) fn summary(f: &V, width: f32, cx: &Cx) -> Div {
             value: if gpu >= 0.9995 { "100".into() } else { format!("{:.1}", gpu * 100.) },
             unit: "%",
             detail: if rest.is_empty() { "None in RAM".into() } else { rest.join(" · ") },
-            foot: Some(bar(gpu)),
         }
     } else {
         let gpu = number(&f["engine"]["gpu_weight_bytes"]);
@@ -180,17 +128,43 @@ pub(super) fn summary(f: &V, width: f32, cx: &Cx) -> Div {
             } else {
                 "Not reported yet".into()
             },
-            foot: (gpu > 0.).then(|| bar(gpu / (gpu + host))),
         }
     };
-    let columns = ((width + 8.) / 188.).floor().clamp(1., 3.);
-    let w = (width + 8.) / columns - 8.;
-    div().flex().w_full().flex_none().flex_wrap().gap(px(8.)).mb(px(24.)).measure("engine-stats", cx).children(
-        [speed("Writing", writing, dec, false), speed("Reading", reading, pre, true), third]
-            .into_iter()
-            .enumerate()
-            .map(|(i, v)| v.render(w, i, cx)),
-    )
+    let index = s.data("metric").as_u64().unwrap_or(0).min(2) as usize;
+    let gap = if width > 680. { 22. } else { 10. };
+    let w = if width > 730. { (width - 184.) / 3. - gap } else { (width - 2. * gap) / 3. };
+    let range = s.data("graph-minutes").as_i64().unwrap_or(1);
+    let mut controls = row().flex_none().gap(px(3.));
+    for (i, min) in [1, 5, 15].into_iter().enumerate() {
+        controls = controls.child(action(
+            cx,
+            ("range", i),
+            label(format!("{min}m"), 13., if range == min { INK } else { SOFT })
+                .line_height(px(26.))
+                .px(px(9.))
+                .rounded(px(5.))
+                .when(range == min, |d| d.bg(rgb(0x25262a)))
+                .hover(|d| d.bg(rgb(HOVER))),
+            move |s| {
+                s.cache.insert("graph-minutes".into(), json!(min));
+            },
+        ));
+    }
+    let (symbol, title) = if s.history.paused() { ("play", "Resume graph") } else { ("pause", "Pause graph") };
+    controls = controls.child(icon_button(cx, "pause-graph", symbol, title, |s| s.history.toggle()).size(px(26.)));
+    let stats = [speed("Writing", writing, dec), speed("Reading", reading, pre), third];
+    let unit = stats[index].unit;
+    let metrics = row()
+        .flex_none()
+        .gap(px(gap))
+        .measure("engine-stats", cx)
+        .children(stats.into_iter().enumerate().map(|(i, v)| v.render(w, i, index, cx)));
+    let top = if width > 730. {
+        row().items_start().justify_between().child(metrics).child(controls)
+    } else {
+        col().gap(px(10.)).child(metrics).child(row().justify_end().child(controls))
+    };
+    col().flex_none().gap(px(15.)).child(top).child(super::chart::plot(s, index, range * 60, unit, cx))
 }
 
 fn cells(r: &V) -> [String; 7] {
@@ -222,56 +196,175 @@ fn cells(r: &V) -> [String; 7] {
     ]
 }
 
-pub(super) fn requests(f: &V, width: f32, window: &Window, cx: &Cx) -> Div {
-    let records: Vec<_> = list(&f["requests"]).iter().take(8).map(cells).collect();
-    let body = col().flex_none().child(heading("Recent requests", false));
-    if records.is_empty() {
-        return body.child(
-            label("No request yet. Send one from a chat.", 14., DIM)
-                .line_height(px(21.7))
-                .py(px(12.))
-                .measure("engine-no-requests", cx),
-        );
-    }
-    let mut columns = vec![];
-    for (i, threshold) in [0., 0., 500., 500., 0., 600., 700.].into_iter().enumerate() {
-        if width <= threshold {
-            continue;
-        }
-        let natural = records
-            .iter()
-            .map(|cells| {
-                let cell = &cells[i];
-                let mut style = window.text_style().to_run(cell.len());
-                style.font = font("Geist");
-                let line = window.text_system().shape_line(cell.clone().into(), px(14.), &[style], None);
-                f32::from(line.width)
-            })
-            .fold(0., f32::max);
-        columns.push((i, natural + 36.));
-    }
-    let total = columns.iter().map(|c| c.1).sum::<f32>();
-    body.child(col().py(px(6.)).gap(px(6.)).flex_none().measure("engine-requests", cx).children(
-        records.into_iter().enumerate().map(|(n, record)| {
-            row()
-                .bg(rgb(CARD))
-                .rounded(px(8.))
-                .h(px(41.7))
-                .flex_none()
-                .measure(format!("engine-request-{n}"), cx)
-                .children(columns.iter().enumerate().map(|(j, &(i, natural))| {
-                    let align = j + 1 == columns.len();
-                    label(record[i].clone(), 14., if i == 0 { SOFT } else { INK })
-                        .line_height(px(21.7))
-                        .w(relative(natural / total))
-                        .px(px(18.))
-                        .truncate()
-                        .when(align, |d| d.text_right())
-                }))
-        }),
-    ))
+fn busy(slot: &V) -> bool {
+    slot["is_processing"] == true || !matches!(text(&slot["state"]), "" | "idle")
 }
 
+pub(super) fn activity(s: &State, width: f32, compact: bool, cx: &Cx) -> Div {
+    let slots = list(&s.frame["slots"]);
+    let active = slots.iter().filter(|v| busy(v)).count();
+    let title = row().justify_between().child(pages::section_title(if compact { "Activity" } else { "Slots" }));
+    let mut body = rows().child(if compact {
+        title.child(pages::tab_link(
+            cx,
+            "view-requests",
+            format!("{active} of {} slots busy", slots.len()),
+            ServerTab::Requests,
+        ))
+    } else {
+        title.child(label(format!("{active} of {} busy", slots.len()), 13., SOFT))
+    });
+    if compact && active == 0 {
+        body = body.child(settings_view::empty("No active requests."))
+    }
+    for (i, slot) in
+        slots.iter().enumerate().filter(|(_, v)| !compact || busy(v)).take(if compact { 1 } else { usize::MAX })
+    {
+        let id = format!("Slot {}", slot["id"].as_u64().unwrap_or(i as u64) + 1);
+        let name = if busy(slot) && s.chat.streaming && !s.chat.title.is_empty() {
+            s.chat.title.clone()
+        } else if busy(slot) {
+            if compact { id.clone() } else { "Processing".into() }
+        } else {
+            "Available".into()
+        };
+        let speed = number(&slot["tok_s"]);
+        let state = if slot["state"] == "prefill" { "Reading" } else { "Writing" };
+        let status = row().gap(px(5.)).child(label(state, 13., GREEN)).child(label(
+            format!("· {} tokens", short(number(&slot["ctx_used"]))),
+            13.,
+            SOFT,
+        ));
+        let mut entry = info_row().measure(format!("engine-slot-{i}"), cx);
+        let color = if busy(slot) { INK } else { DIM };
+        if compact {
+            entry = entry.child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(row().w_full().child(ellipsized(name, "Geist", 14., color)))
+                    .child(status),
+            )
+        } else {
+            entry = entry.child(fact(id, SOFT).w(px(64.))).child(fact(name, color).min_w_0().flex_1());
+            if busy(slot) {
+                entry = entry.child(status)
+            }
+        }
+        let face = entry
+            .when(speed > 0., |d| d.child(fact(format!("{speed:.0} tok/s"), INK)))
+            .hover(|d| d.bg(rgba(0xffffff05)));
+        let index = slot["id"].as_u64().unwrap_or(i as u64);
+        body = body.child(action(cx, ("inspect-slot", i), face, move |s| {
+            s.cache.insert("slot-index".into(), json!(index));
+            s.modal = Some("slot-info".into());
+        }));
+    }
+    if !compact {
+        body = body.child(
+            row().mt(px(30.)).justify_between().child(pages::section_title("Recent requests")).child(pages::selection(
+                s,
+                cx,
+                "request-filter",
+                &["All", "Chat", "Completion"],
+            )),
+        );
+    }
+    let filter = text(s.data("request-filter"));
+    let records = list(&s.frame["requests"])
+        .iter()
+        .map(cells)
+        .filter(|v| compact || matches!(filter, "" | "All") || filter == v[1])
+        .take(if compact { 3 } else { usize::MAX })
+        .collect::<Vec<_>>();
+    if records.is_empty() {
+        return body.child(settings_view::empty("No matching requests yet.").measure("engine-no-requests", cx));
+    }
+    let headings =
+        [if compact { "Recent" } else { "Time" }, "Request", "Input", "Output", "tok/s", "Cached", "Drafts kept"];
+    let render = |record: [String; 7], header: bool| {
+        let mut line = row()
+            .gap(px(6.))
+            .h(px(if compact { 27. } else { 41. }))
+            .flex_none()
+            .when(!compact, |d| d.border_b_1().border_color(rgba(0xffffff10)));
+        for (i, word) in record.into_iter().enumerate() {
+            if (compact && matches!(i, 1 | 5 | 6))
+                || (i == 6 && width < 680.)
+                || (i == 5 && width < 560.)
+                || (i == 1 && width < 455.)
+            {
+                continue;
+            }
+            let value =
+                if header || i <= 1 { word } else { word.split_once(' ').map_or(word.clone(), |p| p.0.to_owned()) };
+            line = line.child(
+                label(value, if compact || header { 13. } else { 14. }, if header || i == 0 { SOFT } else { INK })
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(i >= 2, |d| d.text_right()),
+            );
+        }
+        line
+    };
+    body.child(
+        rows().mt(px(10.)).measure("engine-requests", cx).child(render(headings.map(str::to_owned), true)).children(
+            records.into_iter().enumerate().map(|(n, v)| {
+                let face = render(v.clone(), false)
+                    .measure(format!("engine-request-{n}"), cx)
+                    .hover(|d| d.bg(rgba(0xffffff05)));
+                // Keep the clicked request stable when a newer reply arrives.
+                action(cx, ("inspect-request", n), face, move |s| {
+                    s.cache.insert("request-info".into(), json!(v));
+                    s.modal = Some("request-info".into());
+                })
+            }),
+        ),
+    )
+}
+fn detail(key: &str, value: &str) -> Div {
+    info_row()
+        .justify_between()
+        .child(fact(key.to_owned(), SOFT))
+        .child(fact(if value.is_empty() { "—".to_owned() } else { value.to_owned() }, INK))
+}
+pub(crate) fn request_info(s: &State) -> (String, Div) {
+    let record = s.data("request-info");
+    let mut body = rows();
+    for (key, i) in [("Time", 0), ("Input", 2), ("Cached input", 5), ("Output", 3), ("Writing", 4), ("Drafts kept", 6)]
+    {
+        let value = text(&record[i]);
+        body = body
+            .child(detail(key, if i == 0 || i == 4 { value } else { value.split_once(' ').map_or(value, |p| p.0) }));
+    }
+    (format!("{} request", text(&record[1])), body)
+}
+pub(crate) fn slot_info(s: &State) -> (String, Div) {
+    let id = s.data("slot-index").as_u64().unwrap_or(0);
+    let name = format!("Slot {}", id + 1);
+    let Some((_, v)) =
+        list(&s.frame["slots"]).iter().enumerate().find(|(i, v)| v["id"].as_u64().unwrap_or(*i as u64) == id)
+    else {
+        return (name, settings_view::empty("Slot unavailable."));
+    };
+    let state = if !busy(v) {
+        "Idle"
+    } else if v["state"] == "prefill" {
+        "Reading"
+    } else {
+        "Writing"
+    };
+    let mut body = rows().child(detail("State", state));
+    if busy(v) {
+        body = body
+            .child(detail("Context", &format!("{} tokens", grouped(number(&v["ctx_used"])))))
+            .when_some(v["tok_s"].as_f64(), |d, n| d.child(detail("Speed", &format!("{n:.1} tok/s"))));
+    } else {
+        body = body.child(settings_view::empty("Available for the next request."))
+    }
+    (name, body)
+}
 #[cfg(test)]
 mod tests {
     use super::{cells, grouped, short};

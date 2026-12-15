@@ -1,5 +1,5 @@
 // Suggestions are data for the checked config editor. Displaying a reply never applies it.
-use crate::state::{Page, State, text};
+use crate::state::{ServerTab, State, text};
 use serde_json::{Value, json};
 
 fn parse(source: &str) -> Result<Value, String> {
@@ -174,7 +174,7 @@ impl State {
                 }
             },
         };
-        self.go(Page::Settings);
+        self.open_tab(ServerTab::Config);
         self.edit_config(draft);
         if matches!(suggestion, Suggestion::Entry(_)) {
             self.check_config();

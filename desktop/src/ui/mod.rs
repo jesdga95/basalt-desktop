@@ -6,6 +6,7 @@ mod card_view;
 mod changes_panel;
 mod config_view;
 mod conversation;
+mod dialog;
 mod engine_view;
 mod fields_view;
 mod file_image;
@@ -32,6 +33,7 @@ use basalt_desktop::{
     onboarding::{ASK, CODES},
     state::{list, *},
 };
+use dialog::*;
 use gpui::{prelude::*, *};
 use input::{Input, InputEvent};
 use serde_json::{Value as V, json};
@@ -87,6 +89,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("salty", "Ask Salty"),
     ("config", ""),
     ("settings-draft", ""),
+    ("log-search", "Search the log"),
     ("settings-keep", ""),
     ("settings-port", ""),
     ("conversation-cache-mib", ""),
@@ -173,7 +176,7 @@ impl Desktop {
                 } else {
                     15.
                 });
-                if matches!(key, "rename" | "search" | "model-context") {
+                if matches!(key, "rename" | "search" | "log-search" | "model-context") {
                     input.set_font_size(14.);
                     input.set_row_limits(1, 1, 21.);
                 }
@@ -189,8 +192,8 @@ impl Desktop {
                 }
                 if key == "settings-draft" {
                     input.code_editor(settings_view::highlight);
-                    input.set_font_size(12.5);
-                    input.set_row_limits(8, 8, 20.);
+                    input.set_font_size(13.5);
+                    input.set_row_limits(1, 16, 23.);
                 }
                 if key == "commit" {
                     input.newline_on_enter();
@@ -386,7 +389,13 @@ impl Desktop {
                 && !matches!(
                     self.s.modal.as_deref(),
                     Some(
-                        "delete-chat" | "chat-options" | "switch" | "bench-confirm" | "bench-failed" | "bench-running"
+                        "delete-chat"
+                            | "chat-options"
+                            | "switch"
+                            | "engine-confirm"
+                            | "bench-confirm"
+                            | "bench-failed"
+                            | "bench-running"
                     )
                 )
             {
@@ -468,9 +477,8 @@ impl Desktop {
             s.close_model();
             return;
         }
-        if s.modal.take().is_some() {
-            s.cache.remove("picture");
-            s.error.clear();
+        if s.modal.is_some() {
+            dismiss_dialog(s);
             return;
         }
         if s.menu {

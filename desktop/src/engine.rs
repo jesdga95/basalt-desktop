@@ -5,14 +5,25 @@ pub fn prompt_rate(r: &V) -> f64 {
     let ms = number(&r["prompt_ms"]);
     if ms > 0. { (number(&r["prompt_tokens"]) - number(&r["reused"])).max(0.) * 1000. / ms } else { 0. }
 }
+// Completed requests belong in the summary. Only live counters belong on a time axis.
+fn live_rates(live: &V) -> (Option<f64>, Option<f64>) {
+    let write = live["tok_s"].as_f64();
+    match text(&live["state"]) {
+        "idle" | "asleep" | "unloaded" | "loading" | "starting" => (Some(0.), Some(0.)),
+        "reading" => (write.or(Some(0.)), live["prefill_tok_s_mean"].as_f64()),
+        "generating" | "writing" => (write, Some(0.)),
+        _ => (write, None),
+    }
+}
 pub fn rates(f: &V) -> (f64, f64) {
     let live = &f["live"];
     let requests = list(&f["requests"]);
-    let writing = number(&live["tok_s"]);
-    let reading = number(&live["prefill_tok_s_mean"]);
+    let (write, read) = live_rates(live);
+    let writing = write.unwrap_or_default();
+    let reading = read.unwrap_or_default();
     (
         if writing > 0. { writing } else { number(&f["requests"][0]["decode_tok_s"]) },
-        if reading > 0. && live["state"] == "reading" {
+        if reading > 0. {
             reading
         } else {
             requests
@@ -22,14 +33,52 @@ pub fn rates(f: &V) -> (f64, f64) {
         },
     )
 }
-pub fn series(f: &V, reading: bool) -> Vec<f64> {
-    list(&f["requests"])
-        .iter()
-        .take(20)
-        .rev()
-        .map(|r| if reading { prompt_rate(r) } else { number(&r["decode_tok_s"]) })
-        .filter(|v| *v > 0.)
-        .collect()
+/// One sample per second per engine. Missing counters stay absent instead of
+/// looking like drops to zero. Time continues to advance while the plot is paused.
+#[derive(Default)]
+pub struct History {
+    model: String,
+    samples: std::collections::VecDeque<(i64, [Option<f64>; 4])>,
+    paused: Option<Vec<(i64, [Option<f64>; 4])>>,
+}
+impl History {
+    pub fn record(&mut self, f: &V, now: i64) {
+        let key = text(&f["engine"]["model"]);
+        if key != self.model || self.samples.back().is_some_and(|(at, _)| *at > now) {
+            *self = Self { model: key.into(), ..Default::default() };
+        }
+        let (write, read) = live_rates(&f["live"]);
+        // Residency can appear after the first request. Keep GiB and percentages on separate axes.
+        let residency = tiers(f).map(|t| t[0] * 100.);
+        let vram = f["engine"]["gpu_weight_bytes"].as_f64().map(|v| v / 1073741824.);
+        if self.samples.back().is_some_and(|(at, _)| *at == now) {
+            self.samples.pop_back();
+        }
+        while self.samples.front().is_some_and(|(at, _)| *at < now - 900) {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((now, [write, read, residency, vram]));
+    }
+    pub fn paused(&self) -> bool {
+        self.paused.is_some()
+    }
+    pub fn toggle(&mut self) {
+        self.paused = if self.paused() { None } else { Some(self.samples.iter().copied().collect()) };
+    }
+    pub fn plot(&self, index: usize, seconds: i64) -> (i64, Vec<(i64, f64)>) {
+        let data: Vec<_> = match &self.paused {
+            Some(v) => v.iter().collect(),
+            None => self.samples.iter().collect(),
+        };
+        let end = data.last().map_or(0, |p| p.0);
+        (
+            end,
+            data.into_iter()
+                .filter(|(t, _)| *t >= end - seconds)
+                .filter_map(|(t, v)| Some((*t, (*v.get(index)?)?)))
+                .collect(),
+        )
+    }
 }
 pub fn tiers(f: &V) -> Option<[f64; 4]> {
     let e = &f["engine"];
@@ -239,9 +288,49 @@ mod tests {
     fn rates_ignore_cache_hits_and_short_prompts() {
         let mut f = json!({"requests":[{"prompt_tokens":1024,"reused":1000,"prompt_ms":10,"decode_tok_s":42},{"prompt_tokens":2048,"reused":1024,"prompt_ms":500,"decode_tok_s":40}]});
         assert_eq!(rates(&f), (42., 2048.));
-        assert_eq!(series(&f, true), [2048., 2400.]);
+        assert_eq!(prompt_rate(&f["requests"][0]), 2400.);
         f["live"] = json!({"state":"reading","prefill_tok_s_mean":1000,"tok_s":12});
         assert_eq!(rates(&f), (12., 1000.));
+    }
+    #[test]
+    fn charts_record_idle_zeroes_without_replaying_finished_requests() {
+        let mut history = History::default();
+        let mut frame = json!({"requests":[{"decode_tok_s":434.8,"prompt_tokens":1024,"prompt_ms":500}]});
+        for (t, live) in [
+            json!({"state":"reading","tok_s":null,"prefill_tok_s_mean":2048}),
+            json!({"state":"generating","tok_s":434.8,"prefill_tok_s_mean":2048}),
+            json!({"state":"generating","tok_s":0}),
+            json!({"state":"idle","tok_s":null,"prefill_tok_s_mean":null}),
+            json!(null),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            frame["live"] = live;
+            history.record(&frame, t as i64);
+            assert_eq!(rates(&frame), (434.8, 2048.));
+        }
+        assert_eq!(history.plot(0, 60).1, [(0, 0.), (1, 434.8), (2, 0.), (3, 0.)]);
+        assert_eq!(history.plot(1, 60).1, [(0, 2048.), (1, 0.), (2, 0.), (3, 0.)]);
+    }
+    #[test]
+    fn charts_bound_history_and_freeze_only_the_plot() {
+        let mut history = History::default();
+        let mut f = json!({"engine":{"model":"a"},"live":{"tok_s":9}});
+        for t in 0..1000 {
+            history.record(&f, t);
+        }
+        assert_eq!(history.samples.len(), 901);
+        history.toggle();
+        f["live"]["tok_s"] = json!(23);
+        history.record(&f, 1000);
+        assert_eq!(history.plot(0, 60).1.len(), 61);
+        assert_eq!(history.plot(0, 60).1.last(), Some(&(999, 9.)));
+        history.toggle();
+        assert_eq!(history.plot(0, 60).1.last(), Some(&(1000, 23.)));
+        f["engine"]["model"] = json!("b");
+        history.record(&f, 1001);
+        assert_eq!(history.plot(0, 900).1, vec![(1001, 23.)]);
     }
     #[test]
     fn tiers_separate_peer_ram_and_disk() {

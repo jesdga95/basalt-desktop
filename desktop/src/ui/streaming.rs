@@ -97,7 +97,10 @@ impl Desktop {
         let patch = packet["event"] == "agent:event"
             && event["type"] == "turns"
             && (event["chat"] == self.s.chat.id || event["chat"] == self.s.salty.id);
-        if event["type"] == "log" && self.engine_log.max_offset().height + self.engine_log.offset().y < px(30.) {
+        if event["type"] == "log"
+            && self.s.data("log-paused").is_null()
+            && self.engine_log.max_offset().height + self.engine_log.offset().y < px(30.)
+        {
             self.engine_log.scroll_to_bottom();
         }
         self.s.receive(packet);

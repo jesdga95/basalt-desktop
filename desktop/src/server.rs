@@ -24,8 +24,29 @@ impl State {
         self.get("/m/v1/engine", |s, v| s.engine = v);
         self.inventory();
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
-        self.fetch("/m/v1/engine/doctor");
+        self.refresh_doctor();
+        self.fetch("/m/v1/machine");
         self.load_versions(false);
+        self.fetch("/m/v1/settings");
+    }
+    pub fn refresh_doctor(&mut self) {
+        const ROUTE: &str = "/m/v1/engine/doctor";
+        if self.data("doctor-busy") == true {
+            return;
+        }
+        self.cache.remove("doctor-error");
+        self.cache.insert("doctor-busy".into(), json!(true));
+        self.request("manager:request", json!(["GET", ROUTE]), |s, r| {
+            s.cache.remove("doctor-busy");
+            match r {
+                Ok(v) => {
+                    s.cache.insert(ROUTE.into(), v);
+                }
+                Err(msg) => {
+                    s.cache.insert("doctor-error".into(), json!(msg));
+                }
+            }
+        });
     }
     pub fn load_versions(&mut self, refresh: bool) {
         const RELEASES: &str = "/m/v1/engine/releases";
@@ -58,21 +79,32 @@ impl State {
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
         self.refresh_share();
         self.refresh_settings_storage();
-        for route in ["settings", "devices", "machine", "config/history"] {
+        for route in ["settings", "devices", "machine"] {
             self.fetch(&format!("/m/v1/{route}"))
         }
-        self.inventory();
+    }
+    pub(crate) fn refresh_config_tab(&mut self) {
+        self.fetch("/m/v1/config/history");
+        self.refresh_settings_storage();
         self.cache.remove("settings-viewing");
-        self.discard_settings_draft();
+        if self.data("draft-base").is_null() {
+            self.discard_settings_draft();
+        }
         self.get("/m/v1/config", |s, v| {
-            let clean = s.field("settings-draft") == text(&s.config["text"]);
+            let clean = s.data("draft-base").as_str() == Some(s.field("settings-draft"));
             s.config = v;
-            if s.page == Page::Settings && clean {
-                s.discard_settings_draft();
-                s.validate_settings_draft();
+            if s.shows_config() {
+                if clean || s.field("settings-draft") == text(&s.config["text"]) {
+                    s.discard_settings_draft();
+                }
+                if s.data("draft-base").as_str() != Some(text(&s.config["text"])) {
+                    s.error =
+                        "The server config changed. Copy your edits before discarding this draft to reload.".into();
+                } else {
+                    s.validate_settings_draft()
+                }
             }
         });
-        self.get("/m/v1/engine", |s, v| s.engine = v);
     }
     pub fn server_op(&mut self, op: &str) {
         if self.data("engine-busy") == true {
@@ -209,7 +241,7 @@ impl State {
                 let reload = s.field("settings-draft") == text(&s.config["text"])
                     || submitted.as_deref().is_none_or(|t| t == s.field("settings-draft"));
                 s.config = v;
-                if s.page == Page::Settings && reload {
+                if reload && s.data("draft-base").is_string() {
                     s.cache.remove("settings-viewing");
                     s.discard_settings_draft();
                 }
@@ -221,20 +253,20 @@ impl State {
         });
     }
     pub fn view_save(&mut self, id: &str) {
-        if self.page != Page::Settings || id.is_empty() {
+        if !self.shows_config() || id.is_empty() {
             return;
         }
         self.cache.insert("view-save".into(), json!(id));
         let id = id.to_owned();
         self.get(&format!("/m/v1/config/history/{}", encode(&id)), move |s, v| {
-            if s.page == Page::Settings && s.modal.is_none() && s.data("view-save") == &id && v["id"] == id {
+            if s.shows_config() && s.modal.is_none() && s.data("view-save") == &id && v["id"] == id {
                 s.cache.insert("saved".into(), v);
                 s.cache.insert("settings-viewing".into(), json!(true));
             }
         });
     }
     pub fn ask_rollback(&mut self) {
-        if self.page != Page::Settings
+        if !self.shows_config()
             || self.modal.is_some()
             || self.data("settings-viewing") != true
             || text(&self.data("saved")["diff"]).is_empty()
@@ -247,7 +279,7 @@ impl State {
     pub fn rollback(&mut self) {
         let id = text(self.data("rollback-id"));
         if self.modal.as_deref() != Some("rollback")
-            || self.page != Page::Settings
+            || !self.shows_config()
             || id.is_empty()
             || self.data("saved")["id"] != id
         {
@@ -313,7 +345,8 @@ mod tests {
     #[test]
     fn rollback_requires_the_reviewed_save_and_ignores_double_submit() {
         let mut s = State::default();
-        s.page = Page::Settings;
+        s.page = Page::Engine;
+        s.server_tab = ServerTab::Config;
         s.view_save("1");
         s.view_save("2");
         s.receive(json!({"id":1,"reply":{"ok":true,"value":{"id":"1","diff":"older"}}}));

@@ -275,16 +275,15 @@ impl Desktop {
         let invalid = !deleting && self.s.field("rename").trim().is_empty();
         let cancel = self.dialog_action(cx, "chat-cancel", dialog_cancel(), false, |s| s.modal = None);
         let accept = if invalid {
-            page_button(yes, DIM).bg(rgb(SELECTED)).border_color(rgb(SELECTED))
+            dialog_disabled(yes)
         } else if deleting {
-            page_button(yes, 0x111111).bg(rgb(RED)).hover(|d| d.bg(rgb(0xf28275)))
+            dialog_danger(yes)
         } else {
             dialog_accept(yes)
         };
-        let card = dialog_card()
-            .measure("chat-dialog", cx)
+        let body = dialog_body()
             .child(dialog_heading(heading).mr(px(12.)).measure("dialog-heading", cx))
-            .child(label(body, 14., SOFT).line_height(px(21.7)))
+            .child(dialog_summary(body))
             .when(!deleting, |d| {
                 d.child(
                     col().gap(px(6.)).mt(px(6.)).child(label("Name", 13., SOFT).line_height(px(20.15))).child(
@@ -298,14 +297,12 @@ impl Desktop {
                     ),
                 )
             })
-            .when(invalid, |d| d.child(label("Give it a name.", 14., RED).line_height(px(21.7))))
-            .child(
-                dialog_actions().child(cancel).child(
-                    self.dialog_action(cx, "chat-confirm", accept, true, State::confirm_chat_action)
-                        .when(invalid, |d| d.cursor_default()),
-                ),
-            );
-        dialog_layer(card)
+            .when(invalid, |d| d.child(label("Give it a name.", 14., RED).line_height(px(21.7))));
+        let actions = dialog_actions().child(cancel).child(
+            self.dialog_action(cx, "chat-confirm", accept, true, State::confirm_chat_action)
+                .when(invalid, |d| d.cursor_default()),
+        );
+        action_dialog(dialog_card().measure("chat-dialog", cx), body, actions, cx)
     }
 
     pub(super) fn dialog_action(
@@ -478,7 +475,7 @@ impl Desktop {
                     self.focus.focus(w);
                 }
                 Some("delete-chat" | "bench-confirm" | "bench-failed" | "switch") => keys.confirm.focus(w),
-                Some("bench-running") => keys.cancel.focus(w),
+                Some("bench-running" | "engine-confirm") => keys.cancel.focus(w),
                 _ => (),
             }
         }
@@ -533,10 +530,11 @@ impl Desktop {
         let key = e.keystroke.key.as_str();
         let shift = e.keystroke.modifiers.shift;
         let modal = s.modal.as_deref();
-        if modal == Some("switch") {
+        if matches!(modal, Some("switch" | "engine-confirm")) {
             match key {
                 "tab" => self.dialog_tab(shift, w, cx),
                 "enter" | "space" if k.cancel.is_focused(w) => s.modal = None,
+                "enter" | "space" if modal == Some("engine-confirm") => s.confirm_engine(),
                 "enter" | "space" => s.confirm_switch(),
                 _ => return false,
             }

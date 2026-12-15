@@ -1,4 +1,5 @@
 // The renderer owns presentation state. Only the service host can resolve a machine endpoint.
+pub use crate::navigation::ServerTab;
 use crate::{chat::Conversation, onboarding::Setup};
 use serde_json::{Value as V, json};
 use std::collections::{HashMap, VecDeque};
@@ -60,6 +61,7 @@ pub enum Panel {
 type Reply = Box<dyn FnOnce(&mut State, Result<V, String>)>;
 #[derive(Default)]
 pub struct State {
+    pub server_tab: ServerTab,
     pub page: Page,
     pub panel: Panel,
     pub parked: Panel,
@@ -73,6 +75,7 @@ pub struct State {
     pub(crate) stream_failed: bool,
     pub server: V,
     pub frame: V,
+    pub history: crate::engine::History,
     pub hardware: V,
     pub engine: V,
     pub config: V,
@@ -187,12 +190,16 @@ impl State {
     }
     fn stream(&mut self, v: &V) {
         match text(&v["type"]) {
-            "state" => self.frame = v["data"].clone(),
+            "state" => {
+                self.frame = v["data"].clone();
+                self.history.record(&self.frame, chrono::Local::now().timestamp());
+            }
             "hardware" => self.hardware = v["data"].clone(),
             "server" => {
                 self.server = v.clone();
                 if v["state"] != "running" {
                     self.frame = V::Null;
+                    self.history = Default::default();
                 }
                 self.send_queued();
             }
@@ -321,12 +328,16 @@ impl State {
         self.parked = Panel::Closed;
         self.menu = false;
         self.frame = V::Null;
+        self.history = Default::default();
         self.hardware = V::Null;
         self.server = V::Null;
         self.engine = V::Null;
         self.config = V::Null;
         self.models = V::Null;
         self.cache.clear();
+        self.server_tab = ServerTab::default();
+        self.fields.remove("settings-draft");
+        self.fields.remove("log-search");
         self.logs.clear();
         self.transfers = Default::default();
         self.plans = Default::default();
@@ -412,6 +423,7 @@ impl State {
             self.stop_plans();
         }
         self.page = page;
+        self.server_tab = ServerTab::for_page(page).first().copied().unwrap_or_default();
         self.prefetch_salty();
         match page {
             Page::Models => self.refresh_models(),

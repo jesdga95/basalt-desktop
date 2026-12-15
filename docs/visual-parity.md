@@ -22,11 +22,12 @@ The inventory is versioned. Local decisions, captures and measurements stay in t
 
 ## Shared controls
 
-Use the button and icon helpers in `desktop/src/ui/shell.rs`. The compact primary and
-secondary faces in `compact_button` serve both Markdown suggestions and dialog actions.
-Keep layout and callbacks in the calling view. Put changes to a shared control’s shape,
-type, colors and interaction states in its helper. Git and configuration reviews share
-`diff_rows` and `diff_line`, with each view choosing its own scrolling and wrapping.
+Use the button and icon helpers in `desktop/src/ui/shell.rs` and dialog components in
+`desktop/src/ui/dialog.rs`. Use `DialogPrompt` for confirmations and small forms. Use
+`action_dialog` for custom content with a fixed footer. Larger editors and pickers share
+`dialog_frame` and `dialog_footer`. Keep errors above the actions. Check the Revoke
+fixture for equal bottom and side insets. Keep callbacks in the calling view.
+Git and configuration reviews share `diff_rows` and `diff_line`, with each view choosing its own scrolling and wrapping.
 
 ## Running locally
 
@@ -108,8 +109,9 @@ The window tests also resize the transcript, change sidebars and replay bursts o
 patches, short tool preambles and terminal events without contacting a model.
 
 For Engine, hover a long release note near the window edge and check that the tooltip
-wraps. The log wheel test checks both axes, both vertical limits and scrolling outside
-the log. For Benchmarks, replay the confirmation and cancel controls at Electron’s
+wraps. The hover-chart capture follows the running engine with idle samples. Check that
+the speed returns to zero and the tooltip fits its timestamp, value and unit.
+The log wheel test checks both axes, both vertical limits and scrolling outside the log. For Benchmarks, replay the confirmation and cancel controls at Electron’s
 coordinates. The progress fixture pauses on the third measure. The card comparison
 uses a fixed terrain seed only for screenshot comparisons. The native runner also
 clicks Switch style and waits for the alternate artwork. Use a separate live run to

@@ -82,10 +82,12 @@ fn local_machine_to_approval() {
     assert_eq!(s.sharing()["share_api"], false);
     assert!(s.sharing()["share_port"].is_number());
     assert!(s.data("share-visible").is_null());
+    s.open_tab(basalt_desktop::state::ServerTab::Versions);
     s.edit_keep();
     s.fields.insert("engine-keep", "5".into());
     s.save_keep();
     wait(&mut s, "isolated engine retention", |s| s.modal.is_none() && s.data("/m/v1/settings")["engine_keep"] == 5);
+    s.open_tab(basalt_desktop::state::ServerTab::Storage);
     s.picker("server-folder");
     wait(&mut s, "current models folder", |s| s.data("listing")["writable"] == true);
     assert_eq!(s.data("listing")["path"], s.data("/m/v1/settings")["model_dirs"][0]["path"]);
@@ -103,6 +105,7 @@ fn local_machine_to_approval() {
     assert_eq!(s.data("listing")["path"], models);
     s.confirm_picker();
     wait(&mut s, "confirm fixture models folder", |s| s.modal.is_none() && s.notice == "Models folder changed.");
+    s.open_tab(basalt_desktop::state::ServerTab::Config);
     s.edit_limit("conversation-cache-mib");
     s.fields.insert("cache-limit", "512".into());
     s.review_limit();
@@ -129,7 +132,7 @@ fn local_machine_to_approval() {
     wait(&mut s, "saved draft in isolated config", |s| {
         s.modal.is_none() && s.plans.answers.get("fake").is_some_and(|a| a["entry"]["max-context"] == 4096)
     });
-    s.go(Page::Settings);
+    s.open_tab(basalt_desktop::state::ServerTab::Config);
     wait(&mut s, "config history after model save", |s| !list(s.data("/m/v1/config/history")).is_empty());
     let id = text(&s.data("/m/v1/config/history")[0]["id"]).to_owned();
     s.view_save(&id);

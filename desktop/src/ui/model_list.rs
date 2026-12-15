@@ -9,7 +9,6 @@ const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x74777e;
 const ICON: u32 = 0x5f6268;
 const WARN: u32 = 0xd9a35a;
-const SELECTED: u32 = 0x1e1f23;
 
 #[derive(Default)]
 struct Model<'a> {
@@ -183,7 +182,7 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
 }
 
 fn fit_cell(i: usize, plan: Option<&V>, plannable: bool, cx: &Cx) -> AnyElement {
-    let cell = row().min_w_0().flex_none().w(px(230.)).gap(px(10.)).measure(format!("model-fit-{i}"), cx);
+    let cell = row().min_w_0().flex_none().w(px(145.)).gap(px(8.)).measure(format!("model-fit-{i}"), cx);
     let Some(plan) = plan else {
         if !plannable {
             return cell.into_any_element();
@@ -197,6 +196,14 @@ fn fit_cell(i: usize, plan: Option<&V>, plannable: bool, cx: &Cx) -> AnyElement 
     };
     let (word, title, color) = fit_description(plan);
     let can = plan["memory"].is_object();
+    let word = match color {
+        GREEN if title == "Fits across the cards" => "Across GPUs",
+        GREEN => "Fits on GPU",
+        WARN => "Experts in RAM",
+        RED => "Too large",
+        _ => word.as_str(),
+    }
+    .to_owned();
     cell.group("model-fit")
         .child(steps::hexagon(color))
         .child(
@@ -220,26 +227,75 @@ fn row_button(
     run: impl Fn(&mut State) + 'static,
 ) -> Stateful<Div> {
     let title = title.into();
-    action(cx, SharedString::from(format!("model-{kind}-{i}")), icon_control(symbol, 36., 32., 20., CARD), run)
+    action(cx, SharedString::from(format!("model-{kind}-{i}")), icon_control(symbol, 30., 30., 17., CARD), run)
         .debug_selector(move || format!("{kind}-{i}"))
         .on_click(|_, _, cx| cx.stop_propagation())
         .tooltip(move |_, cx| cx.new(|_| Tip(title.clone())).into())
 }
 
+pub(super) fn sort_control(s: &State, cx: &Cx) -> Div {
+    pages::selection(s, cx, "models-sort", &["Fastest first", "Name", "Smallest first"]).mb(px(7.))
+}
+impl Model<'_> {
+    fn bytes(&self, s: &State) -> f64 {
+        self.local
+            .and_then(|p| p["size"].as_f64())
+            .filter(|&n| n > 0.)
+            .or_else(|| {
+                list(&s.setup.choices["setups"])
+                    .iter()
+                    .find(|v| v["model"] == self.id())
+                    .map(|v| number(&v["pack_gib"]) * 1073741824.)
+            })
+            .unwrap_or_default()
+    }
+}
+fn visible_models(s: &State) -> Vec<Model<'_>> {
+    let mut rows = inventory(s);
+    rows.retain(|r| {
+        let included = match s.tab() {
+            ServerTab::Installed => r.local.is_some(),
+            ServerTab::Downloads => r.active.is_some() || r.paused.is_some(),
+            _ => true,
+        };
+        included
+            && (s.data("gpu-only") != true
+                || s.plans.answers.get(r.id()).is_some_and(|p| fit_description(p).2 == GREEN))
+    });
+    match text(s.data("models-sort")) {
+        "Name" => rows.sort_by_cached_key(|m| m.name().to_lowercase()),
+        "Smallest first" => rows.sort_by_cached_key(|m| {
+            let n = m.bytes(s);
+            (n <= 0., n as u64)
+        }),
+        _ => rows.sort_by(|a, b| {
+            let rate = |m: &Model| m.speed(s).map_or(0., |v| v.0);
+            rate(b).total_cmp(&rate(a))
+        }),
+    }
+    rows
+}
+const WIDE: f32 = 735.;
 impl Desktop {
-    pub fn models(&self, cx: &Cx) -> Div {
+    pub fn models(&self, width: f32, cx: &Cx) -> Div {
         let s = &self.s;
-        let rows = inventory(s);
-        let server = s.machine["name"].as_str().unwrap_or("this server");
+        if s.tab() == ServerTab::Storage {
+            return self.storage_page(cx);
+        }
+        let rows = visible_models(s);
+        let gpu = s.data("gpu-only") == true;
         let search = row()
+            .min_w_0()
+            .flex_1()
             .measure("models-search", cx)
             .h(px(38.))
-            .flex_none()
             .pl(px(12.))
             .pr(px(4.))
             .gap(px(8.))
             .rounded(px(8.))
-            .bg(rgb(SELECTED))
+            .bg(rgb(0x151618))
+            .border_1()
+            .border_color(rgb(0x28292c))
             .child(icon("search").size(px(16.)).text_color(rgb(ICON)))
             .child(
                 row()
@@ -254,41 +310,60 @@ impl Desktop {
                         cx.listener(|ui, _, w, cx| ui.inputs["search"].focus_handle(cx).focus(w)),
                     )
                     .child(self.inputs["search"].clone()),
-            )
-            .child(
-                action(cx, "add-file", icon_control("fplus", 34., 32., 18., CARD), |s| s.picker("server-pack"))
-                    .debug_selector(|| "add-model-file".into())
-                    .tooltip(|_, cx| cx.new(|_| Tip("Add a model file".into())).into()),
             );
-        let subtitle =
-            if s.models.is_null() { String::new() } else { format!("What runs on {server}, fastest first.") };
-        col().child(page_heading("Models", subtitle, cx)).child(search).child(
-            col()
-                .measure("models-list", cx)
-                .mt(px(12.))
-                .gap(px(6.))
-                .flex_none()
-                .min_w_0()
-                .when(rows.is_empty() && !s.models.is_null(), |d| {
-                    d.child(
-                        label("No model matches.", 14., DIM)
+        let filter = action(
+            cx,
+            "gpu-only",
+            row()
+                .h(px(38.))
+                .gap(px(8.))
+                .px(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(if gpu { ACCENT } else { 0x36373b }))
+                .child(steps::status_hexagon(if gpu { GREEN } else { ICON }, 9., 10.))
+                .child(label("Fits on GPU", 13., if gpu { INK } else { SOFT })),
+            move |s| {
+                s.cache.insert("gpu-only".into(), json!(!gpu));
+            },
+        );
+        let tools = row().gap(px(12.)).child(search).child(filter);
+        let header = row().gap(px(12.)).mt(px(26.)).child(label("Model", 13., SOFT).flex_1()).children(
+            [("Model fit", 145.), ("Speed", 110.), ("Size", 78.), ("", 100.)]
+                .map(|(name, w)| label(name, 13., SOFT).w(px(w)).flex_none()),
+        );
+        col()
+            .child(tools)
+            .when(width <= 540., |d| d.child(row().mt(px(10.)).child(sort_control(s, cx))))
+            .when(width >= WIDE, |d| d.child(header))
+            .child(
+                col()
+                    .measure("models-list", cx)
+                    .flex_none()
+                    .min_w_0()
+                    .when(rows.is_empty() && !s.models.is_null(), |d| {
+                        d.child(
+                            label(
+                                if s.tab() == ServerTab::Downloads && s.field("search").is_empty() && !gpu {
+                                    "No downloads in progress."
+                                } else {
+                                    "No model matches."
+                                },
+                                14.,
+                                DIM,
+                            )
                             .line_height(px(21.7))
                             .py(px(12.))
                             .measure("models-empty", cx),
-                    )
-                })
-                .children(rows.iter().enumerate().map(|(i, r)| self.model_row(i, r, server, cx))),
-        )
+                        )
+                    })
+                    .children(rows.iter().enumerate().map(|(i, r)| self.model_row(i, r, width, cx))),
+            )
     }
 
     fn model_speed_cell(&self, i: usize, r: &Model, size: f64, cx: &Cx) -> Div {
         let s = &self.s;
-        let mut rate = col()
-            .measure(format!("model-speed-{i}"), cx)
-            .items_end()
-            .flex_none()
-            .whitespace_nowrap()
-            .when(r.catalog.is_some(), |d| d.w(px(120.)));
+        let mut rate = col().measure(format!("model-speed-{i}"), cx).flex_none().whitespace_nowrap().w(px(110.));
         if let Some((file, t)) = r.active {
             let pausing = s.transfers.pausing.contains(file);
             let content = if pausing { "Pausing…".to_owned() } else { progress(t) };
@@ -302,7 +377,7 @@ impl Desktop {
             );
         }
         if let Some((speed, live)) = r.speed(s) {
-            let prefix = if live { "" } else { "up to " };
+            let prefix = if live { "" } else { "~" };
             let value = speed.to_string();
             let suffix = " tok/s";
             let runs = [(prefix, "Geist", SOFT), (value.as_str(), "BasaltMedium", INK), (suffix, "Geist", SOFT)]
@@ -338,12 +413,8 @@ impl Desktop {
     fn model_actions(&self, i: usize, r: &Model, setup: Option<&V>, cx: &Cx) -> Div {
         let s = &self.s;
         let id = r.id();
-        let mut acts = row()
-            .measure(format!("model-actions-{i}"), cx)
-            .justify_end()
-            .flex_none()
-            .gap(px(6.))
-            .when(r.catalog.is_some(), |d| d.w(px(124.)));
+        let mut acts =
+            row().measure(format!("model-actions-{i}"), cx).justify_end().flex_none().gap(px(3.)).min_w(px(100.));
         if let Some((file, t)) = r.active
             && !r.loaded
         {
@@ -375,15 +446,16 @@ impl Desktop {
                     pack["entry"] = v["entry"].clone()
                 }
                 acts = acts.child(row_button(cx, i, "use", "use", "Use this model", move |s| {
-                    s.go(Page::Settings);
+                    s.open_tab(ServerTab::Config);
                     s.add_pack(&pack)
                 }));
             }
             if !id.is_empty() {
                 let model = id.to_owned();
-                acts = acts.child(row_button(cx, i, "gear", "gear", format!("Settings for {}", r.name()), move |s| {
-                    s.open_model(&model)
-                }));
+                acts =
+                    acts.child(row_button(cx, i, "gear", "sliders", format!("Settings for {}", r.name()), move |s| {
+                        s.open_model(&model)
+                    }));
             }
         } else if r.published() {
             let model = id.to_owned();
@@ -392,7 +464,7 @@ impl Desktop {
                 if resume.is_some() { ("play", "Resume".to_owned()) } else { ("down", format!("Get {}", r.name())) };
             if s.transfers.starting.contains(id) {
                 acts = acts.child(
-                    icon_control(symbol, 36., 32., 20., CARD)
+                    icon_control(symbol, 30., 30., 17., CARD)
                         .cursor_default()
                         .measure(format!("model-get-{i}"), cx)
                         .id(("pending-get", i))
@@ -413,33 +485,70 @@ impl Desktop {
         acts
     }
 
-    fn model_row(&self, i: usize, r: &Model, server: &str, cx: &Cx) -> AnyElement {
+    fn model_row(&self, i: usize, r: &Model, width: f32, cx: &Cx) -> AnyElement {
         let s = &self.s;
         let id = r.id();
         let setup = list(&s.setup.choices["setups"]).iter().find(|v| v["model"] == id);
-        let size = setup.map_or(0., |v| number(&v["pack_gib"]) * 1073741824.);
-        let details = r.details(server, size);
+        let size = r.bytes(s);
+        let wide = width >= WIDE;
+        let detail = if let Some(m) = r.catalog
+            && wide
+        {
+            format!("{} · {}", inputs(&m["input"]).replace(" and ", " & "), context(number(&m["maxContext"])))
+        } else {
+            r.details(s.name(), size)
+        };
         let info = col()
             .measure(format!("model-info-{i}"), cx)
-            .flex_1()
             .min_w_0()
+            .flex_1()
             .child(row().child(ellipsized(r.name().to_owned(), "BasaltMedium", 15., INK)))
-            .when(!details.is_empty(), |d| d.child(row().child(ellipsized(details, "Geist", 13., SOFT))));
+            .child(
+                row()
+                    .min_w_0()
+                    .when(r.loaded, |d| {
+                        d.child(
+                            action(cx, ("running-model", i), label("Running", 13., GREEN), |s| {
+                                s.open_tab(ServerTab::Overview)
+                            })
+                            .on_click(|_, _, cx| cx.stop_propagation()),
+                        )
+                        .child(label(" · ", 13., SOFT))
+                    })
+                    .child(ellipsized(detail, "Geist", 13., SOFT)),
+            );
         let plan = s.plans.answers.get(id);
-        let body = row()
-            .w_full()
-            .min_h(px(68.))
+        let metrics = row()
             .flex_none()
-            .gap(px(20.))
-            .px(px(18.))
-            .py(px(14.))
-            .rounded(px(10.))
-            .bg(rgb(if r.loaded { SELECTED } else { CARD }))
-            .measure(format!("model-{i}"), cx)
-            .child(info)
-            .when(r.catalog.is_some(), |d| d.child(fit_cell(i, plan, r.published() || r.local.is_some(), cx)))
+            .gap(px(12.))
+            .flex_wrap()
+            .child(fit_cell(i, plan, r.catalog.is_some() && (r.published() || r.local.is_some()), cx))
             .child(self.model_speed_cell(i, r, size, cx))
-            .child(self.model_actions(i, r, setup, cx));
+            .when(wide, |d| {
+                d.child(label(if size > 0. { file_size(size) } else { "—".into() }, 14., SOFT).w(px(78.)).truncate())
+            });
+        let controls = self.model_actions(i, r, setup, cx);
+        let main = row().w_full().gap(px(12.)).child(info);
+        let mut body = col()
+            .w_full()
+            .min_h(px(70.))
+            .justify_center()
+            .flex_none()
+            .gap(px(7.))
+            .py(px(12.))
+            .border_b_1()
+            .border_color(rgba(0xffffff10))
+            .measure(format!("model-{i}"), cx);
+        body = if wide {
+            body.child(main.child(metrics).child(controls))
+        } else {
+            body.child(main.child(controls)).child(metrics)
+        };
+        if let Some((_, t)) = r.active
+            && number(&t["total"]) > 0.
+        {
+            body = body.child(pages::meter(number(&t["done"]) / number(&t["total"]), ACCENT));
+        }
         if plan.is_some_and(|p| p["memory"].is_object()) {
             let model = id.to_owned();
             action(cx, ("fit", i), body, move |s| s.show_fit(&model)).into_any_element()

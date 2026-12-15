@@ -165,14 +165,9 @@ impl Desktop {
         let s = &self.s;
         let prompt = mode == "agent-edit" && s.data("agent-key") == "system_prompt";
         let busy = s.agent_saving().is_some();
-        let card = col()
-            .w(px(640.))
-            .max_w(relative(0.92))
+        let card = dialog_frame(640.)
             .max_h(window.viewport_size().height * 0.84)
             .py(px(22.))
-            .rounded(px(12.))
-            .bg(rgb(CARD))
-            .occlude()
             .measure("agent-dialog", cx)
             .when(!prompt && s.data("field-menu").is_null(), |v| {
                 v.on_mouse_down_out(cx.listener(|ui, _, w, cx| {
@@ -180,14 +175,7 @@ impl Desktop {
                     ui.sync(w, cx)
                 }))
             })
-            .child(
-                row()
-                    .px(px(24.))
-                    .flex_none()
-                    .gap(px(12.))
-                    .child(dialog_heading("Agent settings").flex_1().measure("agent-heading", cx))
-                    .child(icon_button(cx, "agent-close", "x", "Close", close).size(px(36.)).my(px(-6.)).mr(px(-8.))),
-            )
+            .child(dialog_header("Agent settings", "agent-close", close, cx).mx(px(24.)).measure("agent-heading", cx))
             .child(
                 word(
                     "How the agent works in your folders. Stop always ends a turn and anything it is running.",
@@ -212,22 +200,17 @@ impl Desktop {
                 v.child(word(s.error.clone(), 13., RED).px(px(24.)).pt(px(8.)).flex_none())
             });
         dialog_layer(card).when(prompt, |d| {
-            d.child(dialog_layer(
-                dialog_card()
-                    .child(dialog_heading("System prompt"))
-                    .child(word("Added to the agent's prompt in every chat, and to its subagents'.", 14., SOFT))
-                    .child(word("Prompt", 13., SOFT))
-                    .child(self.field("agent-prompt"))
-                    .when(!s.error.is_empty(), |v| v.child(word(s.error.clone(), 13., RED)))
-                    .child(dialog_actions().child(action(cx, "agent-cancel", dialog_cancel(), cancel_prompt)).child(
-                        action(
-                            cx,
-                            "agent-save",
-                            dialog_accept(if busy { "Saving…" } else { "Save" }),
-                            State::save_agent_edit,
-                        ),
-                    )),
-            ))
+            let body = dialog_body()
+                .child(dialog_heading("System prompt"))
+                .child(dialog_summary("Added to the agent's prompt in every chat, and to its subagents'."))
+                .child(word("Prompt", 13., SOFT))
+                .child(self.field("agent-prompt"))
+                .when(!s.error.is_empty(), |v| v.child(word(s.error.clone(), 13., RED)));
+            let actions = dialog_actions()
+                .child(action(cx, "agent-cancel", dialog_cancel(), cancel_prompt))
+                .when(busy, |d| d.child(dialog_disabled("Saving…")))
+                .when(!busy, |d| d.child(action(cx, "agent-save", dialog_accept("Save"), State::save_agent_edit)));
+            d.child(action_dialog(dialog_card(), body, actions, cx))
         })
     }
 }

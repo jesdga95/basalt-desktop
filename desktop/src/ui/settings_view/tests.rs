@@ -1,8 +1,9 @@
-use super::super::{parity_scenes, window_tests::window};
-use super::{Page, State, V, cut, number};
-use gpui::{Focusable, point, px, size};
+use super::super::window_tests::window;
+use super::{Page, ServerTab, cut};
+use gpui::{Focusable, px, size};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
+
 #[test]
 fn long_paths_keep_the_name_and_the_root() {
     assert_eq!(cut("/a/🍎/世界/model", 11), "/a/🍎...odel");
@@ -10,13 +11,14 @@ fn long_paths_keep_the_name_and_the_root() {
 #[gpui::test]
 fn config_header_keeps_ask_salty_at_the_right_edge(cx: &mut TestAppContext) {
     for (width, path) in [(1280., "/etc".to_owned()), (960., "/long/path".repeat(12))] {
-        let (view, win) = window(cx, Page::Settings);
+        let (view, win) = window(cx, Page::Engine);
         win.simulate_resize(size(px(width), px(680.)));
         win.update(|w, app| {
             view.update(app, |ui, cx| {
                 ui.s.server = json!({"state":"running"});
                 ui.s.frame = json!({"engine":{"model":"demo"}});
                 ui.s.config = json!({"text":"{}", "path":format!("{path}/basalt_config.json")});
+                ui.s.server_tab = super::ServerTab::Config;
                 ui.s.discard_settings_draft();
                 ui.sync(w, cx);
             })
@@ -39,11 +41,12 @@ fn config_header_keeps_ask_salty_at_the_right_edge(cx: &mut TestAppContext) {
 }
 #[gpui::test]
 fn settings_typing_and_discard_are_local(cx: &mut TestAppContext) {
-    let (view, win) = window(cx, Page::Settings);
+    let (view, win) = window(cx, Page::Engine);
     win.simulate_resize(size(px(1000.), px(680.)));
     win.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.config = json!({"text":"{}","schema":true,"path":"/test/config.json"});
+            ui.s.server_tab = super::ServerTab::Config;
             ui.s.discard_settings_draft();
             ui.s.focus = Some("settings-draft");
             ui.sync(w, cx);
@@ -63,103 +66,89 @@ fn settings_typing_and_discard_are_local(cx: &mut TestAppContext) {
     win.run_until_parked();
     win.update(|_, app| assert_eq!(view.read(app).s.field("settings-draft"), "{}"));
 }
+fn click(win: &mut VisualTestContext, id: &'static str) {
+    let bounds = win.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
+    win.simulate_click(bounds.center(), Default::default());
+    win.run_until_parked();
+}
+
 #[gpui::test]
-#[ignore = "Requires a recorded visual baseline. Run tools/visual/capture.py"]
-fn replay_settings(cx: &mut TestAppContext) {
-    let (dir, sizes, f) = parity_scenes::replay();
-    for (width, height) in sizes {
-        let (view, win) = window(cx, Page::Chat);
-        win.simulate_resize(size(px(width as f32), px(height as f32)));
-        for scene in ["settings-main", "settings-empty", "settings-cache", "settings-api", "settings-support"] {
-            let reference: V = parity_scenes::measurement(&dir, width, scene);
-            let load = |win: &mut VisualTestContext| {
-                win.update(|w, app| {
-                    view.update(app, |ui, cx| {
-                        ui.s = State::default();
-                        parity_scenes::load(&mut ui.s, &f, scene);
-                        let offset = number(&f["pages"][scene]["scroll"]);
-                        ui.settings_scroll.set_offset(point(px(0.), px(-offset as f32)));
-                        ui.sync(w, cx);
-                    })
-                });
-                win.run_until_parked();
-            };
-            let click = |win: &mut VisualTestContext, key: &str| {
-                let r = &reference["anchors"][key];
-                let center = |i: usize| px((number(&r[i]) + number(&r[i + 2]) / 2.) as f32);
-                assert!(center(0) > px(0.) && center(1) < px(height as f32));
-                // Headless test fonts wrap the final support paragraph differently, shifting the scroll limit.
-                // Use the card as a local origin only at the bottom of the page.
-                let dy = if scene == "settings-support" {
-                    win.debug_bounds("settings-support").unwrap().top()
-                        - px(number(&reference["anchors"]["settings-support"][1]) as f32)
-                } else {
-                    px(0.)
-                };
-                win.simulate_click(point(center(0), center(1) + dy), Default::default());
-                win.run_until_parked();
-            };
-            load(win);
-            if scene == "settings-cache" {
-                click(win, "conversation-cache-mib");
-                win.simulate_keystrokes("cmd-a 1 2 3 enter");
-                win.update(|_, app| {
-                    let s = &view.read(app).s;
-                    assert_eq!(s.draft_cache().unwrap()["engine"]["conversation-cache-mib"], 123);
-                    assert_eq!(s.outbox.last().unwrap()["args"][1], "/m/v1/config/check");
-                });
-                load(win);
-                click(win, "settings-clear");
-                win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("clear-cache")));
-                win.simulate_keystrokes("escape");
-                win.update(|_, app| assert!(view.read(app).s.outbox.is_empty()));
-                continue;
-            }
-            if scene == "settings-api" {
-                click(win, "settings-port");
-                win.simulate_keystrokes("cmd-a 1 enter");
-                win.update(|_, app| {
-                    let s = &view.read(app).s;
-                    assert!(s.outbox.is_empty());
-                    assert!(s.data("error-settings-port").is_string());
-                });
-                win.simulate_keystrokes("escape");
-                win.update(|_, app| assert_eq!(view.read(app).s.field("settings-port"), "9090"));
-                continue;
-            }
-            if scene == "settings-support" {
-                click(win, "settings-keep");
-                win.simulate_keystrokes("cmd-a 4 enter");
-                win.update(|_, app| {
-                    assert_eq!(
-                        view.read(app).s.outbox.last().unwrap()["args"],
-                        json!(["PATCH","/m/v1/settings",{"engine_keep":4}])
-                    )
-                });
-                continue;
-            }
-            click(win, "settings-save");
-            win.update(|_, app| assert!(view.read(app).s.outbox.is_empty()));
-            click(win, "settings-editor");
-            win.update(|w, app| {
-                assert!(view.read(app).inputs["settings-draft"].read(app).focus_handle(app).is_focused(w))
-            });
-            click(win, "settings-change");
-            win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("server-folder")));
-            load(win);
-            if height >= 800 && scene == "settings-main" {
-                click(win, "settings-version");
-                win.update(|_, app| {
-                    assert_eq!(view.read(app).s.outbox.last().unwrap()["args"][1], "/m/v1/config/history/earlier")
-                });
-                load(win);
-            }
-            click(win, "settings-check");
-            win.update(|_, app| {
-                let s = &view.read(app).s;
-                assert_eq!(s.page, Page::Engine);
-                assert_eq!(s.data("show-versions"), true);
-            });
-        }
-    }
+fn config_fits_the_text_and_keeps_the_draft_across_tabs(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.simulate_resize(size(px(1280.), px(800.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.config = json!({"text":"{}"});
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    click(win, "tab-Config");
+    assert_eq!(win.debug_bounds("settings-code").unwrap().size.height, px(51.));
+    click(win, "settings-editor");
+    win.update(|w, app| assert!(view.read(app).inputs["settings-draft"].read(app).focus_handle(app).is_focused(w)));
+    let draft = format!("{{\n{}\n}}", "  // Long config\n".repeat(60));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.fields.insert("settings-draft", draft.clone());
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    assert_eq!(win.debug_bounds("settings-code").unwrap().size.height, px(396.));
+    click(win, "tab-Log");
+    win.update(|_, app| assert_eq!(view.read(app).s.tab(), ServerTab::Log));
+    assert!(win.debug_bounds("engine-log").is_some());
+    click(win, "tab-Config");
+    win.update(|_, app| assert_eq!(view.read(app).s.field("settings-draft"), draft));
+}
+
+#[gpui::test]
+fn navigation_uses_the_new_homes_for_settings(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Settings);
+    win.simulate_resize(size(px(1280.), px(800.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.cache.insert("/m/v1/share".into(), json!({"share_api":true,"share_port":9090}));
+            ui.s.cache.insert("/m/v1/settings".into(), json!({"engine_keep":3}));
+            ui.s.config = json!({"text":"{}"});
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    assert!(win.debug_bounds("settings-code").is_none());
+    click(win, "tab-API access");
+    click(win, "settings-port");
+    win.simulate_keystrokes("cmd-a 1 enter");
+    win.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.data("error-settings-port").is_string());
+        assert!(s.outbox.is_empty());
+    });
+    win.simulate_keystrokes("escape");
+    win.update(|_, app| assert_eq!(view.read(app).s.field("settings-port"), "9090"));
+    click(win, "tab-Connections");
+    click(win, "settings-hardware");
+    win.update(|_, app| assert_eq!(view.read(app).s.tab(), ServerTab::Hardware));
+    click(win, "tab-Versions");
+    click(win, "settings-keep");
+    win.simulate_keystrokes("cmd-a 4 enter");
+    win.update(|_, app| {
+        assert_eq!(view.read(app).s.outbox.last().unwrap()["args"], json!(["PATCH","/m/v1/settings",{"engine_keep":4}]))
+    });
+    click(win, "tab-Config");
+    click(win, "conversation-cache-mib");
+    win.simulate_keystrokes("cmd-a 1 2 3 enter");
+    win.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.draft_cache().unwrap()["engine"]["conversation-cache-mib"], 123);
+        assert_eq!(s.outbox.last().unwrap()["args"][1], "/m/v1/config/check");
+    });
+}
+#[gpui::test]
+fn storage_opens_the_server_folder_picker(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Models);
+    click(win, "tab-Storage");
+    click(win, "settings-change");
+    win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("server-folder")));
 }

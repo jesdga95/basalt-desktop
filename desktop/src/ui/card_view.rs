@@ -259,7 +259,7 @@ impl Desktop {
                     .text_center()
                     .measure("card-note", cx),
             );
-        dialog_layer(panel).bg(rgba(0x080a0cd1))
+        dialog_layer(panel)
     }
 }
 

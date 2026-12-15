@@ -200,7 +200,7 @@ impl Desktop {
             .px(px(20.))
             .pt(px(12.))
             .gap(px(14.))
-            .child(label(heading, 16., FG).font_family("BasaltSemibold"))
+            .child(dialog_heading(heading))
             .child(label(location, 13., MUTED))
             .child(div().flex_1())
             .child(icon_button(cx, "close-modal", "x", "Close", cancel));
@@ -265,13 +265,10 @@ impl Desktop {
                     .child(icon("search").size(px(14.)))
                     .child(div().min_w_0().flex_1().child(self.inputs["filter"].clone())),
             );
-        let footer = row()
-            .rounded_b(px(14.))
+        let footer = dialog_footer()
             .debug_selector(|| "picker-footer".into())
-            .flex_none()
-            .h(px(64.))
+            .h(px(74.))
             .px(px(20.))
-            .gap(px(12.))
             .bg(rgb(CARD))
             .child(action(
                 cx,
@@ -292,30 +289,16 @@ impl Desktop {
                     s.focus = Some("path")
                 },
             ))
-            .child(button(cx, "Cancel", cancel).h(px(36.)).px(px(18.)))
-            .when(ready, |d| d.child(primary_button(cx, title, State::confirm_picker).h(px(36.))))
-            .when(!ready, |d| {
-                d.child(
-                    row()
-                        .h(px(36.))
-                        .px(px(19.))
-                        .rounded(px(8.))
-                        .bg(rgb(0x2a2b30))
-                        .child(label(title, 15., MUTED).font_family("BasaltMedium")),
-                )
-            });
-        row().absolute().inset_0().occlude().justify_center().bg(rgba(0x000000a6)).child(
-            col()
+            .child(action(cx, "Cancel", dialog_cancel(), cancel))
+            .when(ready, |d| d.child(action(cx, title, dialog_accept(title), State::confirm_picker)))
+            .when(!ready, |d| d.child(dialog_disabled(title)));
+        dialog_layer(
+            dialog_frame(760.)
                 .debug_selector(|| "file-picker".into())
-                .w(px(760.))
-                .max_w(relative(0.92))
                 .h(px(560.))
                 .max_h(relative(0.86))
                 .flex_none()
-                .rounded(px(14.))
                 .overflow_hidden()
-                .shadow_xl()
-                .bg(rgb(SIDE))
                 .child(header)
                 .child(bar)
                 .child(

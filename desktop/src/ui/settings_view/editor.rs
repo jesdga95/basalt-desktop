@@ -24,11 +24,24 @@ pub(crate) fn highlight(value: &str, base: TextRun) -> Vec<TextRun> {
             i += value[i..].find('\n').unwrap_or(b.len() - i);
             DIM
         } else {
+            let numeric = b[i].is_ascii_digit() || b[i] == b'-';
             i += 1;
-            while i < b.len() && b[i] != b'"' && !b[i..].starts_with(b"//") {
-                i += 1;
+            if numeric {
+                while i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b'.' | b'-' | b'+' | b'e' | b'E')) {
+                    i += 1;
+                }
+                0x94beeb
+            } else {
+                while i < b.len()
+                    && !b[i].is_ascii_digit()
+                    && b[i] != b'-'
+                    && b[i] != b'"'
+                    && !b[i..].starts_with(b"//")
+                {
+                    i += 1;
+                }
+                SOFT
             }
-            SOFT
         };
         runs.push(TextRun { len: i - start, color: rgb(color).into(), ..base.clone() });
     }
@@ -146,7 +159,7 @@ impl Desktop {
         cx.spawn_in(w, async move |this, cx| {
             Timer::after(std::time::Duration::from_millis(150)).await;
             let valid = this.update_in(cx, |ui, w, cx| {
-                if ui.s.page != Page::Settings || ui.s.data("settings-revision") != rev {
+                if !ui.s.shows_config() || ui.s.data("settings-revision") != rev {
                     return false;
                 }
                 let valid = ui.s.settings_syntax_ok();
@@ -158,7 +171,7 @@ impl Desktop {
             }
             Timer::after(std::time::Duration::from_millis(650)).await;
             let _ = this.update_in(cx, |ui, w, cx| {
-                if ui.s.data("settings-revision") == rev && ui.s.page == Page::Settings {
+                if ui.s.data("settings-revision") == rev && ui.s.shows_config() {
                     ui.s.check_settings_revision(rev);
                     ui.sync(w, cx)
                 }
@@ -170,17 +183,15 @@ impl Desktop {
         let input = self.inputs["settings-draft"].clone();
         let count = self.s.field("settings-draft").split('\n').count();
         let width = 24. + count.to_string().len() as f32 * 7.5;
-        let cap = (f32::from(window.viewport_size().height) - 300.).max(184.);
-        let gutter_height = (24. + count as f32 * 20.).min(cap);
-        let editor_height = gutter_height.max(64.);
-        let height = editor_height.max(184.);
+        let cap = (f32::from(window.viewport_size().height) * 0.5).clamp(51., 396.);
+        let height = (28. + count as f32 * 23.).min(cap);
         let error = self.s.data("settings-check")["line"].as_u64().unwrap_or_default() as usize;
         let gutter = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 let offset = input.read(cx).scroll_y();
-                for i in (offset / px(20.)) as usize..count {
-                    let y = bounds.top() + px(20.) * i - offset;
+                for i in (offset / px(23.)) as usize..count {
+                    let y = bounds.top() + px(23.) * i - offset;
                     if y >= bounds.bottom() {
                         break;
                     }
@@ -188,8 +199,8 @@ impl Desktop {
                     let mut run = window.text_style().to_run(number.len());
                     run.font = font("Geist Mono");
                     run.color = rgb(if i + 1 == error { RED } else { DIM }).into();
-                    let n = window.text_system().shape_line(number, px(12.5), &[run], None);
-                    let _ = n.paint(point(bounds.right() - px(10.) - n.width, y), px(20.), window, cx);
+                    let n = window.text_system().shape_line(number, px(13.5), &[run], None);
+                    let _ = n.paint(point(bounds.right() - px(10.) - n.width, y), px(23.), window, cx);
                 }
             },
         )
@@ -199,16 +210,18 @@ impl Desktop {
             .h(px(height))
             .flex_none()
             .rounded(px(10.))
-            .bg(rgb(CARD))
+            .bg(rgb(0x101113))
+            .border_1()
+            .border_color(rgb(0x27282c))
             .measure("settings-code", cx)
             .child(
                 div()
                     .min_w_0()
-                    .h(px(editor_height))
+                    .h(px(height))
                     .ml(px(width))
                     .pl(px(6.))
                     .pr(px(16.))
-                    .py(px(12.))
+                    .py(px(14.))
                     .measure("settings-editor", cx)
                     .child(self.inputs["settings-draft"].clone()),
             )
@@ -217,14 +230,14 @@ impl Desktop {
                     .absolute()
                     .left_0()
                     .top_0()
-                    .h(px(gutter_height))
+                    .h(px(height))
                     .w(px(width))
-                    .py(px(12.))
+                    .py(px(14.))
                     .measure("settings-gutter", cx)
                     .child(div().size_full().overflow_hidden().child(gutter)),
             )
     }
-    pub(super) fn settings_editor(&self, window: &Window, cx: &Cx) -> Div {
+    pub(crate) fn settings_editor(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
         let path = text(&s.config["path"]).to_owned();
         let viewing = s.data("settings-viewing") == true;
@@ -234,14 +247,17 @@ impl Desktop {
             .gap(px(10.))
             .mb(px(8.))
             .measure("settings-file", cx)
-            .child(version("basalt_config.json"))
-            .child(code_path(&path, 72, "settings-file-path", cx))
+            .child(shell::icon("file").size(px(16.)).text_color(rgb(SOFT)))
+            .child(version("basalt_config.json").measure("settings-file-path", cx))
             .child(
                 icon("copy")
                     .measure("settings-copy", cx)
                     .id("settings-copy")
                     .cursor_pointer()
-                    .tooltip(|_, cx| cx.new(|_| Tip("Copy the path".into())).into())
+                    .tooltip({
+                        let hint = SharedString::from(format!("Copy path · {path}"));
+                        move |_, cx| cx.new(|_| Tip(hint.clone())).into()
+                    })
                     .on_click(cx.listener(move |ui, _, w, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                         ui.s.notice = "Copied the path.".into();
@@ -250,11 +266,26 @@ impl Desktop {
             )
             .when(!viewing, |d| {
                 d.child(div().flex_1()).child(
-                    action(cx, "settings-salty", icon("hex").measure("settings-salty", cx), |s| ask(s, ""))
-                        .tooltip(|_, cx| cx.new(|_| Tip("Ask Salty about this file".into())).into()),
+                    action(
+                        cx,
+                        "settings-salty",
+                        row()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .h(px(32.))
+                            .rounded(px(7.))
+                            .text_color(rgb(SOFT))
+                            .text_size(px(13.))
+                            .hover(|d| d.bg(rgb(HOVER)).text_color(rgb(FG)))
+                            .child(shell::icon("hex").size(px(17.)))
+                            .child("Ask Salty")
+                            .measure("settings-salty", cx),
+                        |s| ask(s, ""),
+                    )
+                    .tooltip(|_, cx| cx.new(|_| Tip("Ask Salty about this file".into())).into()),
                 )
             });
-        let mut content = col().flex_none().child(heading("Config file").measure("settings-config", cx)).child(file);
+        let mut content = col().flex_none().measure("settings-config", cx).child(file);
         if viewing {
             let save = s.data("saved");
             let diff = text(&save["diff"]);
@@ -265,9 +296,11 @@ impl Desktop {
                         .flex_initial()
                         .min_h(px(184.))
                         .max_h(px(height))
-                        .bg(rgb(CARD))
+                        .bg(rgb(0x101113))
+                        .border_1()
+                        .border_color(rgb(0x27282c))
                         .rounded(px(10.))
-                        .py(px(12.))
+                        .py(px(14.))
                         .when(diff.is_empty(), |d| d.child(label("Same as the running file", 13., SOFT)))
                         .children(diff_rows(diff).map(|l| diff_line(l).font_family("Geist Mono"))),
                 )
@@ -293,7 +326,7 @@ impl Desktop {
         }
         let mut history = list(s.data("/m/v1/config/history")).iter().collect::<Vec<_>>();
         history.sort_by_key(|v| std::cmp::Reverse(v["time"].as_i64().unwrap_or_default()));
-        content.child(heading("Earlier saves").measure("settings-history", cx)).child(
+        content.child(self.cache_section(cx)).child(heading("Earlier saves").measure("settings-history", cx)).child(
             rows()
                 .when(history.is_empty(), |d| {
                     d.child(
@@ -310,7 +343,7 @@ impl Desktop {
                         .child(action(
                             cx,
                             ("saved", i),
-                            row().child(face("View")).when(i == 0, |d| d.measure("settings-version", cx)),
+                            row().child(face("View changes")).when(i == 0, |d| d.measure("settings-version", cx)),
                             move |s| s.view_save(&id),
                         ))
                 })),

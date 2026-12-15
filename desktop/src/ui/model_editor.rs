@@ -45,9 +45,9 @@ fn kv_hint(name: &str) -> &'static str {
         _ => "",
     }
 }
-fn fields(s: &State, cx: &Cx) -> Div {
+fn fields(s: &State, gap: Pixels, cx: &Cx) -> Div {
     let e = &s.editor;
-    let mut out = col().gap(px(22.)).flex_none();
+    let mut out = col().gap(gap).flex_none();
     let current = text(&e.original["kv"]);
     let model =
         list(&s.frame["models"]).iter().find(|v| text(&v["id"]).eq_ignore_ascii_case(text(&e.original["alias"])));
@@ -167,13 +167,13 @@ impl Desktop {
             .items_start()
             .justify_between()
             .pt(px(22.))
-            .px(px(26.))
+            .px(px(24.))
             .flex_none()
             .measure("ms-head", cx)
             .child(
                 col()
                     .gap(px(4.))
-                    .child(word(title, 16., FG).font_family("BasaltSemibold"))
+                    .child(dialog_heading(title))
                     .child(word("basalt_config.json", 12.5, SOFT).font_family("Geist Mono").line_height(px(20.15))),
             )
             .child(
@@ -193,41 +193,30 @@ impl Desktop {
             .measure("ms-context", cx)
             .child(div().w(px(150.)).child(self.inputs["model-context"].clone()))
             .when(max > 0, |d| d.child(word(format!("Max {}", context(max as f64)), 12.5, DIM)));
+        let gap = px(if window.viewport_size().height < px(740.) { 14. } else { 22. });
         let form = col()
             .w(px(350.))
             .flex_none()
             .pt(px(2.))
-            .gap(px(22.))
+            .gap(gap)
             .measure("ms-form", cx)
             .child(col().flex_none().child(caption("Context")).child(ctx).child(quick(s, max, cx)))
-            .child(fields(s, cx));
+            .child(fields(s, gap, cx));
         let plan = self.settings_plan(cx);
         let body = div().flex().flex_row().w_full().gap(px(22.)).flex_none().child(form).child(plan);
-        let body = col().id("ms-scroll").min_h_0().overflow_y_scroll().px(px(26.)).py(px(22.)).child(body);
+        let body = col().id("ms-scroll").min_h_0().overflow_y_scroll().px(px(24.)).py(gap).child(body);
         let invalid = !e.valid;
         let save = if e.running { "Save and restart" } else { "Save" };
-        let footer = row()
-            .px(px(26.))
-            .pb(px(22.))
-            .gap(px(10.))
-            .flex_none()
+        let footer = dialog_footer()
+            .px(px(24.))
+            .pb(px(24.))
             .child(word(s.error.clone(), 12.5, RED).min_w_0().flex_1())
             .child(self.dialog_action(cx, "ms-cancel", dialog_cancel(), false, State::close_model))
-            .when(invalid || e.saving, |d| {
-                d.child(
-                    page_button(if e.saving { "Saving…" } else { save }, DIM).bg(rgb(FIELD)).border_color(rgb(FIELD)),
-                )
-            })
+            .when(invalid || e.saving, |d| d.child(dialog_disabled(if e.saving { "Saving…" } else { save })))
             .when(!invalid && !e.saving, |d| {
                 d.child(self.dialog_action(cx, "ms-save", dialog_accept(save), true, State::save_model))
             });
-        let card = col()
-            .w(px(940.))
-            .max_w(relative(0.94))
-            .max_h(window.viewport_size().height - px(8.))
-            .bg(rgb(SIDE))
-            .rounded(px(14.))
-            .occlude()
+        let card = dialog_frame(940.)
             .measure("ms-dialog", cx)
             .when(s.data("field-menu").is_null(), |d| {
                 d.on_mouse_down_out(cx.listener(|ui, _, w, cx| {

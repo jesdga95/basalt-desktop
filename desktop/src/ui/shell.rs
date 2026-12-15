@@ -82,9 +82,6 @@ pub(super) fn underlined_label(title: &'static str, size: f32, color: u32) -> Di
 pub fn head(s: impl Into<SharedString>) -> Div {
     label(s, 19., FG).font_family("BasaltSemibold")
 }
-pub fn section() -> Div {
-    col().w_full().gap(px(10.)).mb(px(18.))
-}
 pub fn scroll(id: &'static str) -> Stateful<Div> {
     col().flex_1().min_h_0().min_w_0().id(id).overflow_y_scroll()
 }
@@ -245,67 +242,29 @@ impl Desktop {
             if mode.starts_with("bench-") {
                 return root.child(self.bench_dialog(mode, cx));
             }
+            if mode == "engine-confirm" {
+                return root.child(self.engine_confirmation(cx));
+            }
+            if mode == "engine-checks" {
+                return root.child(engine_view::checks(s, window, cx));
+            }
             if mode == "switch" {
                 return root.child(self.switch_dialog(cx));
             }
-            let (title, content) = match mode {
-                "model-fit" => return root.child(self.fit_dialog(window, cx)),
-                "model-settings" => return root.child(self.model_editor(window, cx)),
-                "agent-settings" | "agent-edit" => return root.child(self.agent_dialog(mode, window, cx)),
-                "new-branch" | "discard" | "switch-branch" | "undo-commit" => self.git_dialog(mode, cx),
-                "share-port" | "share-regenerate" => self.share_dialog(mode, cx),
-                "picture" => attachments::preview(s),
-                "switcher" => self.switcher_view(cx),
+            let dialog = match mode {
+                "model-fit" => self.fit_dialog(window, cx),
+                "model-settings" => self.model_editor(window, cx),
+                "agent-settings" | "agent-edit" => self.agent_dialog(mode, window, cx),
+                "new-branch" | "discard" | "switch-branch" | "undo-commit" => self.git_dialog(mode).show(s, cx),
+                "share-port" | "share-regenerate" => self.share_dialog(mode).show(s, cx),
+                "picture" => self.detail_dialog(attachments::preview(s), cx),
+                "switcher" => self.detail_dialog(self.switcher_view(cx), cx),
                 _ => self.server_dialog(mode, cx),
             };
-            root = root.child(
-                row().absolute().inset_0().occlude().bg(rgba(0x00000085)).justify_center().child(
-                    col()
-                        .w(px(680.))
-                        .max_w(relative(0.95))
-                        .max_h(relative(0.85))
-                        .p(px(22.))
-                        .bg(rgb(CARD))
-                        .rounded(px(14.))
-                        .border_1()
-                        .border_color(rgb(0x35363a))
-                        .gap(px(15.))
-                        .child(row().justify_between().child(head(title)).child(action(
-                            cx,
-                            "close-modal",
-                            control("x", ""),
-                            |s| {
-                                s.cache.remove("picture");
-                                s.modal = None;
-                                s.error.clear()
-                            },
-                        )))
-                        .child(content)
-                        .when(!s.error.is_empty(), |d| d.child(label(s.error.clone(), 14., RED))),
-                ),
-            );
+            root = root.child(dialog);
         }
         root
     }
-}
-
-pub fn page_heading(title: &'static str, subtitle: String, cx: &Cx) -> Div {
-    col()
-        .flex_none()
-        .gap(px(6.))
-        .mb(px(24.))
-        .child(label(title, 30., 0xe9eaec).line_height(px(33.)).font_family("BasaltDisplay").measure("page-title", cx))
-        .child(label(subtitle, 15., SOFT).line_height(px(23.25)).measure("page-sub", cx))
-}
-pub(super) fn dialog_layer(card: Div) -> Div {
-    row()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .justify_center()
-        .bg(rgba(0x070708b8))
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .child(card)
 }
 
 pub(super) fn number_field(input: Entity<Input>, width: f32, bg: u32) -> Div {
@@ -328,29 +287,6 @@ pub(super) fn toggle_switch(on: bool, saving: bool) -> Div {
                 .bg(rgb(if on { 0xffffff } else { 0x9a9ca3 }))
                 .when(saving, |d| d.debug_selector(|| "saving-switch".into()).child(steps::save_indicator(0x26272c))),
         )
-}
-
-pub(super) fn dialog_card() -> Div {
-    col().w(px(520.)).max_w(relative(0.9)).p(px(24.)).rounded(px(12.)).gap(px(10.)).bg(rgb(CARD)).occlude()
-}
-
-pub(super) fn dialog_heading(title: impl Into<SharedString>) -> Div {
-    label(title, 17., 0xe9eaec).line_height(px(22.1)).font_family("BasaltSemibold")
-}
-
-pub(super) fn dialog_actions() -> Div {
-    row().justify_end().mt(px(12.)).gap(px(8.))
-}
-
-pub(super) fn dialog_accept(title: &'static str) -> Div {
-    page_button(title, 0x111111)
-        .bg(rgb(ACCENT))
-        .border_color(rgb(ACCENT))
-        .hover(|d| d.bg(rgb(0xff8643)).border_color(rgb(0xff8643)))
-}
-
-pub(super) fn dialog_cancel() -> Div {
-    page_button("Cancel", 0xe9eaec).hover(|d| d.border_color(rgb(0x404146)))
 }
 
 pub(super) fn page_button(title: impl Into<SharedString>, ink: u32) -> Div {

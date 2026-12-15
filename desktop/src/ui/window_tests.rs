@@ -420,7 +420,7 @@ fn live_engine_draws_metrics_and_cancel_leaves_the_model_loaded(cx: &mut TestApp
         ui.s.frame=json!({"models":[{"id":"fixture","status":{"value":"loaded"}}],"requests":[{"prompt_ms":500,"prompt_tokens":2048,"reused":512,"decode_tok_s":55},{"prompt_ms":200,"prompt_tokens":600,"decode_tok_s":22}],"slots":[{"state":"prefill","ctx_used":4096}]});
         ui.s.hardware=json!({"gpus":[{"name":"Fixture","util":42,"power_w":65,"temp_c":45,"used_mib":2048,"vram_mib":4096}],"cpu":"Test","cores":4});
         ui.s.engine=json!({"installed":[{"tag":"v1.2"},{"tag":"v1.10"}],"active":"v1.2"});
-        ui.s.cache.insert("show-versions".into(),json!(true));
+
         ui.s.ask_engine("unload");
         ui.sync(w,cx)
     }));
@@ -456,9 +456,10 @@ fn model_context_validation_and_cancel(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn escape_from_rollback_sends_no_write(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Page::Settings);
+    let (view, cx) = window(cx, Page::Engine);
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
+            ui.s.server_tab = super::ServerTab::Config;
             ui.s.cache.insert("saved".into(), json!({"id":"123","diff":"-old\n+new"}));
             ui.s.cache.insert("settings-viewing".into(), json!(true));
             ui.s.ask_rollback();
@@ -478,9 +479,10 @@ fn escape_from_rollback_sends_no_write(cx: &mut TestAppContext) {
 #[gpui::test]
 fn settings_reject_invalid_retention_and_escape_cancels_revoke(cx: &mut TestAppContext) {
     use basalt_desktop::preferences::Removal;
-    let (view, cx) = window(cx, Page::Settings);
+    let (view, cx) = window(cx, Page::Engine);
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
+            ui.s.server_tab = super::ServerTab::Versions;
             ui.s.cache.insert(
                 "/m/v1/settings".into(),
                 json!({"engine_keep":3,"model_dirs":[{"path":"/fixture","writable":true}]}),
@@ -539,9 +541,10 @@ fn salty_panel_has_its_own_composer_and_reset_keeps_the_project(cx: &mut TestApp
 
 #[gpui::test]
 fn cache_limit_opens_the_config_for_review(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Page::Settings);
+    let (view, cx) = window(cx, Page::Engine);
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
+            ui.s.server_tab = super::ServerTab::Config;
             ui.s.config = json!({"text":"{}"});
             ui.s.edit_limit("conversation-cache-mib");
             ui.sync(w, cx)
@@ -667,6 +670,7 @@ fn git_dialog_validates_branch_and_escape_cancels_discard(cx: &mut TestAppContex
 fn sharing_port_and_key_confirmation_can_be_cancelled(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Settings);
     cx.update(|w,app|view.update(app,|ui,cx|{
+ ui.s.server_tab=super::ServerTab::Api;
         ui.s.cache.insert("/m/v1/share".into(),json!({"share_api":true,"share_port":8080,"share_key":true,"key":"fixture","models":["tiny"],"addresses":[{"address":"127.0.0.1"}]}));
         ui.s.cache.insert("share-examples".into(),json!(true));
         ui.s.share_port();
@@ -752,9 +756,10 @@ fn checking_then_wide_model_grid_keeps_selection_indices(cx: &mut TestAppContext
 
 #[gpui::test]
 fn remote_disk_shortcut_uses_mount_and_resets_search(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Page::Settings);
+    let (view, cx) = window(cx, Page::Models);
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
+            ui.s.server_tab = super::ServerTab::Storage;
             ui.s.modal = Some("server-folder".into());
             ui.s.cache.insert(
                 "places".into(),
@@ -815,7 +820,7 @@ fn model_rows_keep_actions_aligned_and_open_the_server_picker(cx: &mut TestAppCo
     let second = cx.debug_bounds("get-1").unwrap();
     assert_eq!(first.origin.x, second.origin.x);
     assert!(second.origin.y > first.origin.y);
-    let add = cx.debug_bounds("add-model-file").unwrap();
+    let add = cx.debug_bounds("add-file").unwrap();
     cx.simulate_click(add.center(), Default::default());
     cx.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("server-pack")));
 }

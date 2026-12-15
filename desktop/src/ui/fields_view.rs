@@ -76,7 +76,11 @@ impl Select {
     pub fn field(self, s: &State, cx: &Cx, compact: bool, choose: fn(&mut State, &str, &str)) -> Div {
         let Self { key, id, display, hint, items } = self;
         let open = s.data("field-menu") == key;
-        let (height, width) = if compact { (28., 96.) } else { (36., 350.) };
+        let (height, width) = if compact {
+            (30., if matches!(key, "models-sort" | "log-filter" | "request-filter") { 134. } else { 96. })
+        } else {
+            (36., 350.)
+        };
         let face = row()
             .w_full()
             .h(px(height))
@@ -102,7 +106,7 @@ impl Select {
         if open {
             let tight = key == "gpu" && items.len() > 2;
             let mut menu = col()
-                .w(px(if compact { 97. } else { width }))
+                .w(px(width))
                 .max_h(px(if tight { 300. } else { 364. }))
                 .bg(rgb(SIDE))
                 .border_1()

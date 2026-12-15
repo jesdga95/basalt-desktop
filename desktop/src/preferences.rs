@@ -11,6 +11,9 @@ pub enum Removal {
     Pack(V),
 }
 impl Removal {
+    fn on_page(&self, s: &State) -> bool {
+        s.tab() == if matches!(self, Self::Pack(_)) { ServerTab::Storage } else { ServerTab::Connections }
+    }
     fn available(&self, s: &State) -> bool {
         match self {
             Self::Device(d) => !text(&d["id"]).is_empty() && list(s.data(DEVICES)).contains(d),
@@ -82,7 +85,7 @@ impl State {
         });
     }
     pub fn ask_removal(&mut self, target: Removal) {
-        if self.page != Page::Settings || self.data("settings-busy") == true {
+        if !target.on_page(self) || self.data("settings-busy") == true {
             return;
         }
         if !target.available(self) {
@@ -94,12 +97,12 @@ impl State {
         self.error.clear();
     }
     pub fn confirm_removal(&mut self) {
-        if self.page != Page::Settings || self.modal.as_deref() != Some("remove-setting") {
+        if self.modal.as_deref() != Some("remove-setting") {
             return;
         }
         let Some(target) = self.removal.take() else { return };
         self.modal = None;
-        if !target.available(self) || self.data("settings-busy") == true {
+        if !target.on_page(self) || !target.available(self) || self.data("settings-busy") == true {
             self.error = "The selection changed. Refresh Settings and try again.".into();
             return;
         }
@@ -151,7 +154,8 @@ mod tests {
     #[test]
     fn only_a_confirmed_unique_writable_pack_in_the_selected_folder_can_be_removed() {
         let mut s = State::default();
-        s.page = Page::Settings;
+        s.page = Page::Models;
+        s.server_tab = ServerTab::Storage;
         let p = json!({"file":"a.basalt","dir":"/packs","path":"/packs/a.basalt","writable":true});
         s.cache.insert(SETTINGS.into(), json!({"model_dirs":[{"path":"/packs","writable":true}]}));
         s.models = json!({"local":[p]});

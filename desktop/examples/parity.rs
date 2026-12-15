@@ -34,6 +34,7 @@ fn main() {
             "saving-agent" => "agent-dialog",
             "bench-style" => "bench-result",
             "hover-release" => "engine-versions",
+            "hover-chart" => "engine-running",
             "multiline" => "long",
             "reset" => "reply",
             _ => &scene,
@@ -44,13 +45,24 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         if scene.starts_with("hover-") {
-            let data: Value = scenes::measurement(&dir, &width, initial);
-            let (x, y) = if scene == "hover-release" {
+            let (x, y) = if scene == "hover-chart" {
+                let path = dir.join(format!("{width}-engine-running-gpui.json"));
+                let bounds: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                let chart = &bounds["engine-chart"];
+                let (end, _) = ui.s.history.plot(0, 60);
+                ui.s.frame["live"] = serde_json::json!({"state":"idle"});
+                for t in 1..=12 {
+                    ui.s.history.record(&ui.s.frame, end + t);
+                }
+                (chart[0].as_f64().unwrap() + chart[2].as_f64().unwrap() * 0.55, chart[1].as_f64().unwrap() + 50.)
+            } else if scene == "hover-release" {
+                let data = scenes::measurement(&dir, &width, initial);
                 ui.s.cache.get_mut("/m/v1/engine/releases").unwrap()[2]["notes"] =
                     "A patch release with a new pack. Qwen4-35B-A3B has an 8-bit pack (MXFP8 routed experts, Q8_0 projections) published beside the NVFP4 one. This release also updates prompt processing and batched decode.".into();
                 let row = &data["anchors"]["engine-version-2"];
                 (row[0].as_f64().unwrap() + row[2].as_f64().unwrap() - 122., row[1].as_f64().unwrap() + 48.)
             } else {
+                let data = scenes::measurement(&dir, &width, initial);
                 let event = data["events"].as_array().unwrap().last().unwrap();
                 assert!(event["hover"].is_string());
                 (event["x"].as_f64().unwrap(), event["y"].as_f64().unwrap())

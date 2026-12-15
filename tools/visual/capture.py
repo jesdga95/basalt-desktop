@@ -188,9 +188,13 @@ def capture(reference, directory, cases):
     for scene, width, height in cases:
         print("GPUI", width, scene, flush=True)
         screenshot(directory, scene, width, height)
+        if scene == "engine-running":
+            screenshot(directory, "hover-chart", width, height)
         if scene == "settings-api":
             capture_saving_switch(directory, scene, "saving-api", "share_api", width, height)
             capture_saving_switch(directory, scene, "saving-key", "share_key", width, height)
+        if scene == "settings-servers":
+            screenshot(directory, "revoke-device", width, height)
         if scene == "agent-dialog":
             capture_saving_switch(directory, scene, "saving-agent", "agent-sub", width, height)
         if scene == "config-entry":

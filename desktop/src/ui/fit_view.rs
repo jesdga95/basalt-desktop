@@ -259,10 +259,9 @@ fn empty(plan: &V, loading: bool, cx: &Cx) -> Div {
     }
     d.when(update, |v| {
         v.child(action(cx, "ms-update", div().mt(px(10.)).child(settings_view::face("Update")), |s| {
-            s.go(Page::Engine);
+            s.open_tab(ServerTab::Versions);
             s.editor = Default::default();
             s.cache.remove("field-menu");
-            s.cache.insert("show-versions".into(), json!(true));
         }))
     })
 }
@@ -465,28 +464,20 @@ impl Desktop {
         if a["from"] == "stub" {
             how.push("planned from the pack's header before it is downloaded".into())
         }
-        let head = row()
-            .justify_between()
-            .flex_none()
-            .measure("fit-heading", cx)
-            .child(dialog_heading(title))
-            .child(icon_button(cx, "fit-close", "x", "Close", |s| s.modal = None).size(px(36.)));
-        let card = col()
-            .gap(px(16.))
+        let head = dialog_header(title, "fit-close", |s| s.modal = None, cx).measure("fit-heading", cx);
+        let card = dialog_card()
             .w(px(720.))
+            .gap(px(16.))
             .max_h(window.viewport_size().height * 0.9)
-            .bg(rgb(CARD))
-            .rounded(px(12.))
-            .p(px(24.))
-            .occlude()
             .measure("fit-dialog", cx)
             .on_mouse_down_out(cx.listener(|ui, _, w, cx| {
                 ui.s.modal = None;
                 ui.sync(w, cx)
             }))
-            .id("fit-details-scroll")
-            .overflow_y_scroll()
-            .child(head)
+            .child(head);
+        let content = scroll("fit-details-scroll")
+            .flex_initial()
+            .gap(px(16.))
             .child(
                 row()
                     .flex_none()
@@ -502,7 +493,7 @@ impl Desktop {
                 "The engine's own plan of this start ({}): the placement it does at load, with nothing allocated.",
                 how.join(", ")
             )));
-        dialog_layer(div().occlude().child(card))
+        dialog_layer(card.child(content))
     }
 }
 fn why_line(a: &V) -> String {

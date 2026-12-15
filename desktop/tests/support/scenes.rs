@@ -1,4 +1,4 @@
-use basalt_desktop::state::{Page, Panel, State, list, text};
+use basalt_desktop::state::{Page, Panel, ServerTab, State, list, text};
 use serde_json::{Value, json};
 
 pub fn fixture(dir: &std::path::Path) -> Value {
@@ -51,12 +51,40 @@ fn server_page(s: &mut State, f: &Value, scene: &str) {
     if let Some(id) = page["transfer"]["id"].as_str() {
         s.transfers.active.insert(id.into(), page["transfer"].clone());
     }
+    if matches!(scene, "models-storage" | "engine-config") {
+        s.cache.extend(a.as_object().unwrap().clone());
+    }
     if scene.starts_with("settings-") {
         s.page = Page::Settings;
         s.cache.extend(a.as_object().unwrap().clone());
         s.fields.insert("settings-draft", text(&s.config["text"]).into());
     }
-    s.cache.insert("show-versions".into(), json!(matches!(scene, "engine-versions" | "engine-download")));
+    s.server_tab = match scene {
+        "engine-versions" | "engine-download" => ServerTab::Versions,
+        "engine-hardware" => ServerTab::Hardware,
+        "engine-requests" => ServerTab::Requests,
+        "engine-log" => ServerTab::Log,
+        "models-storage" => ServerTab::Storage,
+        "settings-api" => ServerTab::Api,
+        "settings-support" => ServerTab::About,
+        "settings-cache" | "engine-config" => {
+            s.page = Page::Engine;
+            s.discard_settings_draft();
+            ServerTab::Config
+        }
+        _ => s.tab(),
+    };
+    if let Some(op) = scene.strip_prefix("engine-confirm-") {
+        s.ask_engine(op)
+    }
+    if scene == "engine-doctor" {
+        s.modal = Some("engine-checks".into())
+    }
+    if let Some(samples) = page["samples"].as_array() {
+        for (i, f) in samples.iter().enumerate() {
+            s.history.record(f, 1700000000 + i as i64);
+        }
+    }
     let search = match scene {
         "models-filter" => "gemma",
         "models-empty" => "gemmazzz",
@@ -114,6 +142,15 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
         if scene.ends_with("-menu") {
             s.cache.insert("field-menu".into(), json!("command_timeout_s"));
         }
+        return;
+    }
+    if scene == "revoke-device" {
+        use basalt_desktop::preferences::Removal;
+        s.page = Page::Settings;
+        s.server_tab = ServerTab::Connections;
+        let device = json!({"id":"sample","name":"MacBook-Pro.local"});
+        s.cache.insert("/m/v1/devices".into(), json!([device]));
+        s.ask_removal(Removal::Device(device));
         return;
     }
     if scene == "switch-dialog" {

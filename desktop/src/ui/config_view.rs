@@ -11,9 +11,9 @@ impl Desktop {
         } else {
             body = body.child(self.field("config").measure("config-editor", cx));
         }
-        let actions = row().w_full().flex_none().gap(px(10.)).measure("config-footer", cx);
+        let actions = dialog_footer().measure("config-footer", cx);
         if saving {
-            return body.child(actions.justify_end().child(label("Saving…", 14., SOFT).h(px(32.))));
+            return body.child(actions.child(dialog_disabled("Saving…")));
         }
         let mut actions = actions
             .child(action(cx, "config-ask", control("hex", "Ask Salty"), State::ask_config))
@@ -22,7 +22,7 @@ impl Desktop {
             actions = actions.child(action(
                 cx,
                 "config-edit",
-                compact_button("Edit config", false).measure("config-edit", cx),
+                dialog_cancel_style("Edit config").measure("config-edit", cx),
                 State::revise_config,
             ));
         }
@@ -30,7 +30,7 @@ impl Desktop {
             actions = actions.child(action(
                 cx,
                 "config-check",
-                compact_button(if review { "Try again" } else { "Check" }, true).measure("config-check", cx),
+                dialog_accept(if review { "Try again" } else { "Check" }).measure("config-check", cx),
                 State::check_config,
             ));
         } else if s.can_save_config() && s.data("engine-busy") != true {
@@ -38,7 +38,7 @@ impl Desktop {
             actions = actions.child(action(
                 cx,
                 "config-save",
-                compact_button(title, true).measure("config-save", cx),
+                dialog_accept(title).measure("config-save", cx),
                 State::save_config,
             ));
         }

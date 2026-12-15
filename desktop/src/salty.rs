@@ -109,7 +109,7 @@ impl State {
     }
     pub fn ask_config(&mut self) {
         if !matches!(self.modal.as_deref(), Some("config" | "config-review"))
-            && !(self.page == Page::Settings && self.modal.is_none())
+            && !(self.shows_config() && self.modal.is_none())
         {
             return;
         }

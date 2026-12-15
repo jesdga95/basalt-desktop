@@ -16,6 +16,7 @@ pub mod git_actions;
 pub mod html;
 pub mod machines;
 pub mod model_settings;
+mod navigation;
 pub mod onboarding;
 pub mod picker;
 pub mod preferences;

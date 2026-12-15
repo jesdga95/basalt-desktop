@@ -19,19 +19,27 @@ fn replay_server_pages(cx: &mut TestAppContext) {
             win.run_until_parked();
         };
         let click = |win: &mut VisualTestContext, scene: &str, name: &'static str| {
+            if scene.starts_with("engine-") || scene.starts_with("models-") {
+                let selector = match name {
+                    "model-gear-0" => "gear-0",
+                    "model-bench-0" => "bench-1",
+                    "model-cancel-2" => "cancel-2",
+                    "model-pause-2" => "pause-2",
+                    _ => name,
+                };
+                let bounds = win.debug_bounds(selector).unwrap_or_else(|| panic!("{scene}: {selector}"));
+                win.simulate_click(bounds.center(), Default::default());
+                win.run_until_parked();
+                return;
+            }
             let reference: V = parity_scenes::measurement(&dir, width, scene);
             let r = &reference["anchors"][name];
             let at = |i: usize| px((r[i].as_f64().unwrap() + r[i + 2].as_f64().unwrap() / 2.) as f32);
             assert!(at(1) < px(height as f32), "{width} {name} is off screen");
-            // The test font can wrap the retention policy onto a second line.
-            // Replay relative to the list. The real-window audit checks its absolute position.
             let dy = if scene == "agent-dialog" {
                 // Each hint can wrap independently in the test font. Keep the
                 // measured x and replay at the row's actual vertical offset.
                 win.debug_bounds(name).unwrap().top() - px(r[1].as_f64().unwrap() as f32)
-            } else if scene == "engine-versions" {
-                win.debug_bounds("engine-versions").unwrap().top()
-                    - px(reference["anchors"]["engine-versions"][1].as_f64().unwrap() as f32)
             } else {
                 px(0.)
             };
@@ -55,6 +63,10 @@ fn replay_server_pages(cx: &mut TestAppContext) {
         expect_modal(win, "cancel switch", None);
         win.update(|_, app| assert!(view.read(app).s.outbox.is_empty()));
         load(win, "model-dialog-4");
+        let frame = win.debug_bounds("ms-dialog").unwrap();
+        assert!(frame.top() >= px(height as f32 * 0.05 - 1.));
+        let bottom = frame.bottom() - win.debug_bounds("ms-save").unwrap().bottom();
+        assert!((bottom - px(24.)).abs() <= px(0.5), "Save inset {bottom:?}");
         click(win, "model-dialog-4", "ms-gpu");
         win.update(|_, app| assert_eq!(view.read(app).s.data("field-menu"), "gpu"));
         let choice = win.debug_bounds("ms-gpu-choice-2").expect("third card").center();
@@ -75,7 +87,7 @@ fn replay_server_pages(cx: &mut TestAppContext) {
         win.update(|_, app| {
             let s = &view.read(app).s;
             assert_eq!(s.page, Page::Engine);
-            assert_eq!(s.data("show-versions"), true);
+            assert_eq!(s.tab(), super::ServerTab::Versions);
         });
         load(win, "agent-dialog");
         click(win, "agent-dialog", "agent-timeout");
@@ -124,7 +136,7 @@ fn replay_server_pages(cx: &mut TestAppContext) {
             });
         }
         for (scene, name, page) in
-            [("engine-empty", "engine-models", Page::Models), ("engine-stopped", "engine-config", Page::Settings)]
+            [("engine-empty", "engine-models", Page::Models), ("engine-stopped", "tab-Config", Page::Engine)]
         {
             load(win, scene);
             click(win, scene, name);
@@ -133,7 +145,6 @@ fn replay_server_pages(cx: &mut TestAppContext) {
         for (scene, name, method, path) in [
             ("engine-stopped", "engine-start", "POST", "/m/v1/server/start"),
             ("engine-idle", "engine-load", "POST", "/m/v1/server/load"),
-            ("engine-versions", "engine-previous", "POST", "/m/v1/engine/previous"),
             ("engine-versions", "engine-switch-1", "GET", "/m/v1/engine/fit?tag=v0.7.2"),
             ("models-transfer", "model-pause-2", "DELETE", "/m/v1/models/download/Mistral-24B.basalt"),
         ] {
@@ -147,9 +158,9 @@ fn replay_server_pages(cx: &mut TestAppContext) {
             });
         }
         load(win, "engine-stopped");
-        for expanded in [true, false] {
-            click(win, "engine-stopped", "engine-version-toggle");
-            win.update(|_, app| assert_eq!(view.read(app).s.data("show-versions"), expanded));
+        for tab in ["tab-Versions", "tab-Overview"] {
+            click(win, "engine-stopped", tab);
+            win.update(|_, app| assert_eq!(view.read(app).s.tab().title(), &tab[4..]));
         }
         load(win, "models-legacy");
         click(win, "models-legacy", "model-fit-0");
@@ -169,11 +180,11 @@ fn replay_server_pages(cx: &mut TestAppContext) {
 fn wheel_over_log_does_not_move_the_engine_page(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollWheelEvent};
     let (view, win) = window(cx, Page::Engine);
-    win.simulate_resize(size(px(1000.), px(680.)));
+    win.simulate_resize(size(px(970.), px(480.)));
     win.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.engine = json!({"active":"v0.7.3","installed":[]});
-            ui.s.cache.insert("show-versions".into(), json!(true));
+            ui.s.server_tab = super::ServerTab::Log;
             ui.s.cache
                 .insert("/m/v1/engine/releases".into(), json!([{"tag":"v0.7.3"},{"tag":"v0.7.2"},{"tag":"v0.7.1"}]));
             ui.s.logs = (0..100).map(|i| json!({"text": format!("Line {i} {}", "x".repeat(180))})).collect();
@@ -224,7 +235,7 @@ fn version_rows_and_hexagons_share_the_switch_confirmation(cx: &mut TestAppConte
     win.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.engine = json!({"active":"v0.8.0","installed":[{"tag":"v0.8.0","verified":true}]});
-            ui.s.cache.insert("show-versions".into(), json!(true));
+            ui.s.server_tab = super::ServerTab::Versions;
             ui.s.cache.insert(
                 "/m/v1/engine/releases".into(),
                 json!([
@@ -247,7 +258,7 @@ fn version_rows_and_hexagons_share_the_switch_confirmation(cx: &mut TestAppConte
     }
     let hex = win.debug_bounds("engine-switch-1").unwrap();
     assert_eq!(hex.size, size(px(36.), px(32.)));
-    assert_eq!(hex.right(), win.debug_bounds("engine-version-1").unwrap().right() - px(18.));
+    assert_eq!(hex.right(), win.debug_bounds("engine-version-1").unwrap().right() - px(14.));
     for id in ["engine-version-1", "engine-switch-1"] {
         click(win, id);
         win.update(|_, app| {
@@ -271,4 +282,100 @@ fn version_rows_and_hexagons_share_the_switch_confirmation(cx: &mut TestAppConte
         assert!(s.modal.is_none());
         assert!(s.outbox.is_empty());
     });
+}
+#[gpui::test]
+fn engine_confirmations_and_scrollable_checks_have_fixed_actions(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.simulate_resize(size(px(1000.), px(680.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({
+            "engine":{"model":"test"},
+            "slots":[{"id":0,"state":"prefill"}],
+            "requests":[{"path":"/v1/chat/completions","output_tokens":300}]
+            });
+            ui.s.hardware = json!({"gpus":[{"name":"Test card","index":3,"vram_mib":4096,"used_mib":1024}]});
+            ui.s.cache
+                .insert("/m/v1/engine/doctor".into(), json!({"lines":vec![json!({"level":"ok","label":"Check"});20]}));
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    let click = |win: &mut VisualTestContext, id: &'static str| {
+        let pos = win.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).center();
+        win.simulate_click(pos, Default::default());
+        win.run_until_parked()
+    };
+    for id in ["engine-sleep", "engine-unload", "engine-stop"] {
+        click(win, id);
+        let card = win.debug_bounds("engine-confirmation").unwrap();
+        let accept = win.debug_bounds("operation-accept").unwrap();
+        assert!(card.size.width <= px(440.));
+        assert_eq!(card.bottom() - accept.bottom(), px(22.));
+        click(win, "operation-cancel");
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert!(s.modal.is_none());
+            assert!(s.outbox.is_empty())
+        });
+    }
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.cache.remove("doctor-busy");
+            ui.s.modal = Some("engine-checks".into());
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    let results = win.debug_bounds("engine-checks").unwrap();
+    let footer = win.debug_bounds("doctor-footer").unwrap();
+    assert!(footer.top() >= results.bottom());
+    assert!(footer.bottom() < px(680.));
+    assert!(win.debug_bounds("doctor-log").unwrap().right() < win.debug_bounds("doctor-refresh").unwrap().left());
+    click(win, "doctor-refresh");
+    click(win, "doctor-refresh");
+    win.update(|_, app| assert_eq!(view.read(app).s.outbox.len(), 1));
+    click(win, "doctor-log");
+    win.update(|_, app| assert_eq!(view.read(app).s.tab(), super::ServerTab::Log));
+    for (tab, element, dialog) in
+        [("tab-Requests", "engine-slot-0", "slot-info"), ("tab-Requests", "engine-request-0", "request-info")]
+    {
+        click(win, tab);
+        click(win, element);
+        win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some(dialog)));
+        win.simulate_keystrokes("escape");
+        win.run_until_parked()
+    }
+}
+
+#[gpui::test]
+fn gpu_readouts_are_static_on_both_engine_tabs(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.simulate_resize(size(px(1280.), px(800.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({"engine":{"model":"test"}});
+            ui.s.hardware = json!({"gpus":[{"index":0,"name":"Test GPU","engine_mib":2048,"vram_mib":8192}]});
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    for (tab, selector) in [(super::ServerTab::Overview, "tab-Overview"), (super::ServerTab::Hardware, "view-hardware")]
+    {
+        let target = win.debug_bounds(selector).unwrap().center();
+        win.simulate_click(target, Default::default());
+        win.run_until_parked();
+        let bounds = win.debug_bounds("engine-hardware-0").unwrap();
+        assert!(bounds.bottom() < px(800.));
+        win.simulate_mouse_move(bounds.center(), None, Default::default());
+        win.simulate_click(bounds.center(), Default::default());
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert_eq!(s.tab(), tab);
+            assert!(s.modal.is_none());
+        });
+    }
 }

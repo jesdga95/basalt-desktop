@@ -13,24 +13,31 @@ pub(super) fn versions(s: &State, cx: &Cx) -> Div {
     let loading = s.data("versions-loading") == true;
     let title = row()
         .flex_none()
-        .mt(px(26.))
+        .justify_between()
         .h(px(21.7))
         .mb(px(4.))
         .gap(px(5.))
-        .child(fact("Versions", SOFT))
+        .child(fact(format!("{} installed", installed.len()), SOFT))
         .when(loading, |d| d.child(row().size(px(26.)).justify_center().child(steps::pulsing_hexagon(WARN, 12., 13.))))
         .when(!loading, |d| {
             d.child(
-                icon_button(cx, "engine-refresh-versions", "redo", "Refresh versions", |s| s.load_versions(true))
-                    .size(px(26.))
-                    .debug_selector(|| "engine-refresh-versions".into()),
+                action(
+                    cx,
+                    "engine-refresh-versions",
+                    row()
+                        .gap(px(6.))
+                        .child(icon("redo").size(px(14.)).text_color(rgb(SOFT)))
+                        .child(label("Refresh", 13., SOFT)),
+                    |s| s.load_versions(true),
+                )
+                .debug_selector(|| "engine-refresh-versions".into()),
             )
         });
-    let mut section = col().flex_none().child(title);
+    let section = col().flex_none().child(title);
     if s.engine.is_null() {
         return section.child(fact("Reading the installed engines", DIM).py(px(12.)));
     }
-    let keep = s.engine["keep"].as_u64().unwrap_or(2);
+
     let mut versions = rows().measure("engine-versions", cx);
     if all.is_empty() {
         versions = versions.child(
@@ -57,7 +64,6 @@ pub(super) fn versions(s: &State, cx: &Cx) -> Div {
             .id("details")
             .when(!summary.is_empty(), |d| d.tooltip(move |_, cx| cx.new(|_| Tip(summary.clone().into())).into()));
         let mut card = pages::line_card()
-            .when(s.engine["active"] == tag, |d| d.bg(rgb(SELECTED)))
             .child(col().flex_1().min_w_0().child(title).child(description))
             .child(status.indicator(i, tag, switching, cx));
         if let Some(fraction) = status.progress() {
@@ -77,18 +83,9 @@ pub(super) fn versions(s: &State, cx: &Cx) -> Div {
                         .bg(rgb(ACCENT))
                         .measure("engine-progress-fill", cx),
                 );
-            card = col()
-                .w_full()
-                .flex_none()
-                .rounded(px(10.))
-                .bg(rgb(CARD))
-                .px(px(18.))
-                .py(px(17.5))
-                .gap(px(10.))
-                .child(card.p_0().min_h(px(43.4)))
-                .child(track);
+            card = col().w_full().flex_none().py(px(17.5)).gap(px(10.)).child(card.p_0().min_h(px(43.4))).child(track);
         }
-        let card = card.measure(format!("engine-version-{i}"), cx);
+        let card = card.px(px(14.)).rounded(px(9.)).measure(format!("engine-version-{i}"), cx);
         let id = ("version", i);
         versions = versions.child(if can_switch {
             let tag = tag.to_owned();
@@ -97,21 +94,7 @@ pub(super) fn versions(s: &State, cx: &Cx) -> Div {
             card.id(id)
         });
     }
-    let count = installed.len();
-    let noun = if keep == 1 { "version" } else { "versions" };
-    let policy = format!(
-        "{count} installed. Switch between them without a download. Basalt keeps the current version and up to {keep} previous {noun}."
-    );
-    section = section.child(label(policy, 14., DIM).line_height(px(21.7)).pb(px(12.))).child(versions);
-    if !switching && let Some(previous) = s.engine["previous"].as_str().filter(|p| !p.is_empty()) {
-        section = section.child(row().mt(px(22.)).child(page_action(
-            cx,
-            "engine-previous",
-            page_button(format!("Go back to {previous}"), INK).hover(|d| d.border_color(rgb(0x404146))),
-            State::previous_engine,
-        )));
-    }
-    section
+    section.child(versions)
 }
 
 fn details(release: &V, installed: bool, previous: bool) -> String {
