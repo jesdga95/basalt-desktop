@@ -1,5 +1,15 @@
 use super::{CODES, Desktop, Page, input, json};
 use gpui::{Entity, TestAppContext, VisualTestContext};
+#[test]
+fn main_window_keeps_native_caption_controls_on_windows() {
+    let titlebar = super::main_titlebar();
+    assert_eq!(titlebar.title.as_ref().map(|title| title.as_str()), Some("Basalt"));
+    #[cfg(windows)]
+    assert!(!titlebar.appears_transparent);
+    #[cfg(not(windows))]
+    assert!(titlebar.appears_transparent);
+}
+
 pub(super) fn window(cx: &mut TestAppContext, page: Page) -> (Entity<Desktop>, &mut VisualTestContext) {
     cx.update(input::bindings);
     let (view, cx) = cx.add_window_view(|w, cx| {
