@@ -33,7 +33,7 @@ export interface Transfer {
 }
 
 /** One piece the setup fetches, with bytes done and total. */
-export interface SetupLane { id: string; label: string; detail: string; done: number; total: number; state: string; step?: string }
+export interface SetupLane { id: string; label: string; detail: string; done: number; total: number; state: string; step?: string; damaged?: boolean }
 /** The Manager's one-click setup: idle, running, done or failed, at a step (fetch, config, start, load, ready). */
 export interface SetupState { state: string; step?: string; model?: string; alias?: string; error?: string | null; lanes: SetupLane[]; engine_only?: boolean; already?: boolean }
 

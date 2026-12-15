@@ -28,9 +28,10 @@ interface Release { tag: string; pick?: { name: string; size: number } | null }
 /** The pack of a model among a repo's files, as the Manager picks it: names that start with the id, NVFP4 first. */
 export function pickFile(files: RemoteFile[], model: string): RemoteFile | undefined {
   const id = model.toLowerCase();
-  const mine = files.filter((f) => f.file.toLowerCase().startsWith(id));
+  const name = (f: RemoteFile) => f.file.split("/").at(-1)!.toLowerCase();
+  const mine = files.filter((f) => name(f).startsWith(id));
   const pool = mine.length ? mine : files;
-  return pool.find((f) => /nvfp4/i.test(f.file)) || pool[0];
+  return pool.find((f) => /nvfp4/i.test(name(f))) || pool[0];
 }
 
 export const alias = (id: string): string => id.toLowerCase().split(/[-.]/)[0].replace(/[^a-z0-9]/g, "") || "model";
@@ -254,8 +255,9 @@ export function firstView(): View {
   const partsOf = (st: SetupState): PartView[] => {
     const parts: PartView[] = st.lanes.map((l) => {
       const label = /^CUDA/.test(l.label) ? `NVIDIA ${l.label}` : l.label;
-      const right = l.state === "done" ? (l.detail === "Already installed" ? "Already installed" : "Done") : l.step === "unpack" ? "Unpacking" : l.step === "python" ? "Setting up Python" : partText(l.done, l.total);
-      return { id: l.id, label, right, done: l.state === "done", pct: l.state === "done" ? 100 : l.total ? Math.min(100, (l.done / l.total) * 100) : 0, wait: false, busy: false };
+      const right = l.damaged ? "Removed" : l.state === "failed" ? "Failed" : l.state === "paused" ? "Paused"
+        : l.state === "verifying" ? "Verifying" : l.state === "done" ? (l.detail === "Already installed" ? "Already installed" : "Done") : l.step === "unpack" ? "Unpacking" : l.step === "python" ? "Setting up Python" : partText(l.done, l.total);
+      return { id: l.id, label, right, done: l.state === "done", pct: l.state === "done" ? 100 : l.total ? Math.min(99, (l.done / l.total) * 100) : 0, wait: false, busy: l.state === "verifying" };
     });
     if (st.engine_only) return parts;
     const loading = st.step === "load" || st.step === "start" || st.step === "config";
@@ -267,7 +269,7 @@ export function firstView(): View {
   /** What follows the parts: Continue when done, the error and Try again when the setup stopped. */
   const progressFoot = (st: SetupState): string =>
     (st.state === "done" ? `<div class="actions"><button type="button" class="btn primary" data-primary data-continue>Continue</button></div>` : "")
-    + (st.state === "failed" ? `<p class="err">${esc(st.error || "The setup stopped.")}</p><div class="actions"><button type="button" class="btn primary" data-primary data-setup>Try again</button><span class="note">Finished parts are kept, and downloads resume where they stopped.</span></div>` : "");
+    + (st.state === "failed" ? `<p class="err">${esc(st.error || "The setup stopped.")}</p><div class="actions"><button type="button" class="btn primary" data-primary data-setup>Try again</button><span class="note">${st.lanes.some((l) => l.damaged) ? "The damaged file will download again." : "Finished parts are kept. Partial downloads resume when possible."}</span></div>` : "");
 
   /** The progress screen's headline and sentence: what is going on, or that it is done and waits for Continue. */
   const progressText = (st: SetupState): { title: string; lede: string } => st.state === "done" && st.engine_only

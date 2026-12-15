@@ -216,9 +216,10 @@ async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
                 .ok_or(format!("{repo} has no .basalt file for {}", setup.model))?;
             let into = models::writable_dir(&dirs).ok_or("no writable models folder in manager.json")?.path.clone();
             std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
-            let left = file.size.saturating_sub(basalt_common::fetch::have(&into.join(&file.file)));
+            let name = models::safe_name(&file.file).ok_or("invalid pack name")?;
+            let left = file.size.saturating_sub(basalt_common::fetch::have(&into.join(name)));
             lanes.push(Lane {
-                id: file.file.clone(),
+                id: name.to_owned(),
                 label: model_name.clone(),
                 detail: file.file.clone(),
                 total: file.size,
@@ -283,13 +284,21 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
         (Some(path), _) => Some(path.clone()),
         (None, Some((repo, file, into))) => {
             let free = crate::hw::free_mib_at(&api::probe().await, into);
-            app.downloads.start(app.http.clone(), app.hub.clone(), repo.clone(), file.clone(), into.clone(), free)?;
-            Some(into.join(&file.file))
+            let name = app.downloads.start(
+                app.http.clone(),
+                app.hub.clone(),
+                repo.clone(),
+                file.clone(),
+                into.clone(),
+                free,
+            )?;
+            Some(into.join(name))
         }
         (None, None) => None,
     };
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     while snap["lanes"].as_array().is_some_and(|l| l.iter().any(|x| x["state"] != "done")) {
-        let ev = match tokio::time::timeout(Duration::from_secs(120), rx.recv()).await {
+        let ev = match tokio::time::timeout_at(deadline, rx.recv()).await {
             Err(_) => return Err("nothing moved for two minutes: check the network and try again".into()),
             Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
             Ok(Err(e)) => return Err(e.to_string()),
@@ -301,6 +310,7 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
         let Some(lane) = snap["lanes"].as_array_mut().and_then(|l| l.iter_mut().find(|x| x["id"] == ev["id"])) else {
             continue;
         };
+        let before = lane.clone();
         // bytes only grow: the unpack and Python steps report no bytes, and must not move the lane back
         if let Some(d) = ev["done"].as_u64() {
             let total = lane["total"].as_u64().unwrap_or(d);
@@ -312,14 +322,16 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
         if ev["type"] == "job" && ev["step"].is_string() {
             lane["step"] = ev["step"].clone();
         }
+        lane["state"] = json!(state);
         match state {
             "done" => {
-                lane["state"] = json!("done");
                 lane["done"] = lane["total"].clone();
             }
             "failed" => {
-                let label = lane["label"].as_str().unwrap_or("");
+                let label = lane["label"].as_str().unwrap_or("").to_owned();
                 if ev["damaged"] == true {
+                    lane["done"] = json!(0);
+                    lane["damaged"] = json!(true);
                     return Err(format!("The download of {label} was damaged, so I removed it. Try again."));
                 }
                 let why = ev["error"].as_str().unwrap_or("failed").to_string();
@@ -328,7 +340,10 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
             "paused" => return Err(format!("{} was paused", lane["label"].as_str().unwrap_or(""))),
             _ => {}
         }
-        publish(app, snap.clone());
+        if *lane != before {
+            deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+            publish(app, snap.clone());
+        }
     }
     // an engine-only setup ends with the engine and its libraries in place: no config entry, nothing started
     let (Some(setup), Some(alias), Some(model_path)) = (&p.setup, &p.alias, model_path) else { return Ok(()) };
@@ -473,4 +488,70 @@ mod tests {
         assert_eq!(post(&url, &owner, json!({"engine_only": true})).await.status(), 200);
         assert_eq!(finished(&url, &owner).await["state"], "done");
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn failed_verification_clears_full_progress() {
+    use crate::{
+        auth::Devices,
+        events::Hub,
+        models::Downloads,
+        pair::Pairing,
+        server::Supervisor,
+        settings::{Paths, Settings},
+    };
+    use std::sync::RwLock;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    basalt_common::fetch::install_tls_provider();
+    let paths = Paths::new(dir.to_path_buf());
+    let devices = Devices::load(&paths, "test".into()).unwrap();
+    let (_device, _) = devices.add("laptop").unwrap();
+    let hub = Arc::new(Hub::default());
+    let app = Arc::new(App {
+        paths: paths.clone(),
+        fingerprint: String::new(),
+        settings: RwLock::new(Settings::default()),
+        devices,
+        pairing: Pairing::default(),
+        hub: hub.clone(),
+        sup: Supervisor::new(0, hub),
+        downloads: Arc::new(Downloads::default()),
+        http: basalt_common::fetch::client(),
+        switching: Default::default(),
+        releases: Default::default(),
+        setup: Default::default(),
+        speeds: Default::default(),
+        speeds_gate: Default::default(),
+        hardware: Default::default(),
+    });
+    std::fs::create_dir_all(cuda::dir(&paths)).unwrap();
+    std::fs::write(cuda::dir(&paths).join(".complete"), "").unwrap();
+    assert!(cuda::ready(&paths).is_some());
+    let p = Plan {
+        setup: None,
+        alias: None,
+        model_name: None,
+        cuda: false,
+        local: None,
+        remote: None,
+        engine: None,
+        lanes: vec![],
+    };
+    let initial = json!({"state":"running","step":"fetch","lanes":[{"id":"model","label":"Qwen","state":"running","done":0,"total":100}]});
+    let events = async {
+        tokio::task::yield_now().await;
+        app.hub.send(json!({"type":"download","id":"model","state":"verifying","done":100,"total":100}));
+        app.hub.send(json!({"type":"download","id":"model","state":"failed","damaged":true,"done":100,"total":100}));
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(run(app.clone(), p, initial), events);
+    })
+    .await
+    .unwrap();
+    let result = app.setup.get();
+    assert_eq!(result["state"], "failed");
+    let lane = &result["lanes"][0];
+    assert!(lane["state"] == "failed" && lane["done"] == 0, "Stale progress: {result}");
 }

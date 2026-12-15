@@ -164,6 +164,18 @@ describe("the setup progress", () => {
     v.unmount?.();
   });
 
+  it("distinguishes verification from a removed file", async () => {
+    const v = await open("server");
+    S.setup = { state: "running", step: "fetch", lanes: [lane("Qwen", 10, 10, "verifying")] };
+    v.update("setup");
+    expect(text(v.el, ".part .rt")).toBe("Verifying");
+    S.setup = { state: "failed", step: "fetch", lanes: [{ ...lane("Qwen", 0, 10, "failed"), damaged: true }] };
+    v.update("setup");
+    expect(text(v.el, ".part .rt")).toBe("Removed");
+    expect(text(v.el, ".foot .note")).toContain("download again");
+    v.unmount?.();
+  });
+
   it("shows a failed setup's error and Try again in the foot without redrawing the parts", async () => {
     const v = await open("server");
     S.setup = { state: "running", step: "fetch", lanes: [lane("Engine", 1, 4)] };

@@ -45,7 +45,11 @@ pub fn local(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
             if !file.ends_with(".basalt") {
                 continue;
             }
-            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            let Ok(meta) = e.path().metadata() else { continue };
+            if !meta.is_file() || meta.len() == 0 {
+                continue;
+            }
+            let size = meta.len();
             out.push(LocalPack {
                 model: match_model(&file, catalog),
                 name: None,
@@ -89,6 +93,9 @@ pub fn add_configured(config: &str, config_dir: &Path, catalog: &Value, local: &
             continue;
         };
         let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
         let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let name =
             || basalt_common::browse::pack_name(&path).unwrap_or_else(|| file.trim_end_matches(".basalt").to_string());
@@ -154,9 +161,13 @@ pub fn parse_tree(tree: &Value, revision: &str) -> Vec<RemoteFile> {
 /// that holds one model's packs only (no name starts with the id) falls back to its NVFP4 file, then its first.
 pub fn pick_file(files: &[RemoteFile], model: &str) -> Option<RemoteFile> {
     let id = model.to_ascii_lowercase();
-    let mine: Vec<&RemoteFile> = files.iter().filter(|f| f.file.to_ascii_lowercase().starts_with(&id)).collect();
+    let mine: Vec<&RemoteFile> =
+        files.iter().filter(|f| safe_name(&f.file).is_some_and(|n| n.to_ascii_lowercase().starts_with(&id))).collect();
     let pool: Vec<&RemoteFile> = if mine.is_empty() { files.iter().collect() } else { mine };
-    pool.iter().find(|f| f.file.to_ascii_lowercase().contains("nvfp4")).or(pool.first()).map(|f| (*f).clone())
+    pool.iter()
+        .find(|f| safe_name(&f.file).is_some_and(|n| n.to_ascii_lowercase().contains("nvfp4")))
+        .or(pool.first())
+        .map(|f| (*f).clone())
 }
 
 pub async fn remote_files(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
@@ -191,7 +202,7 @@ pub struct Downloads {
 }
 
 /// A safe file name inside a repo: no parent folders or absolute paths.
-fn safe_name(file: &str) -> Option<&str> {
+pub(crate) fn safe_name(file: &str) -> Option<&str> {
     let name = Path::new(file).file_name()?.to_str()?;
     (name.ends_with(".basalt") && !name.starts_with('.')).then_some(name)
 }
@@ -457,4 +468,24 @@ mod tests {
         );
         assert_eq!(repo_of("https://example.com/x"), None);
     }
+}
+
+#[test]
+fn rejects_incomplete_user_pack() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("Qwen4-35B-A3B-NVFP4.basalt"), b"").unwrap();
+    let dirs = [crate::settings::ModelDir { path: t.path().to_path_buf(), writable: true }];
+    let cat = serde_json::json!({"models":[{"id":"Qwen4-35B-A3B"}]});
+    let items = local_found(&dirs, &cat);
+    assert!(!items.iter().any(|i| i.model.is_some() && i.size == 0), "empty model counted as installed");
+}
+#[test]
+fn matching_nested_model_wins_over_unrelated_pack() {
+    let entries = serde_json::json!([
+        {"path":"v/a-other-NVFP4.basalt","lfs":{"size":7,"oid":"aaa"}},
+        {"path":"v/Qwen4-35B-A3B-NVFP4.basalt","lfs":{"size":8,"oid":"bbb"}}
+    ]);
+    let files = parse_tree(&entries, "v1");
+    let chosen = pick_file(&files, "Qwen4-35B-A3B").unwrap();
+    assert_eq!(chosen.file, "v/Qwen4-35B-A3B-NVFP4.basalt");
 }

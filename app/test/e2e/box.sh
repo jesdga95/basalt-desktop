@@ -17,7 +17,8 @@ if [ "${3:-}" != bare ]; then
   cp "${BASALT_FAKE_ENGINE:?set BASALT_FAKE_ENGINE to the built tools/fake-engine}" "$data/engines/v0.0.0-fake/bin/basalt"
   cp "$here/fake-engine-docs/models.json" "$data/engines/v0.0.0-fake/docs/models/models.json"
   printf v0.0.0-fake > "$data/engines/active"
-  touch "$data/cuda/13.1.0.3/.complete" "$data/models/Qwen4-35B-A3B-NVFP4.basalt"
+  touch "$data/cuda/13.1.0.3/.complete"
+  printf fake > "$data/models/Qwen4-35B-A3B-NVFP4.basalt"
 fi
 if [ "${3:-}" = bare ]; then
   echo "{\"name\": \"server\", \"port\": $port, \"lan\": false, \"engine_port\": $((port + 1))}" > "$data/manager.json"
