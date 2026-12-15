@@ -140,6 +140,7 @@ fn register(app: &App, id: String, rec: Record, ephemeral: bool) -> Arc<Sess> {
 
 /// The conversation `id`: the open one, else the saved one.
 fn session(app: &App, id: &str) -> Result<Arc<Sess>, Bad> {
+    let _guard = app.chat_io.lock().unwrap();
     if let Some(s) = app.session(id) {
         return Ok(s);
     }
@@ -206,6 +207,7 @@ async fn change(State(app): S, Path(id): Path<String>, Json(b): Json<Change>) ->
 }
 
 async fn remove(State(app): S, Path(id): Path<String>) -> R {
+    let _guard = app.chat_io.lock().unwrap();
     if let Some(s) = app.sessions.lock().unwrap().remove(&id) {
         if let Some(c) = s.running.lock().unwrap().as_ref() {
             c.stop();

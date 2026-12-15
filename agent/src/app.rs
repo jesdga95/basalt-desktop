@@ -34,6 +34,8 @@ pub struct App {
     pub work: Work,
     pub settings: SettingsStore,
     pub chats: ChatStore,
+    /// Serialize reloading a chat with its final write or deletion.
+    pub chat_io: Mutex<()>,
     pub clients: Clients,
     pub events: broadcast::Sender<Value>,
     pub sessions: Mutex<HashMap<String, Arc<Sess>>>,
@@ -52,6 +54,7 @@ impl App {
             work,
             settings,
             chats,
+            chat_io: Mutex::new(()),
             paths,
             clients: Clients::default(),
             events: broadcast::channel(4096).0,
@@ -172,6 +175,11 @@ impl App {
             updated: 0,
         };
         drop(title);
+        let _guard = self.chat_io.lock().unwrap();
+        // A cancelled reply or a pending title may finish after DELETE.
+        if !self.session(&s.id).is_some_and(|active| std::ptr::eq(active.as_ref(), s)) {
+            return Ok(());
+        }
         self.chats.put(rec).map(|_| ())
     }
 }
