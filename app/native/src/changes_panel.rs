@@ -161,6 +161,9 @@ impl Desktop {
                 body = body.child(label("No changes", 14., SOFT));
             } else {
                 let title = if all { "Commit all" } else { "Commit" };
+                if !s.project.changes.draft_error.is_empty() && s.field("commit").is_empty() {
+                    body = body.child(label(s.project.changes.draft_error.clone(), 13., RED));
+                }
                 body = body.child(self.field("commit")).child(
                     row()
                         .when(!s.project.changes.busy && !s.field("commit").trim().is_empty(), |d| {

@@ -276,6 +276,8 @@ fn local_machine_to_approval() {
     wait(&mut s, "first change expands automatically", |s| {
         text(&s.data("diff/unstaged/greet.txt")["diff"]).contains("+Hi world")
     });
+    wait(&mut s, "draft from the actual project diff", |s| s.field("commit") == "Say Hi instead of Hello in greet.txt");
+    s.fields.insert("commit", "A user edit".into());
     s.toggle_history();
     wait(&mut s, "commit history", |s| !list(&s.data("history")["commits"]).is_empty());
     let hash = text(&s.data("history")["commits"][0]["hash"]).to_owned();
@@ -290,6 +292,7 @@ fn local_machine_to_approval() {
     wait(&mut s, "stage file", |s| !list(&s.data("git")["staged"]).is_empty());
     s.git("unstage", serde_json::json!({"paths":["greet.txt"]}));
     wait(&mut s, "unstage file", |s| list(&s.data("git")["staged"]).is_empty());
+    assert_eq!(s.field("commit"), "A user edit");
     let original_branch = text(&s.data("git")["branch"]).to_owned();
     s.branches();
     wait(&mut s, "fixture branches", |s| !list(&s.data("branches")["local"]).is_empty());

@@ -4,6 +4,9 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub struct Changes {
+    pub drafting: bool,
+    pub draft_error: String,
+    drafted: String,
     pub history: bool,
     pub busy: bool,
     pub loading: bool,
@@ -23,12 +26,61 @@ pub fn paths(files: &[V], staged: bool) -> Vec<&str> {
     }
     result
 }
+fn changed_files(g: &V) -> [&V; 2] {
+    [&g["staged"], &g["unstaged"]]
+}
 impl State {
+    fn draft_commit(&mut self) {
+        let model = self.model();
+        let files = changed_files(self.data("git"));
+        if self.panel != Panel::Changes
+            || self.project.changes.drafting
+            || !self.field("commit").is_empty()
+            || model.is_empty()
+            || files.iter().all(|f| list(f).is_empty())
+            || text(&self.chat.folder["id"]).is_empty()
+        {
+            return;
+        }
+        let files = files.map(Clone::clone);
+        let body = json!({"model":model});
+        self.project.changes.drafting = true;
+        self.project.changes.draft_error.clear();
+        self.project_request("git/message", "commit-draft", Some(body), move |s, r| {
+            s.project.changes.drafting = false;
+            if !s.field("commit").is_empty() {
+                return;
+            }
+            if changed_files(s.data("git")) != files.each_ref() {
+                s.draft_commit();
+                return;
+            }
+            match r {
+                Ok(v) => {
+                    let message = text(&v["message"]).to_owned();
+                    s.project.changes.drafted = message.clone();
+                    s.fields.insert("commit", message);
+                }
+                Err(e) => s.project.changes.draft_error = e,
+            }
+        });
+    }
+    fn update_changes(&mut self, g: V) {
+        if changed_files(self.data("git")) != changed_files(&g) {
+            if self.field("commit") == self.project.changes.drafted {
+                self.fields.remove("commit");
+            }
+            self.project.changes.drafted.clear();
+            self.project.changes.draft_error.clear();
+        }
+        self.cache.insert("git".into(), g);
+        self.draft_commit();
+    }
     pub fn refresh_changes(&mut self) {
         self.project_read("git", "git", |s, r| match r {
             Ok(g) => {
                 s.cache.remove("git-error");
-                s.cache.insert("git".into(), g);
+                s.update_changes(g);
                 if s.panel == Panel::Changes {
                     if s.project.changes.history { s.load_history(false) } else { s.sync_diffs() }
                 }
@@ -197,6 +249,42 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn drafting() -> State {
+        let mut s = State::default();
+        s.chat.folder = json!({"id":"a"});
+        s.server = json!({"state":"running"});
+        s.frame = json!({"engine":{"model":"tiny"}});
+        s.panel = Panel::Changes;
+        s.update_changes(json!({"unstaged":[{"path":"file","added":1}]}));
+        assert_eq!(s.outbox[0]["args"], json!(["POST","/a/v1/folders/a/git/message",{"model":"tiny"},true]));
+        s
+    }
+    #[test]
+    fn staging_during_a_draft_retries_once_and_preserves_user_text() {
+        let mut s = drafting();
+        let staged = json!({"staged":[{"path":"file","added":1}]});
+        s.update_changes(staged.clone());
+        assert_eq!(s.outbox.len(), 1);
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"message":"old"}}}));
+        assert_eq!(s.outbox.len(), 2);
+        assert!(s.field("commit").is_empty());
+        s.fields.insert("commit", "Mine".into());
+        s.receive(json!({"id":2,"reply":{"ok":true,"value":{"message":"new"}}}));
+        s.update_changes(json!({"staged":[]}));
+        assert_eq!(s.field("commit"), "Mine");
+        assert!(!s.project.changes.drafting);
+    }
+    #[test]
+    fn discard_only_automatic_drafts_after_changes_and_ignore_old_folder_responses() {
+        let mut s = drafting();
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"message":"draft"}}}));
+        assert_eq!(s.field("commit"), "draft");
+        s.update_changes(json!({"unstaged":[{"path":"other"}]}));
+        assert!(s.field("commit").is_empty());
+        s.reset_project();
+        s.receive(json!({"id":2,"reply":{"ok":true,"value":{"message":"stale"}}}));
+        assert!(s.field("commit").is_empty());
+    }
     #[test]
     fn stale_diffs_never_overwrite_newer_changes_or_hide_errors() {
         let mut s = State::default();

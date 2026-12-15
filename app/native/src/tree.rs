@@ -57,6 +57,15 @@ impl State {
         key: &str,
         done: impl FnOnce(&mut State, Result<V, String>) + 'static,
     ) {
+        self.project_request(route, key, None, done)
+    }
+    pub(crate) fn project_request(
+        &mut self,
+        route: &str,
+        key: &str,
+        with_machine: Option<V>,
+        done: impl FnOnce(&mut State, Result<V, String>) + 'static,
+    ) {
         let id = text(&self.chat.folder["id"]).to_owned();
         if id.is_empty() {
             return;
@@ -66,7 +75,11 @@ impl State {
         self.project.serial += 1;
         let serial = self.project.serial;
         self.project.requests.insert(key.clone(), serial);
-        self.request("agent:request", json!(["GET", path]), move |s, r| {
+        let args = match with_machine {
+            Some(body) => json!(["POST", path, body, true]),
+            None => json!(["GET", path]),
+        };
+        self.request("agent:request", args, move |s, r| {
             if s.chat.folder["id"] != id || s.project.requests.get(&key) != Some(&serial) {
                 return;
             }

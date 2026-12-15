@@ -274,6 +274,8 @@ impl Desktop {
         }
     }
     fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
+        let hint = if self.s.project.changes.drafting { "Writing a message" } else { "Commit message" };
+        self.inputs["commit"].update(cx, |i, cx| i.placeholder(hint, cx));
         self.inputs["message"].update(cx, |i, cx| i.placeholder(self.s.message_hint(), cx));
         for (&k, e) in &self.inputs {
             let val = self.s.field(k);
