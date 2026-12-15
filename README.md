@@ -1,7 +1,11 @@
 # Basalt Desktop
 
 Basalt Desktop installs, configures and runs the [Basalt](https://github.com/jesdga95/basalt) engine, either on this
-computer or on a GPU box elsewhere. The Rust workspace contains these components.
+computer or on a GPU box elsewhere.
+
+![Basalt Desktop chat refining a drawing of a pelican riding a bicycle at sunset, with the SVG preview in the Files panel on the right](docs/basalt-desktop.png)
+
+## What’s included
 
 - **The app** (`desktop/`, Rust and GPUI) for macOS, Windows and Linux. Its pages are first run, models, engine,
   chat, Salty, settings and machines. A chat can work in a folder: the model reads and searches it, and its edits
