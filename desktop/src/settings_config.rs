@@ -1,0 +1,238 @@
+// Inline drafts have their own validation lifetime, separate from the Salty review dialog.
+use crate::state::*;
+use serde_json::{Value, json};
+
+impl State {
+    pub fn refresh_settings_storage(&mut self) {
+        const STORAGE: &str = "/m/v1/storage";
+        if self.page != Page::Settings || self.data("reading-storage") == true {
+            return;
+        }
+        self.cache.insert("reading-storage".into(), json!(true));
+        self.request("manager:request", json!(["GET", STORAGE]), |s, reply| {
+            s.cache.remove("reading-storage");
+            if s.page == Page::Settings
+                && let Ok(storage) = reply
+            {
+                s.cache.insert(STORAGE.into(), storage);
+            }
+        });
+    }
+    pub fn discard_settings_draft(&mut self) {
+        self.settings_revision();
+        self.fields.insert("settings-draft", text(&self.config["text"]).into());
+        self.cache.remove("settings-checked");
+        self.cache.remove("settings-checking");
+        self.cache.insert("settings-check".into(), self.config.clone());
+    }
+
+    pub fn settings_revision(&mut self) -> u64 {
+        let revision = self.data("settings-revision").as_u64().unwrap_or_default().wrapping_add(1);
+        self.cache.insert("settings-revision".into(), json!(revision));
+        self.cache.remove("settings-checked");
+        self.cache.remove("settings-check");
+        self.cache.insert("settings-checking".into(), json!(true));
+        revision
+    }
+
+    pub fn settings_syntax_ok(&mut self) -> bool {
+        let cleaned = self
+            .field("settings-draft")
+            .split('\n')
+            .map(|l| if l.trim_start().starts_with("//") { "" } else { l })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Err(e) = serde_json::from_str::<Value>(&cleaned) {
+            let reason = e.to_string();
+            let reason = reason.split(" at line ").next().unwrap_or(&reason);
+            self.cache.remove("settings-checking");
+            self.cache.insert("settings-check".into(), json!({"syntax":reason,"line":e.line().max(1)}));
+            return false;
+        }
+        true
+    }
+    pub fn validate_settings_draft(&mut self) {
+        if self.page != Page::Settings {
+            return;
+        }
+        let revision = self.settings_revision();
+        if self.settings_syntax_ok() {
+            self.check_settings_revision(revision);
+        }
+    }
+    pub fn check_settings_revision(&mut self, revision: u64) {
+        if self.page != Page::Settings
+            || self.data("settings-revision") != revision
+            || self.data("settings-checking") != true
+        {
+            return;
+        }
+        let draft = self.field("settings-draft").to_owned();
+        self.request("manager:request", json!(["POST","/m/v1/config/check",{"text":draft}]), move |s, result| {
+            if s.page != Page::Settings || s.data("settings-revision") != revision || draft != s.field("settings-draft")
+            {
+                return;
+            }
+            s.cache.remove("settings-checking");
+            match result {
+                Ok(check) => {
+                    s.cache.insert("settings-check".into(), check);
+                    s.cache.insert("settings-checked".into(), json!(draft));
+                }
+                Err(message) => {
+                    s.cache.insert("settings-check".into(), json!({"error":message}));
+                }
+            }
+        });
+    }
+
+    pub fn can_save_settings(&self) -> bool {
+        let draft = self.field("settings-draft");
+        self.page == Page::Settings
+            && self.modal.is_none()
+            && self.data("settings-viewing") != true
+            && self.data("engine-busy") != true
+            && self.data("config-busy") != true
+            && self.config["text"].as_str().is_some_and(|saved| saved != draft)
+            && self.data("settings-checked").as_str() == Some(draft)
+            && self.data("settings-check")["valid"] == true
+    }
+
+    pub fn save_settings_draft(&mut self) {
+        if self.can_save_settings() {
+            self.write_config(
+                json!(["PUT","/m/v1/config",{"text":self.field("settings-draft")}]),
+                self.server["state"] == "running",
+            );
+        }
+    }
+}
+
+impl State {
+    pub fn setting_value(&self, key: &str) -> u64 {
+        match key {
+            "settings-keep" => self.data("/m/v1/settings")["engine_keep"].as_u64().unwrap_or(3),
+            "settings-port" => self.sharing()["share_port"].as_u64().unwrap_or_default(),
+            _ => self.draft_cache().ok().and_then(|cfg| cfg["engine"][key].as_u64()).unwrap_or_default(),
+        }
+    }
+    pub fn draft_cache(&self) -> Result<Value, String> {
+        let cfg = crate::entry::config(self.field("settings-draft"))?;
+        if !cfg["engine"].is_null() && !cfg["engine"].is_object() {
+            return Err("The engine settings must be a JSON object.".into());
+        }
+        Ok(cfg)
+    }
+    pub fn revert_setting(&mut self, key: &'static str) {
+        self.cache.remove(&format!("typing-{key}"));
+        self.cache.remove(&format!("error-{key}"));
+        self.fields.insert(key, self.setting_value(key).to_string());
+    }
+    pub fn commit_setting(&mut self, key: &'static str) {
+        if self.page != Page::Settings || self.modal.is_some() || self.data(&format!("typing-{key}")) != true {
+            return;
+        }
+        let (min, max, why) = match key {
+            "settings-keep" => (0, 50, "From 0 to 50"),
+            "settings-port" => (1024, 65535, "From 1024 to 65535"),
+            "conversation-cache-mib" | "conversation-cache-disk-mib" => (0, 10_000_000, "A number of MiB, or 0"),
+            _ => return,
+        };
+        let parsed = self.field(key).trim().replace([',', '_', ' '], "").parse::<u64>();
+        let Some(n) = parsed.ok().filter(|v| (min..=max).contains(v)) else {
+            self.cache.insert(format!("error-{key}"), json!(why));
+            return;
+        };
+        if n == self.setting_value(key) {
+            self.revert_setting(key);
+            return;
+        }
+        match key {
+            "settings-keep" if self.data("/m/v1/settings").is_object() => {
+                self.patch_preferences(json!({"engine_keep":n}))
+            }
+            "settings-port" => self.update_share_port(n as u32),
+            "settings-keep" => return,
+            _ => {
+                let Ok(mut cfg) = self.draft_cache() else {
+                    self.cache.insert(format!("error-{key}"), json!("Check the config before editing the limit."));
+                    return;
+                };
+                crate::cache_settings::set_limit(&mut cfg, key, n);
+                self.fields.insert("settings-draft", format!("{cfg:#}\n"));
+                self.validate_settings_draft();
+            }
+        }
+        self.cache.remove(&format!("typing-{key}"));
+        self.fields.insert(key, n.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn settings_storage_refresh_is_single_flight_and_ignores_late_replies() {
+        let mut s = State::default();
+        s.page = Page::Settings;
+        s.refresh_settings_storage();
+        s.refresh_settings_storage();
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.outbox[0]["args"], json!(["GET", "/m/v1/storage"]));
+        s.page = Page::Chat;
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"drives":[]}}}));
+        assert!(s.data("/m/v1/storage").is_null());
+        s.refresh_settings_storage();
+        assert_eq!(s.outbox.len(), 1);
+    }
+
+    #[test]
+    fn inline_config_checks_ignore_stale_replies_and_guard_writes() {
+        let mut s = State::default();
+        s.page = Page::Settings;
+        s.config = json!({"text":"{}"});
+        s.discard_settings_draft();
+        s.fields.insert("settings-draft", "{\n bad}".into());
+        s.validate_settings_draft();
+        assert_eq!(s.data("settings-check")["line"], 2);
+        assert!(s.outbox.is_empty());
+        for draft in ["{}", "// comment\n{\"models\":[]}"] {
+            s.fields.insert("settings-draft", draft.into());
+            s.validate_settings_draft();
+        }
+        let ids: Vec<_> = s.outbox.iter().map(|v| v["id"].clone()).collect();
+        for (i, id) in ids.into_iter().enumerate() {
+            s.receive(json!({"id":id,"reply":{"ok":true,"value":{"valid":true}}}));
+            assert_eq!(s.can_save_settings(), i == 1);
+        }
+        s.save_settings_draft();
+        s.save_settings_draft();
+        assert_eq!(s.outbox.len(), 3);
+        assert_eq!(s.outbox.last().unwrap()["args"], json!(["PUT","/m/v1/config",{"text":s.field("settings-draft")}]));
+    }
+
+    #[test]
+    fn settings_numbers_validate_and_only_stage_config_limits() {
+        let mut s = State::default();
+        s.page = Page::Settings;
+        s.config = json!({"text":"{\"models\":[]}"});
+        s.discard_settings_draft();
+        s.cache.insert("/m/v1/settings".into(), json!({"engine_keep":3}));
+        let edit = |s: &mut State, key: &'static str, t: &str| {
+            s.fields.insert(key, t.into());
+            s.cache.insert(format!("typing-{key}"), json!(true));
+            s.commit_setting(key);
+        };
+        edit(&mut s, "settings-keep", "51");
+        assert_eq!(s.data("error-settings-keep"), "From 0 to 50");
+        s.revert_setting("settings-keep");
+        assert_eq!(s.field("settings-keep"), "3");
+        assert!(s.outbox.is_empty());
+        edit(&mut s, "conversation-cache-mib", "1,024");
+        assert_eq!(s.draft_cache().unwrap()["engine"]["conversation-cache-mib"], 1024);
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.outbox[0]["args"][1], "/m/v1/config/check");
+        edit(&mut s, "settings-keep", "5");
+        assert_eq!(s.outbox[1]["args"], json!(["PATCH","/m/v1/settings",{"engine_keep":5}]));
+    }
+}
