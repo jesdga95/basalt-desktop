@@ -239,7 +239,7 @@ export function firstView(): View {
     }).join("");
     const wide = order.length > 4;
     const links = `<button type="button" class="quiet" data-back>Back</button>`;
-    return `<section class="screen${wide ? " wide" : ""}"><h1>Choose a model.</h1><p class="lede">Every model Basalt measures for ${esc(where())}, fastest first. The ones that do not fit come last.</p>`
+    return `<section class="screen${wide ? " wide" : ""}"><h1>Choose a model.</h1><p class="lede">Fastest first, the ones that do not fit at the end. Pick one to start; you can download more models any time later.</p>`
       + `<div class="rows${wide ? " two" : ""}">${rows || `<p class="note">No model is listed for this card.</p>`}</div>`
       + (nofit ? `<p class="err">${esc(nofit)}</p>` : "")
       + `<div class="links">${links}</div></section>`;
