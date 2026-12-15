@@ -62,7 +62,7 @@ impl State {
         self.send(true);
     }
     pub fn ask_config(&mut self) {
-        if self.modal.as_deref() != Some("config") {
+        if !matches!(self.modal.as_deref(), Some("config" | "config-review")) {
             return;
         }
         if self.model().is_empty() {
@@ -132,6 +132,24 @@ mod tests {
         assert!(s.salty.id.is_empty());
         assert!(!s.salty.streaming);
     }
+    #[test]
+    fn asking_from_the_diff_uses_the_failed_check_without_saving() {
+        let mut s = loaded();
+        s.salty.id = "e_chat".into();
+        s.edit_config("draft".into());
+        s.check_config();
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":false,"diff":"+draft",
+            "problems":[{"message":"Missing model"}]}}}));
+        s.ask_config();
+        assert!(s.modal.is_none());
+        assert_eq!(s.panel, Panel::Salty);
+        assert_eq!(s.outbox.len(), 2);
+        let message = &s.outbox[1]["args"];
+        assert_eq!(message[1], "/a/v1/chats/e_chat/send");
+        assert_eq!(message[2]["files"][0]["text"], "draft");
+        assert!(text(&message[2]["text"]).contains("Missing model"));
+    }
+
     #[test]
     fn config_question_uses_the_open_draft_and_never_writes_it() {
         let mut s = loaded();

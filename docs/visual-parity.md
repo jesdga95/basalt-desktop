@@ -21,6 +21,14 @@ The inventory is versioned. Local decisions, captures and measurements stay in t
    is covered. Share just that screen for review. Only enter a review decision after explicit
    user feedback. Changed evidence reopens review. Run the full set after shared UI changes.
 
+## Shared controls
+
+Use the button and icon helpers in `app/native/src/shell.rs`. The compact primary and
+secondary faces in `compact_button` serve both Markdown suggestions and dialog actions.
+Keep layout and callbacks in the calling view. Put changes to a shared control’s shape,
+type, colors and interaction states in its helper. Git and configuration reviews share
+`diff_rows` and `diff_line`, with each view choosing its own scrolling and wrapping.
+
 ## Running locally
 
 Use macOS with screen capture access, Swift, Python with Pillow and the native build prerequisites.
@@ -51,6 +59,12 @@ closed summary, expanded rows, thought and result separately. Label checks compa
 painted text ends so a clipped target cannot pass on row geometry alone. The chat checks
 cover the title bar, folder selection, composer growth and both permissions choices.
 The interaction replay also checks closing a menu by clicking its trigger again.
+
+Salty’s config suggestion buttons use Electron as the reference, including hover. Compare
+control fills in sRGB using the screenshot profiles. The native config review intentionally
+shows one inline diff. Edit config returns to the draft. The Salty run saves separate GPUI
+captures for `review-config`, `invalid-config` and `long-config` and checks that the footer
+stays visible and invalid changes cannot be saved.
 
 The sidebar replay uses the measured chat, dots, menu, dialog, navigation and server
 coordinates at both widths. The fixture delivers mouse movement to its own AppKit view.

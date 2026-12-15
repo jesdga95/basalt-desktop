@@ -453,26 +453,33 @@ fn fence(id: String, lang: String, raw: String, cx: &Cx) -> Div {
     let code = if matches!(lang.as_str(), "diff" | "patch") {
         code_block(&raw)
     } else {
-        label(raw.clone(), 13., FG).font_family("Geist Mono").p(px(12.)).bg(rgb(0x121315))
+        label(raw.clone(), 13., 0xd7d9dc).font_family("Geist Mono").line_height(px(20.8)).px(px(14.)).py(px(10.))
     };
-    let copy = control("copy", "Copy")
+    let copy = compact_button("Copy", false)
         .id(SharedString::from(format!("{id}-copy")))
         .cursor_pointer()
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(raw.clone())));
     let bar = row()
         .gap(px(8.))
-        .px(px(8.))
-        .py(px(4.))
-        .child(label(lang, 12., SOFT).flex_1().truncate())
-        .child(copy)
+        .px(px(10.))
+        .py(px(8.))
+        .bg(rgb(0x1c1d20))
+        .when(config.is_some(), |d| d.measure("config-actions", cx))
+        .child(label(lang, 12.5, 0x74777e).font_family("Geist Mono").min_w_0().flex_1().truncate())
+        .child(div().flex_none().child(copy).when(config.is_some(), |d| d.measure("config-copy", cx)))
         .when_some(config, |d, cfg| {
             let title = match cfg {
                 Suggestion::Config(_) => "Use in the editor",
                 Suggestion::Entry(_) => "Save to config",
             };
-            d.child(action(cx, SharedString::from(format!("{id}-review")), control("", title), move |s| s.review(&cfg)))
+            d.child(action(
+                cx,
+                SharedString::from(format!("{id}-review")),
+                compact_button(title, true).measure("config-review", cx),
+                move |s| s.review(&cfg),
+            ))
         });
-    col().overflow_hidden().rounded_md().bg(rgb(CARD)).child(code).child(bar)
+    col().flex_none().overflow_hidden().rounded(px(8.)).bg(rgb(CARD)).child(code).child(bar)
 }
 pub fn message(source: &str, turn: &str, compact: bool, cx: &Cx) -> Div {
     let content = blocks(source);
@@ -482,7 +489,9 @@ pub fn message(source: &str, turn: &str, compact: bool, cx: &Cx) -> Div {
             let id = format!("{turn}-{i}");
             match b {
                 Block::Text(p) => p.view(id, compact),
-                Block::Code { lang, raw } => fence(id, lang, raw, cx),
+                Block::Code { lang, raw } => {
+                    fence(id, lang, raw, cx).when(compact && !mixed, |d| d.mt(px(if i == 0 { 10. } else { 2. })))
+                }
                 Block::Rule => div().h(px(1.)).bg(rgb(HOVER)),
                 Block::Row(cells, header) => {
                     row()

@@ -5,6 +5,7 @@ mod bench_view;
 #[cfg(target_os = "macos")]
 mod card_view;
 mod changes_panel;
+mod config_view;
 mod conversation;
 mod engine_view;
 mod file_image;

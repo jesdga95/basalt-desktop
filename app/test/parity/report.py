@@ -1,12 +1,13 @@
 """Persist per-screen evidence. A comparison never grants user approval."""
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
 from functools import cache
 from xml.etree import ElementTree
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageCms, ImageOps
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parents[2] / ".parity"
@@ -96,7 +97,9 @@ def text_extents(left, right, ref, scale):
 # A hover fill can differ from the sidebar by only four channel levels. The general
 # image threshold would miss a completely absent highlight. Sample inside the
 # measured control, clear of its rounded corners, label and icon.
-SIDEBAR_PAINT = {
+CONFIG_SCENES = ("config-entry", "hover-config-entry", "config-editor")
+CONTROL_PAINT = {
+    **{scene:["config-review","config-actions"] for scene in CONFIG_SCENES},
     "recent":["chat-demo","chat-notes","new"], "compact-sidebar":["chat-demo","chat-notes"],
     "hover-hide":["hide"], "hover-expand":["expand"], "hover-new":["new"],
     "hover-models":["Models"], "hover-engine":["Engine"], "hover-chat":["chat-notes"],
@@ -109,12 +112,28 @@ SIDEBAR_PAINT = {
     "rename-chat":["chat-confirm"], "empty-name":["chat-confirm"], "delete-chat":["chat-confirm"],
 }
 
-def sidebar_paint(scene, anchors, left, right, scale):
+@cache
+def to_srgb(profile):
+    source = ImageCms.getOpenProfile(io.BytesIO(profile))
+    return ImageCms.buildTransform(source, ImageCms.createProfile("sRGB"), "RGB", "RGB")
+
+
+def sample_color(image, point):
+    # Chromium filters can paint outside sRGB on wide-gamut displays.
+    profile = image.info.get("icc_profile")
+    pixel = image.getpixel(point)
+    if not profile:
+        return list(pixel)
+    swatch = Image.new("RGB",(1,1),pixel)
+    return list(ImageCms.applyTransform(swatch, to_srgb(profile)).getpixel((0,0)))
+
+
+def control_paint(scene, anchors, left, right, scale):
     paint = {}
-    for name in SIDEBAR_PAINT.get(scene, []):
+    for name in CONTROL_PAINT.get(scene, []):
         x,y,_,h = anchors[name]
         point = (round((x+4)*scale),round((y+h/2)*scale))
-        paint[name] = [list(image.getpixel(point)) for image in (left,right)]
+        paint[name] = [sample_color(image,point) for image in (left,right)]
     return paint
 
 
@@ -174,7 +193,7 @@ def inspect(folder, scene, width, height):
         error = max(abs(u-v) for u,v in zip(first,second)) if first and second else None
         comparisons[name] = dict(electron=first,gpui=second,delta=error)
     lines = text_extents(left, right, ref, scale) if screen in ("source","image","html","history","salty") else []
-    paint = sidebar_paint(scene,ref["anchors"],left,right,scale)
+    paint = control_paint(scene,ref["anchors"],left,right,scale)
     details = dict(anchors=comparisons,icons=icons,controls=controls,events=ref["events"],lines=lines)
     if paint:
         details["paint"] = paint
@@ -216,6 +235,15 @@ def report(folder, cases):
         check_salty(entry)
 
 
+def paint_errors(case):
+    errors = set()
+    for control in CONTROL_PAINT.get(case["scene"], []):
+        pair = case.get("paint",{}).get(control)
+        if not pair or any(abs(a-b)>2 for a,b in zip(*pair)):
+            errors.add(f"{control} fill")
+    return errors
+
+
 def check_sidebar(case):
     name = case["scene"]
     required = {"sidebar","brand","hide","new","Models","Engine","chat-list","group-Today","group-Yesterday",
@@ -240,10 +268,7 @@ def check_sidebar(case):
         if value["delta"] is None or value["delta"]>1:
             errors.add(key)
     errors.update(icon["name"] for icon in case["icons"] if icon["blank"])
-    for control in SIDEBAR_PAINT.get(name, []):
-        pair = case["paint"].get(control)
-        if not pair or any(abs(a-b)>2 for a,b in zip(*pair)):
-            errors.add(f"{control} fill")
+    errors.update(paint_errors(case))
     if errors:
         raise ValueError(f"{case['path']} differs at {sorted(errors)}")
 
@@ -321,6 +346,8 @@ def check_composer(case):
 def check_salty(case):
     name = case["scene"]
     required = {"Salty", "panel", "panel-heading", "salty-input", "salty-composer", "salty-submit", "salty-turns"}
+    if name in CONFIG_SCENES:
+        required.update(["config-actions", "config-review", "config-copy"])
     if name in ("greeting", "reset"):
         required.update(["salty-first", "salty-greeting"])
     else:
@@ -334,8 +361,9 @@ def check_salty(case):
     if name in ("thought", "tool-result"):
         required.add("activity-detail")
     errors = required.difference(case["anchors"])
+    errors.update(paint_errors(case))
     for key, value in case["anchors"].items():
-        tolerance = 1 if key.startswith("activity-") or key in ("salty-question", "salty-answer", "salty-first", "salty-greeting") else 0
+        tolerance = 1 if key.startswith(("activity-","config-")) or key in ("salty-question", "salty-answer", "salty-first", "salty-greeting") else 0
         if value["delta"] is None or value["delta"] > tolerance:
             errors.add(key)
     for icon in case["icons"]:

@@ -205,28 +205,8 @@ impl Desktop {
     }
 }
 
-fn diff_rows(source: &str) -> impl Iterator<Item = &str> {
-    source.split_terminator('\n').filter(|line| {
-        !["---", "+++", "\\", "diff --git", "index ", "new file mode"].iter().any(|prefix| line.starts_with(prefix))
-    })
-}
-fn diff_line(line: &str) -> Div {
-    let (color, tint) = if line.starts_with('+') {
-        (GREEN, 0x7fbf8e14)
-    } else if line.starts_with('-') {
-        (RED, 0xe0786c14)
-    } else if line.starts_with("@@") {
-        (DIM, 0)
-    } else {
-        (SOFT, 0)
-    };
-    label(if line.is_empty() { " " } else { line }.to_owned(), 12.5, color)
-        .line_height(px(21.25))
-        .h(px(21.25))
-        .flex_none()
-        .px(px(16.))
-        .bg(rgba(tint))
-        .whitespace_nowrap()
+fn git_line(line: &str) -> Div {
+    diff_line(line).h(px(21.25)).whitespace_nowrap()
 }
 
 fn age(when: i64, now: i64) -> String {
@@ -384,13 +364,13 @@ impl Desktop {
                         .child(label("Reading the diff", 12.5, SOFT)),
                 );
             } else if let Some(error) = v["error"].as_str() {
-                diff = diff.child(diff_line(&format!("@@ {error}")));
+                diff = diff.child(git_line(&format!("@@ {error}")));
             } else {
                 let mut lines = diff_rows(text(&v["diff"])).peekable();
                 diff = if lines.peek().is_none() {
-                    diff.child(diff_line("No difference"))
+                    diff.child(git_line("No difference"))
                 } else {
-                    diff.children(lines.map(diff_line))
+                    diff.children(lines.map(git_line))
                 };
             }
             d.child(diff)

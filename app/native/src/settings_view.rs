@@ -54,8 +54,7 @@ impl Desktop {
                     .child(div().flex_1())
                     .child(button(cx, "Edit config", |s| {
                         if s.cache.remove("salty-config").is_some() {
-                            s.modal = Some("config".into());
-                            s.focus = Some("config")
+                            s.revise_config()
                         } else {
                             s.edit_config(text(&s.config["text"]).to_owned())
                         }

@@ -33,14 +33,23 @@ class ReviewTests(unittest.TestCase):
         controls = {"new":[0,0,20,20]}
         case = dict(scene="hover-new",path="test",icons=[],
                     anchors={key:{"delta":0} for key in report.ANCHORS},
-                    paint=report.sidebar_paint("hover-new",controls,ref,port,1))
+                    paint=report.control_paint("hover-new",controls,ref,port,1))
         with self.assertRaisesRegex(ValueError,"new fill"):
             report.check_sidebar(case)
-        case["paint"] = report.sidebar_paint("hover-new",controls,ref,ref,1)
+        case["paint"] = report.control_paint("hover-new",controls,ref,ref,1)
         report.check_sidebar(case)
         case["anchors"]["chat-demo"]["delta"] = 1.5
         with self.assertRaisesRegex(ValueError,"chat-demo"):
             report.check_sidebar(case)
+
+    def test_salty_requires_primary_config_action_fill(self):
+        case = dict(scene="config-entry",path="test",icons=[],
+                    anchors={key:{"delta":0} for key in report.ANCHORS},
+                    paint={"config-review":[[255,122,61],[28,29,32]],"config-actions":[[28,29,32]]*2})
+        with self.assertRaisesRegex(ValueError,"config-review fill"):
+            report.check_salty(case)
+        case["paint"]["config-review"][1] = [255,122,61]
+        report.check_salty(case)
 
     def test_missing_controls_and_blank_icons_fail(self):
         case = dict(scene="reply", path="test", icons=[], anchors={})

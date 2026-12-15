@@ -516,7 +516,7 @@ fn cache_limit_opens_the_config_for_review(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-a 5 1 2 enter");
     cx.update(|_, app| {
         let s = &view.read(app).s;
-        assert_eq!(s.modal.as_deref(), Some("config"));
+        assert_eq!(s.modal.as_deref(), Some("config-review"));
         assert!(s.field("config").contains("512"));
         assert_eq!(s.config["text"], "{}");
     });
@@ -932,7 +932,7 @@ fn replay_salty(cx: &mut TestAppContext) {
             } else if let Some(input) = e["input"].as_str() {
                 win.simulate_input(input);
             } else {
-                let turns = &fixture[if e["turns"] == 2 { "exchange" } else { "long" }];
+                let turns = &fixture[e["source"].as_str().unwrap_or(if e["turns"] == 2 { "exchange" } else { "long" })];
                 win.update(|w, app| {
                     view.update(app, |ui, cx| {
                         ui.s.agent_event(

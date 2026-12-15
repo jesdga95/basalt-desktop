@@ -147,38 +147,8 @@ impl Desktop {
                             .child(button(cx, "Roll back", State::rollback)),
                     ),
             ),
-            "config" => {
-                let check = s.data("check");
-                let current = text(s.data("checked-text")) == s.field("config") && !check.is_null();
-                (
-                    "basalt_config.json".into(),
-                    section()
-                        .child(self.field("config"))
-                        .when(current, |d| {
-                            d.child(
-                                scroll("problems")
-                                    .flex_initial()
-                                    .max_h(px(180.))
-                                    .children(list(&check["problems"]).iter().map(|v| {
-                                        label(format!("{}  {}", text(&v["at"]), text(&v["message"])), 14., RED)
-                                    }))
-                                    .child(code_block(text(&check["diff"]))),
-                            )
-                        })
-                        .child(
-                            row()
-                                .gap(px(10.))
-                                .child(button(cx, "Check", State::check_config))
-                                .child(button(cx, "Ask Salty", State::ask_config))
-                                .when(current && check["valid"] == true, |d| {
-                                    d.child(button(
-                                        cx,
-                                        if s.server["state"] == "running" { "Save and restart" } else { "Save" },
-                                        State::save_config,
-                                    ))
-                                }),
-                        ),
-                )
+            "config" | "config-review" => {
+                ("basalt_config.json".into(), self.config_dialog(mode == "config-review", cx))
             }
             _ => unreachable!(),
         }

@@ -54,5 +54,8 @@ const activity = [
  {role:"tool",tool_call_id:"model",content:"This model supports two cards."},
  {role:"assistant",reasoning:"Summarize the supported modes.",took:5,content:"Yes — qwen4 is qwen4-35B-A3B, and the docs say it runs on two cards in both `peer` and `split` modes.\n\nRight now it’s on GPU 0 (the 5090, 21 GiB used) while the 5060 Ti sits idle."}
 ]
-module.exports = {activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"}}]},exchange,
+const configReply = value => [exchange[0],{role:"assistant",content:"~~~json\n"+JSON.stringify(value,null,2)+"\n~~~"}]
+const entryReply = configReply({alias:"demo",context:8192})
+const wholeReply = configReply({models:[]})
+module.exports = {entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"}}]},exchange,
   long:Array.from({length:12},(_,i)=>[{role:"user",content:question+" "+(i+1)},exchange[1]]).flat()}

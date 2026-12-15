@@ -176,7 +176,9 @@ impl State {
         };
         self.go(Page::Settings);
         self.edit_config(draft);
-        self.check_config();
+        if matches!(suggestion, Suggestion::Entry(_)) {
+            self.check_config();
+        }
     }
 }
 #[cfg(test)]

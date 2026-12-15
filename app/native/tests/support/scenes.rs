@@ -142,6 +142,23 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
                 s.modal = Some("file-zoom".into())
             }
         }
+        "review-config" | "invalid-config" | "long-config" => {
+            load(s, f, "config-entry");
+            s.review(&basalt_desktop::entry::Suggestion::Entry(json!({"alias":"demo","context":8192})));
+            let id = &s.outbox.last().unwrap()["id"];
+            let mut diff = String::from(
+                "--- current\n+++ new\n@@ -1,6 +1,7 @@\n     {\n       \"alias\": \"demo\",\n-      \"model\": \"/models/demo.basalt\"\n+      \"model\": \"/models/demo.basalt\",\n+      \"context\": 8192\n     }\n   ]\n }\n",
+            );
+            if scene == "long-config" {
+                diff.push_str(&"@@ -10,2 +11,2 @@\n-      \"context\": 2048\n+      \"context\": 8192\n".repeat(20));
+            }
+            let problems = if scene == "invalid-config" {
+                json!([{"at":"models[0].context","message":"Value exceeds the model limit."}])
+            } else {
+                json!([])
+            };
+            s.receive(json!({"id":id,"reply":{"ok":true,"value":{"diff":diff,"valid":scene!="invalid-config","problems":problems}}}));
+        }
         "activity" | "folded" | "thought" | "tool-result" => {
             s.panel = Panel::Salty;
             s.focus = Some("salty");
@@ -161,7 +178,7 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
                 s.cache.insert(format!("{key}/1"), json!(true));
             }
         }
-        "greeting" | "stream" | "reply" | "long" => {
+        "greeting" | "stream" | "reply" | "long" | "config-entry" | "hover-config-entry" | "config-editor" => {
             s.panel = Panel::Salty;
             s.focus = Some("salty");
             s.cache.insert("salty-suggestions".into(), a["/a/v1/salty/suggest"]["suggestions"].clone());
@@ -169,7 +186,13 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
                 return;
             }
             s.salty.id = "salty".into();
-            s.salty.turns = list(&f[if scene == "long" { "long" } else { "exchange" }]).to_vec();
+            let turns = match scene {
+                "long" => "long",
+                "config-entry" | "hover-config-entry" => "entryReply",
+                "config-editor" => "wholeReply",
+                _ => "exchange",
+            };
+            s.salty.turns = list(&f[turns]).to_vec();
             s.salty.streaming = scene == "stream";
         }
         _ => panic!("Undefined scene {scene}"),

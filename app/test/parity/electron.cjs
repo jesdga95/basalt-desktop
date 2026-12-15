@@ -57,7 +57,11 @@ async function capture(width,height) {
   for(let i=0;i<50&&!question;i++) await pause(40)
   assert.equal(question,fixture.exchange[0].content)
   question=null
-  const turns=(items,streaming=false)=>{events.push({turns:items.length,streaming});wc.send("turns",items,streaming)}
+  const turns=(items,streaming=false)=>{
+    const source=items===fixture.entryReply?"entryReply":items===fixture.wholeReply?"wholeReply":undefined
+    events.push({turns:items.length,streaming,source})
+    wc.send("turns",items,streaming)
+  }
   turns(fixture.exchange,true)
   await shot("stream")
   turns(fixture.exchange)
@@ -68,6 +72,12 @@ async function capture(width,height) {
   wc.sendInputEvent({type:"mouseMove",x,y})
   await shot("hover")
   wc.sendInputEvent({type:"mouseMove",x:2,y:2})
+  turns(fixture.entryReply)
+  await shot("config-entry")
+  await hover("#drawer [data-entry]","hover-config-entry")
+  wc.sendInputEvent({type:"mouseMove",x:2,y:2})
+  turns(fixture.wholeReply)
+  await shot("config-editor")
   turns(fixture.long)
   await wait("document.querySelectorAll('#drawer .me').length===12")
   await shot("long")

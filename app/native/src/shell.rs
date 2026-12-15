@@ -49,6 +49,29 @@ pub fn control(name: &'static str, title: impl Into<SharedString>) -> Div {
 pub fn button(cx: &Cx, title: &'static str, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(cx, title, control("", title).border_1().border_color(rgb(0x333539)), f)
 }
+pub fn compact_button(title: &'static str, primary: bool) -> Div {
+    let face = row()
+        .flex_none()
+        .justify_center()
+        .h(px(32.))
+        .rounded(px(8.))
+        .font_family("BasaltMedium")
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .child(title);
+    if primary {
+        face.px(px(12.75))
+            .bg(rgb(ACCENT))
+            .text_color(rgb(0x111111))
+            .hover(|d| d.bg(rgb(0xff8645)).text_color(rgb(0x131313)))
+    } else {
+        face.px(px(11.75))
+            .border_1()
+            .border_color(rgb(0x3a3b40))
+            .text_color(rgb(0xe9eaec))
+            .hover(|d| d.border_color(rgb(0x404146)).text_color(rgb(0xffffff)))
+    }
+}
 pub fn head(s: impl Into<SharedString>) -> Div {
     label(s, 19., FG).font_family("BasaltSemibold")
 }
@@ -58,6 +81,28 @@ pub fn section() -> Div {
 pub fn scroll(id: &'static str) -> Stateful<Div> {
     col().flex_1().min_h_0().min_w_0().id(id).overflow_y_scroll()
 }
+pub(super) fn diff_rows(source: &str) -> impl Iterator<Item = &str> {
+    source.split_terminator('\n').filter(|line| {
+        !["---", "+++", "\\", "diff --git", "index ", "new file mode"].iter().any(|prefix| line.starts_with(prefix))
+    })
+}
+pub(super) fn diff_line(line: &str) -> Div {
+    let (color, tint) = if line.starts_with('+') {
+        (GREEN, 0x7fbf8e14)
+    } else if line.starts_with('-') {
+        (RED, 0xe0786c14)
+    } else if line.starts_with("@@") {
+        (0x74777e, 0)
+    } else {
+        (SOFT, 0)
+    };
+    label(if line.is_empty() { " " } else { line }.to_owned(), 12.5, color)
+        .line_height(px(21.25))
+        .flex_none()
+        .px(px(16.))
+        .bg(rgba(tint))
+}
+
 pub fn code_block(body: &str) -> Div {
     col().w_full().bg(rgb(0x121315)).rounded_md().p(px(10.)).font_family("Geist Mono").children(body.lines().map(
         |line| {

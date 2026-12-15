@@ -82,24 +82,51 @@ impl State {
         self.cache.remove("salty-config");
         self.fields.insert("config", draft);
         self.cache.remove("check");
-        self.modal = Some("config".into());
-        self.focus = Some("config")
+        self.cache.remove("checked-text");
+        self.revise_config();
     }
     pub fn check_config(&mut self) {
         let draft = self.field("config").to_owned();
-        self.post("/m/v1/config/check", json!({"text":draft}), move |s, v| {
-            if s.field("config") == draft {
-                s.cache.insert("check".into(), v);
-                s.cache.insert("checked-text".into(), json!(draft));
+        let revision = self.data("config-revision").as_u64().unwrap_or_default() + 1;
+        self.cache.insert("config-revision".into(), json!(revision));
+        self.cache.remove("check");
+        self.cache.remove("checked-text");
+        self.modal = Some("config-review".into());
+        self.focus = None;
+        self.error.clear();
+        self.request("manager:request", json!(["POST","/m/v1/config/check",{"text":draft}]), move |s, reply| {
+            if s.modal.as_deref() != Some("config-review")
+                || s.data("config-revision") != revision
+                || s.field("config") != draft
+            {
+                return;
             }
-        })
+            match reply {
+                Ok(v) => {
+                    s.cache.insert("check".into(), v);
+                    s.cache.insert("checked-text".into(), json!(draft));
+                }
+                Err(e) => {
+                    s.cache.insert("check".into(), json!({"error":e}));
+                }
+            }
+        });
+    }
+    pub fn revise_config(&mut self) {
+        self.error.clear();
+        self.modal = Some("config".into());
+        self.focus = Some("config");
+    }
+    pub fn can_save_config(&self) -> bool {
+        let check = self.data("check");
+        self.modal.as_deref() == Some("config-review")
+            && check["valid"] == true
+            && !text(&check["diff"]).is_empty()
+            && self.data("checked-text").as_str() == Some(self.field("config"))
     }
     pub fn save_config(&mut self) {
-        if self.data("check")["valid"] != true || text(self.data("checked-text")) != self.field("config") {
+        if !self.can_save_config() {
             self.error = "Check the current config before saving.".into();
-            return;
-        }
-        if self.modal.as_deref() != Some("config") {
             return;
         }
         let args = json!(["PUT","/m/v1/config",{"text":self.field("config")}]);
@@ -186,11 +213,42 @@ mod tests {
         s.edit_config("{}".into());
         s.check_config();
         s.fields.insert("config", "bad".into());
-        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":true}}}));
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":true,"diff":"+{}"}}}));
         s.save_config();
         assert_eq!(s.outbox.len(), 1);
         assert!(!s.error.is_empty());
     }
+    #[test]
+    fn edits_and_newer_reviews_supersede_old_results_even_for_the_same_text() {
+        let mut s = State::default();
+        s.edit_config("{}".into());
+        s.check_config();
+        s.revise_config();
+        s.check_config();
+        s.receive(json!({"id":2,"reply":{"ok":true,"value":{"valid":true,"diff":""}}}));
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":true,"diff":"+{}"}}}));
+        assert_eq!(s.data("check")["diff"], "");
+        assert!(!s.can_save_config());
+        s.save_config();
+        assert_eq!(s.outbox.len(), 2);
+        s.check_config();
+        s.modal = None;
+        s.receive(json!({"id":3,"reply":{"ok":false,"error":"late"}}));
+        assert!(s.data("check").is_null());
+        assert!(s.error.is_empty());
+    }
+
+    #[test]
+    fn a_whole_suggestion_opens_the_editor_before_review() {
+        let mut s = State::default();
+        let body = r#"{"models":[]}"#;
+        s.review(&crate::entry::Suggestion::Config(body.into()));
+        assert_eq!(s.modal.as_deref(), Some("config"));
+        assert_eq!(s.focus, Some("config"));
+        assert_eq!(s.field("config"), body);
+        assert!(s.outbox.iter().all(|r| r["args"][0] == "GET"));
+    }
+
     #[test]
     fn adding_a_pack_never_overwrites_the_open_config() {
         let mut s = State::default();
@@ -226,7 +284,7 @@ mod tests {
         s.server = json!({"state":"running"});
         s.edit_config("{}".into());
         s.check_config();
-        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":true}}}));
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":true,"diff":"+{}"}}}));
         s.save_config();
         s.receive(json!({"id":2,"reply":{"ok":true,"value":{}}}));
         let stop = s.outbox.last().unwrap();

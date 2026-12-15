@@ -82,6 +82,19 @@ def screenshot(directory, scene, width, height):
     (directory / f"{width}-{scene}-gpui.json").write_text(json.dumps(bounds))
 
 
+def capture_config_review(directory, width, height):
+    # The single-diff review deliberately differs from the Electron editor.
+    for scene in ("review-config", "invalid-config", "long-config"):
+        screenshot(directory, scene, width, height)
+        bounds = json.loads((directory / f"{width}-{scene}-gpui.json").read_text())
+        if "config-editor" in bounds or ("config-save" in bounds) != (scene != "invalid-config"):
+            raise ValueError(f"Unexpected editor or save action in {width}-{scene}")
+        _, y, _, h = bounds["config-diff"]
+        _, footer, _, actions = bounds["config-footer"]
+        if not 0 < y < y+h < footer < footer+actions < height:
+            raise ValueError(f"Clipped config review in {width}-{scene}")
+
+
 def capture(reference, directory, cases):
     os.environ.update(PARITY_DIR=str(directory), ELECTRON_APP=str(reference),
                       PARITY_SIZES=json.dumps(SIZES))
@@ -97,6 +110,8 @@ def capture(reference, directory, cases):
     for scene, width, height in cases:
         print("GPUI", width, scene, flush=True)
         screenshot(directory, scene, width, height)
+        if scene == "config-entry":
+            capture_config_review(directory, width, height)
 
 
 if __name__ == "__main__":
