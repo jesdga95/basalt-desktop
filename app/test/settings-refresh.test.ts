@@ -1,25 +1,34 @@
 // @vitest-environment happy-dom
-import {it, expect,vi} from 'vitest';
-let config='{"version":2,"models":[]}';
-let hardwareCalls=0;
-let delay=false;
-let resolveStorage:((s:any)=>void)|undefined;
-const request=vi.fn(async(_method:string,url:string)=>{
- const answers:Record<string,unknown>={
- '/m/v1/config':{text:config,path:"config.json",schema:false,valid:true,problems:[]},
- '/m/v1/config/check':{valid:true,problems:[],diff:""},'/m/v1/config/history':[],
- '/m/v1/settings':{model_dirs:[],engine_keep:3,engine_wrapper:[],port:7443,engine_port:18080,lan:false,name:'test'},'/m/v1/devices':[], '/m/v1/engine':{active:"v0.8.0"},
- '/m/v1/machine':null,'/m/v1/models':{local:[]},'/m/v1/share':null
- };
- if(url==='/m/v1/storage'){hardwareCalls++;if(delay)return new Promise(r=>{resolveStorage=r});return null}
- return answers[url];
+import { it, expect, vi } from "vitest";
+
+let config = '{"version":2,"models":[]}';
+let hardwareCalls = 0;
+let delay = false;
+let resolveStorage: ((value: null) => void) | undefined;
+const request = vi.fn(async (_method: string, url: string) => {
+  const answers: Record<string, unknown> = {
+    "/m/v1/config": { text: config, path: "config.json", schema: false, valid: true, problems: [] },
+    "/m/v1/config/check": { valid: true, problems: [], diff: "" },
+    "/m/v1/config/history": [],
+    "/m/v1/settings": { model_dirs: [], engine_keep: 3, engine_wrapper: [], port: 7443, engine_port: 18080, lan: false, name: "test" },
+    "/m/v1/devices": [], "/m/v1/engine": { active: "v0.8.0" },
+    "/m/v1/machine": null, "/m/v1/models": { local: [] }, "/m/v1/share": null,
+  };
+  if (url === "/m/v1/storage") {
+    hardwareCalls++;
+    if (delay) return new Promise<null>((resolve) => { resolveStorage = resolve; });
+    return null;
+  }
+  return answers[url];
 });
-(globalThis as unknown as {basalt: unknown}).basalt={manager:{request},window:{platform:'win32'},agent:{request:async()=>({})}};
-const {S}=await import('../src/renderer/store');
-S.machine={name:'local',kind:'local',id:'1'} as never;
-const {bindShell}=await import('../src/renderer/views/view');
-bindShell({toast:console.warn, go:()=>{}} as never);
-const {settingsView}=await import('../src/renderer/views/settings');
+(globalThis as unknown as { basalt: unknown }).basalt = {
+  manager: { request }, window: { platform: "win32" }, agent: { request: async () => ({}) },
+};
+const { S } = await import("../src/renderer/store");
+S.machine = { name: "local", kind: "local", id: "1" } as never;
+const { bindShell } = await import("../src/renderer/views/view");
+bindShell({ toast: console.warn, go: () => {} } as never);
+const { settingsView } = await import("../src/renderer/views/settings");
 const tick = async () => { await new Promise((resolve) => setTimeout(resolve, 0)); };
 
 it("reloads clean config after an external change", async () => {

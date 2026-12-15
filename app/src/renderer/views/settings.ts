@@ -456,7 +456,7 @@ export function settingsView(): View {
   /** The asked action, once the dialog's primary is chosen. */
   function confirmed(key: string): void {
     const [what, id] = [key.split(":")[0], key.slice(key.indexOf(":") + 1)];
-    if (what === "rollback") { void act(() => req("POST", "/m/v1/config/rollback", { id })).then(async () => { viewing = null; draft = ""; await act(loadConfig); }); return; }
+    if (what === "rollback") { void act(() => req("POST", "/m/v1/config/rollback", { id })).then(async () => { viewing = null; draft = saved; await act(loadConfig); }); return; }
     if (what === "regen") { void regenerateKey(); return; }
     if (what === "clear") { void clearCache(); return; }
     if (what === "del") { void act(() => req("DELETE", "/m/v1/models/file", { file: id })).then(() => loadRest()); return; }
