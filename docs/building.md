@@ -106,3 +106,25 @@ Builds the static agent and Manager, then the AppImage and deb into `OUT_DIR/fil
 - The Windows and macOS jobs run only on GitHub runners; the msi, NSIS and dmg targets are untested elsewhere.
 - Windows code signing and Apple notarization are not set up (installers show SmartScreen and Gatekeeper warnings).
 - Installing `musl-tools` on a machine that lacks a musl-targeting compiler.
+
+## The GPUI frontend (`desktop/`, branch `gpui`)
+
+A second, all-Rust frontend on [GPUI](https://github.com/zed-industries/gpui) (the framework behind Zed)
+replaces the Electron shell: it starts the bundled agent, pairs with Managers (local, LAN by code, or over
+SSH), and draws the same pages (first run, machines, models, engine, chat, Salty, settings) plus the Files
+and Changes panel. It talks to the same agent and Manager protocols; nothing there changed.
+
+```sh
+cargo build --release -p basalt-desktop
+cp target/x86_64-unknown-linux-musl/release/basalt-agent app/resources/bin/linux-x64/   # or set BASALT_AGENT_BIN
+cp target/x86_64-unknown-linux-musl/release/basalt-manager app/resources/bin/linux-x64/ # or set BASALT_MANAGER_BIN
+./target/release/basalt-desktop
+```
+
+On Linux the build links the Wayland, XKB and XCB libraries (`libwayland-dev`, `libxkbcommon-dev`,
+`libxkbcommon-x11-dev`, `libxcb1-dev`); pairing needs an OS keychain (GNOME Keyring or KWallet through the
+Secret Service), as the Electron app does. GPUI is pre-1.0, so `desktop/Cargo.toml` pins it and the tree
+carries one vendored fix: `third_party/xattr` (see the `[patch.crates-io]` note in the workspace
+`Cargo.toml`). Data lives in the same folder as the Electron app's (`~/.config/Basalt` on Linux), but device
+tokens are kept by machine id in the keychain, so a machine paired in the Electron app is paired again here
+once.
