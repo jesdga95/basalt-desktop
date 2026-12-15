@@ -18,18 +18,15 @@ fn link(cx: &Cx, s: &'static str, a: impl Fn(&mut State) + 'static) -> Stateful<
     )
 }
 fn primary(cx: &Cx, s: impl Into<SharedString>, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
-    action(
-        cx,
-        "primary",
-        row()
-            .h(px(46.))
-            .px(px(22.))
-            .rounded(px(8.))
-            .bg(rgb(ACCENT))
-            .hover(|d| d.bg(rgb(0xff8a52)))
-            .child(label(s, 15., BG).font_weight(FontWeight::MEDIUM)),
-        a,
-    )
+    action(cx, "primary", primary_face(s).hover(|d| d.bg(rgb(0xff8a52))), a)
+}
+fn primary_face(s: impl Into<SharedString>) -> Div {
+    row()
+        .h(px(46.))
+        .px(px(22.))
+        .rounded(px(8.))
+        .bg(rgb(ACCENT))
+        .child(label(s, 15., BG).font_weight(FontWeight::MEDIUM))
 }
 struct Layout {
     w: f32,
@@ -49,12 +46,38 @@ impl Layout {
             )
             .child(label(lede, body, 0xaab3ba).max_w(px(body * 32.)).mb(px((self.h * 0.036).clamp(16., 32.))))
     }
+    fn loading(&self, note: String, elapsed: f32) -> Div {
+        let size = (self.w * 0.026).clamp(22., 30.);
+        let block = |w, h| div().w(px(w)).max_w_full().h(px(h)).rounded(px(4.)).bg(rgb(LINE));
+        let skeleton = card()
+            .debug_selector(|| "model-skeleton".into())
+            .px(px(24.))
+            .py(px((self.h * 0.028).clamp(14., 22.)))
+            .child(col().min_w_0().gap(px(10.)).child(block(176., 20.)).child(block(256., 14.)))
+            .child(block(80., 26.));
+        col()
+            .w_full()
+            .child(
+                row()
+                    .gap(px(14.))
+                    .mb(px((self.h * 0.02).clamp(10., 18.)))
+                    .child(steps::loading(elapsed))
+                    .child(label(note, size, FG).font_family("BasaltDisplay").line_height(px(size * 1.06))),
+            )
+            .child(
+                label("Nothing is downloaded or changed yet.", (self.h * 0.022).clamp(16., 18.), 0xaab3ba)
+                    .mb(px((self.h * 0.036).clamp(16., 32.))),
+            )
+            .child(skeleton)
+            .child(self.actions().child(primary_face("Get started").opacity(0.45)))
+    }
     fn option(
         &self,
         cx: &Cx,
         id: usize,
         title: impl Into<SharedString>,
         detail: impl Into<SharedString>,
+        off: bool,
         a: impl Fn(&mut State) + 'static,
     ) -> Stateful<Div> {
         action(
@@ -64,14 +87,16 @@ impl Layout {
                 .group("choice")
                 .px(px(18.))
                 .py(px((self.h * 0.019).clamp(10., 16.)))
-                .hover(|d| d.bg(rgba(0xff7a3d0d)).border_color(rgba(0xff7a3d73)))
+                .when(!off, |d| d.hover(|d| d.bg(rgba(0xff7a3d0d)).border_color(rgba(0xff7a3d73))))
+                .when(off, |d| d.opacity(0.6))
                 .child(
                     col()
+                        .min_w_0()
                         .gap(px(2.))
                         .child(label(title, 16., FG).font_weight(FontWeight::SEMIBOLD))
                         .child(label(detail, 14., SECOND)),
                 )
-                .child(label("→", 18., MUTED).group_hover("choice", |d| d.text_color(rgb(ACCENT)))),
+                .when(!off, |d| d.child(label("→", 18., MUTED).group_hover("choice", |d| d.text_color(rgb(ACCENT))))),
             a,
         )
     }
@@ -157,20 +182,23 @@ impl Desktop {
                     .child(steps::checklist(&t.steps, elapsed))
                     .child(actions.debug_selector(|| "install-actions".into()))
             }
-            Checking => l
-                .intro(
-                    if s.machine.is_null() && s.gpu_here {
-                        "Setting up this PC.".into()
-                    } else if t.machine.is_null() {
-                        "Reading the machine.".into()
-                    } else {
-                        format!("Finding the fastest model for your {}.", t.card())
-                    },
-                    "",
-                )
-                .when(!s.error.is_empty(), |d| {
-                    d.child(link(cx, "Try again", State::inspect_machine)).child(link(cx, "Back", |s| s.go(Machines)))
-                }),
+            Checking => {
+                let note = if s.machine.is_null() && s.gpu_here {
+                    "Setting up this PC.".into()
+                } else if t.machine.is_null() {
+                    "Reading the machine.".into()
+                } else {
+                    format!("Finding the fastest model for your {}.", t.card())
+                };
+                if !s.error.is_empty() {
+                    return l.intro(note, "").child(
+                        l.actions()
+                            .child(link(cx, "Try again", State::inspect_machine))
+                            .child(link(cx, "Back", |s| s.go(Machines))),
+                    );
+                }
+                l.loading(note, self.started.elapsed().as_secs_f32())
+            }
             Welcome | Choose => self.recommendation(l, cx),
             Progress => self.progress(l, cx),
             Ready => {
@@ -216,11 +244,14 @@ impl Desktop {
     pub fn welcome(&self, window: &mut Window, cx: &Cx) -> Div {
         let size = window.viewport_size();
         let l = Layout { w: size.width.into(), h: size.height.into() };
-        if (self.s.page == Install && self.s.setup.busy) || (self.s.page == Progress && self.s.setup.loading()) {
+        if (self.s.page == Checking && self.s.error.is_empty())
+            || (self.s.page == Install && self.s.setup.busy)
+            || (self.s.page == Progress && self.s.setup.loading())
+        {
             window.request_animation_frame()
         }
         let cover = (l.w / 1600.).max(l.h / 900.);
-        let skip = matches!(self.s.page, Checking | Welcome | Progress | Choose | Ready);
+        let wide = self.s.page == Choose && list(&self.s.setup.choices["setups"]).len() > 4;
         let fade = |left: f32, width: f32, alpha: u32, beta: u32| {
             div().absolute().top_0().left(relative(left)).w(relative(width)).h_full().bg(linear_gradient(
                 90.,
@@ -250,7 +281,7 @@ impl Desktop {
                     .child(
                         col()
                             .w_full()
-                            .max_w(px(if self.s.page == Ready { 820. } else { 700. }))
+                            .max_w(px(if wide || self.s.page == Ready { 820. } else { 700. }))
                             .flex_none()
                             .child(self.content(&l, cx))
                             .when(!self.s.error.is_empty(), |d| {
@@ -271,24 +302,6 @@ impl Desktop {
                     .h(px(52.))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
-            .when(skip, |d| {
-                d.child(action(
-                    cx,
-                    "skip",
-                    div()
-                        .absolute()
-                        .right(px(20.))
-                        .top(px(12.))
-                        .p(px(8.))
-                        .rounded_md()
-                        .hover(|d| d.bg(rgb(LINE)))
-                        .child(label("Skip for now", 14., SECOND)),
-                    |s| {
-                        s.stop_demo();
-                        s.go(Chat)
-                    },
-                ))
-            })
     }
     fn machines(&self, l: &Layout, cx: &Cx) -> Div {
         let s = &self.s;
@@ -311,6 +324,7 @@ impl Desktop {
                         text(&m["host"]).to_owned()
                     }
                 ),
+                false,
                 move |s| {
                     if v["needsPairing"] != true {
                         s.select(v.clone());
@@ -334,16 +348,21 @@ impl Desktop {
             let gpus = list(&m["gpus"]).iter().map(text).collect::<Vec<_>>().join(" and ");
             let detail =
                 [gpus.as_str(), text(&m["host"])].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-            cards = cards.child(l.option(cx, count, text(&m["name"]).to_owned(), detail, move |s| s.found(&v)));
+            cards = cards.child(l.option(cx, count, text(&m["name"]).to_owned(), detail, false, move |s| s.found(&v)));
         }
         l.intro(
             "Connect to the PC with your NVIDIA GPU.",
             format!("Basalt runs on NVIDIA GPUs, so this {} drives one on your network. Pick it below.", client()),
         )
         .child(label("On your network", 14., SECOND).mb(px(10.)))
-        .child(
-            cards.child(l.option(cx, 0, "A PC without Basalt yet", "Set it up over SSH with your keys", |s| s.go(Ssh))),
-        )
+        .child(cards.child(l.option(
+            cx,
+            0,
+            "A PC without Basalt yet",
+            "Set it up over SSH with your keys",
+            false,
+            |s| s.go(Ssh),
+        )))
         .when(t.searching || !fresh, |d| {
             d.child(
                 label(
@@ -436,29 +455,45 @@ impl Desktop {
         };
         if s.page == Choose {
             let mut options = choices.iter().enumerate().collect::<Vec<_>>();
-            options.sort_by_key(|(_, v)| {
-                (v["fit"] == "no", std::cmp::Reverse(v["speed_tps"].as_u64()), v["recommended"] != true)
+            options.sort_by(|(_, a), (_, b)| {
+                (a["fit"] == "no")
+                    .cmp(&(b["fit"] == "no"))
+                    .then_with(|| number(&b["speed_tps"]).total_cmp(&number(&a["speed_tps"])))
+                    .then_with(|| (b["recommended"] == true).cmp(&(a["recommended"] == true)))
             });
-            let rows = options.into_iter().map(|(i, v)| {
-                let mut detail = vec![];
-                if v["fit"] == "no" {
-                    detail.push(format!("Does not fit: {}", text(&v["fit_note"])))
-                } else {
-                    if let Some(n) = v["speed_tps"].as_f64() {
-                        detail.push(format!("up to {n} tok/s"))
-                    }
-                    if let Some(n) = v["pack_gib"].as_f64() {
-                        detail.push(bytes(n * 1073741824.))
-                    }
-                    if v["fit"] == "ram" {
-                        detail.push("experts in RAM".into())
-                    }
-                }
-                let mut title = model(v);
-                if text(&v["title"]).contains("peer expert tier") {
-                    title.push_str(" with a second card")
-                }
-                l.option(cx, i, title, detail.join(" · "), move |s| s.choose(i))
+            let columns = if options.len() > 4 { 2 } else { 1 };
+            let rows = options.chunks(columns).map(|pair| {
+                div()
+                    .flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .children(pair.iter().map(|&(i, v)| {
+                        let mut detail = vec![];
+                        if v["fit"] == "no" {
+                            detail.push(format!("Does not fit: {}", text(&v["fit_note"])))
+                        } else {
+                            if let Some(n) = v["speed_tps"].as_f64() {
+                                detail.push(format!("up to {n} tok/s"))
+                            }
+                            if let Some(n) = v["pack_gib"].as_f64() {
+                                detail.push(bytes(n * 1073741824.))
+                            }
+                            if v["fit"] == "ram" {
+                                detail.push("experts in RAM".into())
+                            }
+                        }
+                        let mut title = model(v);
+                        if text(&v["title"]).contains("peer expert tier") {
+                            title.push_str(" with a second card")
+                        }
+                        let off = v["fit"] == "no";
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(move || format!("choice-{i}"))
+                            .child(l.option(cx, i, title, detail.join(" · "), off, move |s| s.choose(i)).h_full())
+                    }))
+                    .when(pair.len() < columns, |d| d.child(div().flex_1().min_w_0()))
             });
             let lead = "Fastest first, the ones that do not fit at the end. Pick one to start. You can download more models any time later.";
             return l

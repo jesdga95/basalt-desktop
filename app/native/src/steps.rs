@@ -26,7 +26,7 @@ pub(crate) fn stroke(window: &mut Window, points: &[Point<Pixels>], width: f32, 
     window.paint_path(path.build().expect("valid step icon path"), color);
 }
 
-fn mark(state: Mark) -> impl IntoElement {
+fn mark(state: Mark, size: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -46,7 +46,7 @@ fn mark(state: Mark) -> impl IntoElement {
                 stroke(window, &check, 2. * scale, rgb(0x8fc79a), false);
                 return;
             }
-            let scale = 14. / 12.;
+            let scale = (size - 2.) / 12.;
             let hex = HEX.map(|(x, y)| center + point(px((x - 5.) * scale), px((y - 5.5) * scale)));
             stroke(window, &hex, scale, rgb(if state == Mark::Pending { 0x3a3d42 } else { 0x4a4c52 }), true);
             if let Mark::Running(seconds) = state {
@@ -68,7 +68,7 @@ fn mark(state: Mark) -> impl IntoElement {
             }
         },
     )
-    .size(px(16.))
+    .size(px(size))
     .flex_none()
 }
 pub fn installing(elapsed: f32) -> Div {
@@ -79,7 +79,7 @@ pub fn installing(elapsed: f32) -> Div {
         .rounded(px(8.))
         .bg(rgb(ACCENT))
         .opacity(0.55)
-        .child(mark(Mark::Running(elapsed)))
+        .child(mark(Mark::Running(elapsed), 16.))
         .child(label("Installing", 15., BG).font_weight(FontWeight::MEDIUM))
 }
 pub fn checklist(steps: &[V], elapsed: f32) -> Div {
@@ -96,7 +96,7 @@ pub fn checklist(steps: &[V], elapsed: f32) -> Div {
         row()
             .gap(px(10.))
             .h(px(22.5))
-            .child(mark(state))
+            .child(mark(state, 16.))
             .child(
                 label(
                     text(&step["step"]).to_owned(),
@@ -116,5 +116,9 @@ pub fn checklist(steps: &[V], elapsed: f32) -> Div {
 }
 
 pub fn spinner(elapsed: f32) -> impl IntoElement {
-    mark(Mark::Running(elapsed))
+    mark(Mark::Running(elapsed), 16.)
+}
+
+pub fn loading(elapsed: f32) -> impl IntoElement {
+    mark(Mark::Running(elapsed), 26.)
 }

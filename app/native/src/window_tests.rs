@@ -686,3 +686,47 @@ fn install_failure_leaves_space_below_retry(cx: &mut TestAppContext) {
     let error = cx.debug_bounds("setup-error").unwrap();
     assert!(error.top() - actions.bottom() >= gpui::px(18.));
 }
+
+#[gpui::test]
+fn checking_then_wide_model_grid_keeps_selection_indices(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Checking);
+    assert!(cx.debug_bounds("model-skeleton").is_some());
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.setup.choices=json!({"setups":[{"model":"a","speed_tps":30},{"model":"b","speed_tps":50},{"model":"c","speed_tps":40},{"model":"d","speed_tps":10},{"model":"e","fit":"no"}]});
+        ui.s.go(Page::Choose);
+        ui.sync(w,cx)
+    }));
+    cx.run_until_parked();
+    let first = cx.debug_bounds("choice-1").unwrap();
+    let second = cx.debug_bounds("choice-2").unwrap();
+    let last = cx.debug_bounds("choice-4").unwrap();
+    assert_eq!(first.origin.y, second.origin.y);
+    assert!(second.origin.x > first.origin.x && last.origin.y > second.origin.y);
+    assert_eq!(first.size.width, last.size.width);
+    cx.simulate_click(second.center(), Default::default());
+    cx.update(|_, app| assert_eq!(view.read(app).s.setup.pick, 2));
+}
+
+#[gpui::test]
+fn remote_disk_shortcut_uses_mount_and_resets_search(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Settings);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.modal = Some("server-folder".into());
+            ui.s.cache.insert(
+                "places".into(),
+                json!({"home":"/home/demo","disks":[{"mount":"/mnt/Fast Disk","label":"Fast Disk"}]}),
+            );
+            ui.s.fields.insert("filter", "stale".into());
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let disk = cx.debug_bounds("disk-0").unwrap();
+    cx.simulate_click(disk.center(), Default::default());
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.field("path"), "/mnt/Fast Disk");
+        assert_eq!(s.field("filter"), "");
+    });
+}

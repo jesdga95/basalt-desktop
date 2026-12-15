@@ -8,7 +8,7 @@ impl Desktop {
         let pack = mode == "server-pack";
         let attach = mode == "attach" || pack;
         let server = mode == "server-folder";
-        let mut shortcuts = col().w(px(145.)).flex_none();
+        let mut shortcuts = col().id("places").overflow_y_scroll().h_full().w(px(155.)).flex_none();
         for (key, title, i) in
             [("home", "Home", "home"), ("downloads", "Downloads", "dl"), ("models", "Models", "cube")]
         {
@@ -18,9 +18,21 @@ impl Desktop {
             }
         }
         for (i, disk) in list(&places["disks"]).iter().enumerate() {
-            let path = text(&disk["path"]).to_owned();
-            shortcuts = shortcuts
-                .child(action(cx, ("disk", i), control("disk", path.clone()), move |s| s.browse(path.clone())));
+            let Some(mount) = disk["mount"].as_str().filter(|m| !m.is_empty()) else { continue };
+            let path = mount.to_owned();
+            let name = disk["label"].as_str().unwrap_or(mount).to_owned();
+            shortcuts = shortcuts.child(action(
+                cx,
+                ("disk", i),
+                control("disk", name).flex_none().debug_selector(move || format!("disk-{i}")),
+                move |s| s.browse(path.clone()),
+            ));
+        }
+        if (server || pack)
+            && places["home"].as_str().is_some_and(|p| p.starts_with('/'))
+            && !list(&places["disks"]).iter().any(|d| d["mount"] == "/")
+        {
+            shortcuts = shortcuts.child(action(cx, "root-folder", control("disk", "System"), |s| s.browse("/".into())));
         }
         let path = text(&listing["path"]).to_owned();
         let parent = text(&listing["parent"]).to_owned();
@@ -72,7 +84,8 @@ impl Desktop {
                 if !dir && !s.accepts_file(e) {
                     return line.opacity(0.45).into_any_element();
                 }
-                line.id(("entry", i))
+                line.debug_selector(move || format!("entry-{i}"))
+                    .id(("entry", i))
                     .cursor_pointer()
                     .on_click(cx.listener(move |ui, ev: &ClickEvent, w, cx| {
                         let m = ev.modifiers();
@@ -121,7 +134,8 @@ impl Desktop {
                     .when(!parent.is_empty(), |d| {
                         d.child(action(cx, "up-dir", control("up", ""), move |s| s.browse(parent.clone())))
                     })
-                    .child(self.field("path"))
+                    .child(div().flex_1().min_w_0().child(self.field("path")))
+                    .child(button(cx, "Go", |s| s.browse(s.field("path").to_owned())))
                     .child(div().w(px(156.)).flex_none().child(self.field("filter"))),
             )
             .when(!list(&listing["crumbs"]).is_empty(), |d| {
@@ -137,7 +151,9 @@ impl Desktop {
                     }),
                 ))
             })
-            .child(row().h(px(320.)).items_start().gap(px(12.)).child(shortcuts).child(entries))
+            .child(
+                row().w_full().min_h(px(110.)).h(px(320.)).items_start().gap(px(12.)).child(shortcuts).child(entries),
+            )
             .child(
                 row()
                     .justify_between()
@@ -147,15 +163,14 @@ impl Desktop {
             );
         (
             if pack {
-                "Add a model file"
+                format!("Add a model file on {}", s.name())
             } else if attach {
-                "Pick files to attach"
+                "Pick files to attach".into()
             } else if server {
-                "Choose a models folder"
+                format!("Models folder on {}", s.name())
             } else {
-                "Pick a folder to work in"
-            }
-            .into(),
+                "Pick a folder to work in".into()
+            },
             form,
         )
     }

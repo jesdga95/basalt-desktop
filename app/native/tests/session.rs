@@ -89,6 +89,14 @@ fn local_machine_to_approval() {
     s.picker("server-folder");
     wait(&mut s, "current models folder", |s| s.data("listing")["writable"] == true);
     assert_eq!(s.data("listing")["path"], s.data("/m/v1/settings")["model_dirs"][0]["path"]);
+    let models = text(&s.data("listing")["path"]).to_owned();
+    let index = s.picker_entries().iter().position(|e| e["name"] == "Remote packs").unwrap();
+    s.pick_row(index, false, false, false);
+    wait(&mut s, "browse nested Manager folder", |s| s.data("listing")["parent"].is_string());
+    assert!(text(&s.data("listing")["path"]).ends_with("Remote packs"));
+    s.browse(text(&s.data("listing")["parent"]).to_owned());
+    wait(&mut s, "return to remote models folder", |s| s.data("listing")["path"].is_string());
+    assert_eq!(s.data("listing")["path"], models);
     s.confirm_picker();
     wait(&mut s, "confirm fixture models folder", |s| s.modal.is_none() && s.notice == "Models folder changed.");
     s.edit_limit("conversation-cache-mib");

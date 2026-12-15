@@ -11,6 +11,13 @@ pub struct Picker {
     pub checking: bool,
 }
 impl State {
+    fn models_folder(&self) -> Option<&str> {
+        list(&self.data("/m/v1/settings")["model_dirs"])
+            .iter()
+            .filter(|d| d["path"].as_str().is_some_and(|p| !p.is_empty()))
+            .min_by_key(|d| d["writable"] == true)
+            .and_then(|d| d["path"].as_str())
+    }
     fn picker_request(&mut self, route: String, done: impl FnOnce(&mut Self, V) + 'static) {
         let mode = self.modal.clone();
         let (channel, api) = if matches!(mode.as_deref(), Some("server-folder" | "server-pack")) {
@@ -41,11 +48,13 @@ impl State {
         self.fields.remove("path");
         self.focus = Some("filter");
         self.picker_request("places".into(), move |s, v| {
-            let home = if matches!(mode, "server-folder" | "server-pack") && v["models"].is_string() {
-                text(&v["models"])
-            } else {
-                text(&v["home"])
-            };
+            let home = match mode {
+                "server-folder" => s.models_folder().or(v["models"].as_str()),
+                "server-pack" => v["models"].as_str(),
+                _ => None,
+            }
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| text(&v["home"]));
             if s.field("path").is_empty() {
                 s.browse(home.into());
             }
@@ -53,6 +62,7 @@ impl State {
         });
     }
     pub fn browse(&mut self, path: String) {
+        self.fields.remove("filter");
         self.fields.insert("path", path.clone());
         self.cache.remove("listing");
         self.picks.chosen.clear();
@@ -112,7 +122,6 @@ impl State {
         };
         let name = text(&e["name"]).to_owned();
         if e["kind"] == "dir" {
-            self.fields.remove("filter");
             self.browse(join(text(&self.data("listing")["path"]), &name));
             return;
         }

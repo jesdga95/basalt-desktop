@@ -20,7 +20,7 @@ const [port,engine_port]=slots.map(s=>s.address().port);
 for(const s of slots)s.close();
 let child;
 try {
-  for(const folder of ["profile","work","data/engines/v9.0.1/bin","data/models","data/cuda/13.1.0.3"]) mkdirSync(path(folder),{recursive:true});
+  for(const folder of ["profile","work","data/engines/v9.0.1/bin","data/models/Remote packs","data/cuda/13.1.0.3"]) mkdirSync(path(folder),{recursive:true});
   cpSync(bin("basalt"),path("data/engines/v9.0.1/bin",process.platform==="win32"?"basalt.exe":"basalt"));
   writeFileSync(path("data/engines/active"),"v9.0.1");
   mkdirSync(path("data/engines/v9.0.1/docs/models"),{recursive:true});

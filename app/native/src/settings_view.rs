@@ -15,13 +15,18 @@ impl Desktop {
 
         section()
             .child(head(format!("Settings for {}", s.name())))
-            .children(list(&settings["model_dirs"]).iter().map(|v| {
+            .child(
                 line(
-                    if v["writable"] == true { "Models folder" } else { "Read-only models folder" },
-                    text(&v["path"]).to_owned(),
+                    "Models folder",
+                    list(&settings["model_dirs"])
+                        .iter()
+                        .find(|d| d["writable"] == true)
+                        .and_then(|d| d["path"].as_str())
+                        .unwrap_or("No folder selected")
+                        .to_owned(),
                 )
-                .when(v["writable"] == true, |d| d.child(button(cx, "Change", |s| s.picker("server-folder"))))
-            }))
+                .child(button(cx, "Change", |s| s.picker("server-folder"))),
+            )
             .child(line("Engine version", s.engine["active"].as_str().unwrap_or("None").to_owned()).child(button(
                 cx,
                 "Check",
