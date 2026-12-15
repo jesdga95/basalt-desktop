@@ -15,15 +15,13 @@ fn active(s: &State) -> bool {
         && s.panel == Panel::Files
         && s.modal.is_none()
         && !s.menu
-        && s.data("viewer")["text"].is_string()
+        && s.data("preview-html").is_string()
         && !s.data("viewer")["too_large"].as_bool().unwrap_or(false)
         && html(s)
         && s.data("view-source") != true
 }
 pub fn html(s: &State) -> bool {
-    s.field("view-path")
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+    basalt_desktop::html::page(s.field("view-path"))
 }
 fn rect(bounds: Bounds<Pixels>) -> Rect {
     Rect {
@@ -42,9 +40,9 @@ impl Desktop {
         let weak = cx.weak_entity();
         let key = self.s.project.viewer_generation;
         let needs_load = slot.borrow().key.as_ref() != Some(&key);
-        let body = needs_load.then(|| text(&self.s.data("viewer")["text"]).to_owned());
+        let body = needs_load.then(|| text(self.s.data("preview-html")).to_owned());
         if !active(&self.s) {
-            return div().flex_1();
+            return label("Preparing preview…", 14., shell::SOFT).flex_1();
         }
         div().flex_1().min_h_0().w_full().child(
             canvas(

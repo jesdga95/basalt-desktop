@@ -191,6 +191,25 @@ fn local_machine_to_approval() {
     wait(&mut s, "stop reply", |s| !s.chat.streaming);
     assert_eq!(s.field("message"), "do not send");
     assert!(s.chat.queued.is_none());
+    #[cfg(target_os = "macos")]
+    {
+        let web = std::path::PathBuf::from(env("E2E_WORK_DIR")).join("web");
+        std::fs::create_dir(&web).unwrap();
+        std::fs::write(
+            web.join("index.html"),
+            r#"<link rel="stylesheet" href="page.css"><script src="click.js"></script><img src="icon.svg">"#,
+        )
+        .unwrap();
+        std::fs::write(web.join("page.css"), "body{background:url(icon.svg)}").unwrap();
+        std::fs::write(web.join("click.js"), "document.title='fixture';").unwrap();
+        std::fs::write(web.join("icon.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg"></svg>"#).unwrap();
+        s.open_file("web/index.html".into());
+        wait(&mut s, "inline project scripts styles and images", |s| s.data("preview-html").is_string());
+        let doc = text(s.data("preview-html"));
+        assert!(doc.contains("document.title='fixture'"));
+        assert_eq!(doc.matches("data:image/svg+xml;base64,").count(), 2);
+        assert!(text(&s.data("viewer")["text"]).contains("click.js"));
+    }
     s.server_op("stop");
     wait(&mut s, "engine stopped", |s| s.server["state"] == "stopped");
     drop(input);

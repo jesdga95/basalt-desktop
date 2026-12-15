@@ -4,6 +4,7 @@ pub mod chat;
 pub mod checks;
 pub mod demo;
 pub mod entry;
+pub mod html;
 pub mod machines;
 pub mod onboarding;
 pub mod picker;

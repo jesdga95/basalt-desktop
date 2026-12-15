@@ -18,6 +18,8 @@ base64 = "0.22"
 anyhow = "1"
 unicode-segmentation = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
+lol_html = "2"
+regex = "1"
 
 [profile.dev]
 debug = 0

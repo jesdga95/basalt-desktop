@@ -15,6 +15,7 @@ fn tree_key(dir: &str) -> String {
 }
 impl State {
     pub(crate) fn reset_project(&mut self) {
+        self.clear_project_item("viewer");
         self.project.open.clear();
         self.project.changes = Default::default();
         self.project.requests.clear();
@@ -28,6 +29,10 @@ impl State {
         }
     }
     pub fn clear_project_item(&mut self, key: &str) {
+        if key == "viewer" {
+            self.project.requests.remove("preview-resource");
+            self.cache.remove("preview-html");
+        }
         self.cache.remove(key);
         self.project.requests.remove(key);
     }
@@ -114,7 +119,15 @@ impl State {
         self.project.viewer_generation += 1;
         self.clear_project_item("viewer");
         self.cache.remove("view-source");
-        self.project_get(&format!("file?path={}{suffix}", encode(&path)), "viewer");
+        self.project_read(&format!("file?path={}{suffix}", encode(&path)), "viewer", |s, r| match r {
+            Ok(v) => {
+                s.cache.insert("viewer".into(), v);
+                if cfg!(target_os = "macos") {
+                    s.prepare_html();
+                }
+            }
+            Err(e) => s.error = e,
+        });
         self.fields.insert("view-path", path);
     }
 }
