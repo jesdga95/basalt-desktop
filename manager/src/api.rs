@@ -301,9 +301,10 @@ async fn settings_patch(State(app): S, Json(b): Json<SettingsPatch>) -> R {
                 return Err(bad(format!("{} is not a folder on this machine", d.display())));
             }
             // the picked folder is the one models folder: models load from it and downloads go to it
-            let probe = d.join(".basalt-write-check");
-            std::fs::write(&probe, b"").map_err(|e| bad(format!("can't write to {}: {e}", d.display())))?;
-            let _ = std::fs::remove_file(&probe);
+            tempfile::NamedTempFile::new_in(&d)
+                .map_err(|e| bad(format!("can't write to {}: {e}", d.display())))?
+                .close()
+                .map_err(|e| bad(format!("can't remove the test file in {}: {e}", d.display())))?;
             s.model_dirs = vec![crate::settings::ModelDir { path: d, writable: true }];
         }
         s.clone()
@@ -1022,6 +1023,23 @@ pub(crate) mod tests {
         let router = router(app).into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (url, "owner-secret".into(), device)
+    }
+
+    #[tokio::test]
+    async fn picking_a_folder_preserves_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, owner, _) = serve_for_test(dir.path()).await;
+        let file = dir.path().join(".basalt-write-check");
+        std::fs::write(&file, "keep").unwrap();
+        let r = basalt_common::fetch::client()
+            .patch(format!("{url}/m/v1/settings"))
+            .bearer_auth(owner)
+            .json(&json!({"model_dir": dir.path()}))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success());
+        assert_eq!(std::fs::read(file).unwrap(), b"keep");
     }
 
     #[test]

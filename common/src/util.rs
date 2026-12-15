@@ -1,4 +1,5 @@
 //! Small things both binaries need: files written whole or private, random tokens.
+use std::io::Write;
 use std::path::Path;
 
 /// Write a file through a temporary one, so a reader never sees half of it.
@@ -6,9 +7,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    tmp.write_all(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    tmp.persist(path).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Write a secret readable only by this user: mode 0600 on Unix, and on Windows an ACL that drops inherited rights
@@ -48,4 +50,16 @@ pub fn random_token() -> String {
 
 fn hex_encode(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[test]
+fn atomic_writes_preserve_existing_temporary_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let sibling = dir.path().join("draft.tmp");
+    std::fs::write(&sibling, "keep").unwrap();
+    let file = dir.path().join("draft.md");
+    write_atomic(&file, b"first").unwrap();
+    write_atomic(&file, b"second").unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"second");
+    assert_eq!(std::fs::read(&sibling).unwrap(), b"keep");
 }

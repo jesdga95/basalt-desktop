@@ -77,18 +77,24 @@ pub fn launch_conversation_dir(config: &str, data: &Path) -> Option<PathBuf> {
     named_dirs(config).is_empty().then(|| managed_conversation_dir(data))
 }
 
-/// Every folder the Manager counts and clears: its own conversation folder and any `conversation-cache-dir` the
-/// config names (relative to the config's folder). The user's own `~/.cache/basalt` is never looked at: a Basalt run
-/// outside the Manager keeps its files there.
-pub fn conversation_dirs(config: &str, config_dir: &Path, data: &Path) -> Vec<PathBuf> {
-    let mut out = vec![managed_conversation_dir(data)];
-    for d in named_dirs(config) {
-        let p = config_dir.join(d);
-        if !out.contains(&p) {
-            out.push(p);
+/// Custom cache paths can contain other files. Count and clear only our own folder.
+fn conversation_dirs(data: &Path) -> Vec<PathBuf> {
+    let dir = managed_conversation_dir(data);
+    for path in [data.join("cache"), dir.clone()] {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if !meta.is_dir() || meta.is_symlink() {
+                return Vec::new();
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    return Vec::new();
+                } // reparse point
+            }
         }
     }
-    out
+    vec![dir]
 }
 
 /// Bytes and files under `dir`, counted without following links.
@@ -106,15 +112,9 @@ pub fn size_of(dir: &Path) -> (u64, u64) {
     total
 }
 
-fn conversation_dirs_of(app: &App) -> Vec<PathBuf> {
-    let config = app.paths.config();
-    let text = std::fs::read_to_string(&config).unwrap_or_default();
-    conversation_dirs(&text, config.parent().unwrap_or(Path::new(".")), &app.paths.root)
-}
-
 async fn storage(State(app): S) -> Json<Value> {
     let dirs = app.settings.read().unwrap().model_dirs.clone();
-    let conv = conversation_dirs_of(&app);
+    let conv = conversation_dirs(&app.paths.root);
     let data = app.paths.config().parent().map(Path::to_path_buf).unwrap_or_default();
     let v = tokio::task::spawn_blocking(move || {
         use sysinfo::System;
@@ -194,7 +194,8 @@ async fn clear(State(app): S) -> Result<Json<Value>, Refused> {
             "stop the engine first: it holds the conversation files while it runs".into(),
         ));
     }
-    let freed = empty(&conversation_dirs_of(&app)).map_err(|e| Refused(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let freed =
+        empty(&conversation_dirs(&app.paths.root)).map_err(|e| Refused(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({"freed_bytes": freed.0, "files": freed.1})))
 }
 
@@ -222,20 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn conversation_folders_are_the_managers_and_the_configs_never_the_home_cache() {
-        let home = tempfile::tempdir().unwrap();
-        let theirs = home.path().join(".cache/basalt/abcd/conversations");
-        std::fs::create_dir_all(&theirs).unwrap();
-        let data = Path::new("/data");
-        let cfg = r#"{"engine": {"conversation-cache-dir": "conv"}, // ours
-            "models": [{"model": "m.basalt", "conversation-cache-dir": "/abs/c"}]}"#;
-        let dirs = conversation_dirs(cfg, Path::new("/cfg"), data);
-        assert_eq!(dirs, [data.join("cache/conversations"), PathBuf::from("/cfg/conv"), PathBuf::from("/abs/c")]);
-        assert!(!dirs.iter().any(|d| d.starts_with(home.path())));
-        assert_eq!(conversation_dirs("{}", Path::new("/cfg"), data), [data.join("cache/conversations")]);
-    }
-
-    #[test]
     fn the_engine_gets_the_managers_folder_unless_the_config_names_one() {
         let data = Path::new("/data");
         assert_eq!(launch_conversation_dir(r#"{"models": []}"#, data), Some(data.join("cache/conversations")));
@@ -254,10 +241,25 @@ mod tests {
         std::fs::create_dir_all(ours.join("gpu-0")).unwrap();
         std::fs::write(ours.join("a.bin"), [0u8; 10]).unwrap();
         std::fs::write(ours.join("gpu-0/b.bin"), [0u8; 5]).unwrap();
-        let dirs = conversation_dirs("{}", &data, &data);
+        let dirs = conversation_dirs(&data);
         assert_eq!(size_of(&dirs[0]), (15, 2));
         assert_eq!(empty(&dirs).unwrap(), (15, 2));
         assert_eq!(size_of(&ours), (0, 0));
         assert!(theirs.join("keep.bin").exists());
     }
+}
+
+#[test]
+fn clearing_preserves_files_in_custom_cache_folders() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("mixed");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("notes.txt");
+    std::fs::write(&file, b"not a cache entry").unwrap();
+    let cfg = r#"{"engine":{"conversation-cache-dir":"mixed"}}"#;
+    assert!(launch_conversation_dir(cfg, t.path()).is_none());
+    let dirs = conversation_dirs(t.path());
+    assert!(dirs.iter().all(|d| d.starts_with(t.path())));
+    empty(&dirs).unwrap();
+    assert!(file.exists(), "non-cache file removed");
 }
