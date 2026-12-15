@@ -375,7 +375,8 @@ impl Desktop {
                             .truncate()
                             .measure("machine-name", cx),
                     )
-                    .child(status_mark(s, &s.machine, true)),
+                    // Optically center the mark on the server name's lowercase letters.
+                    .child(div().flex_none().relative().top(px(1.)).child(status_mark(s, &s.machine, true))),
             );
         let trigger = overlays::menu_trigger(cx, "machines", machine, s.menu, State::toggle_servers)
             .track_focus(&keys.machine)

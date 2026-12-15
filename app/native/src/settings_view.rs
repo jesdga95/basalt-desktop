@@ -223,7 +223,7 @@ impl Desktop {
                     |d| d.child(label("Current", 13., SOFT)),
                     |d| d.child(action(cx, ("select-server", i), face("Switch"), move |s| s.select(server.clone()))),
                 )
-                .child(action(cx, ("forget", i), quiet_button("Forget"), move |s| s.ask_removal(target.clone())));
+                .child(action(cx, ("forget", i), face("Forget"), move |s| s.ask_removal(target.clone())));
             servers = servers.child(item)
         }
         body = body
