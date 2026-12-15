@@ -160,7 +160,7 @@ pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache:
     }
     let path = cache.join(format!("{hash}.basalt"));
     let done = cache.join(format!("{hash}.ready3")); // Includes GGUF heads and the MTP dense index.
-    if done.exists() && std::fs::metadata(&path).is_ok_and(|m| m.len() == remote.size) {
+    if done.exists() && reusable_stub(&path, remote.size) {
         return Ok(path);
     }
     std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
@@ -190,6 +190,20 @@ pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache:
     std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
     std::fs::write(&done, b"").map_err(|e| format!("{}: {e}", done.display()))?;
     Ok(path)
+}
+
+fn reusable_stub(path: &Path, size: u64) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Rebuild older fully allocated stubs on use, preserving them until replacement succeeds.
+        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+        if meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE == 0 {
+            return false;
+        }
+    }
+    meta.is_file() && meta.len() == size
 }
 
 /// A file of `size` bytes that holds `parts` at their offsets and holes everywhere else.

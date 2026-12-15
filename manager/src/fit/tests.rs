@@ -7,9 +7,13 @@ fn windows_fit_stubs_are_sparse_before_writing_distant_sections() {
     use std::os::windows::fs::MetadataExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.basalt");
+    std::fs::write(&path, [1, 2]).unwrap();
+    assert!(!reusable_stub(&path, 2));
     let size = 64 * 1024 * 1024;
     write_sparse(&path, size, &[(0, vec![1]), (size - 1, vec![2])]).unwrap();
     let mut file = std::fs::File::open(&path).unwrap();
+    assert!(reusable_stub(&path, size));
+    assert!(!reusable_stub(&path, size - 1));
     let meta = file.metadata().unwrap();
     assert_eq!(meta.len(), size);
     const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
