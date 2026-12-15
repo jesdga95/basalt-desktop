@@ -57,30 +57,35 @@ pub fn parse_live(csv: &str) -> Vec<LiveGpu> {
         .collect()
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+/// The folder the engine the Manager runs keeps its conversation files in: inside the Manager's data folder.
+pub fn managed_conversation_dir(data: &Path) -> PathBuf {
+    data.join("cache").join("conversations")
 }
 
-/// Every folder the engine may keep conversation files in: `conversations` in each model's cache folder
-/// (`~/.cache/basalt/<model>/`), and any `conversation-cache-dir` the config names (relative to the config's folder).
-pub fn conversation_dirs(config: &str, config_dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(h) = home {
-        for e in std::fs::read_dir(h.join(".cache").join("basalt")).into_iter().flatten().flatten() {
-            let c = e.path().join("conversations");
-            if c.is_dir() {
-                out.push(c);
-            }
-        }
-    }
+/// The `conversation-cache-dir` values a config names, in its `engine` block and its model entries, as written.
+fn named_dirs(config: &str) -> Vec<String> {
     let v: Value = serde_json::from_str(&crate::config::strip_comments(config)).unwrap_or(Value::Null);
-    let blocks = std::iter::once(&v["engine"]).chain(v["models"].as_array().into_iter().flatten());
-    for b in blocks {
-        if let Some(d) = b.get("conversation-cache-dir").and_then(Value::as_str) {
-            let p = config_dir.join(d);
-            if !out.contains(&p) {
-                out.push(p);
-            }
+    std::iter::once(&v["engine"])
+        .chain(v["models"].as_array().into_iter().flatten())
+        .filter_map(|b| b.get("conversation-cache-dir").and_then(Value::as_str).map(String::from))
+        .collect()
+}
+
+/// The `--conversation-cache-dir` the Manager gives the engine it starts: the Manager's own folder, unless the
+/// config names one (the user chose it, and the command line would win over a model's own).
+pub fn launch_conversation_dir(config: &str, data: &Path) -> Option<PathBuf> {
+    named_dirs(config).is_empty().then(|| managed_conversation_dir(data))
+}
+
+/// Every folder the Manager counts and clears: its own conversation folder and any `conversation-cache-dir` the
+/// config names (relative to the config's folder). The user's own `~/.cache/basalt` is never looked at: a Basalt run
+/// outside the Manager keeps its files there.
+pub fn conversation_dirs(config: &str, config_dir: &Path, data: &Path) -> Vec<PathBuf> {
+    let mut out = vec![managed_conversation_dir(data)];
+    for d in named_dirs(config) {
+        let p = config_dir.join(d);
+        if !out.contains(&p) {
+            out.push(p);
         }
     }
     out
@@ -104,7 +109,7 @@ pub fn size_of(dir: &Path) -> (u64, u64) {
 fn conversation_dirs_of(app: &App) -> Vec<PathBuf> {
     let config = app.paths.config();
     let text = std::fs::read_to_string(&config).unwrap_or_default();
-    conversation_dirs(&text, config.parent().unwrap_or(Path::new(".")), home().as_deref())
+    conversation_dirs(&text, config.parent().unwrap_or(Path::new(".")), &app.paths.root)
 }
 
 async fn storage(State(app): S) -> Json<Value> {
@@ -165,6 +170,25 @@ async fn storage(State(app): S) -> Json<Value> {
     Json(v)
 }
 
+/// Empty each folder (the folders stay); answers the bytes and files removed.
+fn empty(dirs: &[PathBuf]) -> Result<(u64, u64), String> {
+    let mut freed = (0, 0);
+    for d in dirs {
+        let (b, n) = size_of(d);
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            let gone = if e.file_type().is_ok_and(|t| t.is_dir()) {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            gone.map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        freed = (freed.0 + b, freed.1 + n);
+    }
+    Ok(freed)
+}
+
 /// Delete the conversation files. The engine holds them while it runs, so it must be stopped first; its RAM tier
 /// empties when it stops.
 async fn clear(State(app): S) -> Result<Json<Value>, Refused> {
@@ -174,20 +198,7 @@ async fn clear(State(app): S) -> Result<Json<Value>, Refused> {
             "stop the engine first: it holds the conversation files while it runs".into(),
         ));
     }
-    let mut freed = (0, 0);
-    for d in conversation_dirs_of(&app) {
-        let (b, n) = size_of(&d);
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let p = e.path();
-            let gone = if e.file_type().is_ok_and(|t| t.is_dir()) {
-                std::fs::remove_dir_all(&p)
-            } else {
-                std::fs::remove_file(&p)
-            };
-            gone.map_err(|e| Refused(StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", p.display())))?;
-        }
-        freed = (freed.0 + b, freed.1 + n);
-    }
+    let freed = empty(&conversation_dirs_of(&app)).map_err(|e| Refused(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({"freed_bytes": freed.0, "files": freed.1})))
 }
 
@@ -215,18 +226,42 @@ mod tests {
     }
 
     #[test]
-    fn conversation_folders_come_from_the_model_caches_and_the_config() {
+    fn conversation_folders_are_the_managers_and_the_configs_never_the_home_cache() {
         let home = tempfile::tempdir().unwrap();
-        let cache = home.path().join(".cache/basalt/abcd/conversations");
-        std::fs::create_dir_all(&cache).unwrap();
-        std::fs::create_dir_all(home.path().join(".cache/basalt/ngram-only")).unwrap();
-        std::fs::write(cache.join("a.bin"), [0u8; 10]).unwrap();
-        std::fs::create_dir_all(cache.join("gpu-0")).unwrap();
-        std::fs::write(cache.join("gpu-0/b.bin"), [0u8; 5]).unwrap();
+        let theirs = home.path().join(".cache/basalt/abcd/conversations");
+        std::fs::create_dir_all(&theirs).unwrap();
+        let data = Path::new("/data");
         let cfg = r#"{"engine": {"conversation-cache-dir": "conv"}, // ours
             "models": [{"model": "m.basalt", "conversation-cache-dir": "/abs/c"}]}"#;
-        let dirs = conversation_dirs(cfg, Path::new("/cfg"), Some(home.path()));
-        assert_eq!(dirs, [cache.clone(), PathBuf::from("/cfg/conv"), PathBuf::from("/abs/c")]);
-        assert_eq!(size_of(&cache), (15, 2));
+        let dirs = conversation_dirs(cfg, Path::new("/cfg"), data);
+        assert_eq!(dirs, [data.join("cache/conversations"), PathBuf::from("/cfg/conv"), PathBuf::from("/abs/c")]);
+        assert!(!dirs.iter().any(|d| d.starts_with(home.path())));
+        assert_eq!(conversation_dirs("{}", Path::new("/cfg"), data), [data.join("cache/conversations")]);
+    }
+
+    #[test]
+    fn the_engine_gets_the_managers_folder_unless_the_config_names_one() {
+        let data = Path::new("/data");
+        assert_eq!(launch_conversation_dir(r#"{"models": []}"#, data), Some(data.join("cache/conversations")));
+        assert_eq!(launch_conversation_dir(r#"{"engine": {"conversation-cache-dir": "mine"}}"#, data), None);
+        assert_eq!(launch_conversation_dir(r#"{"models": [{"conversation-cache-dir": "x"}]}"#, data), None);
+    }
+
+    #[test]
+    fn clearing_empties_only_the_managers_folders() {
+        let home = tempfile::tempdir().unwrap();
+        let theirs = home.path().join(".cache/basalt/x/conversations");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(theirs.join("keep.bin"), [0u8; 7]).unwrap();
+        let data = home.path().join("data");
+        let ours = managed_conversation_dir(&data);
+        std::fs::create_dir_all(ours.join("gpu-0")).unwrap();
+        std::fs::write(ours.join("a.bin"), [0u8; 10]).unwrap();
+        std::fs::write(ours.join("gpu-0/b.bin"), [0u8; 5]).unwrap();
+        let dirs = conversation_dirs("{}", &data, &data);
+        assert_eq!(size_of(&dirs[0]), (15, 2));
+        assert_eq!(empty(&dirs).unwrap(), (15, 2));
+        assert_eq!(size_of(&ours), (0, 0));
+        assert!(theirs.join("keep.bin").exists());
     }
 }

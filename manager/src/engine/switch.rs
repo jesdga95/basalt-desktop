@@ -256,6 +256,10 @@ impl Switcher {
             wrapper: self.wrapper.clone(),
             libs: super::cuda::ready(&self.paths)
                 .ok_or("the CUDA libraries are not fetched yet: start the engine once")?,
+            conversation_dir: crate::storage::launch_conversation_dir(
+                &std::fs::read_to_string(config_for(&self.paths, tag)).unwrap_or_default(),
+                &self.paths.root,
+            ),
         })
     }
 

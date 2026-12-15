@@ -56,6 +56,8 @@ pub struct Launch {
     pub wrapper: Vec<String>,
     /// The folder with the engine's cuBLAS, first on its library path.
     pub libs: PathBuf,
+    /// The folder for the engine's conversation files, when the config names none (the Manager's own).
+    pub conversation_dir: Option<PathBuf>,
 }
 
 /// The engine's command line: the wrapper, then `bin/basalt serve` bound as the launch's binding says.
@@ -64,6 +66,10 @@ pub fn command_line(l: &Launch) -> Vec<String> {
     v.push(crate::engine::source::engine_binary(&l.engine_dir).display().to_string());
     v.extend(["serve", "--config"].map(String::from));
     v.push(l.config.display().to_string());
+    if let Some(d) = &l.conversation_dir {
+        v.push("--conversation-cache-dir".into());
+        v.push(d.display().to_string());
+    }
     if let Some(k) = &l.binding.key_file {
         v.push("--api-key-file".into());
         v.push(k.display().to_string());
@@ -135,6 +141,9 @@ impl Supervisor {
                     serde_json::to_value(&st.state).unwrap().as_str().unwrap_or("")
                 ));
             }
+        }
+        if let Some(d) = &launch.conversation_dir {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         let b = &launch.binding;
         if std::net::TcpListener::bind((b.host.as_str(), b.port)).is_err() {
@@ -481,6 +490,7 @@ mod tests {
             },
             wrapper: vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--".into()],
             libs: "/d/cuda/13.1.0.3".into(),
+            conversation_dir: Some("/d/cache/conversations".into()),
         }
     }
 
@@ -491,6 +501,7 @@ mod tests {
         assert_eq!(argv[4], crate::engine::source::engine_binary(std::path::Path::new("/e")).display().to_string());
         assert_eq!(argv[argv.len() - 4..], ["--host", "127.0.0.1", "--port", "18080"]);
         assert!(argv.windows(2).any(|w| w[0] == "--api-key-file" && w[1] == "/d/engine.key"));
+        assert!(argv.windows(2).any(|w| w[0] == "--conversation-cache-dir" && w[1] == "/d/cache/conversations"));
 
         let argv = command_line(&launch("0.0.0.0", 8080, true));
         assert_eq!(argv[argv.len() - 4..], ["--host", "0.0.0.0", "--port", "8080"]);

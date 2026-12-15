@@ -796,7 +796,15 @@ pub(crate) async fn start_engine(app: &App) -> Result<(), String> {
         (s.engine_wrapper.clone(), crate::share::binding(&app.paths, &s))
     };
     let libs = cuda::ensure_job(&app.http, &app.paths, &app.hub).await?;
-    app.sup.start(Launch { engine_dir: dir, engine_tag: tag, config: config_path, binding, wrapper, libs })
+    app.sup.start(Launch {
+        engine_dir: dir,
+        engine_tag: tag,
+        config: config_path,
+        binding,
+        wrapper,
+        libs,
+        conversation_dir: crate::storage::launch_conversation_dir(&text, &app.paths.root),
+    })
 }
 
 async fn server_stop(State(app): S) -> R {
