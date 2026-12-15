@@ -529,7 +529,7 @@ async fn engine_fit(State(app): S, Query(b): Query<Tag>) -> R {
     if !install::installed(&app.paths).iter().any(|i| i.tag == b.tag) {
         return Ok(Json(json!({"kind": "unknown"})));
     }
-    Ok(Json(json!(switcher(&app).fit(&b.tag))))
+    Ok(Json(json!(switcher(&app).fit(&b.tag).map_err(fail)?)))
 }
 
 async fn engine_switch(State(app): S, Json(b): Json<SwitchBody>) -> Result<Response, ApiError> {
@@ -548,7 +548,7 @@ async fn start_switch(app: Arc<App>, tag: String, choice: ConfigChoice) -> Resul
     let installed = install::installed(&app.paths).iter().any(|i| i.tag == tag);
     let sw = switcher(&app);
     if installed {
-        if let (Fit::Unreadable { keys, problems }, ConfigChoice::Ask) = (sw.fit(&tag), choice) {
+        if let (Fit::Unreadable { keys, problems }, ConfigChoice::Ask) = (sw.fit(&tag).map_err(fail)?, choice) {
             return Ok((
                 StatusCode::CONFLICT,
                 Json(
@@ -667,10 +667,7 @@ async fn partial_delete(State(app): S, Json(b): Json<FileReq>) -> R {
 pub(crate) fn store(app: &App) -> config::Store {
     let paths = &app.paths;
     if let Some((tag, _)) = install::active(paths) {
-        let path = switch::config_for(paths, &tag);
-        if path != paths.config() {
-            return config::Store::new(path, paths.config_history().join(tag));
-        }
+        return switch::config_for(paths, &tag);
     }
     config::Store::new(paths.config(), paths.config_history())
 }
@@ -791,9 +788,8 @@ fn has_model(text: &str) -> bool {
 
 pub(crate) async fn start_engine(app: &App) -> Result<(), String> {
     let (tag, dir) = install::active(&app.paths).ok_or("no engine installed yet: install one from the Engine page")?;
-    let st = store(app);
-    let config_path = switch::config_for(&app.paths, &tag);
-    let text = std::fs::read_to_string(&config_path).or_else(|_| st.read())?;
+    let st = switch::config_for(&app.paths, &tag);
+    let text = st.read()?;
     if !has_model(&text) {
         return Err(NO_MODEL.into());
     }
@@ -812,7 +808,7 @@ pub(crate) async fn start_engine(app: &App) -> Result<(), String> {
     app.sup.start(Launch {
         engine_dir: dir,
         engine_tag: tag,
-        config: config_path,
+        config: st.path,
         binding,
         wrapper,
         libs,

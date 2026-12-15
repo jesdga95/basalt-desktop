@@ -14,7 +14,6 @@ use crate::config::{self, Problem, Store};
 use crate::events::Hub;
 use crate::server::{Launch, State, Supervisor};
 use crate::settings::Paths;
-use basalt_common::util::write_atomic;
 
 /// What the current config means to a target version.
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -88,13 +87,17 @@ pub fn without_keys(text: &str, keys: &[String]) -> Result<String, String> {
     Ok(serde_json::to_string_pretty(&v).unwrap() + "\n")
 }
 
-/// The config file a version runs: its own copy when one was kept for it, else the shared file.
-pub fn config_for(paths: &Paths, tag: &str) -> PathBuf {
-    let own = paths.version_config(tag);
-    if own.exists() {
+fn version_store(paths: &Paths, tag: &str) -> Store {
+    Store::new(paths.version_config(tag), paths.config_history().join(tag))
+}
+
+/// Editing, checking and launching a version must all use the same file and history.
+pub fn config_for(paths: &Paths, tag: &str) -> Store {
+    let own = version_store(paths, tag);
+    if own.path.exists() {
         own
     } else {
-        paths.config()
+        Store::new(paths.config(), paths.config_history())
     }
 }
 
@@ -127,19 +130,24 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(900);
 
 impl Switcher {
-    fn store(&self) -> Store {
-        Store::new(self.paths.config(), self.paths.config_history())
-    }
-
     fn job(&self, tag: &str, step: &str, state: &str, error: Option<&str>) {
         self.hub.send(json!({"type": "job", "id": format!("switch-{tag}"), "kind": "switch", "tag": tag,
                              "step": step, "done": 0, "total": 0, "state": state, "error": error}));
     }
 
-    /// The fit of the current config to an installed `tag`, before anything changes.
-    pub fn fit(&self, tag: &str) -> Fit {
-        let text = std::fs::read_to_string(self.paths.config()).ok();
-        fit(text.as_deref(), &self.paths.engines().join(tag), &self.store().dir())
+    fn target(&self, tag: &str) -> Result<(Store, Fit), String> {
+        let store = config_for(&self.paths, tag);
+        let text = match std::fs::read_to_string(&store.path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{}: {e}", store.path.display())),
+        };
+        let check = fit(text.as_deref(), &self.paths.engines().join(tag), &store.dir());
+        Ok((store, check))
+    }
+
+    pub fn fit(&self, tag: &str) -> Result<Fit, String> {
+        self.target(tag).map(|(_, check)| check)
     }
 
     /// Switch to `tag`, installing it from `asset` when it is not installed yet. On a failed start the old version
@@ -152,7 +160,7 @@ impl Switcher {
             install::install(self.paths.clone(), self.http.clone(), self.hub.clone(), tag.to_string(), asset).await?;
         }
         self.job(tag, "check", "running", None);
-        let fit = self.fit(tag);
+        let (store, fit) = self.target(tag)?;
         if let Fit::Unreadable { keys, .. } = &fit {
             if choice != ConfigChoice::Copy {
                 return Err(format!("Basalt {tag} cannot read these keys of your config: {}", keys.join(", ")));
@@ -165,21 +173,21 @@ impl Switcher {
         }
         self.job(tag, "swap", "running", None);
         let before = versions::swap(&self.paths, tag)?;
-        let mut kept_config = None;
-        let mut made_copy = false;
         let prepared = match &fit {
-            Fit::Reads => Ok(()),
-            Fit::Migrate { tool, .. } => self.migrate(&dir, tool).await.map(|id| kept_config = Some(id)),
+            Fit::Reads => Ok(None),
+            Fit::Migrate { tool, .. } => self.migrate(&dir, tool, store).await.map(Some),
             Fit::Unreadable { keys, .. } => {
-                let text = self.store().read()?;
-                without_keys(&text, keys)
-                    .and_then(|t| write_atomic(&self.paths.version_config(tag), t.as_bytes()))
-                    .map(|_| made_copy = true)
+                let copy = version_store(&self.paths, tag);
+                store
+                    .read()
+                    .and_then(|text| without_keys(&text, keys))
+                    .and_then(|text| save_config(copy, text, &dir))
+                    .map(Some)
             }
         };
-        let outcome = match prepared {
-            Ok(()) => self.prove(tag, &dir, was_running).await,
-            Err(e) => Err(e),
+        let (change, outcome) = match prepared {
+            Ok(change) => (change, self.prove(tag, &dir, was_running).await),
+            Err(e) => (None, Err(e)),
         };
         match outcome {
             Ok(()) => {
@@ -191,7 +199,7 @@ impl Switcher {
                 Ok(tag.to_string())
             }
             Err(why) => {
-                let back = self.roll_back(tag, &before, kept_config.as_deref(), made_copy, was_running).await;
+                let back = self.roll_back(&before, change, was_running).await;
                 let msg = format!("Basalt {tag} did not start: {why}. {back}");
                 self.hub.log("manager", &msg);
                 self.job(tag, "rolled back", "failed", Some(&msg));
@@ -201,9 +209,10 @@ impl Switcher {
     }
 
     /// Run the target's own migration tool on the config, with the target's Python, and write the result through the
-    /// config store, which keeps the current file. Answers the kept version's id.
-    async fn migrate(&self, dir: &Path, tool: &Path) -> Result<String, String> {
-        let out = self.paths.config().with_extension("migrated.json");
+    /// same store that supplied the input.
+    async fn migrate(&self, dir: &Path, tool: &Path, store: Store) -> Result<ConfigChange, String> {
+        let temp = tempfile::tempdir_in(store.dir()).map_err(|e| e.to_string())?;
+        let out = temp.path().join("migrated.json");
         let python = source::python(dir);
         let py = if python.exists() { python } else { PathBuf::from(if cfg!(windows) { "python" } else { "python3" }) };
         self.hub.log("manager", &format!("migrating the config with {}", tool.display()));
@@ -211,7 +220,7 @@ impl Switcher {
             VERSION_TIMEOUT,
             crate::engine::command(&py)
                 .arg(tool)
-                .arg(self.paths.config())
+                .arg(&store.path)
                 .arg("-o")
                 .arg(&out)
                 .current_dir(dir)
@@ -225,13 +234,7 @@ impl Switcher {
             return Err(format!("the config migration failed: {}", String::from_utf8_lossy(&r.stderr).trim()));
         }
         let text = std::fs::read_to_string(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-        let _ = std::fs::remove_file(&out);
-        self.store().write(&text, source::config_schema(dir).as_ref()).map_err(|p| {
-            format!(
-                "the migrated config has problems: {}",
-                p.iter().map(|x| x.message.clone()).collect::<Vec<_>>().join("; ")
-            )
-        })
+        save_config(store, text, dir)
     }
 
     /// The new version proves itself: started and healthy with its model when the engine was running, else its binary
@@ -248,41 +251,32 @@ impl Switcher {
     }
 
     fn start(&self, tag: &str) -> Result<(), String> {
+        let store = config_for(&self.paths, tag);
+        let text = store.read()?;
         self.sup.start(Launch {
             engine_dir: self.paths.engines().join(tag),
             engine_tag: tag.to_string(),
-            config: config_for(&self.paths, tag),
+            config: store.path,
             binding: self.binding.clone(),
             wrapper: self.wrapper.clone(),
             libs: super::cuda::ready(&self.paths)
                 .ok_or("the CUDA libraries are not fetched yet: start the engine once")?,
-            conversation_dir: crate::storage::launch_conversation_dir(
-                &std::fs::read_to_string(config_for(&self.paths, tag)).unwrap_or_default(),
-                &self.paths.root,
-            ),
+            conversation_dir: crate::storage::launch_conversation_dir(&text, &self.paths.root),
         })
     }
 
     /// Put back the version and config from before the switch; answers what happened, for the message.
-    async fn roll_back(
-        &self,
-        tag: &str,
-        before: &versions::Before,
-        kept_config: Option<&str>,
-        made_copy: bool,
-        was_running: bool,
-    ) -> String {
+    async fn roll_back(&self, before: &versions::Before, change: Option<ConfigChange>, was_running: bool) -> String {
         if matches!(self.sup.status().state, State::Running | State::Starting) {
             let _ = self.sup.stop().await;
         }
         if let Err(e) = versions::restore(&self.paths, before) {
             return format!("Going back failed too: {e}");
         }
-        if let Some(id) = kept_config.filter(|id| !id.is_empty()) {
-            let _ = self.store().rollback(id, None);
-        }
-        if made_copy {
-            let _ = std::fs::remove_file(self.paths.version_config(tag));
+        if let Some(change) = change {
+            if let Err(e) = change.undo() {
+                return format!("Could not restore {}: {e}", change.store.path.display());
+            }
         }
         let Some(old) = before.active.clone() else { return "No version was active before it.".into() };
         if was_running {
@@ -295,6 +289,35 @@ impl Switcher {
         }
         format!("Back on {old}.")
     }
+}
+
+struct ConfigChange {
+    store: Store,
+    previous: String,
+    written: String,
+}
+
+impl ConfigChange {
+    fn undo(&self) -> Result<(), String> {
+        // Startup can take minutes. Never remove or replace a later edit.
+        if self.store.read()? != self.written {
+            return Err("the config changed during startup and was left intact".into());
+        }
+        if self.previous.is_empty() {
+            std::fs::remove_file(&self.store.path).map_err(|e| e.to_string())
+        } else {
+            let original = self.store.version(&self.previous)?;
+            basalt_common::util::write_atomic(&self.store.path, original.as_bytes())
+        }
+    }
+}
+
+fn save_config(store: Store, written: String, dir: &Path) -> Result<ConfigChange, String> {
+    let previous = store.write(&written, source::config_schema(dir).as_ref()).map_err(|problems| {
+        let details = problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join("; ");
+        format!("{}: {details}", store.path.display())
+    })?;
+    Ok(ConfigChange { store, previous, written })
 }
 
 async fn binary_answers(dir: &Path) -> Result<(), String> {
@@ -374,8 +397,20 @@ mod tests {
         assert!(matches!(fit(Some(text), &eng, cfg), Fit::Migrate { from: 2, to: 3, .. }));
     }
 
-    // the engine runs on Linux and Windows boxes only; these scripts are Linux's
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn rollback_leaves_edits_made_during_startup_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().into());
+        let copy = version_store(&paths, "v1");
+        let change = save_config(copy, "{}".into(), dir.path()).unwrap();
+        let later = r#"{"models":[]}"#;
+        std::fs::write(&change.store.path, later).unwrap();
+        assert!(change.undo().is_err());
+        assert_eq!(change.store.read().unwrap(), later);
+    }
+
+    // These fake engine scripts run on Unix hosts.
+    #[cfg(unix)]
     mod live {
         use super::*;
         use crate::engine::versions::tests::fake_install;
@@ -496,6 +531,68 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_foreve
         }
 
         #[tokio::test]
+        async fn returning_to_an_engine_preserves_its_edited_config_and_history() {
+            let d = tempfile::tempdir().unwrap();
+            let s = switcher(d.path());
+            fake_engine(&s.paths, "v1", true, true);
+            fake_engine(&s.paths, "v2", true, true);
+            schema(&s.paths.engines().join("v1"), 2, &["models", "note"]);
+            let shared = r#"{"version":2,"models":[],"engine":{}}"#;
+            std::fs::write(s.paths.config(), shared).unwrap();
+            versions::swap(&s.paths, "v2").unwrap();
+            s.switch("v1", None, ConfigChoice::Copy).await.unwrap();
+
+            let (url, owner, _) = crate::api::tests::serve_for_test(d.path()).await;
+            let client = basalt_common::fetch::client();
+            let edit = r#"{"version":2,"models":[],"note":"edited"}"#;
+            let copy = s.paths.version_config("v1");
+            let original = std::fs::read_to_string(&copy).unwrap();
+            client
+                .put(format!("{url}/m/v1/config"))
+                .bearer_auth(&owner)
+                .json(&json!({"text":edit}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), edit);
+            s.switch("v2", None, ConfigChoice::Ask).await.unwrap();
+            assert_eq!(std::fs::read_to_string(s.paths.config()).unwrap(), shared);
+            // Even a previously confirmed copy request must respect the saved version.
+            s.switch("v1", None, ConfigChoice::Copy).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), edit);
+            let history = Store::new(copy, s.paths.config_history().join("v1"));
+            assert_eq!(history.history().len(), 1);
+            assert_eq!(history.version(&history.history()[0].id).unwrap(), original);
+            assert!(Store::new(s.paths.config(), s.paths.config_history()).history().is_empty());
+            s.switch("v2", None, ConfigChoice::Ask).await.unwrap();
+            s.switch("v1", None, ConfigChoice::Ask).await.unwrap();
+            assert_eq!(std::fs::read_to_string(s.paths.version_config("v1")).unwrap(), edit);
+        }
+
+        #[tokio::test]
+        async fn failed_switch_preserves_an_existing_copy_and_removes_only_a_new_one() {
+            let d = tempfile::tempdir().unwrap();
+            let s = switcher(d.path());
+            fake_engine(&s.paths, "v1", true, true);
+            fake_engine(&s.paths, "v2", false, true);
+            versions::swap(&s.paths, "v1").unwrap();
+            schema(&s.paths.engines().join("v2"), 2, &["models"]);
+            let shared = r#"{"version":2,"models":[],"engine":{}}"#;
+            let edited = r#"{"version":2,"models":[],"note":"mine"}"#;
+            std::fs::write(s.paths.config(), shared).unwrap();
+            let copy = s.paths.version_config("v2");
+            assert!(s.switch("v2", None, ConfigChoice::Copy).await.unwrap_err().contains("broken"));
+            assert!(!copy.exists());
+            std::fs::write(&copy, edited).unwrap();
+            assert!(s.switch("v2", None, ConfigChoice::Copy).await.unwrap_err().contains("broken"));
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), edited);
+            assert_eq!(std::fs::read_to_string(s.paths.config()).unwrap(), shared);
+            assert_eq!(active(&s).0, "v1");
+        }
+
+        #[tokio::test]
         async fn migrates_with_a_backup_or_keeps_a_copy_for_a_version_that_cannot_read_the_config() {
             let d = tempfile::tempdir().unwrap();
             let s = switcher(d.path());
@@ -517,8 +614,22 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_foreve
             s.switch("v3", None, ConfigChoice::Ask).await.unwrap();
             let now: Value = serde_json::from_str(&std::fs::read_to_string(s.paths.config()).unwrap()).unwrap();
             assert_eq!(now["version"], 3);
-            let kept = s.store().history();
-            assert_eq!(s.store().version(&kept[0].id).unwrap(), original, "the v2 file is kept");
+            let shared = config_for(&s.paths, "v3");
+            let kept = shared.history();
+            assert_eq!(shared.version(&kept[0].id).unwrap(), original, "the v2 file is kept");
+
+            // A version with its own older copy migrates that file and keeps separate history.
+            s.switch("v1", None, ConfigChoice::Ask).await.unwrap();
+            let own = version_store(&s.paths, "v3");
+            let edited = r#"{"version":2,"models":[],"engine":{"edited":true}}"#;
+            std::fs::write(&own.path, edited).unwrap();
+            s.switch("v3", None, ConfigChoice::Ask).await.unwrap();
+            let migrated: Value = serde_json::from_str(&own.read().unwrap()).unwrap();
+            assert_eq!(migrated["version"], 3);
+            assert_eq!(migrated["engine"]["edited"], true);
+            assert_eq!(own.version(&own.history()[0].id).unwrap(), edited);
+            assert_eq!(shared.history().len(), 1);
+            assert_eq!(serde_json::from_str::<Value>(&shared.read().unwrap()).unwrap(), now);
 
             // an older build that knows no "engine" key: asked first, then a copy for it alone
             schema(&s.paths.engines().join("v0"), 3, &["models"]);
@@ -528,7 +639,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_foreve
             assert_eq!(active(&s).0, "v3");
             s.switch("v0", None, ConfigChoice::Copy).await.unwrap();
             assert_eq!(std::fs::read_to_string(s.paths.config()).unwrap(), before, "the shared config is untouched");
-            assert_eq!(config_for(&s.paths, "v0"), s.paths.version_config("v0"));
+            assert_eq!(config_for(&s.paths, "v0").path, s.paths.version_config("v0"));
             assert!(!std::fs::read_to_string(s.paths.version_config("v0")).unwrap().contains("engine"));
         }
     }

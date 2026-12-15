@@ -87,7 +87,7 @@ pub fn prune_plan(
     installed.iter().filter(|t| !pinned(t) && !kept.contains(&t.as_str())).cloned().collect()
 }
 
-/// Delete what `prune_plan` names, with each version's own config copy. Answers the deleted versions.
+/// Prune engine binaries while keeping editable configs and history for reinstallations.
 pub fn prune(paths: &Paths, keep: usize, running: Option<&str>) -> Vec<String> {
     let installed: Vec<String> = install::installed(paths).into_iter().map(|i| i.tag).collect();
     let active = install::active(paths).map(|(t, _)| t);
@@ -95,7 +95,6 @@ pub fn prune(paths: &Paths, keep: usize, running: Option<&str>) -> Vec<String> {
     let gone = prune_plan(&installed, &recent(paths), active.as_deref(), previous.as_deref(), running, keep);
     for t in &gone {
         let _ = std::fs::remove_dir_all(paths.engines().join(t));
-        let _ = std::fs::remove_file(paths.version_config(t));
     }
     if !gone.is_empty() {
         let mut r = recent(paths);
@@ -153,7 +152,7 @@ pub mod tests {
     }
 
     #[test]
-    fn prune_deletes_old_versions_and_their_config_copies() {
+    fn prune_removes_old_engines_but_preserves_their_configs() {
         let d = tempfile::tempdir().unwrap();
         let paths = Paths::new(d.path().to_path_buf());
         for t in ["v1", "v2", "v3", "v4"] {
@@ -165,7 +164,8 @@ pub mod tests {
             prune(&paths, 1, Some("v4")),
             s(&["v2", "v1"]).into_iter().filter(|t| t != "v3").collect::<Vec<_>>()
         );
-        assert!(!paths.engines().join("v1").exists() && !paths.version_config("v1").exists());
+        assert!(!paths.engines().join("v1").exists());
+        assert_eq!(std::fs::read_to_string(paths.version_config("v1")).unwrap(), "{}");
         assert_eq!(recent(&paths), s(&["v4", "v3"]));
     }
 }
