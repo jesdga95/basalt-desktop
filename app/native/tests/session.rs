@@ -106,6 +106,11 @@ fn local_machine_to_approval() {
     wait(&mut s, "streamed greeting", |s| {
         !s.chat.streaming && s.chat.turns.iter().any(|v| text(&v["content"]).contains("Hello from the fake engine"))
     });
+    s.fields.insert("message", "[diff]".into());
+    s.send(false);
+    wait(&mut s, "streamed diff fence", |s| {
+        !s.chat.streaming && s.chat.turns.iter().any(|t| text(&t["content"]).contains("```diff"))
+    });
     s.fields.insert("message", "[create] new".into());
     s.send(false);
     wait(&mut s, "pending file creation", |s| !s.chat.approval.id.is_empty());

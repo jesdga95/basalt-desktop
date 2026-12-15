@@ -2,6 +2,7 @@ pub mod approvals;
 pub mod chat;
 pub mod checks;
 pub mod demo;
+pub mod entry;
 pub mod machines;
 pub mod onboarding;
 pub mod progress;

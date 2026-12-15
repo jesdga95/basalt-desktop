@@ -1,0 +1,173 @@
+// Suggestions are data for the checked config editor. Displaying a reply never applies it.
+use crate::state::{Page, State, text};
+use serde_json::{Value, json};
+
+fn parse(source: &str) -> Result<Value, String> {
+    let body = source.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    if body.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    if !v.is_object() {
+        return Err("The config file is not a JSON object.".into());
+    }
+    Ok(v)
+}
+fn config(source: &str) -> Result<Value, String> {
+    let mut cfg = parse(source)?;
+    if cfg["models"].is_null() {
+        cfg["models"] = json!([])
+    }
+    if !cfg["models"].is_array() {
+        return Err("The config needs a models array.".into());
+    }
+    Ok(cfg)
+}
+#[derive(Debug, PartialEq)]
+pub enum Suggestion {
+    Config(String),
+    Entry(Value),
+}
+pub fn suggestion(source: &str) -> Option<Suggestion> {
+    if serde_json::from_str::<Value>(source).is_ok_and(|v| v["models"].is_array()) {
+        return Some(Suggestion::Config(source.into()));
+    }
+    let v = parse(source).ok()?;
+    let entry = match v["models"].as_array().map(Vec::as_slice) {
+        Some([one]) => one,
+        _ => &v,
+    };
+    (!text(&entry["alias"]).is_empty()).then(|| Suggestion::Entry(entry.clone()))
+}
+pub fn apply_entry(source: &str, entry: &Value) -> Result<String, String> {
+    let mut cfg = config(source)?;
+    let models = cfg["models"].as_array_mut().unwrap();
+    let alias = text(&entry["alias"]);
+    if alias.is_empty() {
+        return Err("The model entry needs an alias.".into());
+    }
+    let i = if let Some(i) = models.iter().position(|v| v["alias"] == alias) {
+        i
+    } else {
+        if !entry["model"].is_string() {
+            return Err(format!("The config has no model “{alias}”, and the suggestion names no model file to add."));
+        }
+        models.push(json!({}));
+        models.len() - 1
+    };
+    let dest = models[i].as_object_mut().unwrap();
+    for (key, value) in entry.as_object().unwrap() {
+        if value.is_null() {
+            dest.remove(key);
+        } else {
+            dest.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(format!("{cfg:#}\n"))
+}
+pub fn short_alias(id: &str) -> String {
+    let alias = id
+        .split(['-', '.'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .replace(|c: char| !c.is_ascii_alphanumeric(), "");
+    if alias.is_empty() { "model".into() } else { alias }
+}
+fn slug(name: &str) -> String {
+    let mut base = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '.' {
+            base.push(ch.to_ascii_lowercase())
+        } else if !base.is_empty() && !base.ends_with('-') {
+            base.push('-')
+        }
+    }
+    if base.ends_with('-') {
+        base.pop();
+    }
+    if base.is_empty() { "model".into() } else { base }
+}
+fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
+    let mut cfg = config(source)?;
+    let path = text(&file["path"]);
+    if path.is_empty() {
+        return Err("Choose a model file.".into());
+    }
+    let models = cfg["models"].as_array_mut().unwrap();
+    if !models.iter().any(|v| v["model"] == path) {
+        let taken = |name: &str| models.iter().any(|m| m["alias"] == name);
+        let id = text(&file["model"]);
+        let name = file["name"].as_str().unwrap_or_else(|| text(&file["file"]));
+        let base = if !id.is_empty() && !taken(&short_alias(id)) {
+            short_alias(id)
+        } else if !id.is_empty() {
+            slug(id)
+        } else {
+            slug(name.to_ascii_lowercase().trim_end_matches(".basalt"))
+        };
+        let mut alias = base.clone();
+        for n in 2.. {
+            if !taken(&alias) {
+                break;
+            }
+            alias = format!("{base}-{n}");
+        }
+        models.push(json!({"model":path,"alias":alias}));
+    }
+    Ok(format!("{cfg:#}\n"))
+}
+impl State {
+    pub fn add_pack(&mut self, file: &Value) {
+        match pack_draft(text(&self.config["text"]), file) {
+            Ok(draft) => self.edit_config(draft),
+            Err(e) => self.error = e,
+        }
+    }
+    pub fn review(&mut self, suggestion: &Suggestion) {
+        let draft = match suggestion {
+            Suggestion::Config(source) => source.clone(),
+            Suggestion::Entry(entry) => match apply_entry(text(&self.config["text"]), entry) {
+                Ok(draft) => draft,
+                Err(e) => {
+                    self.error = e;
+                    return;
+                }
+            },
+        };
+        self.go(Page::Settings);
+        self.edit_config(draft);
+        self.check_config();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn entry_replaces_only_named_keys() {
+        let src = r#"// managed
+{"engine":{"port":8},"models":[{"alias":"a","model":"f","k":1,"other":3}]}"#;
+        let result = apply_entry(src, &json!({"alias":"a","k":null,"other":4})).unwrap();
+        assert_eq!(
+            parse(&result).unwrap(),
+            json!({"engine":{"port":8},"models":[{"alias":"a","model":"f","other":4}]})
+        );
+        assert!(apply_entry(src, &json!({"alias":"b","k":4})).is_err());
+        assert!(apply_entry("[]", &json!({"alias":"a"})).is_err());
+    }
+    #[test]
+    fn whole_config_is_distinct_from_a_single_suggestion() {
+        let code = r#"{"models":[{"alias":"a"}]}"#;
+        assert!(matches!(suggestion(code), Some(Suggestion::Config(_))));
+        assert!(matches!(suggestion(&format!("// config\n{code}")), Some(Suggestion::Entry(_))));
+        assert!(suggestion(r#"{"model":"test"}"#).is_none());
+    }
+    #[test]
+    fn pack_names_are_unique_and_duplicate_paths_are_ignored() {
+        let f = json!({"path":"one","file":"My model.basalt"});
+        let one = pack_draft("", &f).unwrap();
+        assert_eq!(pack_draft(&one, &f).unwrap(), one);
+        let two = pack_draft(&one, &json!({"path":"two","file":"My model.basalt"})).unwrap();
+        assert_eq!(parse(&two).unwrap()["models"][1]["alias"], "my-model-2");
+    }
+}

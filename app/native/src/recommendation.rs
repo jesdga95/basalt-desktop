@@ -32,12 +32,7 @@ impl State {
         let id = text(&choice["model"]);
         let catalog = self.catalog(id);
         let title = catalog["name"].as_str().unwrap_or(id).to_owned();
-        let alias = id
-            .split(['-', '.'])
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .replace(|c: char| !c.is_ascii_alphanumeric(), "");
+        let alias = crate::entry::short_alias(id);
         let short = if alias == "qwen4" { "Qwen4".to_owned() } else { title.clone() };
         let card = self.setup.card();
         let speed = choice["speed_tps"]

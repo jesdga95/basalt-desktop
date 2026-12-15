@@ -1,5 +1,5 @@
 use crate::state::*;
-use serde_json::{Value as V, json};
+use serde_json::json;
 impl State {
     pub fn refresh_models(&mut self) {
         self.get("/m/v1/models", |s, v| s.models = v);
@@ -101,38 +101,6 @@ impl State {
             s.get("/m/v1/config", |s, v| s.config = v);
             s.fetch("/m/v1/config/history")
         });
-    }
-    pub fn add_pack(&mut self, file: &V) {
-        let path = text(&file["path"]);
-        let draft = text(&self.config["text"])
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let mut cfg = if draft.trim().is_empty() {
-            json!({})
-        } else {
-            match serde_json::from_str::<V>(&draft) {
-                Ok(v) if v.is_object() => v,
-                _ => {
-                    self.error = "Fix the config JSON before adding a model.".into();
-                    return;
-                }
-            }
-        };
-        if cfg["models"].is_null() {
-            cfg["models"] = json!([])
-        }
-        let Some(models) = cfg["models"].as_array_mut() else {
-            self.error = "The config needs a models array.".into();
-            return;
-        };
-        if !models.iter().any(|v| v["model"] == path) {
-            let stem = text(&file["file"]).split('.').next().unwrap_or_default().to_ascii_lowercase();
-            let alias = stem.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-            models.push(json!({"model":path,"alias":alias}));
-        }
-        self.edit_config(format!("{cfg:#}\n"));
     }
 }
 #[cfg(test)]

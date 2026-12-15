@@ -55,17 +55,22 @@ impl Desktop {
         let mine = t["role"] == "user";
         let key = format!("reasoning-{}-{i}", c.id);
         let open = self.s.data(&key) == true;
-        let content = text(&t["content"]).to_owned();
+        let (thought, body, closed) = if t["role"] == "assistant" {
+            markdown::split(text(&t["reasoning"]), text(&t["content"]))
+        } else {
+            ("", text(&t["content"]), true)
+        };
+        let content = body.to_owned();
         let mut d = col().w_full().flex_none().gap(px(6.)).when(mine, |d| d.items_end());
-        if !text(&t["reasoning"]).is_empty() {
+        if !thought.is_empty() {
             d = d
                 .child(action(
                     cx,
                     SharedString::from(key.clone()),
-                    control(if open { "down" } else { "chev" }, "Thinking"),
+                    control(if open { "down" } else { "chev" }, if closed { "Thought" } else { "Thinking" }),
                     move |s| toggle(key.clone(), s),
                 ))
-                .when(open, |d| d.child(label(text(&t["reasoning"]).to_owned(), 14., SOFT)));
+                .when(open, |d| d.child(label(thought.to_owned(), 14., SOFT)));
         }
         if t["role"] == "tool" {
             d = d.child(label(text(&t["note"]).to_owned(), 13., SOFT));
@@ -76,10 +81,17 @@ impl Desktop {
                 d = d.child(code_block(&format!("{}\n{}", text(&t["command"]), text(&t["output"]))))
             }
         } else if !content.is_empty() {
-            d =
-                d.child(label(content.clone(), 15., FG).when(mine, |d| {
-                    d.max_w(relative(0.86)).bg(rgb(0x202125)).px(px(16.)).py(px(10.)).rounded(px(15.))
-                }))
+            d = d
+                .child(if mine {
+                    label(content.clone(), 15., FG)
+                        .max_w(relative(0.86))
+                        .bg(rgb(0x202125))
+                        .px(px(16.))
+                        .py(px(10.))
+                        .rounded(px(15.))
+                } else {
+                    markdown::render(&content, &format!("reply-{}-{i}", c.id), cx)
+                })
                 .child(
                     row()
                         .child(

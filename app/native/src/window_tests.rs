@@ -145,3 +145,20 @@ fn deny_only_submits_after_the_optional_reason(cx: &mut TestAppContext) {
         assert_eq!(s.chat.approval.id, "first")
     });
 }
+
+#[gpui::test]
+fn markdown_and_code_render_without_applying_a_suggestion(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        let text="<think>planning</think>\n## Test\n\n**bold** and [site](https://example.com)\n\n~~~json\n{\"models\":[]}\n~~~\n\n| A | B |\n|---|---|\n| ✓ | β |";
+        ui.s.chat.turns=vec![json!({"role":"assistant","content":text})];
+        ui.sync(w,cx)
+    }));
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.page, Page::Chat);
+        assert!(s.modal.is_none());
+        assert!(s.field("config").is_empty());
+    });
+}

@@ -1,4 +1,5 @@
 mod conversation;
+mod markdown;
 mod pages;
 mod panels;
 use basalt_desktop::state::list;
