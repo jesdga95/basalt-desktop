@@ -312,7 +312,7 @@ pub(super) fn number_field(input: Entity<Input>, width: f32, bg: u32) -> Div {
     row().w(px(width)).flex_none().h(px(28.)).px(px(8.)).rounded(px(6.)).bg(rgb(bg)).child(input)
 }
 
-pub(super) fn toggle_switch(on: bool) -> Div {
+pub(super) fn toggle_switch(on: bool, saving: bool) -> Div {
     row()
         .w(px(34.))
         .h(px(20.))
@@ -321,7 +321,13 @@ pub(super) fn toggle_switch(on: bool) -> Div {
         .flex_none()
         .bg(rgb(if on { ACCENT } else { 0x2c2e33 }))
         .when(on, |d| d.justify_end())
-        .child(div().size(px(14.)).rounded_full().bg(rgb(if on { 0xffffff } else { 0x9a9ca3 })))
+        .child(
+            div()
+                .size(px(14.))
+                .rounded_full()
+                .bg(rgb(if on { 0xffffff } else { 0x9a9ca3 }))
+                .when(saving, |d| d.debug_selector(|| "saving-switch".into()).child(steps::save_indicator(0x26272c))),
+        )
 }
 
 pub(super) fn dialog_card() -> Div {

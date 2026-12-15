@@ -156,10 +156,50 @@ pub fn status_hexagon(color: u32, width: f32, height: f32) -> impl IntoElement {
     .flex_none()
 }
 
+fn reduce_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+// Keep the control still for fast saves. Only a pending control owns an animation.
+pub(super) fn save_indicator(color: u32) -> impl IntoElement {
+    use std::time::Duration;
+    let still = reduce_motion();
+    let delay = Animation::new(Duration::from_millis(150));
+    let spin = if still {
+        Animation::new(Duration::from_millis(1))
+    } else {
+        Animation::new(Duration::from_millis(850)).repeat()
+    };
+    div().size(px(14.)).flex_none().with_animations("saving", vec![delay, spin], move |d, stage, phase| {
+        d.when(stage == 1, |d| {
+            let turn = if still { 0. } else { phase };
+            d.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        let arc: [_; 25] = std::array::from_fn(|i| {
+                            let a = std::f32::consts::TAU * (turn + i as f32 / 32.);
+                            bounds.center() + point(px(4. * a.sin()), px(-4. * a.cos()))
+                        });
+                        stroke(w, &arc, 1.5, rgb(color), false);
+                    },
+                )
+                .size_full(),
+            )
+        })
+    })
+}
+
 pub(super) fn pulsing_hexagon(color: u32, width: f32, height: f32) -> AnyElement {
     let dot = status_hexagon(color, width, height);
-    #[cfg(target_os = "macos")]
-    if objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+    if reduce_motion() {
         return dot.into_any_element();
     }
     div()

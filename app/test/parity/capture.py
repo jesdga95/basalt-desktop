@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
-from PIL import Image
+from PIL import Image, ImageChops
 
 HERE = Path(__file__).resolve().parent
 APP = HERE.parents[1]
@@ -93,6 +93,27 @@ def screenshot(directory, scene, width, height):
     (directory / f"{width}-{scene}-gpui.json").write_text(json.dumps(bounds))
 
 
+def capture_saving_switch(directory, scene, pending, key, width, height):
+    """A delayed save changes only the thumb inside the chosen switch."""
+    screenshot(directory, pending, width, height)
+    def bounds(name):
+        return json.loads((directory / f"{width}-{name}-gpui.json").read_text())[key]
+    x, y, w, h = bounds(scene)
+    if bounds(pending) != [x, y, w, h]:
+        raise ValueError(f"{key} moved while saving at {width}")
+    with Image.open(directory / f"{width}-{scene}-gpui.png") as idle, Image.open(
+            directory / f"{width}-{pending}-gpui.png") as saving:
+        scale = idle.width / width
+        diff = ImageChops.difference(idle.convert("RGB"), saving.convert("RGB")).getbbox()
+        if not diff:
+            raise ValueError(f"No loading indicator for {key} at {width}")
+        left, top, right, bottom = (v / scale for v in diff)
+        center = y + h / 2
+        if not (x+w-54 <= left < right <= x+w-16 and center-7 <= top < bottom <= center+7
+                and right-left <= 14):
+            raise ValueError(f"Saving {key} changed pixels outside the switch thumb at {width}: {diff}")
+
+
 def capture_release_tooltip(directory, width, height):
     screenshot(directory, "hover-release", width, height)
     bounds = json.loads((directory / f"{width}-hover-release-gpui.json").read_text())
@@ -164,6 +185,11 @@ def capture(reference, directory, cases):
     for scene, width, height in cases:
         print("GPUI", width, scene, flush=True)
         screenshot(directory, scene, width, height)
+        if scene == "settings-api":
+            capture_saving_switch(directory, scene, "saving-api", "share_api", width, height)
+            capture_saving_switch(directory, scene, "saving-key", "share_key", width, height)
+        if scene == "agent-dialog":
+            capture_saving_switch(directory, scene, "saving-agent", "agent-sub", width, height)
         if scene == "config-entry":
             capture_config_review(directory, width, height)
         if scene == "bench-result":

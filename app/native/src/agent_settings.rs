@@ -6,8 +6,11 @@ pub const OUTPUTS: &[(u64, &str)] = &[(4, "4 KB"), (16, "16 KB"), (64, "64 KB"),
 const ROUTE: &str = "/a/v1/settings";
 
 impl State {
+    pub fn agent_saving(&self) -> Option<&str> {
+        self.data("agent-saving").as_str()
+    }
     pub fn agent_settings(&mut self) {
-        if self.data("agent-saving") == true {
+        if self.agent_saving().is_some() {
             return;
         }
         self.modal = Some("agent-settings".into());
@@ -32,7 +35,7 @@ impl State {
         });
     }
     pub fn edit_agent(&mut self, key: &str) {
-        if self.data("agent-saving") == true || self.modal.as_deref() != Some("agent-settings") {
+        if self.agent_saving().is_some() || self.modal.as_deref() != Some("agent-settings") {
             return;
         }
         let value = &self.data(ROUTE)[key];
@@ -74,7 +77,7 @@ impl State {
         self.patch_agent(&key, value)
     }
     pub fn patch_agent(&mut self, key: &str, value: V) {
-        if self.data("agent-saving") == true || !self.data(ROUTE).is_object() {
+        if self.agent_saving().is_some() || !self.data(ROUTE).is_object() {
             return;
         }
         let valid = match key {
@@ -89,7 +92,7 @@ impl State {
         if !valid || !matches!(self.modal.as_deref(), Some("agent-edit" | "agent-settings")) {
             return;
         }
-        self.cache.insert("agent-saving".into(), json!(true));
+        self.cache.insert("agent-saving".into(), json!(key));
         self.error.clear();
         self.request("agent:request", json!(["PATCH",ROUTE,{(key):value}]), |s, r| {
             s.cache.remove("agent-saving");
@@ -106,7 +109,7 @@ impl State {
     }
     pub fn revoke_command(&mut self, id: &str, prefix: &str) {
         if self.modal.as_deref() != Some("agent-settings")
-            || self.data("agent-saving") == true
+            || self.agent_saving().is_some()
             || id.is_empty()
             || prefix.is_empty()
         {
@@ -116,7 +119,7 @@ impl State {
             return;
         }
         self.error.clear();
-        self.cache.insert("agent-saving".into(), json!(true));
+        self.cache.insert("agent-saving".into(), json!("revoke"));
         self.request(
             "agent:request",
             json!(["DELETE",format!("/a/v1/folders/{}/allow",encode(id)),{"prefix":prefix}]),
@@ -168,6 +171,23 @@ mod tests {
         s.revoke_command("a", "cargo test");
         assert_eq!(s.outbox[0]["args"], json!(["DELETE","/a/v1/folders/a/allow",{"prefix":"cargo test"}]));
     }
+    #[test]
+    fn only_the_changed_agent_toggle_is_pending_until_the_reply() {
+        let mut s = settings();
+        s.patch_agent("subagents", json!(false));
+        s.patch_agent("read_agents_md", json!(true));
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.agent_saving(), Some("subagents"));
+        assert_eq!(s.data(ROUTE)["subagents"], true);
+        s.receive(json!({"id":1,"reply":{"ok":false,"error":"Not saved"}}));
+        assert_eq!(s.agent_saving(), None);
+        assert_eq!(s.data(ROUTE)["subagents"], true);
+        s.patch_agent("subagents", json!(false));
+        s.receive(json!({"id":2,"reply":{"ok":true,"value":{"subagents":false}}}));
+        assert_eq!(s.agent_saving(), None);
+        assert_eq!(s.data(ROUTE)["subagents"], false);
+    }
+
     #[test]
     fn unsupported_choices_never_change_settings() {
         let mut s = settings();

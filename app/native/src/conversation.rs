@@ -461,7 +461,7 @@ impl Desktop {
                                 action(
                                     cx,
                                     "think",
-                                    composer_trigger("bulb", "Thinking").child(toggle_switch(on)),
+                                    composer_trigger("bulb", "Thinking").child(toggle_switch(on, false)),
                                     move |s| s.choose_composer("think", if on { "off" } else { "on" }),
                                 )
                                 .debug_selector(|| "thinking-toggle".into()),

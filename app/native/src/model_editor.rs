@@ -84,7 +84,7 @@ fn fields(s: &State, cx: &Cx) -> Div {
                     12.5,
                     DIM,
                 )))
-                .child(toggle_switch(full)),
+                .child(toggle_switch(full, false)),
             move |s| s.choose_setting("kv-pool", if full { "" } else { "full" }),
         ));
     }

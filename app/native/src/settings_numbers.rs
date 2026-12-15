@@ -42,7 +42,7 @@ impl Desktop {
         for key in KEYS {
             if self.s.data(&format!("typing-{key}")) == true
                 || (key == "settings-keep" && self.s.data("settings-busy") == true)
-                || (key == "settings-port" && self.s.data("share-saving") == true)
+                || (key == "settings-port" && self.s.share_saving() == Some("share_port"))
             {
                 continue;
             }

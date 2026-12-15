@@ -23,8 +23,12 @@ fn url_row(cx: &Cx, id: impl Into<ElementId>, name: &str, detail: &str, url: Str
         .child(label(url.clone(), 13., SOFT).font_family("Geist Mono").max_w(px(380.)).truncate())
         .child(copy(cx, id, copy_icon(), url))
 }
-fn toggle(cx: &Cx, key: &'static str, title: &str, hint: &str, on: bool) -> Stateful<Div> {
-    action(cx, key, line(title.to_owned(), hint.to_owned()).child(toggle_switch(on)), move |s| s.toggle_share(key))
+fn toggle(cx: &Cx, saving: Option<&str>, key: &'static str, title: &str, hint: &str, on: bool) -> Stateful<Div> {
+    let row = line(title.to_owned(), hint.to_owned()).child(toggle_switch(on, saving == Some(key)));
+    if saving.is_some() {
+        return row.measure(key, cx).id(key);
+    }
+    action(cx, key, row, move |s| s.toggle_share(key))
 }
 fn expand(cx: &Cx, key: &'static str, title: &'static str, on: bool) -> Stateful<Div> {
     action(
@@ -42,21 +46,24 @@ impl Desktop {
         let sh = s.sharing();
         let Some(on) = sh["share_api"].as_bool() else { return div() };
         let section = col().flex_none().child(heading("API"));
+        let saving = s.share_saving();
         let mut body = rows().child(toggle(
             cx,
+            saving,
             "share_api",
             "Share the API on my network",
             "Apps on other computers can use this server's models through the OpenAI and Anthropic APIs.",
             on,
         ));
-        if s.data("share-saving") == true {
-            body = body.child(steps::pulsing_hexagon(ACCENT, 13., 14.));
-        }
         if !on {
             return section.child(body).child(empty("Only this computer's Basalt app can reach the engine."));
         }
         let port = sh["share_port"].as_u64().unwrap_or_default();
-        body = body.child(line("Port", "Where apps connect").child(self.setting_number("settings-port", 72., cx)));
+        body = body.child(
+            line("Port", "Where apps connect")
+                .when(saving == Some("share_port") && s.modal.is_none(), |d| d.child(steps::save_indicator(SOFT)))
+                .child(self.setting_number("settings-port", 72., cx)),
+        );
         let addresses = list(&sh["addresses"]);
         let url = addresses.first().map(|a| base(text(&a["address"]), port));
         if let Some(u) = &url {
@@ -115,6 +122,7 @@ impl Desktop {
         }
         body = body.child(toggle(
             cx,
+            saving,
             "share_key",
             "Require a key",
             if require { "Apps send the key above." } else { "Apps connect without a key." },
@@ -189,6 +197,7 @@ impl Desktop {
                 row()
                     .justify_end()
                     .gap(px(10.))
+                    .when(self.s.share_saving().is_some(), |d| d.child(steps::save_indicator(SOFT)))
                     .child(button(cx, "Cancel", |s| s.modal = None))
                     .child(button(cx, yes, save)),
             ),

@@ -29,6 +29,9 @@ pub fn examples(url: &str, model: &str, key: Option<&str>) -> [(&'static str, St
 }
 
 impl State {
+    pub fn share_saving(&self) -> Option<&str> {
+        self.data("share-saving").as_str()
+    }
     pub fn sharing(&self) -> &V {
         self.data(ROUTE)
     }
@@ -38,7 +41,7 @@ impl State {
         }
     }
     pub(crate) fn refresh_share(&mut self) {
-        if self.data("share-saving") == true {
+        if self.share_saving().is_some() {
             return;
         }
         let rev = self.data("share-rev").as_u64().unwrap_or_default() + 1;
@@ -51,7 +54,7 @@ impl State {
         });
     }
     pub fn share_port(&mut self) {
-        if self.sharing()["share_api"] != true || self.data("share-saving") == true {
+        if self.sharing()["share_api"] != true || self.share_saving().is_some() {
             return;
         }
         self.fields.insert("share-port", self.sharing()["share_port"].to_string());
@@ -77,20 +80,17 @@ impl State {
             self.error = "The Manager already uses that port.".into();
             return;
         }
-        self.write_share(json!(["PATCH",ROUTE,{"share_port":n}]))
+        self.write_share("share_port", json!(["PATCH",ROUTE,{"share_port":n}]))
     }
     pub fn toggle_share(&mut self, key: &str) {
         if key != "share_api" && !(key == "share_key" && self.sharing()["share_api"] == true) {
             return;
         }
         let Some(on) = self.sharing()[key].as_bool() else { return };
-        self.write_share(json!(["PATCH",ROUTE,{(key):!on}]))
+        self.write_share(key, json!(["PATCH",ROUTE,{(key):!on}]))
     }
     pub fn ask_regenerate(&mut self) {
-        if self.sharing()["share_api"] == true
-            && self.sharing()["share_key"] == true
-            && self.data("share-saving") != true
-        {
+        if self.sharing()["share_api"] == true && self.sharing()["share_key"] == true && self.share_saving().is_none() {
             self.cache.insert("regen-rev".into(), self.data("share-rev").clone());
             self.modal = Some("share-regenerate".into());
         }
@@ -103,16 +103,16 @@ impl State {
         {
             return;
         }
-        self.write_share(json!(["POST", "/m/v1/share/key"]));
+        self.write_share("regenerate", json!(["POST", "/m/v1/share/key"]));
     }
-    fn write_share(&mut self, args: V) {
-        if self.page != Page::Settings || self.data("share-saving") == true {
+    fn write_share(&mut self, key: &str, args: V) {
+        if self.page != Page::Settings || self.share_saving().is_some() {
             return;
         }
         let modal = self.modal.clone();
         let rev = self.data("share-rev").as_u64().unwrap_or_default() + 1;
         self.cache.insert("share-rev".into(), json!(rev));
-        self.cache.insert("share-saving".into(), json!(true));
+        self.cache.insert("share-saving".into(), json!(key));
         self.cache.remove("share-visible");
         self.error.clear();
         self.request("manager:request", args, move |s, r| {
@@ -151,6 +151,27 @@ mod tests {
         s.cache.insert("/m/v1/settings".into(), json!({"port":5555}));
         s
     }
+    #[test]
+    fn toggles_wait_for_confirmation_and_clear_the_pending_switch_on_failure() {
+        let mut s = fixture();
+        s.toggle_share("share_key");
+        s.toggle_share("share_key");
+        s.toggle_share("share_api");
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.share_saving(), Some("share_key"));
+        assert_eq!(s.sharing()["share_key"], true);
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"share_api":true,"share_key":false}}}));
+        assert_eq!(s.share_saving(), None);
+        assert_eq!(s.sharing()["share_key"], false);
+        s.toggle_share("share_api");
+        assert_eq!(s.share_saving(), Some("share_api"));
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":false,"error":"Server unavailable"}}));
+        assert_eq!(s.share_saving(), None);
+        assert_eq!(s.sharing()["share_api"], true);
+        assert_eq!(s.error, "Server unavailable");
+    }
+
     #[test]
     fn only_valid_ports_send_one_patch_and_reject_stale_reads() {
         let mut s = fixture();

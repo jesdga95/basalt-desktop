@@ -30,6 +30,8 @@ fn main() {
         }));
         let mut ui = desktop::Desktop::build(w, cx);
         let initial = match scene.as_str() {
+            "saving-api" | "saving-key" => "settings-api",
+            "saving-agent" => "agent-dialog",
             "bench-style" => "bench-result",
             "hover-release" => "engine-versions",
             "multiline" => "long",
@@ -91,7 +93,7 @@ fn main() {
             });
         }
         #[cfg(target_os = "macos")]
-        if initial == "bench-result" {
+        if scene.starts_with("saving-") || initial == "bench-result" {
             let mut switch = (scene == "bench-style").then(|| {
                 let data: Value = serde_json::from_slice(
                     &std::fs::read(dir.join(format!("{width}-bench-result-electron.json"))).unwrap(),
@@ -101,8 +103,7 @@ fn main() {
                 let center = |i: usize| rect[i].as_f64().unwrap() + rect[i + 2].as_f64().unwrap() / 2.;
                 (center(0), center(1))
             });
-            // An occluded test window can keep presenting its first frame even
-            // after its asynchronous card render. Ask AppKit to present it.
+            // Ask AppKit to present later frames even if the test window is occluded.
             let height = height.parse::<f64>().unwrap();
             cx.spawn(async move |_, _| {
                 for _ in 0..15 {
@@ -122,6 +123,12 @@ fn main() {
         }
         ui.transcripts[1].scroll_to_bottom();
         ui.sync(w, cx);
+        match scene.as_str() {
+            "saving-api" => ui.s.toggle_share("share_api"),
+            "saving-key" => ui.s.toggle_share("share_key"),
+            "saving-agent" => ui.s.patch_agent("subagents", Value::Bool(false)),
+            _ => (),
+        }
         ui
     });
 }

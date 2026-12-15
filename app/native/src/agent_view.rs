@@ -69,9 +69,12 @@ impl Desktop {
             };
         let toggle = |key: &'static str, id: &'static str, title: &'static str, hint: &'static str| {
             let on = st[key] == true;
-            action(cx, id, item(title, hint).hover(|d| d.bg(rgb(HOVER))).child(toggle_switch(on)), move |s| {
-                s.patch_agent(key, json!(!on))
-            })
+            let saving = s.agent_saving();
+            let row = item(title, hint).child(toggle_switch(on, saving == Some(key)));
+            if saving.is_some() {
+                return row.measure(id, cx).id(id);
+            }
+            action(cx, id, row.hover(|d| d.bg(rgb(HOVER))), move |s| s.patch_agent(key, json!(!on)))
         };
         let mut hint = "Added to the agent's prompt in every chat".to_string();
         if let Some(line) = text(&st["system_prompt"]).trim().lines().next() {
@@ -161,7 +164,7 @@ impl Desktop {
     pub(super) fn agent_dialog(&self, mode: &str, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
         let prompt = mode == "agent-edit" && s.data("agent-key") == "system_prompt";
-        let busy = s.data("agent-saving") == true;
+        let busy = s.agent_saving().is_some();
         let card = col()
             .w(px(640.))
             .max_w(relative(0.92))
