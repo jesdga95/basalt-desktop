@@ -197,6 +197,30 @@ fn write_sparse(path: &Path, size: u64, parts: &[(u64, Vec<u8>)]) -> Result<(), 
     use std::io::{Seek, SeekFrom, Write};
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut f = std::fs::File::create(path).map_err(err)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::{Ioctl::FSCTL_SET_SPARSE, IO::DeviceIoControl};
+
+        // NTFS reserves the full file on extension unless it is marked sparse first.
+        let mut returned = 0;
+        // SAFETY: the file owns this synchronous handle and the operation needs no buffers.
+        let ok = unsafe {
+            DeviceIoControl(
+                f.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(err(std::io::Error::last_os_error()));
+        }
+    }
     f.set_len(size).map_err(err)?;
     for (at, bytes) in parts {
         f.seek(SeekFrom::Start(*at)).map_err(err)?;
