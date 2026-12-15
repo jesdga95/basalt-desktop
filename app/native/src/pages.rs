@@ -140,6 +140,7 @@ impl Desktop {
         let s = &self.s;
         match mode {
             "engine-keep" | "remove-setting" => self.preference_dialog(mode, cx),
+            "cache-limit" | "clear-cache" => self.cache_dialog(mode, cx),
             "model-fit" => self.fit_dialog(),
             "cancel-pack" => {
                 let file = text(&s.data("cancel-pack")["file"]);

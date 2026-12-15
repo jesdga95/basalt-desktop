@@ -81,6 +81,12 @@ fn local_machine_to_approval() {
     assert_eq!(s.data("listing")["path"], s.data("/m/v1/settings")["model_dirs"][0]["path"]);
     s.confirm_picker();
     wait(&mut s, "confirm fixture models folder", |s| s.modal.is_none() && s.notice == "Models folder changed.");
+    s.edit_limit("conversation-cache-mib");
+    s.fields.insert("cache-limit", "512".into());
+    s.review_limit();
+    wait(&mut s, "conversation cache draft validation", |s| s.data("check")["valid"].is_boolean());
+    assert!(text(&s.data("check")["diff"]).contains("conversation-cache-mib"));
+    assert!(!text(&s.config["text"]).contains("conversation-cache-mib"));
     s.edit_config(text(&s.config["text"]).to_owned());
     s.check_config();
     wait(&mut s, "config validation", |s| s.data("check")["valid"] == true);

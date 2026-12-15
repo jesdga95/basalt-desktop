@@ -47,6 +47,7 @@ struct Desktop {
     inputs: HashMap<&'static str, Entity<Input>>,
 }
 const FIELDS: &[(&str, &str)] = &[
+    ("cache-limit", "MiB"),
     ("engine-keep", "0 to 50"),
     ("model-context", "Default"),
     ("address", "192.168.1.40 or server.local"),
@@ -185,6 +186,7 @@ impl Desktop {
                         "query" => ui.s.open_result(ui.s.search.selected),
                         "filter" => ui.s.picker_enter(),
                         "path" => ui.s.browse(ui.s.field(key).into()),
+                        "cache-limit" => ui.s.review_limit(),
                         "engine-keep" => ui.s.save_keep(),
                         "model-context" => ui.s.save_model(),
                         "config" => ui.s.check_config(),

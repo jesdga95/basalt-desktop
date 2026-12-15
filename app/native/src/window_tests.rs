@@ -498,3 +498,22 @@ fn salty_panel_has_its_own_composer_and_reset_keeps_the_project(cx: &mut TestApp
         })
     });
 }
+
+#[gpui::test]
+fn cache_limit_opens_the_config_for_review(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Settings);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.config = json!({"text":"{}"});
+            ui.s.edit_limit("conversation-cache-mib");
+            ui.sync(w, cx)
+        })
+    });
+    cx.simulate_keystrokes("cmd-a 5 1 2 enter");
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.modal.as_deref(), Some("config"));
+        assert!(s.field("config").contains("512"));
+        assert_eq!(s.config["text"], "{}");
+    });
+}

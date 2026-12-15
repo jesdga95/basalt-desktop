@@ -1,4 +1,5 @@
 pub mod approvals;
+pub mod cache_settings;
 pub mod changes;
 pub mod chat;
 pub mod checks;

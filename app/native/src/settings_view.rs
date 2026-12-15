@@ -30,6 +30,7 @@ impl Desktop {
                     s.go(Page::Engine)
                 },
             )))
+            .child(self.cache_section(cx))
             .child(head("Configuration"))
             .child(line("basalt_config.json", text(&s.config["path"]).to_owned()).child(button(
                 cx,
@@ -239,6 +240,74 @@ impl Desktop {
                         s.removal = None
                     }))
                     .child(button(cx, yes, State::confirm_removal)),
+            ),
+        )
+    }
+}
+
+impl Desktop {
+    fn cache_section(&self, cx: &Cx) -> Div {
+        use basalt_desktop::cache_settings::{LIMITS, summary, usage};
+        let s = &self.s;
+        let mut d = section().child(head("Conversation cache"));
+        match s.cache_config() {
+            Ok(cfg) => {
+                for (key, title) in LIMITS {
+                    d = d.child(
+                        line(title, summary(&cfg, key))
+                            .child(action(cx, key, control("", "Edit"), move |s| s.edit_limit(key))),
+                    )
+                }
+            }
+            Err(e) => d = d.child(label(e, 14., SOFT)),
+        }
+        let running = s.server["state"] == "running";
+        let dirs = list(&s.data("/m/v1/storage")["conversations"]);
+        d.child(
+            line("In use", if running { usage(&s.frame) } else { "RAM usage appears while the engine runs.".into() })
+                .child(label(format!("{} on disk", bytes(s.cache_size())), 14., SOFT)),
+        )
+        .children(dirs.iter().map(|v| line(text(&v["path"]).to_owned(), bytes(number(&v["bytes"])))))
+        .when(running || dirs.iter().any(|v| number(&v["files"]) > 0.), |d| {
+            d.child(row().child(button(cx, "Clear the conversation cache", State::ask_clear_cache)))
+        })
+    }
+    pub fn cache_dialog(&self, mode: &str, cx: &Cx) -> (String, Div) {
+        let s = &self.s;
+        let mut d = section();
+        let (title, yes, act): (&str, &'static str, fn(&mut State)) = if mode == "cache-limit" {
+            let title = basalt_desktop::cache_settings::LIMITS
+                .iter()
+                .find(|(k, _)| s.data("cache-key") == *k)
+                .map_or("Cache limit", |(_, t)| *t);
+            d = d
+                .child(label(
+                    "Enter MiB or 0 to turn it off. Review and save the config to apply the change.",
+                    14.,
+                    SOFT,
+                ))
+                .child(self.field("cache-limit"));
+            (title, "Review config", State::review_limit)
+        } else {
+            let effect = if s.server["state"] == "running" { " and restarts the engine" } else { "" };
+            d = d.child(label(
+                format!(
+                    "This removes {} of cached conversations{effect}. Chats are kept. Their next answer starts cold.",
+                    bytes(s.cache_size())
+                ),
+                14.,
+                FG,
+            ));
+            ("Clear the conversation cache?", "Clear", State::confirm_clear_cache)
+        };
+        (
+            title.into(),
+            d.child(
+                row()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(button(cx, "Cancel", |s| s.modal = None))
+                    .child(button(cx, yes, act)),
             ),
         )
     }
