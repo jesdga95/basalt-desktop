@@ -657,7 +657,7 @@ mod tests {
     fn remote(body: &[u8]) -> RemoteFile {
         RemoteFile {
             file: "Q-NVFP4.basalt".into(),
-            size: SIZE,
+            size: body.len() as u64,
             sha256: hex::encode(Sha256::digest(body)),
             revision: "r".into(),
         }
@@ -665,16 +665,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_stub_holds_the_planned_sections_and_holes_for_the_weights_and_is_made_once() {
-        let body = pack(&secs(), SIZE);
+        // APFS can allocate all of a small file on the first few writes. Leave a
+        // realistic gap between the experts and their layout, even on a Mac.
+        let mut sections = secs();
+        let gap = 32 << 20;
+        for (name, at, len) in &mut sections {
+            match *name {
+                "experts" => *len += gap,
+                "experts.layout" | "meta" => *at += gap,
+                _ => {}
+            }
+        }
+        let size = SIZE + gap;
+        let body = pack(&sections, size);
         let asked = Arc::new(Mutex::new(Vec::new()));
         let url = serve(body.clone(), asked.clone(), None).await;
         let cache = tempfile::tempdir().unwrap();
         let path = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap();
         assert!(path.starts_with(cache.path()));
         let got = std::fs::read(&path).unwrap();
-        assert_eq!(got.len() as u64, SIZE, "the stub has the pack's size");
+        assert_eq!(got.len() as u64, size, "the stub has the pack's size");
         let mut want = vec![(0u64, 65536u64)];
-        for (name, off, n) in secs() {
+        for (name, off, n) in sections {
             let (a, b) = (off as usize, (off + n) as usize);
             if name == "dense" || name == "experts" {
                 assert!(got[a..b].iter().all(|&x| x == 0), "{name} is a hole");
@@ -687,7 +699,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            assert!(std::fs::metadata(&path).unwrap().blocks() * 512 < SIZE / 2, "the weights take no disk");
+            assert!(std::fs::metadata(&path).unwrap().blocks() * 512 < size / 2, "the weights take no disk");
         }
         // asked again: the stub is there, nothing is fetched
         let again = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap();
