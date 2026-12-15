@@ -317,7 +317,7 @@ impl Desktop {
         for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
             clock.observe(&mut self.s, index == 1);
         }
-        self.sync_file(cx);
+        self.sync_file(w.scale_factor(), cx);
         self.sync_toast(cx);
         let hint = if self.s.project.changes.drafting { "Writing a message" } else { "Commit message" };
         self.inputs["commit"].update(cx, |i, cx| i.placeholder(hint, cx));

@@ -7,6 +7,10 @@ pub fn panel_width(compact: bool) -> f32 {
     if compact { 360. } else { 400. }
 }
 
+pub(super) fn preview_width(compact: bool) -> f32 {
+    panel_width(compact) - 44.
+}
+
 pub fn svg_file(s: &State) -> bool {
     s.field("view-path").rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
 }
@@ -82,7 +86,7 @@ impl Desktop {
                 self.conversation(true, height, cx),
             ),
             Panel::Files if !s.data("viewer").is_null() => {
-                (self.file_header(header, cx), self.viewer(width, height, cx))
+                (self.file_header(header, cx), self.viewer(compact, height, cx))
             }
             Panel::Files => {
                 let folder = text(&s.chat.folder["name"]);
@@ -179,7 +183,7 @@ impl Desktop {
             })
     }
 
-    fn viewer(&self, width: f32, height: f32, cx: &Cx) -> Div {
+    fn viewer(&self, compact: bool, height: f32, cx: &Cx) -> Div {
         let s = &self.s;
         let v = s.data("viewer");
         let area = col().flex_1().min_h_0().px(px(10.)).pb(px(12.));
@@ -203,7 +207,7 @@ impl Desktop {
                     Some(Err(e)) => return message(area, format!("Could not preview this image. {e}")),
                     None => return area,
                 };
-                let fitted = picture.fitted(width - 44., height - 52. - 44. - 12. - 24. - 19.375 - 8., 2.);
+                let fitted = picture.fitted(preview_width(compact), height - 52. - 44. - 12. - 24. - 19.375 - 8., 2.);
                 let meta = format!("{} × {} px · {}", picture.width, picture.height, file_size(picture.bytes as f64));
                 let tile = div()
                     .relative()

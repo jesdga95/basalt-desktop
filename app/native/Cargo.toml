@@ -48,6 +48,13 @@ sha2 = "0.11"
 [profile.dev]
 debug = 0
 
+# Pixel filters run once per output pixel, even in development builds.
+[profile.dev.package.resvg]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
 [dev-dependencies]
 gpui = { version = "0.2.2", features = ["test-support"] }
 
