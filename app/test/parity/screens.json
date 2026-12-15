@@ -23,6 +23,7 @@
   ["agent","Agent settings","Limits, timeout, instructions, subagents, allowed commands, save, cancel"],
   ["models","Models","Catalog, local, grouping, filtering, detail, fit, load, unload, menus, delete, empty, errors"],
   ["download","Downloads","Start, pending, progress, pause, resume, cancel, failure, retry, completed"],
+  ["fit-details","Model fit","GPU and host memory, compact multi-card breakdown, KV limits"],
   ["model-settings","Model settings","Context, quantization, cache, devices, plan, fit, validation, save, cancel"],
   ["benchmark","Benchmarks","Options, run, cancel, progress, errors, speeds, results, share card"],
   ["engine","Engine","Stopped, starting, loading, running, requests, slots, charts, GPU, CPU, stop, sleep, unload, errors"],

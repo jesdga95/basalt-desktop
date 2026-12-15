@@ -1,6 +1,9 @@
 const {app, BrowserWindow, ipcMain, protocol}=require("electron")
 const fs=require("node:fs"), path=require("node:path"), assert=require("node:assert/strict")
 const fixture=require("./fixture.cjs"), measure=require("./measure.cjs"), scenes=require("./scenes.json"), anchors=require("./anchors.json")
+const settings=require("./settings.cjs")
+Object.assign(scenes,settings.scenes)
+Object.assign(anchors,settings.anchors)
 const dir=process.env.PARITY_DIR, root=process.env.ELECTRON_APP
 app.setPath("userData",process.env.PARITY_PROFILE)
 app.dock.hide()
@@ -37,6 +40,8 @@ async function capture(width,height) {
   async function shot(name) {
     await wait(visible(scenes[name][1]))
     await run("document.fonts.ready.then(()=>Promise.all([...document.images].filter(i=>i.offsetWidth).map(i=>i.decode()))).then(()=>true)")
+    // Hidden windows may return the old surface on the first capture after navigation or a scroll.
+    await wc.capturePage()
     await pause(200)
     const data=await run("("+measure.toString()+")("+JSON.stringify(anchors)+")")
     assert.deepEqual([data.width,data.height],[width,height])
@@ -46,12 +51,38 @@ async function capture(width,height) {
     console.log(width,name,data.nodes.length)
   }
   for(const scene of Object.keys(fixture.pages)){
+    if(process.env.PARITY_SETTINGS_ONLY && !scene.startsWith("settings-"))continue
+    if(process.env.PARITY_DIALOGS_ONLY && !/^(model-dialog-|fit-dialog-|engine-versions|engine-download|agent-dialog)/.test(scene))continue
     if(process.env.PARITY_BENCH_ONLY && scene!=="models-catalog")continue
     events.length=0
     await win.loadFile(path.join(root,"dist/index.html"),{query:{scene}})
-    await click(scene.startsWith("models-")?"[data-go=models]":"[data-go=engine]")
-    if(scene==="engine-versions")await click("[data-versions]")
+    if(scene.startsWith("settings-")){
+      await click("#cog")
+      const offset=fixture.pages[scene].scroll
+      if(offset){
+        await wait(visible(".s-support .supportcard"))
+        await run("document.querySelector('.s-top').closest('.scroll').scrollTop="+offset)
+        events.push({scroll:offset})
+      }
+    }else if(scene.startsWith("agent-dialog")){
+      await click("#view [data-plus]")
+      await click('[data-pm="agent"]')
+      if(scene.endsWith("-menu"))await click('[data-as="command_timeout_s"]')
+    }else if(scene.startsWith("model-dialog-")||scene.startsWith("fit-dialog-")){
+      await click("[data-go=models]")
+      if(!scene.endsWith("-loading"))await wait(visible(".mrow .mfit:not(.wait)"))
+      await click(scene.startsWith("fit-dialog-")?"[data-fit]":"[data-msettings]")
+      if(scene.endsWith("-menu"))await click('[data-open="kv"]')
+    }else{
+      await click(scene.startsWith("models-")?"[data-go=models]":"[data-go=engine]")
+      if(["engine-versions","engine-download"].includes(scene))await click("[data-versions]")
+    }
     await shot(scene)
+    if(scene==="engine-versions"){
+      await click('[data-switch="v0.7.1"]')
+      await shot("switch-dialog")
+      await click("[data-dno]")
+    }
     if(scene==="models-catalog"){
       await run("localStorage.removeItem('basalt.bench')")
       await click("[data-bench]")
@@ -76,7 +107,7 @@ async function capture(width,height) {
       }
     }
   }
-  if(process.env.PARITY_BENCH_ONLY){win.destroy();return}
+  if(process.env.PARITY_BENCH_ONLY||process.env.PARITY_SETTINGS_ONLY||process.env.PARITY_DIALOGS_ONLY){win.destroy();return}
   events.length=0
   await win.loadFile(path.join(root,"dist/index.html"))
   await click("[data-chat]")

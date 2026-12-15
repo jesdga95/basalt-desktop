@@ -20,7 +20,7 @@ fn replay_server_pages(cx: &mut TestAppContext) {
             });
             win.run_until_parked();
         };
-        let click = |win: &mut VisualTestContext, scene: &str, name: &str| {
+        let click = |win: &mut VisualTestContext, scene: &str, name: &'static str| {
             let path = dir.join(format!("{width}-{scene}-electron.json"));
             let reference: V = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             let r = &reference["anchors"][name];
@@ -28,7 +28,11 @@ fn replay_server_pages(cx: &mut TestAppContext) {
             assert!(at(1) < px(height as f32), "{width} {name} is off screen");
             // The test font can wrap the retention policy onto a second line.
             // Replay relative to the list. The real-window audit checks its absolute position.
-            let dy = if scene == "engine-versions" {
+            let dy = if scene == "agent-dialog" {
+                // Each hint can wrap independently in the test font. Keep the
+                // measured x and replay at the row's actual vertical offset.
+                win.debug_bounds(name).unwrap().top() - px(r[1].as_f64().unwrap() as f32)
+            } else if scene == "engine-versions" {
                 win.debug_bounds("engine-versions").unwrap().top()
                     - px(reference["anchors"]["engine-versions"][1].as_f64().unwrap() as f32)
             } else {
@@ -40,6 +44,56 @@ fn replay_server_pages(cx: &mut TestAppContext) {
         let expect_modal = |win: &mut VisualTestContext, name: &str, modal: Option<&str>| {
             win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), modal, "{width} {name}"));
         };
+        load(win, "engine-versions");
+        let refresh = win.debug_bounds("engine-refresh-versions").expect("refresh").center();
+        win.simulate_click(refresh, Default::default());
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert_eq!(s.outbox.last().unwrap()["args"], json!(["GET", "/m/v1/engine/releases?refresh=true"]));
+            assert_eq!(s.data("versions-loading"), true);
+        });
+        load(win, "switch-dialog");
+        click(win, "switch-dialog", "switch-cancel");
+        expect_modal(win, "cancel switch", None);
+        win.update(|_, app| assert!(view.read(app).s.outbox.is_empty()));
+        load(win, "model-dialog-4");
+        click(win, "model-dialog-4", "ms-gpu");
+        win.update(|_, app| assert_eq!(view.read(app).s.data("field-menu"), "gpu"));
+        let choice = win.debug_bounds("ms-gpu-choice-2").expect("third card").center();
+        win.simulate_click(choice, Default::default());
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert_eq!(s.data("field-menu"), "gpu");
+            assert_eq!(s.selected_cards(), ["0", "1", "3"]);
+            assert_eq!(s.outbox.last().unwrap()["args"][1], "/m/v1/models/fit");
+        });
+        win.simulate_keystrokes("escape");
+        expect_modal(win, "close cards menu", Some("model-settings"));
+        win.simulate_keystrokes("escape");
+        expect_modal(win, "close settings", None);
+        load(win, "model-dialog-update");
+        click(win, "model-dialog-update", "ms-update");
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert_eq!(s.page, Page::Engine);
+            assert_eq!(s.data("show-versions"), true);
+        });
+        load(win, "agent-dialog");
+        click(win, "agent-dialog", "agent-timeout");
+        win.update(|_, app| assert_eq!(view.read(app).s.data("field-menu"), "command_timeout_s"));
+        win.simulate_keystrokes("escape");
+        expect_modal(win, "close agent dropdown", Some("agent-settings"));
+        click(win, "agent-dialog", "agent-output");
+        let choice = win.debug_bounds("agent-output-choice-2").expect("64 KB").center();
+        win.simulate_click(choice, Default::default());
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert!(s.data("field-menu").is_null());
+            assert_eq!(s.outbox.last().unwrap()["args"], json!(["PATCH","/a/v1/settings",{"command_output_kb":64}]));
+        });
         for (scene, name, dialog) in [
             ("engine-starting", "engine-cancel", "engine-confirm"),
             ("engine-versions", "engine-switch-2", "switch"),

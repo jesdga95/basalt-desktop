@@ -56,3 +56,28 @@ module.exports = {
   "engine-doctor":{...stopped("stopped"),answers:{...stopped("stopped").answers,"/m/v1/engine/doctor":doctor}},
   "engine-versions":{...stopped("stopped"),answers:{...stopped("stopped").answers,"/m/v1/hardware":null}},
 }
+
+// Model dialogs exercise both presentations of the same plan, including hosts with many GPUs.
+function dialogPage(count, variant) {
+  const gpus = Array.from({length:Math.max(2,count)},(_,index)=>({...hardware.gpus[index%2],index}))
+  const entry={alias:"qwen4",model:local[0].path,kv:"int8","max-context":1048576,gpu:Array.from({length:count},(_,i)=>i).join(","),...(count>1?{"gpu-mode":"peer"}:{})}
+  const cards=gpus.slice(0,count).map((g,i)=>({...card,visible:i,device:i,total:g.vram_mib*1024**2,free:(g.vram_mib-1024)*1024**2,
+    role:i?"peer":"main",used:(i?10:20)*gib,weights:(i?4:12)*gib,kv:{...card.kv,full:6*gib,bytes:2*gib},
+    experts:{count:6,full:5,bytes:2*gib},reclaimed:i?0:21*gib}))
+  const plan={...fits[models[0].id],entry,cards:gpus.map((g,visible)=>({...g,visible})),
+    kv:{default:"fp16",supported:["fp16","int8","nvfp4","k8v4","k8v5"],experimental:["k8v5"]},
+    memory:{...fits[models[0].id].memory,verdict:"ram",cards,experts:{total:12*count},
+      host:{total:18*gib,available:95*gib,experts:6*count,expert_bytes:17*gib,pinned:gib,ple:0,ple_mode:"ssd"},
+      largest_context:{fp16:{starts:1048576,fits:493568},int8:{starts:1048576,fits:898048},k8v4:{starts:1048576,fits:1048576}}}}
+  const answer=variant==="update"?legacy[models[0].id]:variant==="refused"?{error:"gpu-mode peer: gpu names one card"}:plan
+  return {...base,measuring:variant==="loading",answers:{...answers,"/m/v1/hardware":{...hardware,gpus},"/m/v1/config":{text:JSON.stringify({models:[entry]})}},
+    fits:{...fits,[models[0].id]:answer}}
+}
+for(const n of [1,2,4,8]){
+  module.exports["model-dialog-"+n]=dialogPage(n)
+  module.exports["fit-dialog-"+n]=dialogPage(n)
+}
+for(const state of ["loading","update","refused","menu"])module.exports["model-dialog-"+state]=dialogPage(1,state)
+module.exports["engine-download"]={...module.exports["engine-versions"],transfer:{id:"engine-v0.7.1",type:"job",state:"running",step:"download",total:100,done:42}}
+module.exports["agent-dialog"]=base
+module.exports["agent-dialog-menu"]=base

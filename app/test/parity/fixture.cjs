@@ -5,7 +5,7 @@ const chats = [chat,
   {...chat,id:"notes",title:"Review the model settings for the shared GPU server"},
   {...chat,id:"planning",title:"Plan the next release",updated:chat.updated-86400000},
   {...chat,id:"setup",title:"Set up the workspace",updated:chat.updated-7*86400000}]
-const machines = [machine,{id:"local",kind:"local",name:"This Mac"},{id:"lab",kind:"ssh",name:"Lab server"}]
+const machines = [machine,{id:"local",kind:"local",name:"This Mac",fingerprint:"b".repeat(64)},{id:"lab",kind:"ssh",sshTarget:"lab.local",name:"Lab server",fingerprint:"c".repeat(64)}]
 const peeks = {local:{state:"stopped"},lab:{state:"offline"}}
 const question = "How is my server doing?"
 const reply = "The engine is running and the model is ready. You can start a conversation."
@@ -13,6 +13,7 @@ const exchange = [{role:"user",content:question},{role:"assistant",content:reply
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="400"><rect width="480" height="400" fill="#fff0d8"/><circle cx="120" cy="140" r="80" fill="#ff5522"/><circle cx="360" cy="140" r="80" fill="#1188ff"/><text x="60" y="310" font-family="Arial" font-size="36" fill="#223344">Red and blue</text></svg>'
 const path = "/a/v1/folders/demo"
 const answers = {
+  "/a/v1/settings":{tool_rounds:0,subagent_rounds:12,command_timeout_s:300,command_output_kb:16,subagents:true,subagents_edit:false,read_agents_md:true,system_prompt:""},
   "/m/v1/server":{state:"running"}, "/m/v1/config":{text:'{"models":[{"alias":"demo","model":"/models/demo.basalt"}]}'},
   "/m/v1/models":{catalog:{models:[]},local:[],paused:[]}, "/m/v1/recommend":{setups:[]}, "/m/v1/speeds":{speeds:[]},
   "/m/v1/engine/releases":[], "/m/v1/engine/doctor":{checks:[]}, "/m/v1/hardware":{gpus:[]},
@@ -62,5 +63,5 @@ const benchmark = {
   rows:{conv:{tps:92.5,n:1150,est:false},struct:{tps:120.2,n:7100,est:false},
     prose:{tps:84.6,n:1200,est:false},prefill:{tps:12345,n:16700,est:false}}
 }
-module.exports = {benchmark,pages:require("./server-pages.cjs"),entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"},reasoning:{default_effort:"high",supported_efforts:["max","xhigh","high","medium","low","minimal","none"]}}]},exchange,
+module.exports = {benchmark,pages:{...require("./server-pages.cjs"),...require("./settings.cjs").pages},entryReply,wholeReply,activity,machine,machines,peeks,answers,dirty,frame:{engine:{model:"demo"},models:[{id:"demo",status:{value:"loaded"},reasoning:{default_effort:"high",supported_efforts:["max","xhigh","high","medium","low","minimal","none"]}}]},exchange,
   long:Array.from({length:12},(_,i)=>[{role:"user",content:question+" "+(i+1)},exchange[1]]).flat()}

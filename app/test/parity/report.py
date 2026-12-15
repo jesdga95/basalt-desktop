@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
 from functools import cache
 from xml.etree import ElementTree
 from PIL import Image, ImageChops, ImageCms, ImageOps
@@ -14,6 +15,9 @@ OUT = HERE.parents[2] / ".parity"
 SCREENS = json.loads((HERE / "screens.json").read_text())
 SCENES = json.loads((HERE / "scenes.json").read_text())
 ANCHORS = json.loads((HERE / "anchors.json").read_text())
+SETTINGS = json.loads(subprocess.check_output(["node", "-p", "JSON.stringify(require('./settings.cjs'))"], cwd=HERE))
+SCENES.update(SETTINGS["scenes"])
+ANCHORS.update(SETTINGS["anchors"])
 
 
 def read(path, default):
@@ -48,8 +52,18 @@ def icon_names():
 SERVER_SCREENS = ("engine", "models", "doctor", "versions")
 
 
+DIALOGS = {"model-settings": "ms", "fit-details": "fit", "agent": "agent"}
+
+
+def dialog_prefix(screen, anchors):
+    return "switch" if "switch-dialog" in anchors else DIALOGS.get(screen)
+
+
 def screen_box(screen, ref):
     a = ref["anchors"]
+    if prefix := dialog_prefix(screen, a):
+        x,y,w,h = a[prefix+"-dialog"]
+        return (max(0,x-12),max(0,y-12),min(ref["width"],x+w+12),min(ref["height"],y+h+12))
     if "zoom-image" in a:
         return (0, 0, ref["width"], ref["height"])
     if screen == "benchmark":
@@ -197,8 +211,9 @@ def inspect(folder, scene, width, height):
     names = icon_names()
     icons, controls = [], []
     zoom = "zoom-image" in ref["anchors"]
+    prefix = dialog_prefix(screen, ref["anchors"])
     for node in ref["nodes"]:
-        if screen == "benchmark":
+        if screen == "benchmark" or prefix:
             # The dimmed page underneath still has buttons and icons in the DOM.
             ancestor = node
             while ancestor.get("parent") is not None and ancestor["attrs"].get("role") != "dialog":
@@ -226,7 +241,9 @@ def inspect(folder, scene, width, height):
     for name in ANCHORS:
         if (screen == "benchmark") != (name.startswith(("bench-", "card-")) or name.endswith("-card")):
             continue
-        if screen in SERVER_SCREENS and name not in ("top","Salty","add-file") and not name.startswith(("page-","engine-","models-","model-")):
+        if prefix and not (name.startswith(prefix+"-") or name == "ms-menu"):
+            continue
+        if not prefix and screen in SERVER_SCREENS and name not in ("top","Salty","add-file") and not name.startswith(("page-","engine-","models-","model-")):
             continue
         if zoom and name != "zoom-image":
             continue
@@ -287,9 +304,12 @@ def report(folder, cases):
             check_sidebar(entry)
     for entry in by_screen.get("benchmark", []):
         check_benchmark(entry)
-    for screen in SERVER_SCREENS:
+    for screen in (*SERVER_SCREENS, *DIALOGS):
         for entry in by_screen.get(screen, []):
-            check_server_page(entry)
+            if screen in DIALOGS or entry["scene"] == "switch-dialog":
+                check_dialog(entry)
+            else:
+                check_server_page(entry)
     for entry in by_screen.get("salty", []):
         check_salty(entry)
 
@@ -320,6 +340,33 @@ def check_benchmark(case):
         raise ValueError(f"{case['path']} differs at {sorted(errors)}")
 
 
+def check_dialog(case):
+    scene = case["scene"]
+    if scene.startswith("model-dialog"):
+        required = {"ms-dialog", "ms-head", "ms-form", "ms-context", "ms-quick", "ms-plan", "ms-cancel", "ms-save"}
+        if scene.endswith(("loading", "refused", "update")):
+            required.add("ms-empty")
+            if scene.endswith("update"):
+                required.add("ms-update")
+        else:
+            required.update(("ms-bar", "ms-legend", "ms-verdict", "ms-gpu", "ms-kv", "ms-note"))
+        if scene.endswith(("-2", "-4", "-8")):
+            required.add("ms-mode")
+    elif scene.startswith("fit-dialog"):
+        required = {"fit-dialog", "fit-heading", "fit-verdict", "fit-bars", "fit-legend", "fit-kv"}
+    elif scene.startswith("agent-dialog"):
+        required = {"agent-dialog", "agent-heading", "agent-body", "agent-tool", "agent-timeout", "agent-output",
+                    "agent-sub", "agent-edit", "agent-round", "agent-prompt"}
+    else:
+        required = {"switch-dialog", "switch-heading", "switch-summary", "switch-cancel", "switch-confirm"}
+    if scene.endswith("menu"):
+        required.add("ms-menu")
+    errors = required.difference(case["anchors"])
+    errors.update(k for k,v in case["anchors"].items() if v["delta"] is None or v["delta"] > 1)
+    if errors:
+        raise ValueError(f"{case['path']} differs at {sorted(errors)}")
+
+
 def check_server_page(case):
     scene = case["scene"]
     required = {"top", "Salty", "page-title", "page-sub"}
@@ -335,7 +382,7 @@ def check_server_page(case):
             required.update(["model-bench-0","model-use-1","model-get-2","model-cancel-3","model-6"])
     else:
         required.update(["engine-actions","engine-version-toggle","engine-config","engine-log"])
-        if scene != "engine-versions":
+        if scene not in ("engine-versions", "engine-download"):
             required.add("engine-hardware")
         if scene in ("engine-running","engine-experts","engine-idle","engine-asleep"):
             required.update(["engine-stats","engine-stop",*(f"engine-detail-{i}" for i in range(3))])
@@ -347,6 +394,15 @@ def check_server_page(case):
             required.update(["engine-status",{"engine-empty":"engine-models","engine-starting":"engine-cancel"}.get(scene,"engine-start")])
         if scene == "engine-versions":
             required.update(["engine-versions","engine-switch-1","engine-switch-2","engine-previous"])
+        if scene == "engine-download":
+            required.update(("engine-versions", "engine-version-2", "engine-progress", "engine-progress-fill"))
+            names = ("engine-version-2", "engine-progress", "engine-progress-fill")
+            row, track, fill = (case["anchors"].get(k, {}).get("gpui") for k in names)
+            if row and track and fill:
+                x,y,w,h = row
+                a,b,c,d = track
+                if not (x < a < a+c < x+w and y < b < b+d < y+h and 0 < fill[2] <= c):
+                    raise ValueError(f"{case['path']} progress outside version row")
         if scene == "engine-doctor":
             required.update(["engine-checks","engine-check-0","engine-check-1"])
     errors = required.difference(case["anchors"])

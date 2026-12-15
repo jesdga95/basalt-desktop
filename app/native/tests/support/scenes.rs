@@ -37,7 +37,12 @@ fn server_page(s: &mut State, f: &Value, scene: &str) {
     if let Some(id) = page["transfer"]["id"].as_str() {
         s.transfers.active.insert(id.into(), page["transfer"].clone());
     }
-    s.cache.insert("show-versions".into(), json!(scene == "engine-versions"));
+    if scene.starts_with("settings-") {
+        s.page = Page::Settings;
+        s.cache.extend(a.as_object().unwrap().clone());
+        s.fields.insert("settings-draft", text(&s.config["text"]).into());
+    }
+    s.cache.insert("show-versions".into(), json!(matches!(scene, "engine-versions" | "engine-download")));
     let search = match scene {
         "models-filter" => "gemma",
         "models-empty" => "gemmazzz",
@@ -70,6 +75,43 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
     s.chat.turns = list(&c["turns"]).to_vec();
     s.page = Page::Chat;
     s.cache.insert("git".into(), a["/a/v1/folders/demo/git"].clone());
+    if scene.starts_with("model-dialog-") || scene.starts_with("fit-dialog-") {
+        server_page(s, f, scene);
+        s.page = Page::Models;
+        let id = "Qwen4-35B-A3B";
+        if scene.starts_with("fit-dialog-") {
+            s.show_fit(id);
+        } else {
+            s.open_model(id);
+            if !scene.ends_with("-loading") {
+                let reply = s.plans.answers[id].clone();
+                s.receive(json!({"id":s.outbox.last().unwrap()["id"],"reply":{"ok":true,"value":reply}}));
+            }
+            if scene.ends_with("-menu") {
+                s.cache.insert("field-menu".into(), json!("kv"));
+            }
+        }
+        return;
+    }
+    if scene.starts_with("agent-dialog") {
+        s.frame = f["pages"][scene]["frame"].clone();
+        s.cache.insert("/a/v1/settings".into(), a["/a/v1/settings"].clone());
+        s.modal = Some("agent-settings".into());
+        if scene.ends_with("-menu") {
+            s.cache.insert("field-menu".into(), json!("command_timeout_s"));
+        }
+        return;
+    }
+    if scene == "switch-dialog" {
+        server_page(s, f, "engine-versions");
+        s.switch_version("v0.7.1");
+        return;
+    }
+    if scene == "engine-download" {
+        server_page(s, f, scene);
+        s.receive(json!({"event":"stream:message","data":f["pages"][scene]["transfer"]}));
+        return;
+    }
     if scene.starts_with("bench-") {
         server_page(s, f, "models-catalog");
         s.modal = Some(scene.to_owned());
@@ -84,7 +126,9 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
         }
         return;
     }
-    if (scene.starts_with("engine-") || scene.starts_with("models-")) && !scene.ends_with("-active") {
+    if (scene.starts_with("engine-") || scene.starts_with("models-") || scene.starts_with("settings-"))
+        && !scene.ends_with("-active")
+    {
         return server_page(s, f, scene);
     }
     match scene {

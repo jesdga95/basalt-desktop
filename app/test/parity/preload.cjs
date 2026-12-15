@@ -21,7 +21,11 @@ async function request(method,path,body) {
     if(measured===3)return new Promise((_,reject)=>{stopBenchmark=()=>reject(Error("Cancelled"))})
     return {timings:{predicted_n:row.n,predicted_per_second:row.tps,prompt_n:64,prompt_per_second:512}}
   }
-  if(method==="POST" && path==="/m/v1/models/fit" && page)return page.fits[body.model]
+  if(method==="POST" && path==="/m/v1/config/check")return answers[path]
+  if(method==="POST" && path==="/m/v1/models/fit" && page){
+    if(page.measuring && body.entry && !body.background)return new Promise(()=>{})
+    return page.fits[body.model]
+  }
   if(method==="POST" && path==="/a/v1/folders") return answers[path].folders.find(f=>f.path===body.path)
   if(method==="POST" && path==="/a/v1/chats/demo/title") return {title:answers["/a/v1/chats/demo"].title}
   if(method==="POST" && path==="/a/v1/chats" && body.ephemeral) return {id:"salty"}

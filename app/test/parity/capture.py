@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 APP = HERE.parents[1]
 OUT = APP.parent / ".parity"
 SIZES = [(1280, 800), (1000, 680)]
-SCENES = json.loads((HERE / "scenes.json").read_text())
+from report import SCENES
 
 
 def run(*args, **kwargs):

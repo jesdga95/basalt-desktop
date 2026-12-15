@@ -86,5 +86,21 @@
   "engine-failed":["engine", "[data-srv=start]"],
   "engine-empty":["engine", "#view [data-go=models]"],
   "engine-doctor":["doctor", ".ckrow"],
-  "engine-versions":["versions", ".eng-ver [data-switch]"]
+  "engine-versions":["versions", ".eng-ver [data-switch]"],
+  "model-dialog-1":["model-settings", ".ms-verdict"],
+  "model-dialog-2":["model-settings", ".ms-verdict"],
+  "model-dialog-4":["model-settings", ".ms-verdict"],
+  "model-dialog-8":["model-settings", ".ms-verdict"],
+  "fit-dialog-1":["fit-details", ".fit-verdict"],
+  "fit-dialog-2":["fit-details", ".fit-verdict"],
+  "fit-dialog-4":["fit-details", ".fit-verdict"],
+  "fit-dialog-8":["fit-details", ".fit-verdict"],
+  "model-dialog-loading":["model-settings", ".ms-pulse"],
+  "model-dialog-update":["model-settings", "[data-update]"],
+  "model-dialog-refused":["model-settings", ".ms-empty p"],
+  "model-dialog-menu":["model-settings", ".ms-menu"],
+  "engine-download":["versions", ".vbar"],
+  "switch-dialog":["versions", "[data-dyes]"],
+  "agent-dialog":["agent", ".dlg.wide"],
+  "agent-dialog-menu":["agent", ".dlg.wide .ms-menu:not([hidden])"]
 }

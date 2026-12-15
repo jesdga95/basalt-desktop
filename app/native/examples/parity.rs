@@ -37,6 +37,9 @@ fn main() {
             _ => &scene,
         };
         scenes::load(&mut ui.s, &fixture, initial);
+        if let Some(offset) = fixture["pages"][initial]["scroll"].as_f64() {
+            ui.settings_scroll.set_offset(gpui::point(px(0.), px(-offset as f32)));
+        }
         #[cfg(target_os = "macos")]
         if scene.starts_with("hover-") {
             let data: Value =
