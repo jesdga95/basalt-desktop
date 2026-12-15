@@ -513,7 +513,7 @@ async fn pack_of(app: &App, id: &str) -> Result<(PathBuf, &'static str), String>
     let cat = crate::api::catalog(app).await;
     let dirs = app.settings.read().unwrap().model_dirs.clone();
     let mut local = models::local_found(&dirs, &cat);
-    let config = app.paths.config();
+    let config = crate::api::store(app).path;
     let text = std::fs::read_to_string(&config).unwrap_or_default();
     models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), &cat, &mut local);
     if let Some(l) = local.into_iter().find(|l| l.model.as_deref() == Some(id)) {

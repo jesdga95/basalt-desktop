@@ -81,7 +81,7 @@ export function settingsView(): View {
   // the row being changed in place ("dir", "ctx"), and the one action waiting for its check on the same row
   /** What each confirming button asks in the dialog, by its key. */
   const asks = new Map<string, Ask>();
-  let checkTimer = 0, hwTimer = 0;
+  let checkTimer = 0, hwTimer = 0, generation = 0;
   // the API section: what the Manager says, whether the key shows, the port's error, the disclosures, and the texts the copy buttons hold
   let share: Share | null = null, keyShown = false, shareBusy = false, othersOpen = false, snipOpen = false;
   let copies: string[] = [];
@@ -113,8 +113,9 @@ export function settingsView(): View {
       req<{ path: string; text: string; schema: boolean; problems: Problem[]; valid: boolean }>("GET", "/m/v1/config"),
       req<Saved[]>("GET", "/m/v1/config/history"),
     ]);
+    const clean = !path || draft === saved;
     path = c.path; saved = c.text; schema = c.schema; history = h.slice().sort((a, b) => b.time - a.time);
-    if (!draft || draft === saved) draft = saved;
+    if (clean) draft = saved;
     const asked = pending.length > 0;
     for (const f of pending.splice(0)) {
       try { draft = f(draft); } catch (e) { shell.toast(errText(e)); }
@@ -125,24 +126,29 @@ export function settingsView(): View {
   }
 
   async function loadRest(): Promise<void> {
+    const current = ++generation;
     const [s, d, sto, m, e, md, sh] = await Promise.all([
       req<Settings>("GET", "/m/v1/settings"), req<Device[]>("GET", "/m/v1/devices").catch(() => []),
       req<Storage>("GET", "/m/v1/storage").catch(() => null), req<{ local: Pack[] }>("GET", "/m/v1/models").catch(() => ({ local: [] as Pack[] })),
       req<{ active: string | null }>("GET", "/m/v1/engine").catch(() => ({ active: null })), req<Machine>("GET", "/m/v1/machine").catch(() => null),
       req<Share>("GET", "/m/v1/share").catch(() => null),
     ]);
+    if (current !== generation) return;
     share = sh;
     settings = s; devices = d; st = sto; packs = m.local.slice().sort((a, b) => b.size - a.size); engineTag = e.active ?? ""; machine = md;
     draw();
     clearTimeout(hwTimer);
-    hwTimer = window.setTimeout(() => void refreshHw(), 2000);
+    hwTimer = window.setTimeout(() => void refreshHw(current), 2000);
   }
 
   /** The cards' figures stay live while Settings shows. */
-  async function refreshHw(): Promise<void> {
-    st = await req<Storage>("GET", "/m/v1/storage").catch(() => st);
+  async function refreshHw(current: number): Promise<void> {
+    if (current !== generation) return;
+    const next = await req<Storage>("GET", "/m/v1/storage").catch(() => st);
+    if (current !== generation) return;
+    st = next;
     drawHw();
-    hwTimer = window.setTimeout(() => void refreshHw(), 2000);
+    hwTimer = window.setTimeout(() => void refreshHw(current), 2000);
   }
 
   async function runCheck(): Promise<void> {
@@ -514,7 +520,7 @@ export function settingsView(): View {
       void act(loadConfig);
       void act(loadRest);
     },
-    unmount() { clearTimeout(hwTimer); clearTimeout(checkTimer); clearTimeout(synTimer); },
+    unmount() { generation++; clearTimeout(hwTimer); clearTimeout(checkTimer); clearTimeout(synTimer); },
     update(why) {
       if (why === "config") void act(loadConfig);
       if (why === "server") { drawChecks(); drawCache(); drawTop(); }

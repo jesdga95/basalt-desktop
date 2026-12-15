@@ -333,7 +333,7 @@ async fn share_view(app: &App) -> Result<Value, ApiError> {
 
 /// The aliases of the config's models: what a client puts in its model field.
 fn model_aliases(app: &App) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(app.paths.config()) else { return Vec::new() };
+    let Ok(text) = store(app).read() else { return Vec::new() };
     let v: Value = serde_json::from_str(&config::strip_comments(&text)).unwrap_or(Value::Null);
     v["models"]
         .as_array()
@@ -573,7 +573,7 @@ async fn start_switch(app: Arc<App>, tag: String, choice: ConfigChoice) -> Resul
 
 async fn doctor(State(app): S) -> R {
     let dir = active_dir(&app).ok_or(bad("no engine installed yet"))?;
-    let cfg = app.paths.config();
+    let cfg = store(&app).path;
     let m = probe().await;
     let libs = cuda::ready(&app.paths);
     let d = source::doctor(&dir, cfg.exists().then_some(cfg.as_path()), &m, libs.as_deref()).await.map_err(fail)?;
@@ -597,7 +597,7 @@ async fn models_list(State(app): S) -> R {
     let dirs = app.settings.read().unwrap().model_dirs.clone();
     let partials = models::writable_dir(&dirs).map(|d| models::partials(&d.path)).unwrap_or_default();
     let mut local = models::local_found(&dirs, &cat);
-    let config = app.paths.config();
+    let config = store(&app).path;
     let text = std::fs::read_to_string(&config).unwrap_or_default();
     models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), &cat, &mut local);
     Ok(Json(json!({
@@ -659,7 +659,14 @@ async fn partial_delete(State(app): S, Json(b): Json<FileReq>) -> R {
 }
 
 pub(crate) fn store(app: &App) -> config::Store {
-    config::Store::new(app.paths.config(), app.paths.config_history())
+    let paths = &app.paths;
+    if let Some((tag, _)) = install::active(paths) {
+        let path = switch::config_for(paths, &tag);
+        if path != paths.config() {
+            return config::Store::new(path, paths.config_history().join(tag));
+        }
+    }
+    config::Store::new(paths.config(), paths.config_history())
 }
 
 pub(crate) fn schema(app: &App) -> Option<Value> {
@@ -1025,6 +1032,30 @@ pub(crate) mod tests {
         assert!(!has_model("{\"version\": 2, \"models\": []}"));
         assert!(!has_model("{\"models\": [{\"alias\": \"a\"}]}"));
         assert!(has_model("// c\n{\"models\": [{\"alias\": \"a\", \"model\": \"/m/a.basalt\"}]}"));
+    }
+
+    #[tokio::test]
+    async fn editing_an_active_version_copy_leaves_the_shared_config_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().to_owned());
+        let tag = "v9.0.1";
+        let bin = source::engine_binary(&paths.engines().join(tag));
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"test").unwrap();
+        install::activate(&paths, tag).unwrap();
+        std::fs::write(paths.config(), "{}").unwrap();
+        let copy = paths.version_config(tag);
+        std::fs::write(&copy, r#"{"version":1}"#).unwrap();
+        let (url, owner, _) = serve_for_test(dir.path()).await;
+        let http = basalt_common::fetch::client();
+        let url = format!("{url}/m/v1/config");
+        let current: Value = http.get(&url).bearer_auth(&owner).send().await.unwrap().json().await.unwrap();
+        assert_eq!(current["path"], json!(copy));
+        let text = r#"{"version":2,"models":[]}"#;
+        let r = http.put(url).bearer_auth(owner).json(&json!({"text":text})).send().await.unwrap();
+        assert!(r.status().is_success());
+        assert_eq!(std::fs::read_to_string(copy).unwrap().trim(), text);
+        assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), "{}");
     }
 
     #[tokio::test]
