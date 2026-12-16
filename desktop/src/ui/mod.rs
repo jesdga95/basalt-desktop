@@ -676,6 +676,10 @@ pub(crate) fn launch(
                 titlebar: Some(main_titlebar()),
                 #[cfg(target_os = "linux")]
                 window_decorations: Some(linux_frame::requested()),
+                // The Wayland app_id and X11 WM_CLASS, which docks match to com.basaltllm.desktop.desktop for the
+                // name and icon. It is the macOS bundle identifier too.
+                #[cfg(target_os = "linux")]
+                app_id: Some("com.basaltllm.desktop".into()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| build(window, cx)),
