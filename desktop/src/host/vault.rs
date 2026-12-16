@@ -52,32 +52,53 @@ mod linux {
         dbus.name_has_owner(zbus::names::WellKnownName::from_static_str_unchecked(NAME).into()).await.unwrap_or(false)
             || dbus.list_activatable_names().await.is_ok_and(|names| names.iter().any(|n| n.as_str() == NAME))
     }
-    /// Map a closed prompt to a short message.
+    #[derive(Debug)]
+    struct Dismissed;
+    impl std::fmt::Display for Dismissed {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("The keyring prompt was closed. Restart Basalt to unlock the keyring.")
+        }
+    }
+    impl std::error::Error for Dismissed {}
+    /// Set once the user closes a keyring prompt. The app retries its connections in the background, so after a
+    /// Cancel no further prompt opens until Basalt restarts; a keyring unlocked some other way still works.
+    static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Keyring calls take turns, so requests made while a prompt is open wait for its answer instead of stacking
+    /// prompts of their own.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn keyring<T>(call: impl Future<Output = Result<T>>) -> Result<T> {
+        let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        async_io::block_on(call)
+    }
+    /// Map a closed prompt to a short message and remember it.
     fn prompted<T>(result: Result<T, oo7::dbus::Error>) -> Result<T> {
         match result {
-            Err(oo7::dbus::Error::Dismissed) => bail!("The keyring prompt was closed."),
+            Err(oo7::dbus::Error::Dismissed) => {
+                CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(Dismissed.into())
+            }
             result => result.context("Could not open the desktop keyring."),
         }
+    }
+    fn closed() -> bool {
+        CLOSED.load(std::sync::atomic::Ordering::SeqCst)
     }
     /// The default collection. Creating it when missing (no login keyring yet, as after an automatic login) goes
     /// through the service's own prompt for a new keyring password.
     async fn collection(create: bool) -> Result<Option<Collection<'static>>> {
-        prompted(
-            async {
-                let service = Service::new().await?;
-                if create {
-                    // The label libsecret gives the default keyring when it creates one.
-                    service.with_alias_or_create(Service::DEFAULT_COLLECTION, "Default keyring", None).await.map(Some)
-                } else {
-                    service.with_alias(Service::DEFAULT_COLLECTION).await
-                }
-            }
-            .await,
-        )
+        let service = prompted(Service::new().await)?;
+        let found = prompted(service.with_alias(Service::DEFAULT_COLLECTION).await)?;
+        if found.is_some() || !create {
+            return Ok(found);
+        }
+        ensure!(!closed(), Dismissed);
+        // The label libsecret gives the default keyring when it creates one.
+        prompted(service.with_alias_or_create(Service::DEFAULT_COLLECTION, "Default keyring", None).await).map(Some)
     }
     /// Unlock the collection through the service's own unlock prompt.
     async fn unlock(collection: &Collection<'_>) -> Result<()> {
         if prompted(collection.is_locked().await)? {
+            ensure!(!closed(), Dismissed);
             prompted(collection.unlock(None).await)?;
         }
         Ok(())
@@ -104,7 +125,7 @@ mod linux {
     }
     impl Vault for System {
         fn put(&self, id: &str, token: &str) -> Result<()> {
-            async_io::block_on(async {
+            keyring(async {
                 if !available().await {
                     let path = file()?;
                     let mut tokens = read(&path)?;
@@ -121,7 +142,7 @@ mod linux {
             if let Some(token) = read(&file()?)?.get(id) {
                 return Ok(text(token).into());
             }
-            async_io::block_on(async {
+            keyring(async {
                 ensure!(available().await, "Pair this machine again.");
                 let collection = collection(false).await?.context("Pair this machine again.")?;
                 let items = collection.search_items(&attributes(id)).await?;
@@ -136,7 +157,7 @@ mod linux {
             if tokens.remove(id).is_some() {
                 write(&path, &tokens)?;
             }
-            async_io::block_on(async {
+            keyring(async {
                 if !available().await {
                     return Ok(());
                 }
