@@ -34,7 +34,13 @@ pub(super) enum Cut {
     Middle,
     Apart(Vec<String>),
 }
+/// `value` as one line: GPUI aborts on a line break in a shaped line (a command or a pasted name can hold several).
+fn one_line(value: &str) -> String {
+    value.split(['\r', '\n']).filter(|l| !l.trim().is_empty()).map(str::trim).collect::<Vec<_>>().join(" ")
+}
+
 fn fitted(value: String, family: &'static str, size: f32, color: u32, cut: Cut) -> Canvas<ShapedLine> {
+    let value = if value.contains(['\r', '\n']) { one_line(&value) } else { value };
     canvas(
         move |bounds, window, _| {
             let shape = |text: SharedString| {
@@ -506,3 +512,15 @@ fn counted_panel_tool(
 }
 
 pub(super) use basalt_desktop::fit::grouped;
+
+#[cfg(test)]
+mod one_line_tests {
+    #[test]
+    fn line_breaks_become_one_line() {
+        assert_eq!(
+            super::one_line("cargo build \\\n  --release\r\n\ncargo test"),
+            "cargo build \\ --release cargo test"
+        );
+        assert_eq!(super::one_line("plain"), "plain");
+    }
+}
