@@ -64,7 +64,9 @@ fn gpu(g: &V, i: usize, compact: bool, cx: &Cx) -> Div {
         .child(meter)
         .child(stats)
         .child(label(
-            if let Some(n) = g["engine_mib"].as_f64().filter(|v| *v > 0.) {
+            if g["engine_usage_unknown"] == true {
+                "Engine memory unknown".into()
+            } else if let Some(n) = g["engine_mib"].as_f64().filter(|v| *v > 0.) {
                 format!("{:.1} GB held by the engine", n / 1024.)
             } else {
                 "No engine memory allocated".into()
@@ -98,14 +100,11 @@ pub(super) fn detail(s: &State, width: f32, cx: &Cx) -> Div {
     if !cards.is_empty() {
         let active = cards.iter().filter(|g| number(&g["engine_mib"]) > 0.).count();
         body = body
-            .child(
-                row()
-                    .justify_between()
-                    .child(pages::section_title("Graphics cards"))
-                    .when(cards.iter().any(|g| g["engine_mib"].is_number()), |d| {
-                        d.child(small(format!("{active} of {} in use", cards.len())))
-                    }),
-            )
+            .child(row().justify_between().child(pages::section_title("Graphics cards")).when(
+                !cards.iter().any(|g| g["engine_usage_unknown"] == true)
+                    && cards.iter().any(|g| g["engine_mib"].is_number()),
+                |d| d.child(small(format!("{active} of {} in use", cards.len()))),
+            ))
             .child(
                 div()
                     .flex()

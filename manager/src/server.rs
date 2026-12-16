@@ -1,6 +1,7 @@
 //! The supervisor of `basalt serve`: starts it on loopback with a key only the Manager holds (or on the network when the API is shared), follows its output and
 //! health, rebroadcasts its live state stream, stops it, and forwards requests to it.
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,6 +29,8 @@ pub struct Status {
     pub state: State,
     pub port: u16,
     pub pid: Option<u32>,
+    /// Only the model bindings from launch. Saved configuration can change before restart.
+    pub launched_packs: Option<BTreeMap<String, PathBuf>>,
     pub engine: Option<String>,
     pub error: Option<String>,
     pub health: Option<Value>,
@@ -78,6 +81,26 @@ pub fn command_line(l: &Launch) -> Vec<String> {
     v
 }
 
+fn launch_packs(config: &Path) -> Option<BTreeMap<String, PathBuf>> {
+    let dir = config.parent()?;
+    let raw = std::fs::read_to_string(config).ok()?;
+    let config: Value = serde_json::from_str(&crate::config::strip_comments(&raw)).ok()?;
+    Some(
+        config["models"]
+            .as_array()?
+            .iter()
+            .filter_map(|m| {
+                let path = m["model"].as_str()?;
+                let alias = m["alias"].as_str()?;
+                if !path.ends_with(".basalt") || alias.is_empty() {
+                    return None;
+                }
+                Some((alias.to_ascii_lowercase(), crate::models::inventory_path(dir.join(path))))
+            })
+            .collect(),
+    )
+}
+
 impl Supervisor {
     pub fn new(port: u16, hub: Arc<Hub>) -> Arc<Self> {
         let http = reqwest::Client::builder().no_proxy().build().expect("http client");
@@ -87,6 +110,7 @@ impl Supervisor {
                 state: State::Stopped,
                 port,
                 pid: None,
+                launched_packs: None,
                 engine: None,
                 error: None,
                 health: None,
@@ -108,6 +132,7 @@ impl Supervisor {
             st.error = error;
             if matches!(st.state, State::Stopped | State::Failed) {
                 st.pid = None;
+                st.launched_packs = None;
                 st.health = None;
                 st.command = None;
             }
@@ -116,7 +141,7 @@ impl Supervisor {
         if matches!(s.state, State::Stopped | State::Failed) {
             self.hub.clear_state();
         }
-        self.hub.send(json!({"type": "server", "state": s.state, "error": s.error}));
+        self.hub.send(json!({"type": "server", "state": s.state, "pid":s.pid, "launched_packs":s.launched_packs, "error": s.error}));
     }
 
     /// The engine's URL for the Manager: always loopback, whatever the engine is bound to.
@@ -155,6 +180,7 @@ impl Supervisor {
         let key = b.key_file.as_deref().map(crate::share::read_or_create_key).transpose()?;
         *self.conn.lock().unwrap() = Conn { port: b.port, key };
         self.status.lock().unwrap().port = b.port;
+        let launched_packs = launch_packs(&launch.config);
         let argv = command_line(&launch);
         self.hub.log("manager", &format!("starting: {}", argv.join(" ")));
         let mut cmd = crate::engine::command(&argv[0]);
@@ -180,6 +206,7 @@ impl Supervisor {
             st.pid = child.id();
             st.engine = Some(launch.engine_tag.clone());
             st.health = None;
+            st.launched_packs = launched_packs;
             st.command = Some(argv.clone());
         }
         self.set(State::Starting, None);
@@ -489,6 +516,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn launch_bindings_resolve_relative_files_and_exclude_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.json");
+        std::fs::write(&cfg, r#"{"models":[{"alias":"Q","model":"./packs/a.basalt","kv":"int8"}]}"#).unwrap();
+        let snapshot = launch_packs(&cfg).unwrap();
+        std::fs::write(&cfg, "{}").unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot["q"].as_os_str(), dir.path().join("packs").join("a.basalt").as_os_str());
+    }
     fn launch(host: &str, port: u16, key: bool) -> Launch {
         Launch {
             engine_dir: "/e".into(),

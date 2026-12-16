@@ -279,6 +279,12 @@ impl State {
         {
             // A failed switch may leave its nested download without a terminal event.
             self.cache.remove(&format!("job/engine-{tag}"));
+            if v["state"] == "done" {
+                self.invalidate_fit(false);
+                if self.page == Page::Models {
+                    self.refresh_models();
+                }
+            }
             if v["state"] == "failed" {
                 self.error = text(&v["error"]).into();
             }

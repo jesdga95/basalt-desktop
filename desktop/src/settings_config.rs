@@ -19,11 +19,16 @@ impl State {
                         s.validate_settings_draft();
                     }
                 }
-                Err(error) => s.error = error,
+                Err(error) => {
+                    s.error = error;
+                    s.plans.config_ready = false;
+                    s.invalidate_fit(false);
+                    return;
+                }
             }
             if s.page == Page::Models {
                 s.plans.config_ready = true;
-                s.plan_models();
+                s.resume_fit();
             }
         });
     }
@@ -38,6 +43,9 @@ impl State {
     }
 
     pub(crate) fn accept_config(&mut self, config: Value) {
+        if self.config["text"] != config["text"] {
+            self.invalidate_fit(false);
+        }
         self.config = config;
         let Some(base) = self.data("draft-base").as_str() else { return };
         let draft = self.field("settings-draft");

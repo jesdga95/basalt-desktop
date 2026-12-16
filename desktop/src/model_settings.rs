@@ -8,6 +8,7 @@ use serde_json::{Value as V, json};
 pub struct Editor {
     pub id: String,
     pub original: V,
+    pack: V,
     pub draft: V,
     pub plan: V,
     pub kv: V,
@@ -24,6 +25,15 @@ pub struct Editor {
     existing: bool,
 }
 impl Editor {
+    pub(crate) fn invalidate_preview(&mut self) {
+        self.plan = V::Null;
+        self.pending_since = None;
+        self.tested.clear();
+        self.peer_max = 0;
+        self.unsupported.clear();
+        self.learned = false;
+    }
+
     pub fn mode_problem(&self, mode: &str, count: usize) -> Option<String> {
         if mode == "peer" && self.peer_max > 0 && count > self.peer_max {
             Some(format!("Max {} cards", self.peer_max))
@@ -131,7 +141,7 @@ impl State {
         let picked = self.selected_cards();
         let modes = ["peer", "split"];
         let mut add = |label: String, changes: V| work.push_back(ModelFix { label, changes });
-        if e.plan["memory"]["verdict"] == "no" || text(&e.plan["error"]).starts_with("gpu-mode ") {
+        if crate::fit::rejected(&e.plan) || text(&e.plan["error"]).starts_with("gpu-mode ") {
             cards.sort_by_key(|g| std::cmp::Reverse(g["vram_mib"].as_u64().unwrap_or_default()));
             let name = |g: &V| text(&g["name"]).trim_start_matches("NVIDIA ").trim_start_matches("GeForce ").to_owned();
             if picked.len() == 1 && cards[0]["index"].as_u64() != picked[0].parse::<u64>().ok() {
@@ -187,7 +197,7 @@ impl State {
         self.plans.pending = true;
         let mut entry = self.editor.draft.clone();
         entry.as_object_mut().unwrap().extend(probe.changes.as_object().unwrap().clone());
-        let body = json!({"model":self.editor.id,"entry":entry});
+        let body = json!({"model":self.editor.id,"entry":entry,"pack":self.editor.pack});
         self.request("manager:request", json!(["POST", "/m/v1/models/fit", body, serial]), move |s, r| {
             if s.plans.serial != serial || s.modal.as_deref() != Some("model-settings") {
                 return;
@@ -232,7 +242,12 @@ impl State {
                 return;
             }
         };
-        let existing = list(&cfg["models"]).iter().find(|e| e["model"] == p["path"]);
+        let mut entries = list(&cfg["models"]).iter().filter(|e| self.inventory_path(e) == p["path"].as_str());
+        let existing = entries.next();
+        if entries.next().is_some() {
+            self.error = "This file has multiple aliases. Edit the intended alias in Engine > Config.".into();
+            return;
+        }
         let original = match existing {
             Some(e) => e.clone(),
             None => match pack_draft(source, p).and_then(|s| config(&s)) {
@@ -245,6 +260,7 @@ impl State {
         };
         let mut editor = Editor {
             id: id.into(),
+            pack: p["path"].clone(),
             existing: existing.is_some(),
             running: self.server["state"] == "running",
             pool: original["kv-pool"] == "full",
@@ -349,6 +365,10 @@ impl State {
         if !self.editor.valid {
             return;
         }
+        if self.ambiguous_legacy_pack(&self.editor.id) {
+            self.editor.plan = json!({"update":"Update the Manager to check a specific model file."});
+            return;
+        }
         if self.editor.draft["gpu"] == "all" {
             self.editor.draft["gpu"] = json!(self.selected_cards().join(","))
         }
@@ -368,7 +388,7 @@ impl State {
         self.editor.pending_since = Some(std::time::Instant::now());
         let serial = self.plans.serial;
         self.plans.pending = true;
-        let body = json!({"model":self.editor.id,"entry":self.editor.draft});
+        let body = json!({"model":self.editor.id,"entry":self.editor.draft,"pack":self.editor.pack});
         self.request("manager:request", json!(["POST", "/m/v1/models/fit", body, serial]), move |s, r| {
             if s.plans.serial != serial || s.modal.as_deref() != Some("model-settings") {
                 return;
@@ -468,6 +488,17 @@ mod tests {
         let id = s.outbox.last().unwrap()["id"].clone();
         s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}))
     }
+    #[test]
+    fn shared_file_cannot_silently_edit_the_first_alias() {
+        let mut s = State::default();
+        s.models = json!({"configured":{"models/m.basalt":"/models/m.basalt"},"local":[{"model":"m","path":"/models/m.basalt"}]});
+        s.config = json!({"text":json!({"models":[{"alias":"a","model":"models/m.basalt"},{"alias":"b","model":"/models/m.basalt"}]}).to_string()});
+        s.open_model("m");
+        s.save_model();
+        assert!(s.error.contains("multiple aliases"));
+        assert!(s.outbox.is_empty());
+    }
+
     #[test]
     fn only_the_latest_valid_typed_context_is_measured() {
         let mut s = editor();

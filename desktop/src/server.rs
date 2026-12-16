@@ -5,13 +5,14 @@ use serde_json::json;
 mod settings_config;
 impl State {
     pub fn refresh_models(&mut self) {
+        self.stop_plans();
         self.plans.inventory_ready = false;
         self.plans.config_ready = false;
         self.inventory();
         self.get("/m/v1/recommend", |s, v| s.setup.choices = v);
         self.fetch("/m/v1/speeds");
         self.refresh_config();
-        self.get("/m/v1/hardware", |s, v| s.hardware = v);
+        self.get("/m/v1/hardware", |s, v| s.fit_hardware(v));
     }
     pub fn refresh_engine(&mut self) {
         self.get("/m/v1/engine", |s, v| s.engine = v);
@@ -225,7 +226,7 @@ impl State {
                 s.error = e;
                 return;
             }
-            s.plans.answers.clear();
+            s.invalidate_fit(false);
             if s.modal == modal {
                 s.modal = None;
             }

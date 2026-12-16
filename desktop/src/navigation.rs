@@ -76,7 +76,13 @@ impl State {
                 self.refresh_share();
             }
         }
+        let was_storage = self.tab() == ServerTab::Storage;
         self.server_tab = tab;
+        if tab == ServerTab::Storage {
+            self.stop_plans();
+        } else if was_storage {
+            self.plan_models();
+        }
         self.cache.remove("field-menu");
         match tab {
             ServerTab::Config => self.refresh_config_tab(),

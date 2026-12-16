@@ -1,7 +1,7 @@
 //! Memory plans share data and colors. The editor uses compact meters and the
 //! read-only report keeps the larger bars and KV table.
 use super::{fields_view::*, shell::*, *};
-use basalt_desktop::fit::{card_name, context, memory_size};
+use basalt_desktop::fit::{card_name, context, memory_size, restart_warning};
 const GIB: f64 = 1073741824.;
 const COLORS: [u32; 7] = [0x3a3c42, 0x8b8f99, 0x5b8def, 0x55585f, 0xe07a3f, 0x2b2d32, 0xa58bd6];
 const KINDS: [&str; 7] = ["In use", "Model", "KV cache", "Workspace", "Experts", "Kept free", "N-gram table"];
@@ -312,6 +312,95 @@ fn refusal(error: &str) -> String {
 fn note(text: String) -> Div {
     label(text, 14., SOFT).flex_none()
 }
+// A restart plan starts with today's free memory. Never mix that hypothetical
+// allocation with counters from the running process in the same bar.
+fn live_summary(frame: &V) -> String {
+    let engine = &frame["engine"];
+    let mut info = vec!["Running".to_owned()];
+    if let Some(kv) = engine["kv"].as_str().filter(|k| !k.is_empty()) {
+        info.push(format!("{} KV", kv.to_ascii_uppercase()));
+    }
+    let ctx = engine["context"].as_u64().or_else(|| engine["max_context"].as_u64());
+    if let Some(n) = ctx.filter(|n| *n > 0) {
+        info.push(format!("{} token context", basalt_desktop::fit::grouped(n as f64)));
+    }
+    info.join(" · ")
+}
+
+fn live_devices(frame: &V) -> Vec<Device> {
+    let hw = &frame["hardware"];
+    let mut rows = Vec::new();
+    let mut add = |name: String, short: String, used: &V, total: &V, detail: &V| {
+        let (Some(used), Some(total)) = (used.as_f64(), total.as_f64()) else {
+            return;
+        };
+        if total <= 0. || used < 0. || used > total {
+            return;
+        }
+        let (mut kv, mut experts) = (number(&detail["kv"]), number(&detail["experts"]));
+        if kv < 0. || experts < 0. || kv + experts > used {
+            (kv, experts) = (0., 0.);
+        }
+        let label = if kv + experts > 0. { "Other use" } else { "In use" };
+        rows.push(Device {
+            name,
+            short,
+            total,
+            reclaimed: 0.,
+            used: format!("{:.1} / {:.1} GiB used", used / GIB, total / GIB),
+            parts: parts([
+                (4, experts, format!("Experts {:.1} GiB", experts / GIB)),
+                (2, kv, format!("KV {:.1} GiB", kv / GIB)),
+                (0, used - kv - experts, format!("{label} {:.1} GiB", (used - kv - experts) / GIB)),
+                (3, total - used, format!("Free {:.1} GiB", (total - used) / GIB)),
+            ]),
+        });
+    };
+    for (i, g) in list(&hw["gpus"]).iter().enumerate() {
+        let short = format!("GPU {}", g["index"].as_u64().unwrap_or(i as u64));
+        let name = list(&frame["hardware_static"]["gpus"])
+            .iter()
+            .find(|r| g["index"].is_number() && r["index"] == g["index"])
+            .and_then(|r| r["name"].as_str())
+            .or_else(|| g["name"].as_str())
+            .unwrap_or(&short)
+            .trim_start_matches("NVIDIA ")
+            .trim_start_matches("GeForce ")
+            .to_owned();
+        add(name, short, &g["mem_used"], &g["mem_total"], &g["vram_parts"]);
+    }
+    add("System RAM".into(), "RAM".into(), &hw["ram_used"], &hw["ram_total"], &V::Null);
+    rows
+}
+
+fn live_usage(frame: &V, cx: &Cx) -> Div {
+    let rows = live_devices(frame);
+    col()
+        .gap(px(12.))
+        .flex_none()
+        .measure("fit-live-memory", cx)
+        .when(!rows.is_empty(), |d| d.child(word("Current memory · all processes", 13., SOFT)))
+        .children(rows.iter().enumerate().map(|(i, d)| full_row(d, false, false, i == 0, cx)))
+}
+
+fn uncertain_restart(a: &V, reason: &str, cx: &Cx) -> Div {
+    let raw = SharedString::from(why_line(a));
+    col()
+        .flex_none()
+        .gap(px(4.))
+        .measure("fit-uncertain", cx)
+        .child(
+            row()
+                .gap(px(8.))
+                .items_center()
+                .child(steps::hexagon(WARN))
+                .child(word("Restart estimate unavailable", 14., FG).font_family("BasaltSemibold"))
+                .id("fit-raw-reason")
+                .tooltip(move |_, cx| cx.new(|_| Tip(raw.clone())).into()),
+        )
+        .child(word(reason.to_owned(), 13., SOFT))
+}
+
 fn kv_table(m: &V) -> Div {
     let line = |values: [String; 3], color, head| {
         row().flex_none().children(values.into_iter().enumerate().map(|(i, s)| {
@@ -359,7 +448,14 @@ impl Desktop {
         if measuring || !m.is_object() {
             return body.child(empty(a, measuring, cx));
         }
+        if let Some(reason) = restart_warning(a) {
+            return body
+                .child(uncertain_restart(a, reason, cx))
+                .child(live_usage(&self.s.frame, cx))
+                .when(pending, |v| v.opacity(0.6));
+        }
         let (name, color, detail) = preview_verdict(m);
+
         let head = col()
             .gap(px(3.))
             .flex_none()
@@ -418,7 +514,32 @@ impl Desktop {
         let a = s.plans.answers.get(id).unwrap_or(&V::Null);
         let m = &a["memory"];
         let title = s.catalog(id)["name"].as_str().unwrap_or(id).to_owned();
-        let (_, verdict, color) = model_list::fit_description(a);
+        let head = dialog_header(title, "fit-close", |s| s.modal = None, cx).measure("fit-heading", cx);
+        let card = dialog_card()
+            .w(px(720.))
+            .gap(px(16.))
+            .max_h(window.viewport_size().height * 0.9)
+            .measure("fit-dialog", cx)
+            .on_mouse_down_out(cx.listener(|ui, _, w, cx| {
+                ui.s.modal = None;
+                ui.sync(w, cx)
+            }))
+            .child(head);
+        let content = scroll("fit-details-scroll").flex_initial().gap(px(16.));
+        let running = s.is_running(id);
+        let content = content.when(running, |d| {
+            d.child(word(live_summary(&s.frame), 15., GREEN).measure("fit-running", cx)).child(live_usage(&s.frame, cx))
+        });
+        if !m.is_object() {
+            return dialog_layer(card.child(content));
+        }
+        if let Some(reason) = restart_warning(a) {
+            return dialog_layer(card.child(content.child(uncertain_restart(a, reason, cx))));
+        }
+        let (_, mut verdict, color) = model_list::fit_description(a);
+        if running {
+            verdict = format!("Restart estimate · {verdict}");
+        }
         let rows = devices(a, false);
         let cards = list(&m["cards"]);
         let many = cards.len() > 2;
@@ -441,7 +562,7 @@ impl Desktop {
         }
         let own = s.local_pack(id).is_some_and(|p| {
             basalt_desktop::entry::config(text(&s.config["text"]))
-                .is_ok_and(|cfg| list(&cfg["models"]).iter().any(|entry| entry["model"] == p["path"]))
+                .is_ok_and(|cfg| list(&cfg["models"]).iter().any(|entry| s.inventory_path(entry) == p["path"].as_str()))
         });
         let mut how = vec![if own {
             "its entry in the config".into()
@@ -464,20 +585,7 @@ impl Desktop {
         if a["from"] == "stub" {
             how.push("planned from the pack's header before it is downloaded".into())
         }
-        let head = dialog_header(title, "fit-close", |s| s.modal = None, cx).measure("fit-heading", cx);
-        let card = dialog_card()
-            .w(px(720.))
-            .gap(px(16.))
-            .max_h(window.viewport_size().height * 0.9)
-            .measure("fit-dialog", cx)
-            .on_mouse_down_out(cx.listener(|ui, _, w, cx| {
-                ui.s.modal = None;
-                ui.sync(w, cx)
-            }))
-            .child(head);
-        let content = scroll("fit-details-scroll")
-            .flex_initial()
-            .gap(px(16.))
+        let content = content
             .child(
                 row()
                     .flex_none()
@@ -497,6 +605,9 @@ impl Desktop {
     }
 }
 fn why_line(a: &V) -> String {
+    if let Some(reason) = a["memory"]["why"].as_str().filter(|v| !v.is_empty()) {
+        return reason.to_owned();
+    }
     let m = &a["memory"];
     let cards = list(&m["cards"]);
     let Some(c) = cards.iter().min_by(|x, y| {
@@ -530,4 +641,26 @@ fn why_line(a: &V) -> String {
         );
     }
     format!("{asked} leaves the {name} too little room for the experts it must hold.")
+}
+#[cfg(test)]
+mod tests {
+    use super::{GIB, V, json, live_devices, live_summary};
+    #[test]
+    fn active_numbers_come_from_live_memory_and_not_the_startup_plan() {
+        let frame = json!({"engine":{"kv":"int8","context":262144},
+            "hardware_static":{"gpus":[{"index":3,"name":"GPU A"},{"index":1,"name":"GPU B"}]},
+            "hardware":{"gpus":[{"index":1,"mem_total":8.*GIB,"mem_used":7.*GIB,"vram_parts":{"experts":3.*GIB,"kv":GIB}},
+                {"index":3,"mem_total":0,"mem_used":12}],"ram_total":48.*GIB,"ram_used":40.*GIB}});
+        assert_eq!(live_summary(&frame), "Running · INT8 KV · 262,144 token context");
+        let rows = live_devices(&frame);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "GPU B");
+        assert_eq!(rows[0].used, "7.0 / 8.0 GiB used");
+        assert_eq!(rows[1].used, "40.0 / 48.0 GiB used");
+        for r in rows {
+            assert_eq!(r.parts.iter().map(|p| p.bytes).sum::<f64>(), r.total);
+        }
+        assert!(live_devices(&V::Null).is_empty());
+        assert_eq!(live_summary(&V::Null), "Running");
+    }
 }

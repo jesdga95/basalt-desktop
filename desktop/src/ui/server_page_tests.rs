@@ -503,3 +503,24 @@ fn gpu_readouts_are_static_on_both_engine_tabs(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn running_with_unknown_reclaim_never_presents_failed_context_limits(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w,app|view.update(app,|ui,cx|{
+        ui.s.server=json!({"state":"running","pid":3,"launched_packs":{"demo":"/model"}});
+        ui.s.frame=json!({"models":[{"id":"demo","status":{"value":"loaded"}}],"engine":{"kv":"int8","context":262144},"hardware":{"ram_total":100,"ram_used":60}});
+        ui.s.models=json!({"catalog":{"models":[{"id":"demo","name":"Fixture"}]},"local":[{"model":"demo","path":"/model"}]});
+        ui.s.plans.answers.insert("demo".into(),json!({"restart":{"ram_reclaimed":false},"memory":{"verdict":"no","host":{"available":10,"total":30},"largest_context":{"int8":{"starts":0,"fits":0}}}}));
+        ui.s.show_fit("demo");
+        ui.sync(w,cx);
+    }));
+    cx.run_until_parked();
+    for id in ["fit-running", "fit-live-memory", "fit-uncertain"] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+    for id in ["fit-kv", "fit-bars", "fit-verdict"] {
+        assert!(cx.debug_bounds(id).is_none(), "{id}");
+    }
+    cx.update(|_, app| assert!(view.read(app).s.outbox.is_empty()));
+}

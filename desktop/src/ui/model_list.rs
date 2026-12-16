@@ -1,7 +1,7 @@
 use super::{panels::file_size, shell::*, sidebar::icon_control, *};
 use basalt_desktop::{
     downloads::progress,
-    fit::{card_name, context, verdict},
+    fit::{card_name, context, rejected, restart_warning, verdict},
     recommendation::inputs,
 };
 
@@ -32,10 +32,10 @@ impl Model<'_> {
         self.active.map_or_else(|| self.paused.map_or("", |p| text(&p["file"])), |(file, _)| file)
     }
     fn score(&self, s: &State) -> f64 {
-        let no = s.plans.answers.get(self.id()).is_some_and(|p| p["memory"]["verdict"] == "no");
+        let no = s.plans.ranked_out.contains(self.id());
         (if self.loaded { 1e9 } else { 0. }) + (if self.local.is_some() { 1e8 } else { 0. })
             - (if no { 1e8 } else { 0. })
-            + s.model_speed(self.id())
+            + s.reference_speed(self.id())
     }
 
     fn matches(&self, q: &str) -> bool {
@@ -71,7 +71,7 @@ impl Model<'_> {
     fn speed(&self, s: &State) -> Option<(f64, bool)> {
         if self.catalog.is_none()
             || self.paused.is_some() && self.local.is_none()
-            || s.plans.answers.get(self.id()).is_some_and(|a| a["memory"]["verdict"] == "no")
+            || !self.loaded && s.plans.answers.get(self.id()).is_some_and(rejected)
         {
             return None;
         }
@@ -89,11 +89,12 @@ fn inventory(s: &State) -> Vec<Model<'_>> {
         .iter()
         .map(|m| Model { catalog: Some(m), ..Default::default() })
         .collect::<Vec<_>>();
-    let loaded = s.loaded_pack();
+    let selected = s.loaded_pack();
+    let loaded = s.running_pack();
     for p in list(&s.models["local"]) {
         let current = loaded.is_some() && loaded.as_deref() == p["path"].as_str();
         if let Some(row) = rows.iter_mut().find(|r| r.catalog.is_some() && p["model"] == r.id()) {
-            if current || row.local.is_none() {
+            if selected.as_ref().is_some_and(|path| p["path"] == *path) || row.local.is_none() {
                 row.local = Some(p);
                 row.loaded = current
             }
@@ -150,6 +151,9 @@ fn paused_word(done: f64, size: f64) -> String {
 
 pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     let memory = &plan["memory"];
+    if let Some(reason) = restart_warning(plan) {
+        return ("Unavailable".into(), reason.into(), WARN);
+    }
     if !memory.is_object() {
         let title = if let Some(update) = plan["update"].as_str().filter(|v| !v.is_empty()) {
             update.to_owned()
@@ -163,7 +167,7 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     let (color, title) = match text(&memory["verdict"]) {
         "no" => return ("Doesn't fit".into(), "Doesn't fit".into(), RED),
         "ram" => (WARN, "Fits, some experts in RAM".into()),
-        _ => {
+        "fits" => {
             let cards = list(&memory["cards"]);
             let peers = cards
                 .iter()
@@ -177,15 +181,37 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
             };
             (GREEN, title)
         }
+        _ => return ("Unavailable".into(), "Unknown fit estimate".into(), ICON),
     };
     (verdict(plan), title, color)
 }
 
-fn fit_cell(i: usize, plan: Option<&V>, plannable: bool, cx: &Cx) -> AnyElement {
+fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
+    let plan = s.plans.answers.get(r.id());
+    let plannable = r.catalog.is_some() && (r.published() || r.local.is_some());
     let cell = row().min_w_0().flex_none().w(px(145.)).gap(px(8.)).measure(format!("model-fit-{i}"), cx);
+    if r.loaded {
+        let gpus = list(&s.hardware["gpus"]);
+        let held = gpus.iter().filter_map(|g| g["engine_mib"].as_u64()).sum::<u64>();
+        let usage = if held > 0 && !gpus.iter().any(|g| g["engine_usage_unknown"] == true) {
+            format!("{:.1} GB VRAM", held as f64 / 1024.)
+        } else {
+            "Live usage".into()
+        };
+        return cell
+            .child(label(usage, 13., SOFT))
+            .id(("fit-cell", i))
+            .tooltip(|_, cx| cx.new(|_| Tip("View current device memory and the restart estimate".into())).into())
+            .into_any_element();
+    }
     let Some(plan) = plan else {
         if !plannable {
             return cell.into_any_element();
+        }
+        if s.plans.checking.as_deref() != Some(r.id()) {
+            return cell
+                .child(label(if s.plans.checking.is_some() { "Queued" } else { "—" }, 13., DIM))
+                .into_any_element();
         }
         return cell
             .child(steps::pulsing_hexagon(WARN, 10., 11.))
@@ -199,7 +225,7 @@ fn fit_cell(i: usize, plan: Option<&V>, plannable: bool, cx: &Cx) -> AnyElement 
     let word = match color {
         GREEN if title == "Fits across the cards" => "Across GPUs",
         GREEN => "Fits on GPU",
-        WARN => "Experts in RAM",
+        WARN if restart_warning(plan).is_none() => "Experts in RAM",
         RED => "Too large",
         _ => word.as_str(),
     }
@@ -269,7 +295,15 @@ fn visible_models(s: &State) -> Vec<Model<'_>> {
             (n <= 0., n as u64)
         }),
         _ => rows.sort_by(|a, b| {
-            let rate = |m: &Model| m.speed(s).map_or(0., |v| v.0);
+            let rate = |m: &Model| {
+                if m.loaded {
+                    m.speed(s).map_or(0., |v| v.0)
+                } else if s.plans.ranked_out.contains(m.id()) || m.paused.is_some() && m.local.is_none() {
+                    0.
+                } else {
+                    s.reference_speed(m.id())
+                }
+            };
             rate(b).total_cmp(&rate(a))
         }),
     }
@@ -283,6 +317,8 @@ impl Desktop {
             return self.storage_page(cx);
         }
         let rows = visible_models(s);
+        let ids: Vec<_> = rows.iter().map(|r| r.id().to_owned()).collect();
+        let weak = cx.weak_entity();
         let gpu = s.data("gpu-only") == true;
         let search = row()
             .min_w_0()
@@ -339,12 +375,27 @@ impl Desktop {
             .child(
                 col()
                     .measure("models-list", cx)
+                    .on_children_prepainted(move |bounds, w, app| {
+                        let height = w.viewport_size().height;
+                        let visible = ids
+                            .iter()
+                            .zip(bounds)
+                            .filter(|(id, b)| !id.is_empty() && b.bottom() > px(0.) && b.top() < height)
+                            .map(|(id, _)| id.clone())
+                            .collect();
+                        let weak = weak.clone();
+                        w.defer(app, move |_, app| {
+                            let _ = weak.update(app, |ui, _| ui.s.prioritize_fit(visible));
+                        });
+                    })
                     .flex_none()
                     .min_w_0()
                     .when(rows.is_empty() && !s.models.is_null(), |d| {
                         d.child(
                             label(
-                                if s.tab() == ServerTab::Downloads && s.field("search").is_empty() && !gpu {
+                                if gpu && s.plans.checking.is_some() {
+                                    "Checking which models fit on GPU…"
+                                } else if s.tab() == ServerTab::Downloads && s.field("search").is_empty() && !gpu {
                                     "No downloads in progress."
                                 } else {
                                     "No model matches."
@@ -522,7 +573,7 @@ impl Desktop {
             .flex_none()
             .gap(px(12.))
             .flex_wrap()
-            .child(fit_cell(i, plan, r.catalog.is_some() && (r.published() || r.local.is_some()), cx))
+            .child(fit_cell(i, s, r, cx))
             .child(self.model_speed_cell(i, r, size, cx))
             .when(wide, |d| {
                 d.child(label(if size > 0. { file_size(size) } else { "—".into() }, 14., SOFT).w(px(78.)).truncate())
@@ -549,7 +600,7 @@ impl Desktop {
         {
             body = body.child(pages::meter(number(&t["done"]) / number(&t["total"]), ACCENT));
         }
-        if plan.is_some_and(|p| p["memory"].is_object()) {
+        if r.catalog.is_some() && (r.loaded || plan.is_some_and(|p| p["memory"].is_object())) {
             let model = id.to_owned();
             action(cx, ("fit", i), body, move |s| s.show_fit(&model)).into_any_element()
         } else {
@@ -560,7 +611,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{GREEN, ICON, RED, State, WARN, fit_description, inventory, json, paused_word};
+    use super::{GREEN, ICON, Page, RED, State, WARN, fit_description, inventory, json, paused_word};
 
     #[test]
     fn installed_and_available_models_rank_by_fit_and_use_separate_speed_sources() {
@@ -586,6 +637,7 @@ mod tests {
             ]}),
         );
         s.plans.answers.insert("too-big".into(), json!({"memory":{"verdict":"no"}}));
+        s.go(Page::Models);
         let rows = inventory(&s);
         assert_eq!(rows.iter().map(|r| r.id()).collect::<Vec<_>>(), ["one", "two", "three", "too-big"]);
         assert_eq!(rows[0].speed(&s), Some((44., true)));
@@ -594,6 +646,30 @@ mod tests {
         assert_eq!(rows[3].speed(&s), None);
         assert_eq!(rows[1].details("Lab", 3e9), "Text and images · 64K context · on Lab");
         assert_eq!(rows[2].details("Lab", 3e9), "Text · 1M context · 3.0 GB");
+    }
+
+    #[test]
+    fn new_answers_keep_rows_in_place_and_the_gpu_filter_requires_a_positive_result() {
+        let mut s = State::default();
+        s.models = json!({"catalog":{"models":[{"id":"fast"},{"id":"slow"},{"id":"unknown"}]}});
+        s.cache.insert(
+            "/m/v1/speeds".into(),
+            json!({"speeds":[
+            {"model":"fast","quant":"NVFP4","tps":80},{"model":"slow","quant":"NVFP4","tps":40}]}),
+        );
+        let ids = |s: &State| super::visible_models(s).iter().map(|m| m.id().to_owned()).collect::<Vec<_>>();
+        s.go(Page::Models);
+        assert_eq!(ids(&s), ["fast", "slow", "unknown"]);
+        s.plans.answers.insert("fast".into(), json!({"memory":{"verdict":"no"}}));
+        s.plans.answers.insert("slow".into(), json!({"memory":{"verdict":"fits"}}));
+        s.plans.answers.insert("unknown".into(), json!({"memory":{"verdict":"unknown"}}));
+        assert_eq!(ids(&s), ["fast", "slow", "unknown"]);
+        s.cache.insert("gpu-only".into(), json!(true));
+        assert_eq!(ids(&s), ["slow"]);
+        s.cache.remove("gpu-only");
+        s.go(Page::Chat);
+        s.go(Page::Models);
+        assert_eq!(ids(&s)[0], "slow");
     }
 
     #[test]

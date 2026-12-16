@@ -165,26 +165,27 @@ pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache:
     }
     std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
     let head = fetch::range(http, url, 0, HEADER.min(remote.size)).await?;
-    let mut parts = vec![(0u64, head.clone())];
-    for s in sections(&head)?.into_iter().filter(planned) {
+    let entries = sections(&head)?;
+    let mut parts = vec![(0u64, head)];
+    // Fetch independent sections concurrently. Keep writes ordered and verify before publishing.
+    use futures_util::{stream, StreamExt, TryStreamExt};
+    let ranges = entries.into_iter().filter(|s| planned(s) || gguf_head(s)).map(|s| async move {
         if s.offset.checked_add(s.bytes).is_none_or(|end| end > remote.size) {
             return Err(format!("{}: section {} lies past the end of the pack", remote.file, s.name));
         }
-        let bytes = if s.bytes == 0 { Vec::new() } else { fetch::range(http, url, s.offset, s.bytes).await? };
-        if hex::encode(Sha256::digest(&bytes)) != s.sha256 {
+        let bytes = if s.bytes == 0 {
+            Vec::new()
+        } else if planned(&s) {
+            fetch::range(http, url, s.offset, s.bytes).await?
+        } else {
+            fetch_gguf_head(http, url, &s).await.map_err(|e| format!("{}: {e}", remote.file))?
+        };
+        if planned(&s) && hex::encode(Sha256::digest(&bytes)) != s.sha256 {
             return Err(format!("{}: section {} does not match its hash", remote.file, s.name));
         }
-        parts.push((s.offset, bytes));
-    }
-    for s in sections(&head)?.into_iter().filter(gguf_head) {
-        if s.offset.checked_add(s.bytes).is_none_or(|end| end > remote.size) {
-            return Err(format!("{}: section {} lies past the end of the pack", remote.file, s.name));
-        }
-        if s.bytes > 0 {
-            let bytes = fetch_gguf_head(http, url, &s).await.map_err(|e| format!("{}: {e}", remote.file))?;
-            parts.push((s.offset, bytes));
-        }
-    }
+        Ok((s.offset, bytes))
+    });
+    parts.extend(stream::iter(ranges).buffered(3).try_collect::<Vec<_>>().await?);
     let tmp = cache.join(format!("{hash}.basalt.tmp"));
     write_sparse(&tmp, remote.size, &parts)?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -207,7 +208,7 @@ fn reusable_stub(path: &Path, size: u64) -> bool {
 }
 
 /// A file of `size` bytes that holds `parts` at their offsets and holes everywhere else.
-fn write_sparse(path: &Path, size: u64, parts: &[(u64, Vec<u8>)]) -> Result<(), String> {
+pub(crate) fn write_sparse(path: &Path, size: u64, parts: &[(u64, Vec<u8>)]) -> Result<(), String> {
     use std::io::{Seek, SeekFrom, Write};
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut f = std::fs::File::create(path).map_err(err)?;
@@ -373,8 +374,8 @@ fn gate() -> &'static Gate {
     G.get_or_init(Gate::default)
 }
 
-/// How far a card's free memory may move before a kept plan of it is made again.
-pub const BUCKET_MIB: u64 = 1024;
+/// Expire plans even if the hardware stream stopped updating.
+const PLAN_TTL: Duration = Duration::from_secs(600);
 /// Plans kept at most; the oldest goes first.
 const KEEP: usize = 512;
 
@@ -386,13 +387,22 @@ pub struct Cards {
     pub reclaim: Vec<(u32, u64)>,
     /// The engine runs: a plan then names the memory it counts free.
     pub engine: bool,
+    pub pid: Option<u32>,
+    devices: Vec<(String, u64)>,
+    pub available_ram_mib: Option<u64>,
+    pub ram_total_mib: Option<u64>,
+    pub unknown: Vec<u32>,
 }
 
 impl Cards {
     /// From a hardware sample; the engine's memory only while it runs.
     pub fn of(hw: Option<&crate::sample::Hardware>, engine_runs: bool) -> Cards {
         let gpus = hw.map(|h| h.gpus.as_slice()).unwrap_or_default();
-        let held = |g: &crate::sample::GpuNow| if engine_runs { g.engine_mib.unwrap_or(0) } else { 0 };
+        let held = |g: &crate::sample::GpuNow| {
+            g.engine_mib
+                .filter(|&m| engine_runs && !g.engine_usage_unknown && m <= g.used_mib && g.used_mib <= g.vram_mib)
+                .unwrap_or(0)
+        };
         Cards {
             free: gpus
                 .iter()
@@ -400,6 +410,15 @@ impl Cards {
                 .collect(),
             reclaim: gpus.iter().filter(|g| held(g) > 0).map(|g| (g.index, held(g))).collect(),
             engine: engine_runs,
+            pid: None,
+            devices: gpus.iter().map(|g| (g.name.clone(), g.vram_mib)).collect(),
+            ram_total_mib: hw.map(|h| h.ram_total_mib),
+            available_ram_mib: hw.map(|h| h.ram_total_mib.saturating_sub(h.ram_used_mib)),
+            unknown: gpus
+                .iter()
+                .filter(|g| engine_runs && (g.engine_usage_unknown || g.engine_mib.is_some_and(|m| held(g) != m)))
+                .map(|g| g.index)
+                .collect(),
         }
     }
 
@@ -409,10 +428,59 @@ impl Cards {
             .then(|| self.reclaim.iter().map(|(i, m)| format!("{i}:{m}")).collect::<Vec<_>>().join(","))
     }
 
-    /// The same cards, none of them more than a bucket freer or fuller.
-    pub fn close_to(&self, other: &Cards) -> bool {
-        self.free.len() == other.free.len()
-            && self.free.iter().zip(&other.free).all(|(a, b)| a.0 == b.0 && a.1.abs_diff(b.1) < BUCKET_MIB)
+    // Catalog checks can survive normal host RAM fluctuations across desktop launches.
+    // Keep exact measurements for the editor and when a change could flip the verdict.
+    fn reusable(&self, now: &Self, answer: &Value, urgency: Urgency) -> bool {
+        if self == now {
+            return true;
+        }
+        if urgency == Urgency::Now
+            || self.engine != now.engine
+            || self.pid != now.pid
+            || self.devices != now.devices
+            || self.free != now.free
+            || self.unknown != now.unknown
+            || self.ram_total_mib != now.ram_total_mib
+            || self.reclaim != now.reclaim
+        {
+            return false;
+        }
+        let host = &answer["memory"]["host"];
+        let (Some(old), Some(new), Some(total), Some(available)) =
+            (self.available_ram_mib, now.available_ram_mib, host["total"].as_u64(), host["available"].as_u64())
+        else {
+            return false;
+        };
+        let delta = old.abs_diff(new);
+        delta < 1024 && available.abs_diff(total) > delta * 1048576
+    }
+
+    fn check_session(&self, other: &Cards) -> Result<(), String> {
+        if self.pid != other.pid || self.engine != other.engine {
+            return Err("The engine changed while measuring. Refresh the preview.".into());
+        }
+        Ok(())
+    }
+
+    // Do not credit resident RAM: shared and file-backed pages are not necessarily released.
+    // Keep the engine's verdict intact for clients that need the raw startup estimate.
+    fn describe_restart(&self, answer: &mut Value) {
+        if self.engine && answer["memory"].is_object() {
+            let mut unknown = self.unknown.clone();
+            // CUDA may see devices even when nvidia-smi is unavailable or returned only some rows.
+            for index in answer["cards"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["smi"].as_u64().and_then(|i| u32::try_from(i).ok()))
+            {
+                if !self.free.iter().any(|(i, _)| *i == index) && !unknown.contains(&index) {
+                    unknown.push(index);
+                }
+            }
+            answer["restart"] =
+                json!({"unknown_vram":unknown,"ram_reclaimed":false,"ram_total_mib": self.ram_total_mib});
+        }
     }
 }
 
@@ -434,9 +502,13 @@ pub fn key(bin: &Path, pack: &Path, args: &[String]) -> String {
 pub struct Plans(Mutex<HashMap<String, (Instant, Cards, Value)>>);
 
 impl Plans {
-    /// The plan kept for `key`, while the cards are close to the ones it was made on.
-    pub fn get(&self, key: &str, cards: &Cards) -> Option<Value> {
-        self.0.lock().unwrap().get(key).filter(|(_, c, _)| c.close_to(cards)).map(|(_, _, v)| v.clone())
+    pub fn get(&self, key: &str, cards: &Cards, urgency: Urgency) -> Option<Value> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(key)
+            .filter(|(at, c, answer)| at.elapsed() < PLAN_TTL && c.reusable(cards, answer, urgency))
+            .map(|(_, _, v)| v.clone())
     }
 
     pub fn put(&self, key: String, cards: Cards, v: Value) {
@@ -457,7 +529,7 @@ fn plans() -> &'static Plans {
 
 /// The plan of `pack` with `entry`'s flags by the engine at `bin` on `cards`, kept while those stay as they are. One
 /// plan runs at a time (`gate`), the one someone waits for first; the running engine's memory counts as free.
-/// `fresh` reads the cards again once the turn comes: the engine's memory then, with no other plan running.
+/// `sample(true)` refreshes the hardware once the gate is held. After planning, only recheck the session.
 pub async fn plan<F, Fut>(
     bin: &Path,
     libs: Option<&Path>,
@@ -465,22 +537,24 @@ pub async fn plan<F, Fut>(
     entry: &Value,
     cards: &Cards,
     urgency: Urgency,
-    fresh: F,
+    sample: F,
 ) -> Result<Value, String>
 where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Cards>,
+    F: Fn(bool) -> Fut,
+    Fut: std::future::Future<Output = Result<Cards, String>>,
 {
     let args = flags(entry);
     // the same cards with the engine running or not: the plan's figures are the same, and it names what it counts
     let key = |c: &Cards| format!("{}\u{0}{}", key(bin, pack, &args), if c.engine { "engine" } else { "" });
-    if let Some(v) = plans().get(&key(cards), cards) {
+    if let Some(v) = plans().get(&key(cards), cards, urgency) {
         return Ok(v);
     }
     let _turn = gate().turn(urgency).await;
-    let cards = fresh().await;
+    let measured = sample(true).await?;
+    cards.check_session(&measured)?;
+    let cards = measured;
     let key = key(&cards);
-    if let Some(v) = plans().get(&key, &cards) {
+    if let Some(v) = plans().get(&key, &cards, urgency) {
         return Ok(v);
     }
     let reclaim = cards.reclaim_flag();
@@ -501,6 +575,7 @@ where
         .await
         .map_err(|_| "the engine's plan took longer than two minutes".to_string())?
         .map_err(|e| format!("{}: {e}", bin.display()))?;
+    cards.check_session(&sample(false).await?)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("");
     let v = match serde_json::from_str::<Value>(line) {
@@ -516,47 +591,63 @@ where
             }
         }
     };
-    plans().put(key, cards, v.clone());
+    let mut v = v;
+    cards.describe_restart(&mut v);
+    if v["memory"].is_object() {
+        plans().put(key, cards, v.clone());
+    }
     Ok(v)
-}
-
-/// Whether the engine is up: while it starts, its memory counts as taken.
-fn engine_runs(app: &App) -> bool {
-    app.sup.status().state == crate::server::State::Running
 }
 
 /// The cards now, from the last hardware sample.
 fn cards_now(app: &App) -> Cards {
-    Cards::of(app.hardware.last().as_ref(), engine_runs(app))
+    let status = app.sup.status();
+    let mut cards = Cards::of(app.hardware.last().as_ref(), status.state == crate::server::State::Running);
+    cards.pid = status.pid;
+    cards
 }
 
 /// The cards read again: a new sample while the engine runs (its memory as it is now), else the last one.
-async fn cards_fresh(app: Arc<App>) -> Cards {
-    if !engine_runs(&app) {
-        return cards_now(&app);
+async fn cards_fresh(app: Arc<App>, refresh: bool) -> Result<Cards, String> {
+    let initial = cards_now(&app);
+    if !refresh || !initial.engine {
+        return Ok(initial);
     }
+    let pid = initial.pid;
     let a = app.clone();
     let hw = tokio::task::spawn_blocking(move || {
         let models = models::writable_dir(&a.settings.read().unwrap().model_dirs).map(|d| d.path.clone());
-        a.hardware.sample(&a.paths.engines(), a.sup.status().pid, models.as_deref())
+        a.hardware.sample(&a.paths.engines(), pid, models.as_deref())
     })
-    .await;
-    match hw {
-        Ok(hw) => Cards::of(Some(&hw), engine_runs(&app)),
-        Err(_) => cards_now(&app),
+    .await
+    .map_err(|_| "Could not sample the running engine.".to_string())?;
+    initial.check_session(&cards_now(&app))?;
+    let mut cards = Cards::of(Some(&hw), true);
+    cards.pid = pid;
+    Ok(cards)
+}
+
+// Only plan files discovered on this server. Never pass an arbitrary client path to the engine.
+fn local_choice(local: Vec<models::LocalPack>, id: &str, requested: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let mut paths = local.into_iter().filter(|p| p.model.as_deref() == Some(id)).map(|p| p.path);
+    match requested {
+        Some(path) => {
+            paths.find(|p| p == path).map(Some).ok_or_else(|| "Selected model file changed. Refresh Models.".into())
+        }
+        None => Ok(paths.next()),
     }
 }
 
 /// What a catalog model's pack is planned from: the pack on this server when it is here, else its stub.
-async fn pack_of(app: &App, id: &str) -> Result<(PathBuf, &'static str), String> {
+async fn pack_of(app: &App, id: &str, requested: Option<&Path>) -> Result<(PathBuf, &'static str), String> {
     let cat = crate::api::catalog(app).await;
     let dirs = app.settings.read().unwrap().model_dirs.clone();
     let mut local = models::local_found(&dirs, &cat);
     let config = crate::api::store(app).path;
     let text = std::fs::read_to_string(&config).unwrap_or_default();
     models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), &cat, &mut local);
-    if let Some(l) = local.into_iter().find(|l| l.model.as_deref() == Some(id)) {
-        return Ok((l.path, "here"));
+    if let Some(path) = local_choice(local, id, requested)? {
+        return Ok((path, "here"));
     }
     let m = cat["models"].as_array().into_iter().flatten().find(|m| m["id"] == id).ok_or(format!("no model {id}"))?;
     let repo = m["pack"].as_str().and_then(models::repo_of).ok_or(format!("{id} has no published pack"))?;
@@ -586,6 +677,8 @@ async fn remote_file(http: &reqwest::Client, repo: &str, id: &str) -> Result<Rem
 pub struct Ask {
     /// The catalog id.
     model: String,
+    /// Optional exact inventory path when multiple packs share a catalog id.
+    pack: Option<PathBuf>,
     /// The model entry to plan; the recommended setup's when absent.
     entry: Option<Value>,
     /// The Models list's plan of a row: it waits behind the plans someone has a dialog open on.
@@ -609,19 +702,19 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
             }
         }
     };
-    let (pack, from) = pack_of(&app, &b.model).await.map_err(fail)?;
+    let (pack, from) = pack_of(&app, &b.model, b.pack.as_deref()).await.map_err(fail)?;
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
     let urgency = if b.background { Urgency::Background } else { Urgency::Now };
     let cards = cards_now(&app);
-    let fresh = || cards_fresh(app.clone());
+    let fresh = |refresh| cards_fresh(app.clone(), refresh);
     let mut entry = entry;
     let mut v = plan(&bin, libs.as_deref(), &pack, &entry, &cards, urgency, fresh).await.map_err(fail)?;
     if let Some(longer) = at_longest(&entry, &v) {
         entry = longer;
-        let fresh = || cards_fresh(app.clone());
         v = plan(&bin, libs.as_deref(), &pack, &entry, &cards, urgency, fresh).await.map_err(fail)?;
     }
+    cards.check_session(&cards_now(&app)).map_err(fail)?;
     v["entry"] = entry;
     v["setup"] = json!(setup);
     v["from"] = json!(from);

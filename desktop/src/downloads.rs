@@ -42,11 +42,16 @@ impl State {
                             .entry(id.into())
                             .or_insert_with(|| json!({"id":id,"file":id,"state":"running"}));
                     }
-                    let changed = s.models["local"] != v["local"] || s.models["catalog"] != v["catalog"];
+                    let changed = s.models["local"] != v["local"]
+                        || s.models["catalog"] != v["catalog"]
+                        || s.models["configured"] != v["configured"];
                     s.models = v;
                     if changed || !s.plans.inventory_ready {
+                        if changed {
+                            s.invalidate_fit(false);
+                        }
                         s.plans.inventory_ready = true;
-                        s.plan_models();
+                        s.resume_fit();
                     }
                 }
                 Err(e) => s.error = e,
