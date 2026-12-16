@@ -110,10 +110,7 @@ const FIELDS: &[(&str, &str)] = &[
 impl Desktop {
     fn new(window: &mut Window, cx: &mut Cx) -> Self {
         let mut ui = Self::build(window, cx);
-        let profile = std::env::var_os("BASALT_NATIVE_PROFILE")
-            .map(std::path::PathBuf::from)
-            .or_else(|| dirs::data_dir().map(|dir| dir.join("Basalt GPUI")));
-        let Some(profile) = profile else {
+        let Some(profile) = basalt_desktop::host::profile() else {
             ui.s.error = "Could not locate the desktop data folder.".into();
             return ui;
         };

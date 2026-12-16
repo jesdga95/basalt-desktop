@@ -15,7 +15,7 @@ engine in `tools/fake-engine/` runs only during tests.
 - macOS requires Xcode command line tools. Interactive HTML previews use the system WebKit
   on macOS. Other platforms show HTML source. Benchmark cards render and export natively
   on all three platforms using the bundled fonts and artwork.
-- Linux requires the GPUI development libraries listed in CI and `libsecret-tools` with an unlocked keyring for pairing.
+- Linux requires the GPUI development libraries listed in CI.
 
 ## Agent and Manager
 
@@ -76,7 +76,9 @@ The executable is in `target/debug/` with a `Basalt.app` bundle on macOS.
 
 The desktop uses the OS data directory under `Basalt GPUI`. It extracts the selected
 helper into a private checksum-specific cache. Pairing uses Keychain on macOS, Credential
-Manager on Windows and Secret Service on Linux. The pairing file is `paired-machines.json`.
+Manager on Windows and the Secret Service (GNOME Keyring, KWallet) over D-Bus on Linux, which shows its own prompt
+when the keyring is locked. A Linux session without a Secret Service keeps the tokens in `device-tokens.json`
+(mode 0600) in the data folder instead. The pairing file is `paired-machines.json`.
 
 ## Checks
 

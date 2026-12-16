@@ -25,39 +25,134 @@ impl Vault for System {
         }
     }
 }
+/// Linux keeps device tokens in the freedesktop Secret Service (GNOME Keyring, KWallet) over D-Bus, as items with
+/// the attributes `application=basalt-desktop` and `machine=<id>` in the default collection. A locked collection, such
+/// as the login keyring after an automatic login, is opened through the service's own unlock prompt. Where no Secret
+/// Service exists on the session bus (minimal window managers, no session bus), tokens go to `device-tokens.json` in
+/// the desktop's data folder, readable only by the user.
 #[cfg(target_os = "linux")]
-impl System {
-    fn secret(&self, op: &str, id: &str, token: Option<&str>) -> Result<String> {
-        use std::io::Write;
-        let mut cmd = std::process::Command::new("secret-tool");
-        cmd.arg(op);
-        if token.is_some() {
-            cmd.arg("--label=Basalt Manager");
+mod linux {
+    use super::*;
+    use oo7::{
+        dbus::{Collection, Service},
+        zbus,
+    };
+    const NAME: &str = "org.freedesktop.secrets";
+    fn attributes(id: &str) -> Vec<(&'static str, &str)> {
+        vec![("application", "basalt-desktop"), ("machine", id)]
+    }
+    /// Whether a Secret Service runs on the session bus or can be started there.
+    async fn available() -> bool {
+        let Ok(bus) = zbus::Connection::session().await else {
+            return false;
+        };
+        let Ok(dbus) = zbus::fdo::DBusProxy::new(&bus).await else {
+            return false;
+        };
+        dbus.name_has_owner(zbus::names::WellKnownName::from_static_str_unchecked(NAME).into()).await.unwrap_or(false)
+            || dbus.list_activatable_names().await.is_ok_and(|names| names.iter().any(|n| n.as_str() == NAME))
+    }
+    /// Map a closed prompt to a short message.
+    fn prompted<T>(result: Result<T, oo7::dbus::Error>) -> Result<T> {
+        match result {
+            Err(oo7::dbus::Error::Dismissed) => bail!("The keyring prompt was closed."),
+            result => result.context("Could not open the desktop keyring."),
         }
-        let mut child = cmd
-            .args(["application", "basalt-desktop", "machine", id])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .context("Install libsecret-tools and unlock the desktop keyring.")?;
-        if let Some(value) = token {
-            child.stdin.take().unwrap().write_all(value.as_bytes())?;
+    }
+    /// The default collection. Creating it when missing (no login keyring yet, as after an automatic login) goes
+    /// through the service's own prompt for a new keyring password.
+    async fn collection(create: bool) -> Result<Option<Collection<'static>>> {
+        prompted(
+            async {
+                let service = Service::new().await?;
+                if create {
+                    // The label libsecret gives the default keyring when it creates one.
+                    service.with_alias_or_create(Service::DEFAULT_COLLECTION, "Default keyring", None).await.map(Some)
+                } else {
+                    service.with_alias(Service::DEFAULT_COLLECTION).await
+                }
+            }
+            .await,
+        )
+    }
+    /// Unlock the collection through the service's own unlock prompt.
+    async fn unlock(collection: &Collection<'_>) -> Result<()> {
+        if prompted(collection.is_locked().await)? {
+            prompted(collection.unlock(None).await)?;
         }
-        let out = child.wait_with_output()?;
-        ensure!(out.status.success(), "Unlock the desktop keyring or pair the machine again.");
-        Ok(String::from_utf8(out.stdout)?.trim_end().into())
+        Ok(())
     }
-}
-#[cfg(target_os = "linux")]
-impl Vault for System {
-    fn put(&self, id: &str, token: &str) -> Result<()> {
-        self.secret("store", id, Some(token)).map(drop)
+    fn file() -> Result<PathBuf> {
+        Ok(crate::host::profile().context("Could not locate the desktop data folder.")?.join("device-tokens.json"))
     }
-    fn get(&self, id: &str) -> Result<String> {
-        self.secret("lookup", id, None)
+    pub(super) fn read(path: &Path) -> Result<serde_json::Map<String, V>> {
+        match fs::read(path) {
+            Ok(b) => Ok(serde_json::from_slice(&b).context("Invalid device token file.")?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(e) => Err(e.into()),
+        }
     }
-    fn remove(&self, id: &str) -> Result<()> {
-        self.secret("clear", id, None).map(drop)
+    /// Replace the token file atomically. The temporary file is created with mode 0600.
+    pub(super) fn write(path: &Path, tokens: &serde_json::Map<String, V>) -> Result<()> {
+        let dir = path.parent().context("Invalid device token path.")?;
+        fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&mut tmp, tokens)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path)?;
+        Ok(())
+    }
+    impl Vault for System {
+        fn put(&self, id: &str, token: &str) -> Result<()> {
+            async_io::block_on(async {
+                if !available().await {
+                    let path = file()?;
+                    let mut tokens = read(&path)?;
+                    tokens.insert(id.into(), json!(token));
+                    return write(&path, &tokens);
+                }
+                let collection = collection(true).await?.context("Could not open the desktop keyring.")?;
+                unlock(&collection).await?;
+                collection.create_item("Basalt Manager", &attributes(id), oo7::Secret::text(token), true, None).await?;
+                Ok(())
+            })
+        }
+        fn get(&self, id: &str) -> Result<String> {
+            if let Some(token) = read(&file()?)?.get(id) {
+                return Ok(text(token).into());
+            }
+            async_io::block_on(async {
+                ensure!(available().await, "Pair this machine again.");
+                let collection = collection(false).await?.context("Pair this machine again.")?;
+                let items = collection.search_items(&attributes(id)).await?;
+                let item = items.first().context("Pair this machine again.")?;
+                unlock(&collection).await?;
+                Ok(String::from_utf8(item.secret().await?.as_bytes().to_vec())?)
+            })
+        }
+        fn remove(&self, id: &str) -> Result<()> {
+            let path = file()?;
+            let mut tokens = read(&path)?;
+            if tokens.remove(id).is_some() {
+                write(&path, &tokens)?;
+            }
+            async_io::block_on(async {
+                if !available().await {
+                    return Ok(());
+                }
+                let Some(collection) = collection(false).await? else {
+                    return Ok(());
+                };
+                let items = collection.search_items(&attributes(id)).await?;
+                if !items.is_empty() {
+                    unlock(&collection).await?;
+                }
+                for item in items {
+                    item.delete(None).await?;
+                }
+                Ok(())
+            })
+        }
     }
 }
 #[cfg(windows)]
@@ -246,6 +341,30 @@ mod tests {
         assert!(s.change("id", false).is_err());
         s.change("id", true).unwrap();
         assert_eq!(fs::read_to_string(old).unwrap(), doc.to_string());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn token_file_is_private_and_round_trips() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device-tokens.json");
+        assert!(linux::read(&path).unwrap().is_empty());
+        let mut tokens = serde_json::Map::new();
+        tokens.insert("id".into(), json!("secret"));
+        linux::write(&path, &tokens).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(linux::read(&path).unwrap()["id"], "secret");
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "Uses a temporary entry in the desktop keyring"]
+    fn system_keyring_round_trip() {
+        let id = hex::encode(rand::random::<[u8; 16]>());
+        System.put(&id, "temporary-test-value").unwrap();
+        let value = System.get(&id);
+        System.remove(&id).unwrap();
+        assert_eq!(value.unwrap(), "temporary-test-value");
+        assert!(System.get(&id).is_err());
     }
     #[cfg(target_os = "macos")]
     #[test]

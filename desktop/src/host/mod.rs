@@ -16,6 +16,12 @@ use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc, time::
 use tokio::{process::Child, sync::Mutex, task::JoinHandle, time::sleep};
 use transport::Remote;
 pub use vault::{System, Vault};
+/// The desktop's data folder: `BASALT_NATIVE_PROFILE`, else `Basalt GPUI` in the OS data folder.
+pub fn profile() -> Option<PathBuf> {
+    std::env::var_os("BASALT_NATIVE_PROFILE")
+        .map(PathBuf::from)
+        .or_else(|| dirs::data_dir().map(|dir| dir.join("Basalt GPUI")))
+}
 
 type Events = async_channel::Sender<V>;
 async fn push(out: &Events, event: &str, data: V) -> Result<()> {
