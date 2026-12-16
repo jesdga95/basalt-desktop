@@ -77,7 +77,6 @@ fn nearest_existing(path: &Path) -> Option<PathBuf> {
 
 fn list_exact(path: &Path) -> Result<Listing, Refusal> {
     let dir = crate::realpath::real_path(path).map_err(|e| refusal(path, e))?;
-    let dir = plain(dir);
     if !dir.is_dir() {
         return Err(Refusal { status: 400, message: format!("{} is not a folder", dir.display()) });
     }
@@ -113,14 +112,6 @@ fn list_exact(path: &Path) -> Result<Listing, Refusal> {
         entries,
         path: dir,
     })
-}
-
-/// Windows answers canonical paths as `\\?\C:\...`; the picker shows and saves the usual form.
-fn plain(p: PathBuf) -> PathBuf {
-    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
-        _ => p,
-    }
 }
 
 fn crumb_name(p: &Path) -> String {
@@ -558,8 +549,8 @@ mod tests {
         );
         assert_eq!(l.entries[3].size, Some(5));
         assert!(l.writable);
-        assert_eq!(l.crumbs.last().unwrap().path, plain(std::fs::canonicalize(d.path()).unwrap()));
-        assert_eq!(l.parent.as_deref(), plain(std::fs::canonicalize(d.path()).unwrap()).parent());
+        assert_eq!(l.crumbs.last().unwrap().path, crate::realpath::plain(std::fs::canonicalize(d.path()).unwrap()));
+        assert_eq!(l.parent.as_deref(), crate::realpath::plain(std::fs::canonicalize(d.path()).unwrap()).parent());
     }
 
     #[test]
@@ -679,7 +670,7 @@ mod tests {
     fn a_missing_folder_opens_its_nearest_existing_parent() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join("here")).unwrap();
-        let want = plain(std::fs::canonicalize(d.path().join("here")).unwrap());
+        let want = crate::realpath::plain(std::fs::canonicalize(d.path().join("here")).unwrap());
         assert_eq!(list(&d.path().join("here/not/yet/there")).unwrap().path, want);
         assert_eq!(list(&d.path().join("here/models")).unwrap().path, want);
         std::fs::write(d.path().join("f.txt"), b"x").unwrap();

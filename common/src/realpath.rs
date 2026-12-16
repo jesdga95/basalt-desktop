@@ -1,4 +1,5 @@
-//! `real_path`: `std::fs::canonicalize` that also works on Windows volumes which cannot answer for a final path.
+//! `real_path`: `std::fs::canonicalize` that also works on Windows volumes which cannot answer for a final path, and
+//! answers Windows paths in their ordinary form (`C:\x`, `\\server\share\x`) instead of the verbatim `\\?\` form.
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -14,16 +15,78 @@ const VOLUME_ERRORS: [i32; 3] = [1005, 50, 1];
 /// is checked with `symlink_metadata` and a link is refused: the result then names the same file a canonical path
 /// would, and a containment check by `starts_with` on two such results stays sound. Any other error is returned
 /// unchanged.
+///
+/// On Windows the answer is `plain` (no `\\?\` prefix) whenever that names the same path.
 pub fn real_path(path: &Path) -> io::Result<PathBuf> {
     real_path_with(path, |p| std::fs::canonicalize(p), cfg!(windows))
 }
 
 /// `real_path` with the canonicalizer and the platform switch passed in, so the fallback is testable everywhere.
 pub fn real_path_with(path: &Path, canon: impl Fn(&Path) -> io::Result<PathBuf>, windows: bool) -> io::Result<PathBuf> {
-    match canon(path) {
+    let real = match canon(path) {
         Err(e) if windows && e.raw_os_error().is_some_and(|c| VOLUME_ERRORS.contains(&c)) => lexical(path, e),
         other => other,
+    }?;
+    Ok(if windows { plain(real) } else { real })
+}
+
+/// Longest plain path that is safe for a folder: `MAX_PATH` less room for the 8.3 name and the terminating NUL
+/// that Windows needs to create a directory. UTF-16 units, as Windows counts.
+const PLAIN_MAX: usize = 248;
+
+/// `p` without the verbatim prefix when the plain form means the same path: `\\?\C:\x` becomes `C:\x` and
+/// `\\?\UNC\server\share\x` becomes `\\server\share\x`. Otherwise `p` is returned unchanged. Pure string
+/// logic, so it behaves the same on every OS (a path without the prefix is never touched).
+pub fn plain(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(plain_str) {
+        Some(s) => PathBuf::from(s),
+        None => p,
     }
+}
+
+/// The plain form of a verbatim path string, or `None` when it is not verbatim or the plain form would not name
+/// the same path. The same rules as the `dunce` crate: verbatim paths skip Win32 normalization, so the prefix stays
+/// when a component has a trailing dot or space, is `.` or `..`, is empty, is a reserved device name (`CON`,
+/// `NUL.txt`, `COM1`...), holds a character Win32 refuses (`<>:"|?*`, `/`, controls), or the path is too long
+/// for the plain form (long paths may not be enabled). `dunce` itself only compiles its rules on Windows, so they
+/// would be untestable on the Linux hook.
+pub fn plain_str(s: &str) -> Option<String> {
+    let (plain, rest) = if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        (format!(r"\\{unc}"), unc)
+    } else {
+        let rest = s.strip_prefix(r"\\?\")?;
+        let b = rest.as_bytes();
+        // a drive letter and a backslash, nothing else (not a volume GUID or a device)
+        if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
+            return None;
+        }
+        (rest.to_string(), &rest[3..])
+    };
+    // `rest` is the part after the drive or `\\`: components are separated by `\`; one trailing `\` is the root
+    let rest = rest.strip_suffix('\\').unwrap_or(rest);
+    if !rest.is_empty() && !rest.split('\\').all(plain_component) {
+        return None;
+    }
+    if plain.encode_utf16().count() > PLAIN_MAX {
+        return None;
+    }
+    Some(plain)
+}
+
+fn plain_component(c: &str) -> bool {
+    if c.is_empty() || c == "." || c == ".." || c.ends_with(['.', ' ']) {
+        return false;
+    }
+    if c.chars().any(|ch| ch.is_control() || "<>:\"|?*/".contains(ch)) {
+        return false;
+    }
+    // a device name is reserved with or without an extension: `NUL`, `nul.txt`, `COM1.x`
+    let stem = c.split('.').next().unwrap_or(c).trim_end_matches(' ').to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    !reserved
 }
 
 fn lexical(path: &Path, cause: io::Error) -> io::Result<PathBuf> {
@@ -102,9 +165,65 @@ mod tests {
     }
 
     #[test]
+    fn verbatim_drive_and_unc_paths_become_plain() {
+        let p = |s: &str| plain_str(s);
+        assert_eq!(p(r"\\?\C:\Users\jdga\Documents").as_deref(), Some(r"C:\Users\jdga\Documents"));
+        assert_eq!(p(r"\\?\C:\").as_deref(), Some(r"C:\"));
+        assert_eq!(p(r"\\?\z:\a b\c").as_deref(), Some(r"z:\a b\c"));
+        assert_eq!(p(r"\\?\UNC\server\share\x").as_deref(), Some(r"\\server\share\x"));
+        assert_eq!(p(r"\\?\UNC\server\share").as_deref(), Some(r"\\server\share"));
+        // not verbatim, or not a form with a plain twin
+        assert_eq!(p(r"C:\Users"), None);
+        assert_eq!(p("/home/jay"), None);
+        assert_eq!(p(r"\\?\Volume{1234}\x"), None);
+        assert_eq!(p(r"\\?\C:"), None);
+        assert_eq!(p(r"\\.\C:\x"), None);
+    }
+
+    #[test]
+    fn verbatim_stays_where_the_plain_form_would_mean_another_path() {
+        for s in [
+            r"\\?\C:\a\b.",
+            r"\\?\C:\a \b",
+            r"\\?\C:\a\..\b",
+            r"\\?\C:\a\.\b",
+            r"\\?\C:\a\\b",
+            r"\\?\C:\a\NUL",
+            r"\\?\C:\a\con.txt",
+            r"\\?\C:\a\Com1",
+            r"\\?\C:\a\lpt9.x.y",
+            r"\\?\C:\a\f:stream",
+            r"\\?\C:\a\b?",
+            r"\\?\C:\a/b",
+            r"\\?\UNC\server\share\x.",
+        ] {
+            assert_eq!(plain_str(s), None, "{s}");
+        }
+        // lookalikes that are fine
+        assert!(plain_str(r"\\?\C:\a\console").is_some());
+        assert!(plain_str(r"\\?\C:\a\COM10").is_some());
+        assert!(plain_str(r"\\?\C:\a\com").is_some());
+        assert!(plain_str(r"\\?\C:\a\.git").is_some());
+        let long = format!(r"\\?\C:\{}", ["abcdefghij"; 30].join(r"\"));
+        assert_eq!(plain_str(&long), None);
+        let ok = format!(r"\\?\C:\{}", ["abcdefghij"; 5].join(r"\"));
+        assert!(plain_str(&ok).is_some());
+    }
+
+    #[test]
+    fn real_path_answers_plain_on_windows_only() {
+        let d = tempfile::tempdir().unwrap();
+        let verbatim = |_: &Path| Ok(PathBuf::from(r"\\?\C:\Users\jdga\Documents"));
+        assert_eq!(real_path_with(d.path(), verbatim, true).unwrap(), PathBuf::from(r"C:\Users\jdga\Documents"));
+        assert_eq!(real_path_with(d.path(), verbatim, false).unwrap(), PathBuf::from(r"\\?\C:\Users\jdga\Documents"));
+        let odd = |_: &Path| Ok(PathBuf::from(r"\\?\C:\a\nul"));
+        assert_eq!(real_path_with(d.path(), odd, true).unwrap(), PathBuf::from(r"\\?\C:\a\nul"));
+    }
+
+    #[test]
     fn a_working_canonicalize_is_used_as_is() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(real_path(d.path()).unwrap(), std::fs::canonicalize(d.path()).unwrap());
+        assert_eq!(real_path(d.path()).unwrap(), plain(std::fs::canonicalize(d.path()).unwrap()));
     }
 
     #[cfg(unix)]

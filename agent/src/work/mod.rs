@@ -52,6 +52,31 @@ impl Action {
     }
 }
 
+/// Saved folders with `\\?\` paths (kept by earlier versions) in their plain form, and folders that became the same
+/// path merged into the most recently used one, which keeps its id and the commands allowed in either.
+fn normalized(list: Vec<Folder>) -> Vec<Folder> {
+    let mut out: Vec<Folder> = Vec::new();
+    for mut f in list {
+        f.path = basalt_common::realpath::plain(f.path);
+        match out.iter_mut().find(|o| o.path == f.path) {
+            Some(o) => {
+                let mut allow = std::mem::take(&mut o.allow);
+                for a in std::mem::take(&mut f.allow) {
+                    if !allow.contains(&a) {
+                        allow.push(a);
+                    }
+                }
+                if f.used > o.used {
+                    std::mem::swap(o, &mut f);
+                }
+                o.allow = allow;
+            }
+            None => out.push(f),
+        }
+    }
+    out
+}
+
 pub struct Work {
     file: PathBuf,
     folders: Mutex<Vec<Folder>>,
@@ -79,7 +104,7 @@ impl Work {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
-        Ok(Work { file, folders: Mutex::new(folders), pending: Mutex::new(HashMap::new()) })
+        Ok(Work { file, folders: Mutex::new(normalized(folders)), pending: Mutex::new(HashMap::new()) })
     }
 
     fn save(&self, list: &[Folder]) -> Result<(), String> {
@@ -312,7 +337,35 @@ mod tests {
         assert_eq!(w.folders().iter().map(|f| f.id.clone()).collect::<Vec<_>>(), vec![fa.id, fb.id]);
         // kept across a restart
         let again = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
-        assert_eq!(again.folders()[0].path, a.path().canonicalize().unwrap());
+        assert_eq!(again.folders()[0].path, basalt_common::realpath::real_path(a.path()).unwrap());
+    }
+
+    #[test]
+    fn saved_verbatim_folders_load_plain_and_merge() {
+        let data = tempfile::tempdir().unwrap();
+        let paths = Paths::new(data.path().to_path_buf(), None);
+        let folder = |id: &str, path: &str, allow: &[&str], used| Folder {
+            id: id.into(),
+            path: PathBuf::from(path),
+            name: "Documents".into(),
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            used,
+        };
+        let saved = vec![
+            folder("f_old", r"\\?\C:\Users\jdga\Documents", &["git status"], 5),
+            folder("f_new", r"C:\Users\jdga\Documents", &["cargo test", "git status"], 9),
+            folder("f_net", r"\\?\UNC\srv\share\x", &[], 1),
+            folder("f_odd", r"\\?\C:\a\nul", &[], 2),
+        ];
+        std::fs::write(paths.folders(), serde_json::to_string(&saved).unwrap()).unwrap();
+        let mut got = Work::load(&paths).unwrap().folders();
+        got.sort_by_key(|f| f.id.clone());
+        assert_eq!(got.len(), 3);
+        let docs = got.iter().find(|f| f.id == "f_new").unwrap();
+        assert_eq!(docs.path, PathBuf::from(r"C:\Users\jdga\Documents"));
+        assert_eq!(docs.allow, vec!["git status".to_string(), "cargo test".to_string()]);
+        assert_eq!(got.iter().find(|f| f.id == "f_net").unwrap().path, PathBuf::from(r"\\srv\share\x"));
+        assert_eq!(got.iter().find(|f| f.id == "f_odd").unwrap().path, PathBuf::from(r"\\?\C:\a\nul"));
     }
 
     #[test]
