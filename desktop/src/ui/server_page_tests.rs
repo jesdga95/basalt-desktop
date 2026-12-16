@@ -177,6 +177,36 @@ fn replay_server_pages(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn log_footer_stays_at_the_bottom_when_salty_toggles(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server_tab = super::ServerTab::Log;
+            ui.s.logs = (0..17).map(|i| json!({"source":"engine","text":format!("Line {i}")})).collect();
+            ui.sync(w, cx);
+        })
+    });
+    for (width, height) in [(1280., 800.), (1000., 680.), (1280., 1200.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        let initial = win.debug_bounds("log-footer").unwrap();
+        for open in [true, false] {
+            let salty = win.debug_bounds("Salty").unwrap();
+            win.simulate_click(salty.center(), Default::default());
+            win.run_until_parked();
+            let footer = win.debug_bounds("log-footer").unwrap();
+            let log = win.debug_bounds("engine-log").unwrap();
+            let jump = win.debug_bounds("log-tail").unwrap();
+            assert_eq!(footer.size.width < initial.size.width, open);
+            assert!((footer.bottom() - initial.bottom()).abs() <= px(1.), "{width} × {height}, Salty open = {open}");
+            assert!((height - f32::from(footer.bottom()) - 34.).abs() <= 1., "{footer:?}");
+            assert!((log.bottom() + px(16.) - footer.top()).abs() <= px(1.));
+            assert!((jump.right() - footer.right()).abs() <= px(1.));
+        }
+    }
+}
+
+#[gpui::test]
 fn wheel_over_log_does_not_move_the_engine_page(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollWheelEvent};
     let (view, win) = window(cx, Page::Engine);

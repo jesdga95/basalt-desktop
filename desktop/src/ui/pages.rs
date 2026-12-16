@@ -195,13 +195,15 @@ impl Desktop {
             Page::Settings => self.settings(width, cx),
             _ => unreachable!(),
         };
+        let fill = s.tab() == ServerTab::Log;
         let contents = col()
             .w_full()
             .max_w(px(936.))
             .flex_none()
+            .when(fill, |d| d.flex_grow())
             .gap(px(24.))
             .child(header(s, width, cx))
-            .child(body.w_full().flex_none());
+            .child(body.w_full().flex_none().when(fill, |d| d.flex_grow()));
         col()
             .relative()
             .overflow_hidden()

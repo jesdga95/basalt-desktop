@@ -34,7 +34,7 @@ fn filtered(s: &State) -> Vec<(&V, Option<u32>)> {
         .collect()
 }
 impl Desktop {
-    pub(super) fn log_view(&self, width: f32, window: &Window, cx: &Cx) -> Div {
+    pub(super) fn log_view(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let paused = s.data("log-paused").is_array();
         let entries = filtered(s);
@@ -82,16 +82,14 @@ impl Desktop {
             .child(pages::selection(s, cx, "log-filter", &["All", "Engine", "Manager", "Warnings", "Errors"]))
             .child(pause)
             .child(copy);
-        let height =
-            (f32::from(window.viewport_size().height) - if width < 640. { 475. } else { 388. }).clamp(170., 700.);
         let count = entries.len();
         let logs = scroll("engine-log")
             .track_scroll(&self.engine_log)
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .overflow_x_scroll()
-            .flex_none()
+            .flex_shrink_0()
             .flex_basis(auto())
-            .h(px(height))
+            .h(px(170.))
             .font_family("Geist Mono")
             .measure("engine-log", cx)
             .when(count == 0, |d| {
@@ -116,6 +114,7 @@ impl Desktop {
                     )
             }));
         let foot = row()
+            .measure("log-footer", cx)
             .justify_between()
             .border_t_1()
             .border_color(rgb(0x26272a))
@@ -123,6 +122,7 @@ impl Desktop {
             .child(label(format!("{count} of {total} lines"), 13., SOFT))
             .child(
                 label("Jump to latest", 13., SOFT)
+                    .measure("log-tail", cx)
                     .hover(|d| d.text_color(rgb(FG)))
                     .id("log-tail")
                     .cursor_pointer()
