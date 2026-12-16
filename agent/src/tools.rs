@@ -109,15 +109,15 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
     };
     let args = if args.is_object() { args } else { json!({}) };
     let folder = match &agent.kind {
-        // offered only while the config names a model; the card shows the entry the turn keeps
+        // the card shows the block the turn keeps
         Kind::Salty if name == agents::CONFIG_TOOL => {
             if !agent.tools.iter().any(|t| t["function"]["name"] == name) {
-                return Ok(format!("Error: no tool named {name}; the config names no model"));
+                return Ok(format!("Error: no tool named {name}"));
             }
             return Ok(match crate::salty::suggest_config(&ctx.app, &ctx.model.ep, &args).await {
-                Ok(entry) => {
-                    let text = crate::salty::suggested_text(&entry);
-                    turns.edit(t, |x| x["entry"] = entry);
+                Ok(applied) => {
+                    let text = crate::salty::suggested_text(args["target"].as_str().unwrap_or(""), &applied);
+                    turns.edit(t, |x| x["block"] = applied.block);
                     text
                 }
                 Err(e) => format!("Error: {name} failed: {e}"),

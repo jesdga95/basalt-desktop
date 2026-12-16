@@ -2,6 +2,15 @@ use super::{shell::*, *};
 use basalt_desktop::entry::Suggestion;
 use std::ops::Range;
 
+/// The block a suggest_config call changes, as its row and card name it: "engine block", "server block", or the
+/// entry's pack file name.
+fn config_target(target: &str) -> String {
+    match target {
+        "engine" | "server" => format!("{target} block"),
+        t => t.rsplit(['/', '\\']).next().unwrap_or_default().to_owned(),
+    }
+}
+
 fn groups(turns: &[V]) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -81,7 +90,7 @@ fn description(call: &V, result: &V, live: bool, salty: bool, folder: &str) -> S
             ("Searched the docs for", "Searching the docs for", "Searched the docs for", "query", "search")
         }
         "suggest_config" => {
-            ("Suggested a change to", "Suggesting a change to", "Suggested a change to", "model", "edit")
+            ("Suggested a change to", "Suggesting a change to", "Suggested a change to", "target", "edit")
         }
         _ if salty => ("Read the live state", "Reading the live state", "Read the live state", "", "gauge"),
         "search" => ("Searched for", "Searching for", "Searched for", "query", "search"),
@@ -98,7 +107,7 @@ fn description(call: &V, result: &V, live: bool, salty: bool, folder: &str) -> S
         target = text(&result["pending"][key]).into();
     }
     if name == "suggest_config" {
-        target = target.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+        target = config_target(&target);
     } else if name == "read_doc" && !text(&args["section"]).is_empty() {
         target = [target.as_str(), text(&args["section"])]
             .into_iter()
@@ -546,13 +555,13 @@ impl Desktop {
                 // each config suggestion the reply made, as the card that saves it, under the answer
                 let cards = reply.fold.iter().enumerate().filter_map(|(n, item)| match item {
                     Item::Step(call, r)
-                        if text(&call["function"]["name"]) == "suggest_config" && r["entry"].is_object() =>
+                        if text(&call["function"]["name"]) == "suggest_config" && r["block"].is_object() =>
                     {
                         let edit: V = serde_json::from_str(text(&call["function"]["arguments"])).unwrap_or_default();
                         let card = markdown::code_card(
                             format!("{key}/config/{n}"),
-                            "json".into(),
-                            format!("{:#}", r["entry"]),
+                            config_target(text(&edit["target"])),
+                            format!("{:#}", r["block"]),
                             Some(Suggestion::Edit(edit)),
                             cx,
                         );
@@ -644,9 +653,16 @@ mod tests {
             ("state", json!({}), "Read the live state", "", "gauge"),
             (
                 "suggest_config",
-                json!({"model":"/m/Qwen4-35B-A3B.basalt","alias":"q"}),
+                json!({"target":"/m/Qwen4-35B-A3B.basalt","alias":"q"}),
                 "Suggested a change to",
                 "Qwen4-35B-A3B.basalt",
+                "edit",
+            ),
+            (
+                "suggest_config",
+                json!({"target":"engine","changes":{"idle-sleep":300}}),
+                "Suggested a change to",
+                "engine block",
                 "edit",
             ),
         ] {

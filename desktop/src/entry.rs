@@ -24,7 +24,8 @@ pub fn config(source: &str) -> Result<Value, String> {
     Ok(cfg)
 }
 /// A config change Salty offers: a whole config or one model entry from a reply's code block (earlier chats), or a
-/// suggest_config call, which names its entry by pack file (`model`, `alias`, `changes`).
+/// suggest_config call, which names its block (`target`: an entry's pack file, `engine` or `server`), an entry's
+/// `alias` and the `changes`.
 #[derive(Debug, PartialEq)]
 pub enum Suggestion {
     Config(String),
@@ -81,11 +82,10 @@ pub fn apply_entry(source: &str, entry: &Value) -> Result<String, String> {
     }
     Ok(format!("{cfg:#}\n"))
 }
-/// A suggest_config call applied to the config: the one entry using its pack file gets the alias and changes.
+/// A suggest_config call applied to the config: only its target block is rewritten, the rest of the file stays as
+/// written.
 pub fn apply_edit(source: &str, edit: &Value) -> Result<String, String> {
-    let mut cfg = config(source)?;
-    basalt_common::entry_edit::apply(cfg["models"].as_array_mut().unwrap(), edit)?;
-    Ok(format!("{cfg:#}\n"))
+    Ok(basalt_common::entry_edit::apply(source, edit)?.text)
 }
 pub fn short_alias(id: &str) -> String {
     let alias = id
@@ -241,7 +241,7 @@ mod tests {
         let mut s = State::default();
         s.config = json!({"text":"// managed\n".to_string() + &json!({"models":[{"alias":"coder","model":"/models/c.basalt"},{"alias":"qwen4","model":path,"gpu":"0","max-context":262144,"kv":"fp8"}]}).to_string()});
         let edit =
-            json!({"model":path,"alias":"Qwen4-35B-A3B","changes":{"max-context":1048576,"kv":"int8","gpu":null}});
+            json!({"target":path,"alias":"Qwen4-35B-A3B","changes":{"max-context":1048576,"kv":"int8","gpu":null}});
         s.review(&Suggestion::Edit(edit));
         let draft = parse(s.field("config")).unwrap();
         assert_eq!(
@@ -251,8 +251,8 @@ mod tests {
         assert_eq!(s.modal.as_deref(), Some("config-review"));
         assert!(!s.outbox.iter().any(|r| r["args"][0] == "PUT"));
         let shared = r#"{"models":[{"alias":"a","model":"/two"},{"alias":"b","model":"/two"}]}"#;
-        assert!(apply_edit(shared, &json!({"model":"/two","alias":"c"})).is_err());
-        assert!(apply_edit(shared, &json!({"model":"/three","alias":"c"})).is_err());
+        assert!(apply_edit(shared, &json!({"target":"/two","alias":"c"})).is_err());
+        assert!(apply_edit(shared, &json!({"target":"/three","alias":"c"})).is_err());
     }
     #[test]
     fn earlier_reply_blocks_still_read_as_entries_by_alias() {

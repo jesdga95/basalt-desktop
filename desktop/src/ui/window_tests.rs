@@ -1124,7 +1124,7 @@ fn a_config_tool_call_draws_the_card_under_the_answer_and_saves_by_file(cx: &mut
     use gpui::ClipboardEntry;
     let (view, cx) = window(cx, Page::Chat);
     let path = "/m/Qwen4-35B-A3B.basalt";
-    let args = json!({"model":path,"alias":"Qwen4-35B-A3B","changes":{"max-context":1048576,"kv":"int8"}});
+    let args = json!({"target":path,"alias":"Qwen4-35B-A3B","changes":{"max-context":1048576,"kv":"int8"}});
     let entry = json!({"alias":"Qwen4-35B-A3B","model":path,"max-context":1048576,"kv":"int8"});
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
@@ -1133,7 +1133,7 @@ fn a_config_tool_call_draws_the_card_under_the_answer_and_saves_by_file(cx: &mut
             ui.s.salty.turns = vec![
                 json!({"role":"user","content":"rename it"}),
                 json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"suggest_config","arguments":args.to_string()}}]}),
-                json!({"role":"tool","tool_call_id":"c1","content":"Shown to the user as a config card","entry":entry}),
+                json!({"role":"tool","tool_call_id":"c1","content":"Shown to the user as a config card","block":entry}),
                 json!({"role":"assistant","content":"Here is the change."}),
             ];
             ui.s.show_panel(basalt_desktop::state::Panel::Salty);
@@ -1263,4 +1263,48 @@ fn a_machine_whose_token_is_gone_offers_pairing_again_and_removal(cx: &mut TestA
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(saved["current"], "kept");
     assert_eq!(saved["machines"].as_array().unwrap().len(), 1);
+}
+
+/// Jay's idle-sleep for every model: the engine card sits under the answer and Save to config rewrites the engine
+/// block alone, its keys in their order with the new one last; the comment line, the models list and the server block
+/// keep every byte.
+#[gpui::test]
+fn an_engine_config_card_saves_only_the_engine_block(cx: &mut TestAppContext) {
+    use super::V;
+    let (view, cx) = window(cx, Page::Chat);
+    let before = "// managed by Basalt Desktop\n{\n  \"version\": 2,\n  \"engine\": { \"vram-reserve-mib\": 500 },\n  \"models\": [\n    { \"model\": \"/m/q.basalt\", \"alias\": \"qwen4\", \"kv\": \"int8\" }\n  ],\n  \"server\": { \"port\": 8080, \"host\": \"127.0.0.1\" }\n}\n";
+    let args = json!({"target":"engine","changes":{"idle-sleep":300}});
+    let block = json!({"idle-sleep":300,"vram-reserve-mib":500});
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.config = json!({"text":before});
+            ui.s.salty.id = "salty".into();
+            ui.s.salty.turns = vec![
+                json!({"role":"user","content":"set idle-sleep to 300 for every model"}),
+                json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"suggest_config","arguments":args.to_string()}}]}),
+                json!({"role":"tool","tool_call_id":"c1","content":"Shown to the user as a config card","block":block}),
+                json!({"role":"assistant","content":"The engine block gets idle-sleep 300."}),
+            ];
+            ui.s.show_panel(basalt_desktop::state::Panel::Salty);
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let answer = cx.debug_bounds("salty-answer").unwrap();
+    let save = cx.debug_bounds("config-review").unwrap();
+    assert!(save.top() >= answer.top() && save.bottom() <= answer.bottom(), "the card sits in the answer");
+    cx.simulate_click(save.center(), Default::default());
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.modal.as_deref(), Some("config-review"));
+        assert!(s.error.is_empty(), "{}", s.error);
+        let after = s.field("config");
+        let want = before.replace(
+            "\"engine\": { \"vram-reserve-mib\": 500 }",
+            "\"engine\": { \"vram-reserve-mib\": 500, \"idle-sleep\": 300 }",
+        );
+        assert_eq!(after, want);
+        let body: String = after.lines().filter(|l| !l.starts_with("//")).collect::<Vec<_>>().join("\n");
+        assert_eq!(serde_json::from_str::<V>(&body).unwrap()["engine"], block);
+    });
 }

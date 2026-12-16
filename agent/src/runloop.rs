@@ -293,7 +293,7 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent>, main: bool) -> Boxed<'a, Outcome> {
     Box::pin(async move {
         // Salty reads the live state at the start of each question; the block is rebuilt per question, never stacked,
-        // and his config tool names the entries the config holds now
+        // and his config tool names the entries the config holds now, then engine and server
         let question = match agent {
             Some(a) if main && a.kind == crate::agents::Kind::Salty => {
                 let src = crate::salty::gather(&ctx.app, &ctx.model.ep).await;

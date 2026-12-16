@@ -523,7 +523,8 @@ pub(super) struct CodeCopied {
 impl Global for CodeCopied {}
 
 /// A code block card: the code, then a bar with its label, Copy and, for a config suggestion, the button that opens it
-/// in the config editor. Salty's suggest_config calls draw the same card for the entry they would write.
+/// in the config editor. Salty's suggest_config calls draw the same card for the block they would write, labelled
+/// with that block.
 pub(super) fn code_card(id: String, lang: String, raw: String, config: Option<Suggestion>, cx: &Cx) -> Div {
     let code = if matches!(lang.as_str(), "diff" | "patch") {
         code_block(&raw)

@@ -82,7 +82,7 @@ fn docs_listing() -> Value {
 
 /// A box with two cards where the loaded model uses one, two configured models and a pack the config does not name.
 fn manager_fixture() -> Value {
-    let config = "{\n  \"version\": 2,\n  \"models\": [\n    {\"alias\": \"qwen4\", \"model\": \"/m/Qwen4-35B-A3B.basalt\", \"gpu\": \"0\"},\n    {\"alias\": \"coder\", \"model\": \"/m/Coder-30B.basalt\"}\n  ]\n}\n";
+    let config = "{\n  \"version\": 2,\n  \"models\": [\n    {\"alias\": \"qwen4\", \"model\": \"/m/Qwen4-35B-A3B.basalt\", \"gpu\": \"0\"},\n    {\"alias\": \"coder\", \"model\": \"/m/Coder-30B.basalt\"}\n  ],\n  \"server\": {\"host\": \"127.0.0.1\", \"port\": 8080}\n}\n";
     json!({
         "state": {
             "engine": {"version": "0.7.3", "model": "qwen4", "max_context": 131072},
@@ -462,34 +462,53 @@ fn results_read_as_the_model_and_the_row_expect() {
 #[test]
 fn salty_is_told_the_config_tool_and_the_budget() {
     let p = agents::salty().with_config(&["/m/a.basalt".into()]).prompt;
-    assert!(p.contains("only with suggest_config") && !p.contains("JSON code block"), "{p}");
+    assert!(p.contains("only with suggest_config") && p.contains("never as a JSON code block"), "{p}");
+    assert!(p.contains("A setting for every model goes in the engine block, unless the user wants it on one model"));
     assert!(p.contains("at most 6 rounds"));
     assert_eq!(agents::salty().max_rounds, 6);
 }
 
+/// The target is a closed enum: the configured packs, then engine and server, and nothing else the grammar could let
+/// through; with no model in the config only the two blocks remain.
 #[test]
-fn the_config_tool_names_only_the_configured_packs_and_is_gone_without_any() {
+fn the_config_tool_targets_only_the_configured_packs_and_the_two_blocks() {
     let files = vec!["/m/a.basalt".to_string(), "/m/b.basalt".to_string()];
     let a = agents::salty().with_config(&files);
     let t = a.tools.iter().find(|t| t["function"]["name"] == agents::CONFIG_TOOL).unwrap();
     let p = &t["function"]["parameters"];
-    assert_eq!(p["properties"]["model"]["enum"], json!(files));
-    assert_eq!(p["required"], json!(["model"]));
+    assert_eq!(
+        p["properties"]["target"],
+        json!({"type": "string", "enum": ["/m/a.basalt", "/m/b.basalt", "engine", "server"], "description": p["properties"]["target"]["description"]})
+    );
+    let mut keys: Vec<&String> = p["properties"].as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["alias", "changes", "target"]);
+    assert!(p.get("additionalProperties").is_none(), "declared properties keep the call closed");
+    assert_eq!(p["required"], json!(["target"]));
     assert_eq!(p["properties"]["changes"]["type"], "object");
+    let d = t["function"]["description"].as_str().unwrap();
+    assert!(d.contains("engine block (settings for every model") && d.contains("below your answer"), "{d}");
     let none = agents::salty().with_config(&[]);
-    assert!(!tool_names(&none).contains(&agents::CONFIG_TOOL.to_string()));
-    assert!(none.prompt.contains("no entry to change") && !none.prompt.contains("suggest_config"), "{}", none.prompt);
+    let t = none.tools.iter().find(|t| t["function"]["name"] == agents::CONFIG_TOOL).unwrap();
+    assert_eq!(t["function"]["parameters"]["properties"]["target"]["enum"], json!(["engine", "server"]));
+    assert!(none.prompt.contains("only the engine and server blocks can change"), "{}", none.prompt);
 }
 
-/// Jay's rename: the question goes out with the tool built from the live config, and the call answers the entry it
-/// would write, matched by its pack file, while nothing is saved.
+/// Each target from the live config in one round: a rename of an entry, a key removed from an entry, idle-sleep for
+/// every model in an engine block the config does not have yet, an engine key an entry sets itself, and a change to
+/// the existing server block. Each call answers the block it would write; nothing is saved.
 #[tokio::test]
-async fn suggest_config_answers_the_renamed_entry_and_writes_nothing() {
-    let args = r#"{"model": "/m/Qwen4-35B-A3B.basalt", "alias": "Qwen4-35B-A3B", "changes": {"max-context": 1048576, "kv": "int8", "gpu": null}}"#;
+async fn suggest_config_answers_each_target_block_and_writes_nothing() {
+    let rename = r#"{"target": "/m/Qwen4-35B-A3B.basalt", "alias": "Qwen4-35B-A3B", "changes": {"max-context": 1048576, "kv": "int8"}}"#;
     let r = rig(vec![
         &call_reply(&[
-            ("s1", "suggest_config", args),
-            ("s2", "suggest_config", r#"{"model": "/m/Other.basalt", "alias": "x"}"#),
+            ("s1", "suggest_config", rename),
+            ("s2", "suggest_config", r#"{"target": "/m/Qwen4-35B-A3B.basalt", "changes": {"gpu": null}}"#),
+            ("s3", "suggest_config", r#"{"target": "engine", "changes": {"idle-sleep": 300}}"#),
+            ("s4", "suggest_config", r#"{"target": "engine", "changes": {"gpu": "1"}}"#),
+            ("s5", "suggest_config", r#"{"target": "server", "changes": {"port": 8090, "host": null}}"#),
+            ("s6", "suggest_config", r#"{"target": "/m/Other.basalt", "alias": "x"}"#),
+            ("s7", "suggest_config", r#"{"target": "engine", "alias": "x", "changes": {"kv": "int8"}}"#),
         ]),
         &text_reply("Here is the change."),
     ])
@@ -498,21 +517,35 @@ async fn suggest_config_answers_the_renamed_entry_and_writes_nothing() {
     let sent = r.script.lock().unwrap().1.clone();
     let tool = sent[0]["tools"].as_array().unwrap().iter().find(|t| t["function"]["name"] == "suggest_config").unwrap();
     assert_eq!(
-        tool["function"]["parameters"]["properties"]["model"]["enum"],
-        json!(["/m/Qwen4-35B-A3B.basalt", "/m/Coder-30B.basalt"])
+        tool["function"]["parameters"]["properties"]["target"]["enum"],
+        json!(["/m/Qwen4-35B-A3B.basalt", "/m/Coder-30B.basalt", "engine", "server"])
     );
     assert!(sent[0]["messages"][0]["content"].as_str().unwrap().contains("only with suggest_config"));
     let t = r.turns.snapshot();
-    let want =
-        json!({"alias": "Qwen4-35B-A3B", "model": "/m/Qwen4-35B-A3B.basalt", "max-context": 1048576, "kv": "int8"});
-    assert_eq!(t[2]["entry"], want);
-    let out = t[2]["content"].as_str().unwrap();
-    assert!(out.starts_with("Shown to the user as a config card below your answer"), "{out}");
-    assert!(out.contains("\"kv\": \"int8\""), "{out}");
-    assert!(t[3]["entry"].is_null());
+    let out = |i: usize| t[i]["content"].as_str().unwrap().to_string();
+    let card = "Shown to the user as a config card below your answer (refer to it as the card below)";
     assert_eq!(
-        t[3]["content"],
-        "Error: suggest_config failed: The config has no model with the file “/m/Other.basalt”."
+        t[2]["block"],
+        json!({"alias": "Qwen4-35B-A3B", "model": "/m/Qwen4-35B-A3B.basalt", "gpu": "0", "max-context": 1048576, "kv": "int8"})
+    );
+    assert!(
+        out(2).starts_with(card) && out(2).contains("The entry for Qwen4-35B-A3B.basalt would read:"),
+        "{}",
+        out(2)
+    );
+    assert_eq!(t[3]["block"], json!({"alias": "qwen4", "model": "/m/Qwen4-35B-A3B.basalt"}));
+    assert_eq!(t[4]["block"], json!({"idle-sleep": 300}));
+    assert!(out(4).starts_with(card) && out(4).contains("The engine block would read:\n{\n  \"idle-sleep\": 300\n}"));
+    assert!(!out(4).contains("keep theirs"), "{}", out(4));
+    assert_eq!(t[5]["block"], json!({"gpu": "1"}));
+    assert!(out(5).contains("so they keep theirs: qwen4."), "{}", out(5));
+    assert_eq!(t[6]["block"], json!({"port": 8090}));
+    assert!(out(6).contains("The server block would read:"), "{}", out(6));
+    assert!(t[7]["block"].is_null() && t[8]["block"].is_null());
+    assert_eq!(out(7), "Error: suggest_config failed: The config has no model with the file “/m/Other.basalt”.");
+    assert_eq!(
+        out(8),
+        "Error: suggest_config failed: Only a model entry has an alias; the engine block takes changes only."
     );
 }
 

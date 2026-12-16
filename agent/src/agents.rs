@@ -234,29 +234,31 @@ pub fn places() -> String {
         .join("\n")
 }
 
-/// The tool Salty suggests a config change with; it only exists while the config names a model.
+/// The tool Salty suggests a config change with.
 pub const CONFIG_TOOL: &str = "suggest_config";
 
 impl Agent {
-    /// Salty for one question, given the pack files of the config's model entries: with any, the suggest_config tool
-    /// whose `model` can only be one of them (the engine's tool grammar holds the call to the schema); with none, a line
-    /// that there is no entry to change.
+    /// Salty for one question, given the pack files of the config's model entries: the suggest_config tool, whose
+    /// `target` can only be one of them, `engine` or `server` (the engine's tool grammar holds the call to the schema).
     pub fn with_config(mut self, files: &[String]) -> Agent {
-        let rule = if files.is_empty() {
-            "The config names no model yet, so there is no entry to change. A pack on disk is added from Models (Use this model).".to_string()
+        let blocks = basalt_common::entry_edit::BLOCKS.iter().map(|b| b.to_string());
+        let targets: Vec<String> = files.iter().cloned().chain(blocks).collect();
+        self.tools.push(tool(
+            CONFIG_TOOL,
+            "Suggest a change to one block of the config file: a model entry, named by its pack file, or the top-level engine block (settings for every model whose entry does not set its own) or server block (host, port and the rest of the server's own options). A block the config lacks is created. The user sees the block as it would read in a config card below your answer and saves it with Save to config; nothing is written before. Give the keys to set in changes, where null removes a key; alias renames a model entry and is only for one.",
+            json!({
+                "target": {"type": "string", "enum": targets, "description": "The block to change: a model entry's pack file as the config names it, \"engine\" for every model, or \"server\""},
+                "alias": {"type": "string", "description": "A model entry's new alias; leave out to keep it, and always for engine and server"},
+                "changes": {"type": "object", "additionalProperties": true, "description": "Config keys to set in the block, such as {\"max-context\": 1048576}; a null value removes a key"},
+            }),
+            &["target"],
+        ));
+        let entries = if files.is_empty() {
+            "The config names no model yet, so only the engine and server blocks can change; a pack on disk is added from Models (Use this model)."
         } else {
-            self.tools.push(tool(
-                CONFIG_TOOL,
-                "Suggest a change to one model entry of the config file. The user sees it as a config card and saves it with Save to config; nothing is written before. Name the entry by its pack file; give a new alias to rename it, and the keys to set in changes, where null removes a key.",
-                json!({
-                    "model": {"type": "string", "enum": files, "description": "The entry's pack file, as the config names it"},
-                    "alias": {"type": "string", "description": "The entry's new alias; leave out to keep it"},
-                    "changes": {"type": "object", "additionalProperties": true, "description": "Config keys to set on the entry, such as {\"max-context\": 1048576}; a null value removes a key"},
-                }),
-                &["model"],
-            ));
-            format!("Suggest config changes only with {CONFIG_TOOL}, one call per model entry, never as a JSON block. Use only keys you saw in the docs or in the server's config file and command line, which live_state shows. A pack on disk that the config does not name is added from Models (Use this model).")
+            "A pack on disk that the config does not name is added from Models (Use this model)."
         };
+        let rule = format!("Suggest config changes only with {CONFIG_TOOL}, one call per block, never as a JSON code block. A setting for every model goes in the engine block, unless the user wants it on one model only: then that model's entry. An entry's own value wins over the engine block. Server options go in the server block. Use only keys you saw in the docs or in the server's config file and command line, which live_state shows. {entries}");
         self.prompt = format!("{}\n\n{rule}", self.prompt);
         self
     }

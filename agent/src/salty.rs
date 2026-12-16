@@ -543,32 +543,34 @@ pub fn search_text(r: &Value) -> String {
     }
 }
 
-/// The pack files of the config's model entries, each once: the only values suggest_config's `model` takes.
+/// The pack files of the config's model entries, each once: with engine and server, the values suggest_config's
+/// `target` takes.
 pub fn config_files(src: &Sources) -> Vec<String> {
     basalt_common::entry_edit::files(&entries(src).unwrap_or_default())
 }
 
-/// suggest_config: the entry the config holds now with the change applied, matched by its pack file. Nothing is
-/// written; the app shows the entry as a card the user saves.
-pub async fn suggest_config(app: &App, ep: &Endpoint, a: &Value) -> Result<Value, String> {
+/// suggest_config: the target block of the config the Manager holds now with the change applied. Nothing is written;
+/// the app shows the block as a card the user saves.
+pub async fn suggest_config(app: &App, ep: &Endpoint, a: &Value) -> Result<basalt_common::entry_edit::Applied, String> {
     let c = request(&app.clients, ep, reqwest::Method::GET, "/m/v1/config", None).await?;
-    let src = Sources {
-        frame: Value::Null,
-        hardware: Err(String::new()),
-        config: Ok(c),
-        models: Err(String::new()),
-        server: Err(String::new()),
-    };
-    let mut models = entries(&src)?;
-    let i = basalt_common::entry_edit::apply(&mut models, a)?;
-    Ok(models.swap_remove(i))
+    basalt_common::entry_edit::apply(c["text"].as_str().unwrap_or(""), a)
 }
 
-/// What suggest_config tells the model: the card is on screen and nothing is saved yet.
-pub fn suggested_text(entry: &Value) -> String {
-    format!(
-        "Shown to the user as a config card below your answer (refer to it as the card below); nothing is written until they press Save to config. The entry would read:\n{entry:#}"
-    )
+/// What suggest_config tells the model: the card is on screen, nothing is saved yet, and for an engine change the
+/// entries that keep their own value.
+pub fn suggested_text(target: &str, a: &basalt_common::entry_edit::Applied) -> String {
+    let what = basalt_common::entry_edit::what(target);
+    let mut out = format!(
+        "Shown to the user as a config card below your answer (refer to it as the card below); nothing is written until they press Save to config. The {what} would read:\n{:#}",
+        a.block
+    );
+    if !a.own.is_empty() {
+        out.push_str(&format!(
+            "\nThese entries set a changed key themselves, and an entry's own value wins over the engine block, so they keep theirs: {}. To change them too, suggest removing the key from each entry.",
+            a.own.join(", ")
+        ));
+    }
+    out
 }
 
 /// One Salty tool call.
