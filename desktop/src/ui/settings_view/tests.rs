@@ -154,3 +154,27 @@ fn storage_opens_the_server_folder_picker(cx: &mut TestAppContext) {
     click(win, "settings-change");
     win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("server-folder")));
 }
+#[gpui::test]
+fn about_opens_remove_basalt_and_storage_does_not_list_it(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Models);
+    click(win, "tab-Storage");
+    assert!(win.debug_bounds("settings-change").is_some());
+    assert!(win.debug_bounds("uninstall-entry").is_none());
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.page = Page::Settings;
+            ui.s.server_tab = ServerTab::About;
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    let about = win.debug_bounds("uninstall-entry").unwrap();
+    assert!(about.bottom() <= win.debug_bounds("settings-support").unwrap().top());
+    click(win, "uninstall-open");
+    win.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.modal.as_deref(), Some("uninstall"));
+        assert_eq!(s.uninstall.phase, basalt_desktop::uninstall::Phase::Form);
+        assert_eq!(s.outbox.last().unwrap()["channel"], "remove:plan");
+    });
+}

@@ -39,12 +39,11 @@ fn disk_note(text: String) -> Div {
 }
 
 impl Desktop {
-    /// Models → Storage, last row: where Remove Basalt starts.
+    /// Settings → About, the row under Basalt Desktop: where Remove Basalt starts.
     pub(super) fn uninstall_entry(&self, cx: &Cx) -> Div {
         line("Remove Basalt", format!("From {}", un::places(&self.s.machines)))
-            .mt(px(30.))
             .measure("uninstall-entry", cx)
-            .child(action(cx, "uninstall-open", face("Remove…"), State::open_uninstall))
+            .child(action(cx, "uninstall-open", face("Remove").measure("uninstall-open", cx), State::open_uninstall))
     }
 
     pub(super) fn uninstall_dialog(&self, window: &Window, cx: &Cx) -> Div {

@@ -89,6 +89,7 @@ impl Desktop {
                         std::env::consts::ARCH
                     ),
                 ))
+                .child(self.uninstall_entry(cx))
                 .child(support(cx)),
             _ => self.server_details(width, cx),
         }
@@ -151,7 +152,6 @@ impl Desktop {
         )))
         .child(self.model_files(cx))
         .child(drives(s.data("/m/v1/storage"), cx))
-        .child(self.uninstall_entry(cx))
     }
     fn model_files(&self, cx: &Cx) -> Div {
         let s = &self.s;
