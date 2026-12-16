@@ -567,7 +567,7 @@ pub async fn suggest_config(app: &App, ep: &Endpoint, a: &Value) -> Result<Value
 /// What suggest_config tells the model: the card is on screen and nothing is saved yet.
 pub fn suggested_text(entry: &Value) -> String {
     format!(
-        "Shown to the user as a config card; nothing is written until they press Save to config. The entry would read:\n{entry:#}"
+        "Shown to the user as a config card below your answer (refer to it as the card below); nothing is written until they press Save to config. The entry would read:\n{entry:#}"
     )
 }
 

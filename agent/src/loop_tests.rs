@@ -507,7 +507,7 @@ async fn suggest_config_answers_the_renamed_entry_and_writes_nothing() {
         json!({"alias": "Qwen4-35B-A3B", "model": "/m/Qwen4-35B-A3B.basalt", "max-context": 1048576, "kv": "int8"});
     assert_eq!(t[2]["entry"], want);
     let out = t[2]["content"].as_str().unwrap();
-    assert!(out.starts_with("Shown to the user as a config card; nothing is written"), "{out}");
+    assert!(out.starts_with("Shown to the user as a config card below your answer"), "{out}");
     assert!(out.contains("\"kv\": \"int8\""), "{out}");
     assert!(t[3]["entry"].is_null());
     assert_eq!(
