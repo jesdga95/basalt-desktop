@@ -204,9 +204,15 @@ struct Download {
 #[derive(Default)]
 pub struct Downloads {
     running: Mutex<HashMap<String, Download>>,
+    /// `downloads.json`: the packs downloaded to the end, so removing Basalt deletes only those from a picked folder.
+    ledger: PathBuf,
 }
 
 impl Downloads {
+    pub fn new(ledger: PathBuf) -> Self {
+        Downloads { ledger, ..Default::default() }
+    }
+
     /// Start (or resume) a download; its progress goes to the hub as `download` events.
     pub fn start(
         self: &Arc<Self>,
@@ -261,7 +267,12 @@ impl Downloads {
             me.running.lock().unwrap().remove(&id2);
             let _ = started;
             match result {
-                Ok(fetch::Outcome::Done) => hub.send(ev(remote.size, 0.0, "done", None)),
+                Ok(fetch::Outcome::Done) => {
+                    if let Err(e) = record(&me.ledger, &dest) {
+                        hub.log("manager", &format!("could not note the download of {}: {e}", dest.display()));
+                    }
+                    hub.send(ev(remote.size, 0.0, "done", None))
+                }
                 Ok(fetch::Outcome::Paused) => hub.send(ev(last_done, 0.0, "paused", None)),
                 Err(e) if e == fetch::DAMAGED => {
                     let what = name.trim_end_matches(".basalt");
@@ -295,6 +306,31 @@ impl Downloads {
     }
 }
 
+/// The packs the ledger says the Manager downloaded.
+pub fn recorded(ledger: &Path) -> Vec<PathBuf> {
+    std::fs::read(ledger).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Note a finished download in the ledger.
+pub fn record(ledger: &Path, pack: &Path) -> Result<(), String> {
+    let mut list = recorded(ledger);
+    if !list.iter().any(|p| p == pack) {
+        list.push(pack.to_path_buf());
+    }
+    basalt_common::util::write_atomic(ledger, serde_json::to_string_pretty(&list).unwrap_or_default().as_bytes())
+}
+
+/// Drop a deleted pack from the ledger.
+pub fn forget(ledger: &Path, pack: &Path) -> Result<(), String> {
+    let mut list = recorded(ledger);
+    let before = list.len();
+    list.retain(|p| p != pack);
+    if list.len() == before {
+        return Ok(());
+    }
+    basalt_common::util::write_atomic(ledger, serde_json::to_string_pretty(&list).unwrap_or_default().as_bytes())
+}
+
 /// Paused downloads: `.part` files in the writable folder.
 pub fn partials(dir: &Path) -> Vec<(String, u64)> {
     std::fs::read_dir(dir)
@@ -318,7 +354,7 @@ pub fn discard_partial(dirs: &[ModelDir], file: &str) -> Result<(), String> {
 }
 
 /// Delete a pack, only inside the writable folder.
-pub fn delete(dirs: &[ModelDir], file: &str) -> Result<(), String> {
+pub fn delete(dirs: &[ModelDir], file: &str, ledger: &Path) -> Result<(), String> {
     let dir = writable_dir(dirs).ok_or("no writable models folder")?;
     let name = packs::local_name(file).ok_or(format!("{file} is not a .basalt file name"))?;
     let path = dir.path.join(name);
@@ -327,7 +363,7 @@ pub fn delete(dirs: &[ModelDir], file: &str) -> Result<(), String> {
     }
     std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     fetch::discard(&path);
-    Ok(())
+    forget(ledger, &path)
 }
 
 #[cfg(test)]
@@ -444,11 +480,28 @@ mod tests {
             ModelDir { path: ro.path().into(), writable: false },
             ModelDir { path: rw.path().into(), writable: true },
         ];
-        assert!(delete(&dirs, "A.basalt").is_err());
+        let ledger = rw.path().join("downloads.json");
+        record(&ledger, &rw.path().join("B.basalt")).unwrap();
+        assert!(delete(&dirs, "A.basalt", &ledger).is_err());
         assert!(ro.path().join("A.basalt").exists());
-        assert!(delete(&dirs, "../B.basalt").is_ok(), "only the file name counts");
+        assert!(delete(&dirs, "../B.basalt", &ledger).is_ok(), "only the file name counts");
         assert!(!rw.path().join("B.basalt").exists());
-        assert!(delete(&dirs, "x.txt").is_err());
+        assert!(recorded(&ledger).is_empty(), "a deleted pack leaves the ledger");
+        assert!(delete(&dirs, "x.txt", &ledger).is_err());
+    }
+
+    #[test]
+    fn the_ledger_notes_each_download_once() {
+        let t = tempfile::tempdir().unwrap();
+        let ledger = t.path().join("downloads.json");
+        assert!(recorded(&ledger).is_empty());
+        let a = t.path().join("a.basalt");
+        record(&ledger, &a).unwrap();
+        record(&ledger, &a).unwrap();
+        record(&ledger, &t.path().join("b.basalt")).unwrap();
+        assert_eq!(recorded(&ledger), vec![a.clone(), t.path().join("b.basalt")]);
+        forget(&ledger, &a).unwrap();
+        assert_eq!(recorded(&ledger), vec![t.path().join("b.basalt")]);
     }
 
     #[test]

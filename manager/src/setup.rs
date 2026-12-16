@@ -521,7 +521,7 @@ async fn failed_verification_clears_full_progress() {
         pairing: Pairing::default(),
         hub: hub.clone(),
         sup: Supervisor::new(0, hub),
-        downloads: Arc::new(Downloads::default()),
+        downloads: Arc::new(Downloads::new(paths.downloaded())),
         http: basalt_common::fetch::client(),
         switching: Default::default(),
         releases: Default::default(),
@@ -529,6 +529,7 @@ async fn failed_verification_clears_full_progress() {
         speeds: Default::default(),
         speeds_gate: Default::default(),
         hardware: Default::default(),
+        removal: Default::default(),
     });
     std::fs::create_dir_all(cuda::dir(&paths)).unwrap();
     std::fs::write(cuda::dir(&paths).join(".complete"), "").unwrap();

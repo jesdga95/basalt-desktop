@@ -47,6 +47,8 @@ pub struct App {
     pub speeds_gate: tokio::sync::Mutex<()>,
     /// The box's hardware now (sample.rs): the Engine page and Salty read it.
     pub hardware: crate::sample::Sampler,
+    /// Removing Basalt from this machine (remove.rs).
+    pub removal: crate::remove::Removal,
 }
 
 type S = State<Arc<App>>;
@@ -108,6 +110,10 @@ async fn guard(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: R
         return ApiError(StatusCode::UNAUTHORIZED, "missing or unknown device token: pair this device first".into())
             .into_response();
     }
+    // once a removal starts, nothing may start the engine or write the data folder again
+    if app.removal.started() && !path.starts_with("/m/v1/remove") && path != "/m/v1/hello" {
+        return ApiError(StatusCode::CONFLICT, "Basalt is being removed from this machine".into()).into_response();
+    }
     next.run(req).await
 }
 
@@ -157,6 +163,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/state", get(state))
         .route("/m/v1/stream", get(stream))
         .merge(crate::storage::routes())
+        .merge(crate::remove::routes())
         .merge(crate::browse::routes())
         .merge(crate::setup::routes())
         .route("/v1/{*rest}", any(proxy))
@@ -656,7 +663,7 @@ struct FileReq {
 
 async fn model_delete(State(app): S, Json(b): Json<FileReq>) -> R {
     let dirs = app.settings.read().unwrap().model_dirs.clone();
-    models::delete(&dirs, &b.file).map_err(bad)?;
+    models::delete(&dirs, &b.file, &app.paths.downloaded()).map_err(bad)?;
     Ok(Json(json!({"deleted": b.file})))
 }
 
@@ -1016,7 +1023,7 @@ pub(crate) mod tests {
             pairing: Pairing::default(),
             hub: hub.clone(),
             sup: Supervisor::new(0, hub),
-            downloads: Arc::new(Downloads::default()),
+            downloads: Arc::new(Downloads::new(paths.downloaded())),
             http: basalt_common::fetch::client(),
             switching: Default::default(),
             releases: Default::default(),
@@ -1024,6 +1031,7 @@ pub(crate) mod tests {
             speeds: Default::default(),
             speeds_gate: Default::default(),
             hardware: Default::default(),
+            removal: Default::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

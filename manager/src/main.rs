@@ -2,6 +2,7 @@
 //! Basalt Desktop.
 mod api;
 mod auth;
+mod autostart;
 mod browse;
 mod config;
 mod discover;
@@ -12,6 +13,7 @@ mod hw;
 mod models;
 mod pair;
 mod recommend;
+mod remove;
 mod runs;
 mod sample;
 mod server;
@@ -126,7 +128,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         pairing: pair::Pairing::default(),
         hub: hub.clone(),
         sup: sup.clone(),
-        downloads: Arc::new(models::Downloads::default()),
+        downloads: Arc::new(models::Downloads::new(paths.downloaded())),
         http: basalt_common::fetch::client(),
         switching: Default::default(),
         releases: Default::default(),
@@ -134,6 +136,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         speeds: Default::default(),
         speeds_gate: Default::default(),
         hardware: Default::default(),
+        removal: remove::Removal::service(),
     });
     sample::spawn(app.clone());
     // the community speeds the welcome shows come from the network on a machine with no engine yet: fetch them now,
