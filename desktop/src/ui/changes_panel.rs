@@ -557,9 +557,9 @@ impl Desktop {
         if g.is_null() {
             let error = text(s.data("git-error"));
             let title = if error.is_empty() {
-                "Reading git"
+                "Reading Git"
             } else if error.to_ascii_lowercase().contains("not a git repository") {
-                "This folder is not a git repository."
+                "This folder is not a Git repository."
             } else {
                 error
             };

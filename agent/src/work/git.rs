@@ -9,6 +9,34 @@ use serde::Serialize;
 
 use super::fs::resolve;
 
+fn launch_error(dir: &Path, error: std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match error.kind() {
+        // Starting a process also fails with NotFound if its working folder disappeared.
+        ErrorKind::NotFound if !dir.is_dir() => {
+            "Basalt can't open this folder. Choose it again to see your changes.".into()
+        }
+        ErrorKind::NotFound => {
+            let package = if cfg!(windows) { "Git for Windows" } else { "Git" };
+            format!("Basalt couldn't find Git on this computer. Install {package}, then restart Basalt.")
+        }
+        ErrorKind::PermissionDenied => {
+            "Basalt doesn't have permission to run Git in this folder. Check your permissions and try again.".into()
+        }
+        _ => format!("Basalt couldn't start Git. {error}"),
+    }
+}
+
+fn command_error(command: &str, detail: &str) -> String {
+    // Apple's Git launcher can exist even when the tools it needs are missing.
+    if detail.starts_with("xcode-select:") && detail.contains("No developer tools were found")
+        || detail.starts_with("xcrun:") && detail.contains("invalid active developer path")
+    {
+        return "Git needs Apple's Command Line Tools. Install or update them, then restart Basalt.".into();
+    }
+    format!("git {command}: {detail}")
+}
+
 async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     // the folder decides the repository, even when the Manager itself runs from inside a git hook
     let out = tokio::process::Command::new("git")
@@ -34,11 +62,11 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|e| format!("git: {e} (is git installed?)"))?;
+        .map_err(|e| launch_error(dir, e))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let err = if err.trim().is_empty() { String::from_utf8_lossy(&out.stdout) } else { err };
-        return Err(format!("git {}: {}", args[0], err.trim()));
+        return Err(command_error(args[0], err.trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

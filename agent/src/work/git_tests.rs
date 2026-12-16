@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn missing_git_explains_how_to_install_it_only_when_the_folder_exists() {
+    use std::io::ErrorKind;
+    let dir = tempfile::tempdir().unwrap();
+    let missing = launch_error(dir.path(), ErrorKind::NotFound.into());
+    assert!(missing.starts_with("Basalt couldn't find Git on this computer. Install Git"));
+    assert!(missing.ends_with("then restart Basalt."));
+    assert_eq!(missing.contains("Git for Windows"), cfg!(windows));
+    assert!(launch_error(&dir.path().join("gone"), ErrorKind::NotFound.into()).contains("can't open this folder"));
+    assert!(launch_error(dir.path(), ErrorKind::PermissionDenied.into()).contains("permission"));
+}
+
+#[test]
+fn missing_apple_tools_have_a_specific_fix_and_git_errors_keep_their_details() {
+    for detail in [
+        "xcode-select: note: No developer tools were found, requesting install.",
+        "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)",
+    ] {
+        assert!(command_error("rev-parse", detail).contains("Apple's Command Line Tools"));
+    }
+    assert_eq!(command_error("status", "fatal: not a git repository"), "git status: fatal: not a git repository");
+}
+
 fn codes(c: &[Change]) -> Vec<(&str, &str)> {
     c.iter().map(|c| (c.path.as_str(), c.code.as_str())).collect()
 }
