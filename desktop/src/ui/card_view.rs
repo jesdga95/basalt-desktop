@@ -18,9 +18,29 @@ static CLOSE_FADE: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
     shade([12, 10, 8], |x, y| 0.85 * (1. - (1. - x).hypot(y) / (0.7 * std::f32::consts::SQRT_2)).max(0.))
 });
 
+// GPUI 0.2 only offers text on Linux. Keep the clipboard owner alive after
+// the modal closes so X11 and Wayland clients can still request the image.
+#[cfg(all(target_os = "linux", not(test)))]
+fn copy_png(png: &Image) -> anyhow::Result<()> {
+    thread_local! {
+        static OWNER: std::cell::RefCell<Option<arboard::Clipboard>> = const { std::cell::RefCell::new(None) };
+    }
+    let pixels = resvg::tiny_skia::Pixmap::decode_png(png.bytes())?;
+    OWNER.with_borrow_mut(|owner| {
+        if owner.is_none() {
+            *owner = Some(arboard::Clipboard::new()?);
+        }
+        owner.as_mut().unwrap().set_image(arboard::ImageData {
+            width: pixels.width() as usize,
+            height: pixels.height() as usize,
+            bytes: Cow::Owned(pixels.take()),
+        })?;
+        Ok(())
+    })
+}
+
 #[derive(Default)]
 pub struct Card {
-    view: Option<wry::WebView>,
     task: Option<Task<()>>,
     copied: Option<Task<()>>,
     png: Option<Arc<Image>>,
@@ -30,55 +50,35 @@ pub struct Card {
     last: Option<usize>,
 }
 impl Desktop {
-    pub fn sync_card(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub fn sync_card(&mut self, cx: &mut Cx) {
         if self.s.modal.as_deref() != Some("bench-result") {
             self.card = Card::default();
         } else if self.card.task.is_none() && self.card.png.is_none() && self.card.note.is_empty() {
-            self.draw_card(None, w, cx);
+            self.draw_card(None, cx);
         }
     }
-    fn draw_card(&mut self, pose: Option<usize>, w: &mut Window, cx: &mut Cx) {
-        let (tx, rx) = async_channel::bounded(1);
+    fn draw_card(&mut self, pose: Option<usize>, cx: &mut Cx) {
         self.card.note.clear();
         self.card.copied = None;
-        let builder = card::builder(&self.s.bench.result, pose, tx.clone());
-        // Use the same terrain seed in the two isolated screenshot runners.
-        #[cfg(debug_assertions)]
-        let builder = if cx.try_global::<LayoutObserver>().is_some() {
-            builder.with_initialization_script("Math.random=()=>0.375")
-        } else {
-            builder
-        };
-        let view = builder.build_as_child(w);
-        match view {
-            Ok(view) => self.card.view = Some(view),
-            Err(e) => {
-                self.card.note = e.to_string();
-                cx.notify();
-                return;
-            }
-        }
+        let result = self.s.bench.result.clone();
         let renderer = cx.svg_renderer();
+        let seed = rand::random::<u32>();
+        // Stable terrain for visual regression captures.
+        #[cfg(debug_assertions)]
+        let seed = if cx.try_global::<LayoutObserver>().is_some() { 0x60000000 } else { seed };
         self.card.task = Some(cx.spawn(async move |this, cx| {
-            let timer = cx.background_executor().spawn(async move {
-                Timer::after(std::time::Duration::from_secs(15)).await;
-                let _ = tx.try_send("The card took too long to draw.".into());
-            });
-            let result = rx.recv().await.unwrap_or_default();
-            drop(timer);
-            // Decode once off the UI thread. Publish the texture and export bytes
-            // together so changing style never leaves the card blank or mismatched.
+            // Publish the texture and export bytes together, even on a style switch.
             let decoded = cx
                 .background_executor()
                 .spawn(async move {
-                    let png =
-                        attachments::image_data(&result).ok_or_else(|| result.chars().take(180).collect::<String>())?;
-                    let image = png.to_image_data(renderer).map_err(|e| e.to_string())?;
-                    Ok::<_, String>((png, image))
+                    let bytes = card::render(&result, pose, seed).map_err(|e| e.to_string())?;
+                    let png = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+                    let preview = png.to_image_data(renderer).map_err(|e| e.to_string())?;
+                    Ok::<_, String>((png, preview))
                 })
                 .await;
             let _ = this.update(cx, |ui, cx| {
-                ui.card.view = None;
+                ui.card.task = None;
                 match decoded {
                     Ok((png, preview)) => {
                         ui.card.png = Some(png);
@@ -101,7 +101,7 @@ impl Desktop {
             model.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-");
         let style = if self.card.pose.is_some() { "-salty" } else { "" };
         let name = format!("basalt-{}{style}.png", if slug.is_empty() { "card" } else { &slug });
-        let dir = std::env::home_dir().unwrap_or_default().join("Downloads");
+        let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let path = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn(async move |this, cx| {
             let result = match path.await {
@@ -129,6 +129,13 @@ impl Desktop {
     }
     fn copy_card(&mut self, cx: &mut Cx) {
         let Some(png) = &self.card.png else { return };
+        #[cfg(all(target_os = "linux", not(test)))]
+        if let Err(e) = copy_png(png) {
+            self.card.note = format!("Could not copy the card. {e}");
+            cx.notify();
+            return;
+        }
+        #[cfg(any(not(target_os = "linux"), test))]
         cx.write_to_clipboard(ClipboardItem::new_image(png));
         self.card.note.clear();
         let delay = cx.background_executor().timer(std::time::Duration::from_millis(1500));
@@ -178,12 +185,12 @@ impl Desktop {
                 ui.s.prepare_benchmark();
                 ui.sync(w, cx);
             })))
-            .child(button("card-style", "card-swap", "Switch style").on_click(cx.listener(|ui, _, w, cx| {
-                if ui.card.view.is_some() {
+            .child(button("card-style", "card-swap", "Switch style").on_click(cx.listener(|ui, _, _, cx| {
+                if ui.card.task.is_some() {
                     return;
                 }
                 let next = ui.card.pose.is_none().then(|| card::next_pose(ui.card.last));
-                ui.draw_card(next, w, cx);
+                ui.draw_card(next, cx);
             })))
             .child(button("copy-card", symbol, label).on_click(cx.listener(|ui, _, _, cx| ui.copy_card(cx))))
             .child(button("save-card", "card-down", "Save").on_click(cx.listener(|ui, _, _, cx| {
@@ -197,7 +204,8 @@ impl Desktop {
         let view = window.viewport_size();
         let compact = view.width <= px(900.);
         let width = if compact { view.width - px(40.) } else { view.width * 0.62 };
-        let width = width.min(px(860.)).min((view.height - px(70.)) * (1200. / 630.));
+        let aspect = card::WIDTH as f32 / card::HEIGHT as f32;
+        let width = width.min(px(860.)).min((view.height - px(70.)) * aspect);
         let close = row()
             .absolute()
             .top(px(14.))
@@ -210,11 +218,11 @@ impl Desktop {
         let face = col()
             .relative()
             .w_full()
-            .h(width * (630. / 1200.))
+            .h(width / aspect)
             .flex_none()
             .bg(rgb(0x0c0f12))
             .measure("bench-card", cx)
-            .when(self.card.png.is_none() && self.card.view.is_some(), |d| {
+            .when(self.card.png.is_none() && self.card.task.is_some(), |d| {
                 d.child(row().absolute().inset_0().justify_center().child(label("Drawing the card…", 14., SOFT)))
             })
             .when_some(self.card.preview.clone(), |d, png| {
@@ -265,25 +273,36 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Page, attachments, json, window_tests};
+    use super::{Page, json, window_tests};
     use gpui::{ClipboardEntry, TestAppContext};
     #[gpui::test]
     fn export_and_cancel_use_the_rendered_png(cx: &mut TestAppContext) {
         let (view, cx) = window_tests::window(cx, Page::Models);
-        let image = attachments::image_data(concat!(
-            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC",
-            "AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-        ))
-        .unwrap();
         cx.update(|w, app| {
             view.update(app, |ui, cx| {
-                ui.s.modal = Some("bench-result".into());
-                ui.s.bench.result = json!({"model":"Fixture"});
-                ui.card.png = Some(image.clone());
+                ui.s.bench.saved = json!({"model":"qwen4","gpu":"RTX 5060 Ti","build":"v0.8.0","at":1797350400000_i64,
+                    "rows":{"conv":{"tps":133.4},"struct":{"tps":344.9},"prose":{"tps":63.6},"prefill":{"tps":2417}}});
+                ui.s.open_benchmark();
                 ui.sync(w, cx);
             })
         });
         cx.run_until_parked();
+        let preview = |app: &gpui::App| {
+            let card = &view.read(app).card;
+            let png = card.png.clone().expect("generated benchmark");
+            assert!(card.preview.is_some());
+            assert_eq!(::image::load_from_memory(png.bytes()).unwrap().to_rgba8().dimensions(), (1200, 630));
+            png
+        };
+        let standard = cx.update(|_, app| preview(app));
+        let style = cx.debug_bounds("card-style").unwrap().center();
+        cx.simulate_click(style, Default::default());
+        cx.run_until_parked();
+        let image = cx.update(|_, app| {
+            assert!(view.read(app).card.pose.is_some());
+            preview(app)
+        });
+        assert_ne!(standard.bytes(), image.bytes());
         let copy = cx.debug_bounds("copy-card").unwrap().center();
         cx.simulate_click(copy, Default::default());
         cx.update(|_, app| {
@@ -309,6 +328,12 @@ mod tests {
         }
         assert_eq!(std::fs::read(&path).unwrap(), image.bytes());
         std::fs::remove_file(path).unwrap();
+        cx.simulate_click(style, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            assert!(view.read(app).card.pose.is_none());
+            assert_ne!(image.bytes(), preview(app).bytes());
+        });
         for action in ["escape", "close-card", "outside", "again-card"] {
             cx.update(|w, app| {
                 view.update(app, |ui, cx| {

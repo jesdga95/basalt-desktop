@@ -1,80 +1,172 @@
-// Use the dashboard's canvas drawing code in a private, short-lived view. Project previews never use this bridge.
-use base64::{Engine, engine::general_purpose::STANDARD};
+// Render once off the UI thread. Preview, copy and save share the resulting PNG.
+mod salty;
+mod terrain;
+
+use crate::state::text;
+use anyhow::{Context, Result};
+use resvg::{tiny_skia, usvg};
 use serde_json::Value;
-use wry::{NewWindowResponse, WebViewBuilder};
+use std::{fmt::Write, sync::LazyLock};
 
-const POSES: [(&str, &[u8]); 6] = [
-    ("wave", include_bytes!("../assets/benchmark/salty-card-wave.webp")),
-    ("hex", include_bytes!("../assets/benchmark/salty-card-hex.webp")),
-    ("focus", include_bytes!("../assets/benchmark/salty-card-focus.webp")),
-    ("rune", include_bytes!("../assets/benchmark/salty-card-rune.webp")),
-    ("orbs", include_bytes!("../assets/benchmark/salty-card-orbs.webp")),
-    ("overcharge", include_bytes!("../assets/benchmark/salty-card-overcharge.webp")),
-];
+pub use salty::next_pose;
+pub const WIDTH: u32 = 1200;
+pub const HEIGHT: u32 = 630;
+const ROWS: [(&str, &str); 4] =
+    [("conv", "Conversation"), ("struct", "Structured JSON"), ("prose", "Prose"), ("prefill", "Prefill (16K)")];
 
-pub fn next_pose(last: Option<usize>) -> usize {
-    let seed =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() as usize;
-    match last {
-        Some(i) => (i + 1 + seed % (POSES.len() - 1)) % POSES.len(),
-        None => seed % POSES.len(),
+pub fn rate(value: f64, prefill: bool) -> String {
+    use crate::fit::grouped;
+    if prefill {
+        return grouped(value);
     }
+    let tenths = (value * 10.).round() as u64;
+    format!("{}.{}", grouped((tenths / 10) as f64), tenths % 10)
 }
-fn document(result: &Value, pose: Option<usize>) -> String {
-    let (name, art) = pose.map(|i| POSES[i]).unwrap_or_default();
-    let data = serde_json::json!({"model":result["model"],"gpu":result["gpu"],"build":result["build"],"at":result["at"],"rows":result["rows"]});
-    let data = data.to_string().replace('<', "\\u003c");
-    let draw = include_str!("../assets/benchmark/draw.js");
-    let sans = STANDARD.encode(include_bytes!("../assets/geist.ttf"));
-    let mono = STANDARD.encode(include_bytes!("../assets/geist-mono.ttf"));
-    let image = STANDARD.encode(art);
-    format!(
-        r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:">
-<style>@font-face{{font-family:Geist;src:url(data:font/ttf;base64,{sans});font-weight:100 900}}
-@font-face{{font-family:'Geist Mono';src:url(data:font/ttf;base64,{mono});font-weight:100 900}}</style>
-<canvas width="1200" height="630"></canvas><script type="module">
-{draw}
-try {{
- const result = JSON.parse(document.querySelector('#result').textContent);
- await Promise.all([document.fonts.load('500 24px Geist'),document.fonts.load('500 24px "Geist Mono"')]);
- const card={{...result,pose:"{name}",markImg:await markImage(),date:new Date(result.at).toLocaleDateString("en-GB",{{day:"numeric",month:"short",year:"numeric"}})}};
- if(card.pose){{card.saltyImg=new Image();card.saltyImg.src="data:image/webp;base64,{image}";await card.saltyImg.decode()}}
- const canvas=document.querySelector('canvas');
- drawCard(canvas,card);
- window.ipc.postMessage(canvas.toDataURL('image/png'));
-}} catch(e) {{window.ipc.postMessage(String(e))}}
-</script><script type="application/json" id="result">{data}</script>"#
+
+// Only bundled artwork is loaded. Values from the server are always text nodes.
+fn escape(value: &str, limit: usize) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+        .take(limit)
+        .collect::<String>()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn tree(content: &str) -> Result<usvg::Tree> {
+    static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
+        usvg::FontdbResolver::new(|| {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_font_data(include_bytes!("../assets/geist.ttf").to_vec());
+            db.load_font_data(include_bytes!("../assets/geist-mono.ttf").to_vec());
+            db.set_sans_serif_family("Geist");
+            db.set_monospace_family("Geist Mono");
+            db
+        })
+    });
+    let resolvers = usvg::Resolvers {
+        font: &*FONTS,
+        image_href: usvg::ImageHrefResolver { resolve_string: Box::new(|_, _, _| None), ..Default::default() },
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+        width="{WIDTH}" height="{HEIGHT}" font-family="Geist" xml:space="preserve">{content}</svg>"#
+    );
+    Ok(usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers)?)
+}
+
+fn width(label: &str, weight: u32, size: u32) -> Result<f32> {
+    let svg = format!(r#"<text font-size="{size}" font-weight="{weight}">{label}</text>"#);
+    Ok(tree(&svg)?.root().bounding_box().map_or(0., |bounds| bounds.width()))
+}
+
+fn fit(label: &str, weight: u32, size: u32, available: f32) -> Result<f32> {
+    let measured = width(label, weight, size)?;
+    Ok(size as f32 * (available / measured.max(available)))
+}
+
+fn mark(x: u32, y: u32, w: u32, h: u32) -> String {
+    include_str!("../assets/benchmark/mark.svg").replacen(
+        "<svg ",
+        &format!(r#"<svg x="{x}" y="{y}" width="{w}" height="{h}" "#),
+        1,
     )
 }
-pub fn builder(result: &Value, pose: Option<usize>, send: async_channel::Sender<String>) -> WebViewBuilder<'static> {
-    WebViewBuilder::new()
-        .with_incognito(true)
-        .with_visible(false)
-        .with_focused(false)
-        .with_clipboard(false)
-        .with_devtools(false)
-        .with_navigation_handler(|url| url == "about:blank")
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_download_started_handler(|_, _| false)
-        .with_ipc_handler(move |request| {
-            let _ = send.try_send(request.into_body());
-        })
-        .with_html(document(result, pose))
+
+struct Card {
+    model: String,
+    gpu: String,
+    build: String,
+    date: String,
+    rates: [String; 4],
+}
+
+impl Card {
+    fn new(result: &Value) -> Self {
+        let date = result["at"]
+            .as_i64()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|at| at.with_timezone(&chrono::Local).format("%-d %b %Y").to_string().replace(" Sep ", " Sept "))
+            .unwrap_or_default();
+        Self {
+            model: escape(text(&result["model"]), 256),
+            gpu: escape(text(&result["gpu"]), 256),
+            build: escape(text(&result["build"]), 72),
+            date,
+            rates: ROWS.map(|(key, _)| {
+                result["rows"][key]["tps"].as_f64().map(|v| rate(v, key == "prefill")).unwrap_or_else(|| "-".into())
+            }),
+        }
+    }
+
+    fn standard(&self) -> Result<String> {
+        let model = &self.model;
+        let gpu = &self.gpu;
+        let model_size = fit(model, 500, 36, 1056.)?;
+        let gpu_size = fit(gpu, 500, 22, 1056.)?;
+        let mut doc = mark(72, 63, 65, 62);
+        write!(
+            doc,
+            r##"<text x="164" y="118" font-weight="700" font-size="66" fill="#E9ECEE">Basalt</text>
+            <text x="72" y="196" font-weight="500" font-size="{model_size}" fill="#E9ECEE">{model}</text>
+            <text x="72" y="232" font-weight="500" font-size="{gpu_size}" fill="#A7B0B8">{gpu}</text>"##
+        )?;
+        for (i, (_, label)) in ROWS.iter().enumerate() {
+            let y = 318 + i * 56;
+            let value = &self.rates[i];
+            write!(
+                doc,
+                r##"<g font-size="24" font-weight="500">
+                <text x="72" y="{y}" fill="#A7B0B8">{label}</text>
+                <text x="462" y="{y}" font-family="Geist Mono" text-anchor="end" fill="#E9ECEE">{value}</text>
+                <text x="476" y="{y}" font-family="Geist Mono" font-weight="400" fill="#7E8993">tok/s</text></g>"##
+            )?;
+        }
+        let footer =
+            if self.build.is_empty() { self.date.clone() } else { format!("{}  ·  {}", self.date, self.build) };
+        write!(
+            doc,
+            r##"<path d="M72 560.5H1128" stroke="#2E3842" opacity=".9"/>
+            <g font-size="16" font-family="Geist Mono" fill="#7E8993"><text x="72" y="592">{footer}</text>
+            <text x="1128" y="592" text-anchor="end">basaltllm.com</text></g>"##
+        )?;
+        Ok(doc)
+    }
+}
+
+pub fn render(result: &Value, pose: Option<usize>, seed: u32) -> Result<Vec<u8>> {
+    let data = Card::new(result);
+    let mut pixels = tiny_skia::Pixmap::new(WIDTH, HEIGHT).context("Cannot allocate the benchmark card")?;
+    let art = match pose {
+        Some(index) => salty::artwork(&data, index)?,
+        None => {
+            terrain::draw(&mut pixels, seed);
+            data.standard()?
+        }
+    };
+    resvg::render(&tree(&art)?, tiny_skia::Transform::identity(), &mut pixels.as_mut());
+    Ok(pixels.encode_png()?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn card_fields_stay_data_and_poses_change() {
-        let doc = document(&serde_json::json!({"model":"</script><img src=x>","gpu":"A&B"}), Some(1));
-        assert!(!doc.contains("<img src=x>"));
-        assert!(doc.contains(r#"\u003c/script>"#));
-        assert!(doc.contains("default-src 'none'"));
-        for i in 0..POSES.len() {
-            let next = next_pose(Some(i));
-            assert!(next < POSES.len());
-            assert_ne!(next, i);
+    fn card_fields_stay_text_and_rates_keep_their_units() {
+        let card = Card::new(&serde_json::json!({"model":"</text><image/>","gpu":"A&B","build":"<v0.8.0>",
+            "rows":{"conv":{"tps":133.4},"struct":{"tps":344.9},"prose":{"tps":63.6},"prefill":{"tps":2417}}}));
+        for doc in [card.standard().unwrap(), salty::artwork(&card, 0).unwrap()] {
+            assert!(doc.contains("&lt;/text&gt;&lt;image/&gt;"));
+            assert!(doc.contains("A&amp;B"));
+            assert!(doc.contains("&lt;v0.8.0&gt;"));
+            assert_eq!(doc.matches("tok/s").count(), 4);
+            for value in ["133.4", "344.9", "63.6", "2,417"] {
+                assert!(doc.contains(value));
+            }
+            tree(&doc).unwrap();
         }
     }
 }

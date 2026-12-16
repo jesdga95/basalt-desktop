@@ -1,12 +1,6 @@
 use super::{shell::*, *};
 
-fn rate(value: f64, prefill: bool) -> String {
-    if prefill {
-        return grouped(value);
-    }
-    let tenths = (value * 10.).round() as u64;
-    format!("{}.{}", grouped((tenths / 10) as f64), tenths % 10)
-}
+use basalt_desktop::card::rate;
 
 impl Desktop {
     pub(super) fn bench_dialog(&self, mode: &str, cx: &Cx) -> Div {
@@ -38,12 +32,9 @@ impl Desktop {
                 if run { s.run_benchmark() } else { s.close_benchmark() }
             }));
         }
-        if mode == "bench-result" {
-            actions = actions.child(action(cx, "again-card", dialog_accept("Run again"), State::prepare_benchmark));
-        }
         action_dialog(
             dialog_card().measure("bench-dialog", cx),
-            body.when(matches!(mode, "bench-running" | "bench-result"), |d| d.child(self.bench_steps(cx))),
+            body.when(mode == "bench-running", |d| d.child(self.bench_steps(cx))),
             actions,
             cx,
         )

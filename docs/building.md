@@ -12,9 +12,9 @@ engine in `tools/fake-engine/` runs only during tests.
   and a C compiler for it. `musl-tools` (package, needs root) provides `musl-gcc`. Without it, any gcc works:
   set `CC_x86_64_unknown_linux_musl=gcc`.
 - Windows requires Visual Studio Build Tools with MSVC and the Windows SDK.
-- macOS requires Xcode command line tools. Interactive HTML previews and benchmark card
-  export currently use the system WebKit on macOS. Other platforms show HTML source and
-  benchmark results in the native UI.
+- macOS requires Xcode command line tools. Interactive HTML previews use the system WebKit
+  on macOS. Other platforms show HTML source. Benchmark cards render and export natively
+  on all three platforms using the bundled fonts and artwork.
 - Linux requires the GPUI development libraries listed in CI and `libsecret-tools` with an unlocked keyring for pairing.
 
 ## Agent and Manager

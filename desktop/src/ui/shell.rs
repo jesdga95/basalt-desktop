@@ -255,7 +255,6 @@ impl Desktop {
                 }
                 return root.child(action(cx, "exit-zoom", cover, |s| s.modal = None));
             }
-            #[cfg(target_os = "macos")]
             if mode == "bench-result" {
                 return root.child(self.card_dialog(window, cx));
             }

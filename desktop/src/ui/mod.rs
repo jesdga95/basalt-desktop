@@ -2,7 +2,6 @@ mod agent_view;
 mod attachments;
 mod bench_view;
 mod caption;
-#[cfg(target_os = "macos")]
 mod card_view;
 mod changes_panel;
 mod config_view;
@@ -57,7 +56,6 @@ pub(crate) struct Desktop {
     pub(crate) transcripts: [ScrollHandle; 2],
     engine_log: ScrollHandle,
     pub(crate) settings_scroll: ScrollHandle,
-    #[cfg(target_os = "macos")]
     card: card_view::Card,
     preview_timer: Option<(std::time::Instant, Task<()>)>,
     bench_clock: Option<Task<()>>,
@@ -349,7 +347,6 @@ impl Desktop {
             transcripts: Default::default(),
             engine_log: Default::default(),
             settings_scroll: Default::default(),
-            #[cfg(target_os = "macos")]
             card: Default::default(),
             preview_timer: None,
             bench_clock: None,
@@ -412,8 +409,7 @@ impl Desktop {
                 e.update(cx, |i, cx| i.select_all(cx));
             }
         }
-        #[cfg(target_os = "macos")]
-        self.sync_card(w, cx);
+        self.sync_card(cx);
         if let Some(t) = self.s.editor.pending_since {
             if self.preview_timer.as_ref().is_none_or(|p| p.0 != t) {
                 self.preview_timer = Some((
