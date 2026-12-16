@@ -599,6 +599,8 @@ impl Desktop {
                         }),
                     ),
                 );
+                // the same rule as the sidebar menu's, between the models and the actions
+                d = d.child(div().h(px(1.)).my(px(4.)).mx(px(2.)).bg(rgb(HOVER)).flex_none());
             }
             return d
                 .child(action(cx, "attach", control("clip", "Attach files"), |s| s.picker("attach")))
