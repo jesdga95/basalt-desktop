@@ -15,9 +15,7 @@ use serde_json::{Value as V, json};
 use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::{process::Child, sync::Mutex, task::JoinHandle, time::sleep};
 use transport::Remote;
-#[cfg(target_os = "linux")]
-pub use vault::linux::KEYRING_LOCKED;
-pub use vault::{System, Vault};
+pub use vault::{KEYRING_LOCKED, KEYRING_UNAVAILABLE, Keychain, PAIR_AGAIN, System, Vault};
 /// The desktop's data folder: `BASALT_NATIVE_PROFILE`, else `Basalt Desktop` in the OS data folder.
 pub fn profile() -> Option<PathBuf> {
     std::env::var_os("BASALT_NATIVE_PROFILE")
@@ -25,6 +23,18 @@ pub fn profile() -> Option<PathBuf> {
         .or_else(|| dirs::data_dir().map(|dir| dir.join("Basalt Desktop")))
 }
 
+/// An error as the window shows it: the messages of its chain, joined as sentences where they end one, so a context
+/// such as "Could not connect." and its cause read "Could not connect. Connection refused." rather than "X.: Y".
+pub fn message(e: &anyhow::Error) -> String {
+    let mut out = String::new();
+    for part in e.chain().map(ToString::to_string) {
+        if !out.is_empty() {
+            out.push_str(if out.ends_with(['.', '!', '?']) { " " } else { ": " });
+        }
+        out.push_str(&part);
+    }
+    out
+}
 type Events = async_channel::Sender<V>;
 async fn push(out: &Events, event: &str, data: V) -> Result<()> {
     out.send(json!({"event":event,"data":data})).await.map_err(|_| anyhow::anyhow!("Window closed."))
@@ -70,7 +80,7 @@ impl Host {
             }
         }
         let (m, token) = {
-            let store = self.store.lock().await;
+            let mut store = self.store.lock().await;
             (store.find(id)?.clone(), store.token(id)?)
         };
         let mut ep = json!({"host":m["host"],"port":m["port"],"fingerprint":m["fingerprint"],"token":token});
@@ -117,11 +127,14 @@ impl Host {
                 self.connections.lock().await.remove(id);
                 Ok(V::Null)
             }
-            "machines:peek" => Ok(tokio::time::timeout(Duration::from_secs(4), self.peek(text(&args[0])))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_else(|| json!({"state":"offline","model":""}))),
+            "machines:peek" => {
+                Ok(match tokio::time::timeout(Duration::from_secs(4), self.peek(text(&args[0]))).await {
+                    Ok(Ok(v)) => v,
+                    // its token is gone: the server menu shows it as needing pairing again
+                    Ok(Err(e)) if Keychain::of(&e) == Keychain::Gone => json!({"state":"unpaired","model":""}),
+                    _ => json!({"state":"offline","model":""}),
+                })
+            }
             "machines:discover" => pair::discover().await,
             "pair:gpu" => Ok(json!(process::gpu().await)),
             "pair:local" | "pair:lan" | "pair:ssh" => {
@@ -139,8 +152,8 @@ impl Host {
             "remove:plan" => self.removal_plan().await,
             "remove:run" => self.removal_run(&args[0]).await,
             "remove:quit" => self.removal_quit(&args[0]).await,
-            #[cfg(target_os = "linux")]
             "keyring:retry" => {
+                #[cfg(target_os = "linux")]
                 vault::linux::retry();
                 Ok(V::Null)
             }
@@ -155,12 +168,15 @@ impl Host {
                 Ok(c) => c.stream(&self.out).await,
                 Err(e) => Err(e),
             };
-            if let Err(e) = result
-                && push(&self.out, "stream:status", json!({"state":"reconnecting","error":format!("{e:#}")}))
-                    .await
-                    .is_err()
-            {
-                return;
+            if let Err(e) = result {
+                if push(&self.out, "stream:status", json!({"state":"reconnecting","error":message(&e)})).await.is_err()
+                {
+                    return;
+                }
+                // a machine whose token is gone stays unreachable until it is paired again
+                if Keychain::of(&e) == Keychain::Gone {
+                    return;
+                }
             }
             if start.elapsed() > Duration::from_secs(15) {
                 delay = 500;
@@ -172,7 +188,7 @@ impl Host {
     async fn reply(&self, id: &V, r: Result<V>) {
         let reply = match r {
             Ok(v) => json!({"ok":true,"value":v}),
-            Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+            Err(e) => json!({"ok":false,"error":message(&e)}),
         };
         let _ = self.out.send(json!({"id":id,"reply":reply})).await;
     }
@@ -202,6 +218,10 @@ impl Host {
                     });
                 }
                 "stream:subscribe" => {
+                    // the stream ends for a machine that needs pairing again; the next connection starts a new one
+                    if stream.as_ref().is_some_and(JoinHandle::is_finished) {
+                        stream = None;
+                    }
                     stream.get_or_insert_with(|| {
                         tokio::spawn(async move {
                             host.subscribe().await;
@@ -317,5 +337,17 @@ impl Drop for Session {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn errors_read_as_sentences() {
+        let e = anyhow::anyhow!("Connection refused").context("Could not connect.");
+        assert_eq!(super::message(&e), "Could not connect. Connection refused");
+        let e = anyhow::anyhow!("not found").context("Reading the file");
+        assert_eq!(super::message(&e), "Reading the file: not found");
+        assert_eq!(super::message(&anyhow::Error::new(super::Keychain::Gone)), super::PAIR_AGAIN);
     }
 }

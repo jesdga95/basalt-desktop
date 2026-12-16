@@ -35,6 +35,8 @@ pub enum Page {
     Paired,
     Install,
     Checking,
+    /// The current machine's token is gone from the OS keychain: pair it again or remove it.
+    Repair,
     Welcome,
     Choose,
     Progress,
@@ -175,7 +177,11 @@ impl State {
         if let Some(id) = packet["id"].as_u64() {
             if let Some(cb) = self.pending.remove(&id) {
                 let r = &packet["reply"];
-                cb(self, if r["ok"] == true { Ok(r["value"].clone()) } else { Err(text(&r["error"]).to_owned()) });
+                let error = (r["ok"] != true).then(|| text(&r["error"]).to_owned());
+                cb(self, error.clone().map_or_else(|| Ok(r["value"].clone()), Err));
+                if error.is_some_and(|e| e.contains(crate::host::PAIR_AGAIN)) {
+                    self.unpaired();
+                }
             }
             return;
         }
@@ -194,7 +200,10 @@ impl State {
                     self.plans.waiting_frame = true;
                     self.invalidate_fit(false);
                     self.clear_engine_models();
-                    self.error = text(&v["error"]).into()
+                    self.error = text(&v["error"]).into();
+                    if self.error.contains(crate::host::PAIR_AGAIN) {
+                        self.unpaired();
+                    }
                 }
             }
             "stream:message" => self.stream(v),
@@ -306,7 +315,7 @@ impl State {
             }
         });
     }
-    pub(crate) fn forget_machine(&mut self, id: &str) {
+    pub fn forget_machine(&mut self, id: &str) {
         if self.selecting || !self.can_switch() {
             return;
         }
@@ -380,6 +389,10 @@ impl State {
             self.discover();
             return;
         }
+        if self.machine["needsPairing"] == true {
+            self.page = Page::Repair;
+            return;
+        }
         self.call("stream:subscribe", json!([]), |_, _| {});
         self.load_chats();
         self.fetch("/a/v1/hello");
@@ -411,14 +424,42 @@ impl State {
             });
         }
     }
-    /// Linux: a keyring prompt was closed, so the error is shown with Try again.
-    #[cfg(target_os = "linux")]
+    /// The OS keychain is locked, was denied or could not be read (on Linux, a keyring prompt was closed), so the
+    /// error is shown with Try again.
     pub fn keyring_locked(&self) -> bool {
-        self.error.contains(crate::host::KEYRING_LOCKED)
+        self.error.contains(crate::host::KEYRING_LOCKED) || self.error.contains(crate::host::KEYRING_UNAVAILABLE)
     }
-    /// Try again after a closed keyring prompt: allow one more prompt, then repeat what needed the keyring on this
-    /// page (pairing here, over SSH or with a code, or connecting to the paired machine).
-    #[cfg(target_os = "linux")]
+    /// The current machine's token is gone from the OS keychain: show the pairing it needs. A pairing already under
+    /// way keeps its page.
+    fn unpaired(&mut self) {
+        if self.machine.is_null() {
+            return;
+        }
+        self.machine["needsPairing"] = json!(true);
+        self.connected = false;
+        if self.page == Page::Checking || self.page == Page::Repair || self.page.shell() {
+            self.error.clear();
+            self.modal = None;
+            self.panel = Panel::Closed;
+            self.page = Page::Repair;
+        }
+        self.call("machines:list", json!([]), |s, v| s.machines = v);
+    }
+    /// Pair a machine again the way it was paired: over SSH, with a code from its Manager, or here on this PC.
+    pub fn repair(&mut self, m: &V) {
+        self.error.clear();
+        match text(&m["kind"]) {
+            "ssh" => {
+                self.edit_host(text(&m["sshTarget"]).to_owned());
+                self.fields.insert("options", list(&m["sshArgs"]).iter().map(text).collect::<Vec<_>>().join(" "));
+                self.go(Page::Ssh);
+            }
+            "local" => self.local(),
+            _ => self.found(m),
+        }
+    }
+    /// Try again after a locked keychain: allow one more keyring prompt (Linux), then repeat what needed the keychain
+    /// on this page (pairing here, over SSH or with a code, or connecting to the paired machine).
     pub fn retry_keyring(&mut self) {
         self.error.clear();
         self.request("keyring:retry", json!([]), |s, r| match r {
@@ -503,10 +544,9 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
     #[test]
     fn try_again_reopens_the_keyring_prompt_then_repeats_the_connection() {
-        let locked = format!("Unlock the OS keychain or pair this machine again.: {}", crate::host::KEYRING_LOCKED);
+        let locked = crate::host::KEYRING_LOCKED.to_owned();
         let mut s = State { page: Page::Checking, machine: json!({"id":"m","name":"box"}), ..Default::default() };
         assert!(!s.keyring_locked());
         s.error = locked.clone();
@@ -536,6 +576,57 @@ mod tests {
         let id = s.outbox.pop().unwrap()["id"].clone();
         s.receive(json!({"id":id,"reply":{"ok":true,"value":null}}));
         assert_eq!(s.outbox.last().unwrap()["channel"], "pair:local");
+    }
+    #[test]
+    fn a_gone_token_offers_pairing_again_the_way_the_machine_was_paired() {
+        let gone = crate::host::PAIR_AGAIN.to_owned();
+        let box_ = json!({"id":"m","name":"box","kind":"ssh","sshTarget":"me@box","sshArgs":["-p","2022"]});
+        let mut s = State::default();
+        s.connect(box_.clone());
+        assert_eq!(s.page, Page::Checking);
+        // every request of the connection fails the same way; the screen settles on pairing again, without an error
+        let pending: Vec<u64> = s.pending.keys().copied().collect();
+        for id in pending {
+            s.receive(json!({"id":id,"reply":{"ok":false,"error":gone}}));
+            assert_eq!(s.page, Page::Repair);
+            assert!(s.error.is_empty(), "{}", s.error);
+        }
+        assert_eq!(s.machine["needsPairing"], true);
+        // the stream's last word keeps it there
+        s.receive(json!({"event":"stream:status","data":{"state":"reconnecting","error":gone}}));
+        assert_eq!(s.page, Page::Repair);
+        assert!(s.error.is_empty());
+        // over SSH: the SSH form, filled in
+        s.repair(&s.machine.clone());
+        assert_eq!(s.page, Page::Ssh);
+        assert_eq!((s.field("user"), s.field("host"), s.field("options")), ("me", "box", "-p 2022"));
+        // a late stream error while pairing does not pull the page back
+        s.receive(json!({"event":"stream:status","data":{"state":"reconnecting","error":gone}}));
+        assert_eq!(s.page, Page::Ssh);
+        // with a code: the code screen for that address
+        let lan = json!({"id":"l","name":"studio","kind":"lan","host":"10.0.0.2","port":7443,"needsPairing":true});
+        s.outbox.clear();
+        s.connect(lan.clone());
+        assert_eq!(s.page, Page::Repair);
+        assert!(s.outbox.iter().all(|p| p["channel"] != "manager:request" && p["channel"] != "stream:subscribe"));
+        s.repair(&lan);
+        assert_eq!((s.page, s.setup.host.as_str(), s.setup.port), (Page::Pair, "10.0.0.2", 7443));
+        // this PC: pair the local Manager again
+        let local = json!({"id":"p","name":"pc","kind":"local","needsPairing":true});
+        s.connect(local.clone());
+        s.outbox.clear();
+        s.repair(&local);
+        assert_eq!(s.outbox.last().unwrap()["channel"], "pair:local");
+        // Remove: the machine goes, the next one connects
+        s.connect(lan);
+        s.outbox.clear();
+        s.forget_machine("l");
+        let remove = s.outbox.pop().unwrap();
+        assert_eq!((remove["channel"].as_str(), &remove["args"]), (Some("machines:remove"), &json!(["l"])));
+        s.receive(json!({"id":remove["id"],"reply":{"ok":true,"value":null}}));
+        let current = s.outbox.pop().unwrap();
+        s.receive(json!({"id":current["id"],"reply":{"ok":true,"value":box_}}));
+        assert_eq!((s.page, s.machine["id"].as_str()), (Page::Checking, Some("m")));
     }
     #[test]
     fn fit_answers_follow_the_live_alias_across_restarts_and_reconnects() {

@@ -117,7 +117,7 @@ impl Desktop {
         let host = match basalt_desktop::host::Session::start(profile.clone(), Box::new(basalt_desktop::host::System)) {
             Ok(h) => h,
             Err(e) => {
-                ui.s.error = format!("Could not start desktop services. {e:#}");
+                ui.s.error = format!("Could not start desktop services. {}", basalt_desktop::host::message(&e));
                 return ui;
             }
         };

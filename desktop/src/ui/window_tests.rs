@@ -1161,3 +1161,106 @@ fn a_config_tool_call_draws_the_card_under_the_answer_and_saves_by_file(cx: &mut
         assert_eq!(draft["models"], json!([entry]));
     });
 }
+/// A vault that fails like the platform ones: a token it does not hold is gone.
+struct Tokens(std::collections::HashMap<String, String>);
+impl basalt_desktop::host::Vault for Tokens {
+    fn put(&self, _: &str, _: &str) -> anyhow::Result<()> {
+        anyhow::bail!("read only")
+    }
+    fn get(&self, id: &str) -> anyhow::Result<String> {
+        Ok(self.0.get(id).ok_or(basalt_desktop::host::Keychain::Gone)?.clone())
+    }
+    fn remove(&self, _: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+/// Run the window against its desktop services until `done`. Requests that would start the Agent or probe GPUs are
+/// left unanswered (pair:gpu answers no GPU), so only the machine list, the keychain and the Managers take part.
+fn serve(
+    view: &Entity<Desktop>,
+    cx: &mut VisualTestContext,
+    events: &async_channel::Receiver<serde_json::Value>,
+    done: impl Fn(&super::State) -> bool,
+) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        cx.update(|w, app| {
+            view.update(app, |ui, cx| {
+                let mut gpu = None;
+                ui.s.outbox.retain(|p| {
+                    let ch = p["channel"].as_str().unwrap_or_default();
+                    if ch == "pair:gpu" {
+                        gpu = Some(p["id"].clone());
+                    }
+                    !ch.starts_with("agent:") && ch != "pair:gpu"
+                });
+                if let Some(id) = gpu {
+                    ui.s.receive(json!({"id":id,"reply":{"ok":true,"value":false}}));
+                }
+                while let Ok(p) = events.try_recv() {
+                    ui.s.receive(p);
+                }
+                ui.sync(w, cx);
+            })
+        });
+        cx.run_until_parked();
+        if cx.update(|_, app| done(&view.read(app).s)) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "timed out on {:?}", cx.update(|_, app| view.read(app).s.page));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+#[gpui::test]
+fn a_machine_whose_token_is_gone_offers_pairing_again_and_removal(cx: &mut TestAppContext) {
+    use basalt_desktop::host::{KEYRING_LOCKED, KEYRING_UNAVAILABLE, PAIR_AGAIN, Session};
+    let dir = tempfile::tempdir().unwrap();
+    // nothing listens here: the other machine's connection fails on the network, after its token was read
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let machines = json!({"current":"gone","machines":[
+        {"id":"gone","name":"Studio","kind":"lan","host":"192.0.2.1","port":7443,"fingerprint":"a".repeat(64)},
+        {"id":"kept","name":"Lab","kind":"lan","host":"127.0.0.1","port":port,"fingerprint":"b".repeat(64)},
+    ]});
+    let file = dir.path().join("paired-machines.json");
+    std::fs::write(&file, machines.to_string()).unwrap();
+    let vault = Tokens([("kept".to_owned(), "lab-token".to_owned())].into());
+    let host = Session::start(dir.path().into(), Box::new(vault)).unwrap();
+    let events = host.events.clone();
+    let (view, cx) = window(cx, Page::Machines);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.host = Some(host);
+            ui.s.begin();
+            ui.sync(w, cx)
+        })
+    });
+    serve(&view, cx, &events, |s| s.page == Page::Repair && s.machines[0]["needsPairing"] == true);
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.machine["id"], "gone");
+        assert!(s.error.is_empty(), "{}", s.error);
+        assert_ne!(s.machines[1]["needsPairing"], true);
+    });
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["machines"][0]["needsPairing"], true);
+    assert_ne!(saved["machines"][1]["needsPairing"], true);
+    // the screen offers the pairing and removal, never Try again
+    assert!(cx.debug_bounds("repair-actions").is_some());
+    assert!(cx.debug_bounds("repair-pair").is_some());
+    assert!(cx.debug_bounds("setup-error").is_none());
+    // Remove this machine: the other one is current and connects with its own token
+    let remove = cx.debug_bounds("repair-remove").unwrap().center();
+    cx.simulate_click(remove, Default::default());
+    serve(&view, cx, &events, |s| s.machine["id"] == "kept" && !s.error.is_empty());
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.page, Page::Checking);
+        assert_eq!(s.machines.as_array().unwrap().len(), 1);
+        for text in [PAIR_AGAIN, KEYRING_LOCKED, KEYRING_UNAVAILABLE, ".:"] {
+            assert!(!s.error.contains(text), "{}", s.error);
+        }
+    });
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["current"], "kept");
+    assert_eq!(saved["machines"].as_array().unwrap().len(), 1);
+}

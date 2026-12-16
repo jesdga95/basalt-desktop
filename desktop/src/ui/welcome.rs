@@ -7,23 +7,26 @@ fn client() -> &'static str {
 fn link(cx: &Cx, s: &'static str, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(cx, s, div().py(px(10.)).child(shell::underlined_label(s, 15., SECOND)), a)
 }
-/// Linux: a keyring prompt was closed. The error shows as one short line, and Try again opens the prompt once more
-/// before repeating the page's work.
-#[cfg(target_os = "linux")]
+/// The OS keychain is locked or could not be read. The error shows as one short line, and Try again (on Linux after
+/// opening the keyring prompt once more) repeats the page's work.
 fn keyring(s: &State) -> bool {
     s.keyring_locked()
 }
-#[cfg(not(target_os = "linux"))]
-fn keyring(_: &State) -> bool {
-    false
-}
-#[cfg(target_os = "linux")]
 fn again(s: &State, action: fn(&mut State)) -> fn(&mut State) {
     if s.keyring_locked() { State::retry_keyring } else { action }
 }
-#[cfg(not(target_os = "linux"))]
-fn again(_: &State, action: fn(&mut State)) -> fn(&mut State) {
-    action
+/// Where this OS keeps the pairing keys, for the keychain screens.
+fn keychain() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "this Mac's login keychain"
+    } else if cfg!(windows) {
+        "Credential Manager"
+    } else {
+        "this PC's keyring"
+    }
+}
+fn machine_name(m: &V) -> String {
+    if m["kind"] == "local" { "This PC".into() } else { format!("“{}”", text(&m["name"])) }
 }
 fn primary(cx: &Cx, s: impl Into<SharedString>, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(cx, "primary", primary_face(s).hover(|d| d.bg(rgb(0xff8a52))), a)
@@ -191,6 +194,39 @@ impl Desktop {
                     .child(steps::checklist(&t.steps, elapsed))
                     .child(actions.debug_selector(|| "install-actions".into()))
             }
+            Repair => {
+                let m = s.machine.clone();
+                let id = text(&m["id"]).to_owned();
+                let lead = format!(
+                    "Its pairing key is no longer in {}, so Basalt can't connect to it. Pair it again, or remove it from your machines.",
+                    keychain()
+                );
+                l.intro(format!("Pair {} again.", machine_name(&m)), lead).child(
+                    l.actions()
+                        .debug_selector(|| "repair-actions".into())
+                        .child(primary(cx, "Pair again", move |s| s.repair(&m)).debug_selector(|| "repair-pair".into()))
+                        .child(
+                            link(cx, "Remove this machine", move |s| s.forget_machine(&id))
+                                .debug_selector(|| "repair-remove".into()),
+                        )
+                        .child(link(cx, "Other machines", |s| s.go(Machines))),
+                )
+            }
+            Checking if keyring(s) => {
+                let title = if cfg!(target_os = "macos") {
+                    "Unlock your login keychain."
+                } else if cfg!(windows) {
+                    "Credential Manager can't be read."
+                } else {
+                    "Unlock your keyring."
+                };
+                let lead = format!("Basalt keeps the pairing key for {} in {}.", machine_name(&s.machine), keychain());
+                l.intro(title, lead).child(
+                    l.actions()
+                        .child(primary(cx, "Try again", State::retry_keyring))
+                        .child(link(cx, "Back", |s| s.go(Machines))),
+                )
+            }
             Checking => {
                 let note = if s.machine.is_null() && s.gpu_here {
                     "Setting up this PC.".into()
@@ -317,20 +353,15 @@ impl Desktop {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
     }
-    /// The keyring line. Checking and Install have Try again among their actions; elsewhere it follows the line.
-    #[cfg(target_os = "linux")]
+    /// The keychain line. Checking and Install have Try again among their actions; elsewhere it follows the line.
     fn keyring_error(&self, cx: &Cx) -> Div {
         row()
             .gap(px(20.))
             .mt(px(18.))
-            .child(label(basalt_desktop::host::KEYRING_LOCKED, 15., 0xff9b78).debug_selector(|| "setup-error".into()))
+            .child(label(self.s.error.clone(), 15., 0xff9b78).debug_selector(|| "setup-error".into()))
             .when(!matches!(self.s.page, Checking | Install), |d| {
                 d.child(link(cx, "Try again", State::retry_keyring).mt(px(-10.)).mb(px(-10.)))
             })
-    }
-    #[cfg(not(target_os = "linux"))]
-    fn keyring_error(&self, _: &Cx) -> Div {
-        div()
     }
     fn machines(&self, l: &Layout, cx: &Cx) -> Div {
         let s = &self.s;
@@ -354,17 +385,7 @@ impl Desktop {
                     }
                 ),
                 false,
-                move |s| {
-                    if v["needsPairing"] != true {
-                        s.select(v.clone());
-                    } else if v["kind"] == "ssh" {
-                        s.edit_host(text(&v["sshTarget"]).to_owned());
-                        s.fields.insert("options", list(&v["sshArgs"]).iter().map(text).collect::<Vec<_>>().join(" "));
-                        s.go(Ssh);
-                    } else {
-                        s.found(&v)
-                    }
-                },
+                move |s| if v["needsPairing"] != true { s.select(v.clone()) } else { s.repair(&v) },
             ));
         }
         let mut fresh = false;
