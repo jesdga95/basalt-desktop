@@ -53,7 +53,7 @@ impl Desktop {
         if u.phase == Phase::Running || (u.plan.is_null() && u.phase == Phase::Form) {
             window.request_animation_frame();
         }
-        let title = if done { "Basalt is removed" } else { "Remove Basalt" };
+        let title = if done { un::done_title(&u.result) } else { "Remove Basalt".into() };
         let header = row()
             .flex_none()
             .min_h(px(32.))
@@ -63,7 +63,12 @@ impl Desktop {
                 d.child(icon_button(cx, "uninstall-close", "x", "Close", State::close_uninstall).mr(px(-8.)))
             });
         let card = dialog_card().measure("uninstall-card", cx).child(header);
-        let card = if done { card.children(self.uninstall_done(cx)) } else { card.children(self.uninstall_form(cx)) };
+        let card = if done {
+            let (rows, footer) = self.uninstall_done(cx);
+            card.child(rows).child(footer)
+        } else {
+            card.children(self.uninstall_form(cx))
+        };
         dialog_layer(card)
     }
 
@@ -146,59 +151,93 @@ impl Desktop {
         vec![dialog_summary(un::summary(&s.machines)).mb(px(6.)), switches, footer]
     }
 
-    fn uninstall_done(&self, cx: &Cx) -> Vec<Div> {
+    /// The rows (what went wrong, what stays, the OS's last step), scrolling inside the card when many machines
+    /// keep models, and the footer.
+    fn uninstall_done(&self, cx: &Cx) -> (Stateful<Div>, Div) {
         let s = &self.s;
         let u = &s.uninstall;
-        let mut parts = Vec::new();
-        let kept = un::kept_line(&u.plan, u.models, u.chats);
-        if !kept.is_empty() {
-            parts.push(dialog_summary(kept));
-        }
-        let problems = un::problem_lines(&u.result);
-        if !problems.is_empty() {
-            let unreachable = list(&u.result["problems"]).iter().any(|p| p["kind"] == "unreachable");
-            let commands = un::copy_text(&u.result, u.models);
-            let copy = div()
-                .id("uninstall-copy")
-                .cursor_pointer()
-                .child(underlined_label(if u.copied { "Copied" } else { "Copy the commands" }, 14., SOFT))
-                .on_click(cx.listener(move |ui, _, w, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(commands.clone()));
-                    ui.s.uninstall.copied = true;
-                    ui.sync(w, cx);
-                }));
-            let links = row()
-                .gap(px(16.))
-                .mt(px(6.))
-                .child(action(cx, "uninstall-retry", underlined_label("Try again", 14., SOFT), State::retry_uninstall))
-                .when(unreachable, |d| d.child(copy));
-            parts.push(
-                row()
-                    .items_start()
-                    .flex_none()
-                    .gap(px(10.))
-                    .measure("uninstall-problem", cx)
-                    .child(div().mt(px(5.)).child(steps::status_hexagon(AMBER, 10., 11.)))
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .children(problems.into_iter().map(|p| label(p, 14., INK).line_height(px(21.7))))
-                            .child(links),
-                    ),
+        let mut rows = scroll("uninstall-rows").flex_initial().mt(px(4.));
+        let mut retry = true;
+        for (i, p) in un::problems(&u.result).into_iter().enumerate() {
+            let commands = p.commands.then(|| {
+                let commands = un::copy_text(&u.result, u.models);
+                face(if u.copied { "Copied" } else { "Copy commands" }).id("uninstall-copy").cursor_pointer().on_click(
+                    cx.listener(move |ui, _, w, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(commands.clone()));
+                        ui.s.uninstall.copied = true;
+                        ui.sync(w, cx);
+                    }),
+                )
+            });
+            let actions = row()
+                .flex_none()
+                // centred on the title and its one detail line (23 + 20 px)
+                .mt(px(5.5))
+                .gap(px(8.))
+                .children(commands)
+                .when(retry, |d| d.child(action(cx, "uninstall-retry", face("Try again"), State::retry_uninstall)));
+            retry = false;
+            let hex = row().size(px(16.)).justify_center().child(steps::status_hexagon(AMBER, 10., 11.));
+            rows = rows.child(
+                done_row(("uninstall-problem", i), hex, p.title, vec![p.detail], false)
+                    .measure(format!("uninstall-problem-{i}"), cx)
+                    .child(actions),
             );
         }
-        parts.push(dialog_summary(text(&u.plan["last_step"]).to_owned()));
-        parts.push(
-            row()
-                .w_full()
-                .flex_none()
-                .gap(px(8.))
-                .mt(px(14.))
-                .measure("uninstall-footer", cx)
-                .child(disk_note(format!("Freed {}", bytes(s.uninstall_freed()))))
-                .child(action(cx, "uninstall-quit", dialog_accept("Quit Basalt"), State::quit_uninstall)),
+        for (i, k) in un::kept(&u.plan, u.models, u.chats).into_iter().enumerate() {
+            rows =
+                rows.child(done_row(("uninstall-kept", i), icon(k.icon).size(px(16.)), k.title.into(), k.paths, true));
+        }
+        let last = &u.plan["last_step"];
+        let path = text(&last["path"]);
+        let paths = if path.is_empty() { vec![] } else { vec![path.to_owned()] };
+        rows = rows.child(
+            done_row("uninstall-last", icon("trash").size(px(16.)), text(&last["title"]).to_owned(), paths, true)
+                .border_b_1(),
         );
-        parts
+        let footer = row()
+            .w_full()
+            .flex_none()
+            .gap(px(8.))
+            .mt(px(14.))
+            .measure("uninstall-footer", cx)
+            .child(disk_note(format!("Freed {}", bytes(s.uninstall_freed()))))
+            .child(action(cx, "uninstall-quit", dialog_accept("Quit Basalt"), State::quit_uninstall));
+        (rows.measure("uninstall-rows", cx), footer)
     }
+}
+
+/// A Done row, the Remove form's row style: a 16px icon, a 15px title and quiet second lines (12px mono paths, cut in
+/// the middle with the whole path on hover, or a 13px sentence).
+fn done_row(
+    id: impl Into<ElementId>,
+    mark: impl IntoElement,
+    title: String,
+    lines: Vec<String>,
+    mono: bool,
+) -> Stateful<Div> {
+    let tip: SharedString = lines.join("\n").into();
+    let body = col()
+        .flex_1()
+        .min_w_0()
+        .child(label(title, 15., INK).font_family("BasaltMedium").line_height(px(23.)).truncate());
+    let body = body.children(lines.into_iter().map(|l| {
+        if mono {
+            row().w_full().child(ellipsized_middle(l, "Geist Mono", 12., MUTED)).into_any_element()
+        } else {
+            label(l, 13., MUTED).line_height(px(20.)).truncate().into_any_element()
+        }
+    }));
+    row()
+        .w_full()
+        .flex_none()
+        .items_start()
+        .gap(px(12.))
+        .py(px(12.))
+        .border_t_1()
+        .border_color(rgba(RULE))
+        .child(row().flex_none().h(px(23.)).child(mark))
+        .child(body)
+        .id(id)
+        .when(!tip.is_empty(), |d| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into()))
 }

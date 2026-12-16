@@ -11,6 +11,13 @@ pub fn icon(name: &'static str) -> Svg {
 }
 // Measure against the final flex allocation so a long line ends with a complete ellipsis.
 pub(super) fn ellipsized(value: String, family: &'static str, size: f32, color: u32) -> impl IntoElement {
+    fitted(value, family, size, color, false)
+}
+/// For paths: both ends stay and the middle gives way to "…".
+pub(super) fn ellipsized_middle(value: String, family: &'static str, size: f32, color: u32) -> impl IntoElement {
+    fitted(value, family, size, color, true)
+}
+fn fitted(value: String, family: &'static str, size: f32, color: u32, middle: bool) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
             let shape = |text: SharedString| {
@@ -24,8 +31,17 @@ pub(super) fn ellipsized(value: String, family: &'static str, size: f32, color: 
                 return line;
             }
             let dots = shape("…".into());
-            let end = line.index_for_x(bounds.size.width - dots.width).unwrap_or(0);
-            shape(format!("{}…", &line.text[..end]).into())
+            let room = bounds.size.width - dots.width;
+            if !middle {
+                let end = line.index_for_x(room).unwrap_or(0);
+                return shape(format!("{}…", &line.text[..end]).into());
+            }
+            // the tail (the folder's own name, "on <box>") gets a little more than half
+            let text = line.text.clone();
+            let cut = line.index_for_x(line.width - room * 0.55).unwrap_or(0);
+            let tail = text[cut..].char_indices().nth(1).map_or(text.len(), |(i, _)| cut + i);
+            let head = line.index_for_x(room - (line.width - line.x_for_index(tail))).unwrap_or(0);
+            shape(format!("{}…{}", &text[..head], &text[tail..]).into())
         },
         |bounds, line, window, cx| {
             let _ = line.paint(bounds.origin, bounds.size.height, window, cx);

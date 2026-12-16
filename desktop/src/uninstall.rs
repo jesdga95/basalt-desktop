@@ -22,7 +22,7 @@ pub struct Uninstall {
     pub models: bool,
     pub chats: bool,
     /// From `remove:plan`: `{machines[{id,name,kind,reachable,os,root,parts,model_dirs}], app{bytes,chats,chats_dir},
-    /// last_step}`. Null while it loads.
+    /// last_step{title,path}}`. Null while it loads.
     pub plan: V,
     /// The running step: `{step, done, total}`.
     pub progress: V,
@@ -111,35 +111,55 @@ pub fn fraction(done: f64, total: f64) -> f32 {
     if total <= 0. { 0. } else { (done / total).clamp(0., 1.) as f32 }
 }
 
-fn dirs_text(m: &V, here: bool, filter: impl Fn(&V) -> bool) -> Option<String> {
-    let paths: Vec<String> =
-        list(&m["model_dirs"]).iter().filter(|d| filter(d)).map(|d| text(&d["path"]).to_owned()).collect();
-    if paths.is_empty() {
-        return None;
-    }
-    let paths = and_list(&paths);
-    Some(if here { paths } else { format!("{paths} on {}", text(&m["name"])) })
+/// A Done row for something that stays: its title, its icon and one path per line.
+#[derive(Debug, PartialEq)]
+pub struct Kept {
+    pub title: &'static str,
+    pub icon: &'static str,
+    pub paths: Vec<String>,
 }
 
-/// Where models stay: all of them without "remove models", or those Basalt did not download with it. Chats that
-/// stay get their own sentence.
-pub fn kept_line(plan: &V, models: bool, chats: bool) -> String {
-    let machines = list(&plan["machines"]);
-    let at: Vec<String> = machines
-        .iter()
-        .filter(|m| m["reachable"] == true)
-        .filter_map(|m| dirs_text(m, !remote(m), |d| !models || d["others"] == true))
-        .collect();
-    let mut line = match (models, at.is_empty()) {
-        (false, false) => format!("Models are still in {}.", and_list(&at)),
-        (true, false) => format!("Models Basalt did not download are still in {}.", and_list(&at)),
-        (true, true) => "Models were removed too.".into(),
-        (false, true) => String::new(),
-    };
-    if !chats && chats_bytes(plan) > 0. {
-        line = format!("{line} Chats are still in {}.", text(&plan["app"]["chats_dir"])).trim_start().to_owned();
+/// What stays: the models (all of them without "remove models", or those Basalt did not download with it), one path
+/// per folder as "<path> on <box>" or just the path here, and the chats when they stay.
+pub fn kept(plan: &V, models: bool, chats: bool) -> Vec<Kept> {
+    let mut rows = Vec::new();
+    let mut paths = Vec::new();
+    for m in list(&plan["machines"]).iter().filter(|m| m["reachable"] == true) {
+        for d in list(&m["model_dirs"]).iter().filter(|d| !models || d["others"] == true) {
+            let path = text(&d["path"]);
+            paths.push(if remote(m) { format!("{path} on {}", text(&m["name"])) } else { path.to_owned() });
+        }
     }
-    line
+    if !paths.is_empty() {
+        let title = if models { "Other models kept" } else { "Models kept" };
+        rows.push(Kept { title, icon: "cube", paths });
+    }
+    if !chats && chats_bytes(plan) > 0. {
+        rows.push(Kept { title: "Chats kept", icon: "file", paths: vec![text(&plan["app"]["chats_dir"]).to_owned()] });
+    }
+    rows
+}
+
+/// Done's title never says Basalt is gone while a machine still has it.
+pub fn done_title(result: &V) -> String {
+    let problems = list(&result["problems"]);
+    if problems.is_empty() {
+        return "Basalt is removed".into();
+    }
+    if problems.iter().all(|p| p["remote"] == true) {
+        let mut names: Vec<String> = Vec::new();
+        for p in problems {
+            let name = text(&p["name"]).to_owned();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        return format!("Removed, except on {}", and_list(&names));
+    }
+    if problems.iter().all(|p| p["kind"] == "in_use") {
+        return "Removed, except files in use".into();
+    }
+    "Not fully removed".into()
 }
 
 fn part_words(part: &str) -> &'static str {
@@ -152,8 +172,22 @@ fn part_words(part: &str) -> &'static str {
     }
 }
 
-/// One line per kind of problem: boxes that did not answer, files a program holds open, anything else.
-pub fn problem_lines(result: &V) -> Vec<String> {
+/// A Done row for a problem: what happened, one quiet line on why, and whether the commands to remove it by hand
+/// apply (boxes that did not answer).
+#[derive(Debug, PartialEq)]
+pub struct Problem {
+    pub title: String,
+    pub detail: String,
+    pub commands: bool,
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// One row per kind of problem: boxes that did not answer, files a program holds open, anything else.
+pub fn problems(result: &V) -> Vec<Problem> {
     let problems = list(&result["problems"]);
     let names = |kind: &str| -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
@@ -165,25 +199,34 @@ pub fn problem_lines(result: &V) -> Vec<String> {
         }
         v
     };
-    let mut lines = Vec::new();
+    let mut rows = Vec::new();
     let away = names("unreachable");
     if !away.is_empty() {
-        let verb = if away.len() == 1 { "did" } else { "do" };
-        lines.push(format!("{} {verb} not answer, so Basalt is still installed there.", and_list(&away)));
+        rows.push(Problem {
+            title: format!("{} did not answer", and_list(&away)),
+            detail: "Basalt is still installed there".into(),
+            commands: true,
+        });
     }
+    let place = |p: &V| if p["remote"] == true { format!(" on {}", text(&p["name"])) } else { String::new() };
     if let Some(p) = problems.iter().find(|p| p["kind"] == "in_use") {
-        let words = part_words(text(&p["part"]));
-        let place = if p["remote"] == true { format!(" on {}", text(&p["name"])) } else { String::new() };
-        lines.push(match p["program"].as_str() {
-            Some(program) => format!("{program} (process {}) has {words} open{place}, so they stay.", p["pid"]),
-            None => format!("Some {words}{place} are in use, so they stay."),
+        rows.push(Problem {
+            title: format!("{} in use{}", capital(part_words(text(&p["part"]))), place(p)),
+            detail: match p["program"].as_str() {
+                Some(program) => format!("{program} (process {}) has them open", p["pid"]),
+                None => "A program has them open".into(),
+            },
+            commands: false,
         });
     }
     if let Some(p) = problems.iter().find(|p| p["kind"] == "failed") {
-        let place = if p["remote"] == true { format!(" on {}", text(&p["name"])) } else { String::new() };
-        lines.push(format!("Some {}{place} could not be removed: {}", part_words(text(&p["part"])), text(&p["error"])));
+        rows.push(Problem {
+            title: format!("{} not removed{}", capital(part_words(text(&p["part"]))), place(p)),
+            detail: text(&p["error"]).to_owned(),
+            commands: false,
+        });
     }
-    lines
+    rows
 }
 
 /// Quote for sh, unless the path starts with ~/ and holds nothing a shell would read.
@@ -242,8 +285,9 @@ pub fn copy_text(result: &V, models: bool) -> String {
 }
 
 /// The OS's own last step for the app itself, from where it runs: the app ships as a disk image with Basalt.app on
-/// macOS, a single .exe on Windows and a tar.gz holding one program on Linux.
-pub fn last_step(os: &str, exe: &Path) -> String {
+/// macOS, a single .exe on Windows and a tar.gz holding one program on Linux. `{title, path}`, the path empty when
+/// the title says it all.
+pub fn last_step(os: &str, exe: &Path) -> V {
     let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
     if os == "macos"
@@ -251,9 +295,10 @@ pub fn last_step(os: &str, exe: &Path) -> String {
     {
         let title = app.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let place = app.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-        return format!("After you quit, drag {title} from {} to the Trash.", place.unwrap_or_default());
+        let title = format!("Drag {title} from {} to the Trash", place.unwrap_or_default());
+        return json!({"title": title, "path": ""});
     }
-    format!("After you quit, delete {name} in {folder}.")
+    json!({"title": format!("Delete {name}"), "path": folder})
 }
 
 impl State {
@@ -376,33 +421,64 @@ mod tests {
     }
 
     #[test]
-    fn done_says_where_models_and_chats_stay() {
+    fn done_lists_each_kept_thing_with_its_paths() {
         let p = plan();
+        let models = |paths: &[&str]| Kept {
+            title: "Models kept",
+            icon: "cube",
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+        };
+        let chats =
+            Kept { title: "Chats kept", icon: "file", paths: vec!["/home/me/.local/share/Basalt GPUI/chats".into()] };
         assert_eq!(
-            kept_line(&p, false, true),
-            "Models are still in D:\\Models and /home/jay/.local/share/basalt-manager/models on jay."
+            kept(&p, false, true),
+            [models(&["D:\\Models", "/home/jay/.local/share/basalt-manager/models on jay"])]
         );
         // with models removed, a picked folder still holds what Basalt did not download
-        assert_eq!(kept_line(&p, true, true), "Models Basalt did not download are still in D:\\Models.");
-        assert_eq!(
-            kept_line(&p, true, false),
-            "Models Basalt did not download are still in D:\\Models. Chats are still in /home/me/.local/share/Basalt GPUI/chats."
-        );
+        let others = Kept { title: "Other models kept", icon: "cube", paths: vec!["D:\\Models".into()] };
+        assert_eq!(kept(&p, true, false), [others, chats]);
         let mut q = p.clone();
         q["machines"][0]["model_dirs"][0]["others"] = json!(false);
-        assert_eq!(kept_line(&q, true, true), "Models were removed too.");
+        assert_eq!(kept(&q, true, true), []);
+        // a box that did not answer the plan has no paths to show
+        q["machines"][1]["reachable"] = json!(false);
+        assert_eq!(kept(&q, false, true), [models(&["D:\\Models"])]);
     }
 
     #[test]
-    fn problems_are_one_line_each() {
+    fn the_title_never_says_removed_while_a_machine_has_it() {
+        assert_eq!(done_title(&json!({"problems":[]})), "Basalt is removed");
+        let away = json!({"problems":[{"kind":"unreachable","machine":"b","name":"jay","remote":true}]});
+        assert_eq!(done_title(&away), "Removed, except on jay");
+        let two = json!({"problems":[{"kind":"unreachable","name":"jay","remote":true},
+                                     {"kind":"in_use","name":"lab","remote":true,"part":"caches"},
+                                     {"kind":"failed","name":"jay","remote":true,"part":"engine","error":"x"}]});
+        assert_eq!(done_title(&two), "Removed, except on jay and lab");
+        let here = json!({"problems":[{"kind":"in_use","machine":"l","name":"desk","remote":false,"part":"engine"}]});
+        assert_eq!(done_title(&here), "Removed, except files in use");
+        let failed = json!({"problems":[{"kind":"failed","machine":"","name":"","part":"","error":"denied"}]});
+        assert_eq!(done_title(&failed), "Not fully removed");
+    }
+
+    #[test]
+    fn problems_are_one_row_each() {
+        let row =
+            |title: &str, detail: &str, commands| Problem { title: title.into(), detail: detail.into(), commands };
         let r = json!({"problems":[{"kind":"unreachable","machine":"b","name":"jay","os":"linux","root":""}]});
-        assert_eq!(problem_lines(&r), ["jay did not answer, so Basalt is still installed there."]);
+        assert_eq!(problems(&r), [row("jay did not answer", "Basalt is still installed there", true)]);
         let r = json!({"problems":[{"kind":"in_use","machine":"l","name":"desk","part":"engine","program":"basalt.exe","pid":8124}]});
-        assert_eq!(problem_lines(&r), ["basalt.exe (process 8124) has engine files open, so they stay."]);
+        assert_eq!(problems(&r), [row("Engine files in use", "basalt.exe (process 8124) has them open", false)]);
         let r = json!({"problems":[{"kind":"in_use","machine":"b","name":"jay","remote":true,"part":"caches"}]});
-        assert_eq!(problem_lines(&r), ["Some cache files on jay are in use, so they stay."]);
-        let r = json!({"problems":[{"kind":"unreachable","name":"a"},{"kind":"unreachable","name":"b"}]});
-        assert_eq!(problem_lines(&r), ["a and b do not answer, so Basalt is still installed there."]);
+        assert_eq!(problems(&r), [row("Cache files in use on jay", "A program has them open", false)]);
+        let r = json!({"problems":[{"kind":"unreachable","name":"a"},{"kind":"unreachable","name":"b"},
+                                   {"kind":"failed","name":"","part":"","error":"Access is denied."}]});
+        assert_eq!(
+            problems(&r),
+            [
+                row("a and b did not answer", "Basalt is still installed there", true),
+                row("Basalt files not removed", "Access is denied.", false)
+            ]
+        );
     }
 
     #[test]
@@ -428,11 +504,11 @@ mod tests {
     fn the_last_step_follows_how_the_app_ships() {
         assert_eq!(
             last_step("macos", Path::new("/Applications/Basalt.app/Contents/MacOS/Basalt")),
-            "After you quit, drag Basalt from Applications to the Trash."
+            json!({"title":"Drag Basalt from Applications to the Trash","path":""})
         );
         assert_eq!(
             last_step("linux", Path::new("/home/me/Apps/basalt-desktop")),
-            "After you quit, delete basalt-desktop in /home/me/Apps."
+            json!({"title":"Delete basalt-desktop","path":"/home/me/Apps"})
         );
     }
 
@@ -462,15 +538,17 @@ mod tests {
         assert!(s.outbox.is_empty());
         s.receive(json!({"event":"remove:progress","data":{"step":"Clearing the caches","done":5,"total":10}}));
         assert_eq!(s.uninstall.progress["done"], 5);
-        let problems = json!([{"kind":"unreachable","machine":"b","name":"jay"}]);
-        s.receive(json!({"id":run["id"],"reply":{"ok":true,"value":{"freed":4e9,"problems":problems}}}));
+        let away = json!([{"kind":"unreachable","machine":"b","name":"jay","remote":true}]);
+        s.receive(json!({"id":run["id"],"reply":{"ok":true,"value":{"freed":4e9,"problems":away}}}));
         assert_eq!(s.uninstall.phase, Phase::Done);
+        assert_eq!(done_title(&s.uninstall.result), "Removed, except on jay");
         s.retry_uninstall();
         let again = s.outbox.pop().unwrap();
         assert_eq!(again["args"][0]["only"], json!(["b"]));
         s.receive(json!({"id":again["id"],"reply":{"ok":true,"value":{"freed":1e9,"problems":[]}}}));
         assert_eq!(s.uninstall_freed(), 5e9);
-        assert!(problem_lines(&s.uninstall.result).is_empty());
+        assert!(problems(&s.uninstall.result).is_empty());
+        assert_eq!(done_title(&s.uninstall.result), "Basalt is removed");
         s.quit_uninstall();
         let quit = s.outbox.pop().unwrap();
         assert_eq!(quit["channel"], "remove:quit");
