@@ -556,7 +556,7 @@ impl Desktop {
                             Some(Suggestion::Edit(edit)),
                             cx,
                         );
-                        Some(card.mt(px(8.)))
+                        Some(card.mt(px(18.)))
                     }
                     _ => None,
                 });
