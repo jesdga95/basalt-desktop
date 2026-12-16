@@ -4,6 +4,7 @@ mod pair;
 mod process;
 mod ssh;
 mod transport;
+mod uninstall;
 mod vault;
 use crate::{
     bundle::LOCAL,
@@ -35,9 +36,19 @@ struct Host {
     local: Mutex<Option<Child>>,
     store: Mutex<vault::Store>,
     connections: Mutex<HashMap<String, Arc<Mutex<Option<Connection>>>>>,
+    /// Set once Remove Basalt starts: nothing reconnects to a Manager or starts the Agent again.
+    removing: std::sync::atomic::AtomicBool,
 }
 impl Host {
+    fn removing(&self) -> bool {
+        self.removing.load(std::sync::atomic::Ordering::SeqCst)
+    }
     async fn connection(&self, id: &str) -> Result<Arc<Remote>> {
+        ensure!(!self.removing(), "Basalt is being removed.");
+        self.link(id).await
+    }
+    /// The connection to a paired machine's Manager, starting the local one when needed.
+    async fn link(&self, id: &str) -> Result<Arc<Remote>> {
         let slot = self.connections.lock().await.entry(id.into()).or_default().clone();
         let mut conn = slot.lock().await;
         if let Some(c) = conn.as_mut() {
@@ -116,12 +127,15 @@ impl Host {
             "manager:request" => self.current().await?.call(text(&args[0]), text(&args[1]), &args[2]).await,
             "benchmark:plan" => Ok(bench::plan(&args[0])),
             "benchmark:step" => bench::step(self.current().await?.as_ref(), args).await,
+            "remove:plan" => self.removal_plan().await,
+            "remove:run" => self.removal_run(&args[0]).await,
+            "remove:quit" => self.removal_quit(&args[0]).await,
             _ => bail!("Unknown desktop operation."),
         }
     }
     async fn subscribe(&self) {
         let mut delay = 500;
-        loop {
+        while !self.removing() {
             let start = std::time::Instant::now();
             let result = match self.current().await {
                 Ok(c) => c.stream(&self.out).await,
@@ -179,6 +193,25 @@ impl Host {
                             host.subscribe().await;
                         })
                     });
+                }
+                "remove:run" => {
+                    // stop everything that talks to a Manager or the Agent; the removal reaches them itself
+                    self.removing.store(true, std::sync::atomic::Ordering::SeqCst);
+                    for t in stream.take().into_iter().chain(agent.take()) {
+                        t.abort();
+                        let _ = t.await;
+                    }
+                    for (_, (_, t)) in active.drain() {
+                        t.abort();
+                    }
+                    for t in scoped.drain(..) {
+                        t.abort();
+                    }
+                    tokio::spawn(async move {
+                        let r = host.call(text(&p["channel"]), &p["args"]).await;
+                        host.reply(&p["id"], r).await;
+                    });
+                    continue;
                 }
                 "machines:select" | "machines:remove" => {
                     if let Some(t) = stream.take() {
@@ -252,6 +285,7 @@ impl Session {
             local: Mutex::default(),
             store: Mutex::new(store),
             connections: Mutex::default(),
+            removing: Default::default(),
         });
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build()?;
         let thread = std::thread::Builder::new().name("desktop-services".into()).spawn(move || {

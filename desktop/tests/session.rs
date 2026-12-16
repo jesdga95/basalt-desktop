@@ -371,5 +371,23 @@ fn local_machine_to_approval() {
     assert!(s.outbox.is_empty());
     s.confirm_engine();
     wait(&mut s, "engine stopped", |s| s.server["state"] == "stopped");
+    // Remove Basalt from the isolated box: its Manager deletes everything in its data folder but the models and exits.
+    s.go(Page::Models);
+    s.open_uninstall();
+    wait(&mut s, "removal plan", |s| s.uninstall.plan.is_object());
+    let machine = &s.uninstall.plan["machines"][0];
+    assert_eq!(machine["reachable"], true, "{machine}");
+    assert!(machine["parts"]["engine"].as_f64().unwrap() > 0.);
+    s.start_uninstall();
+    assert!(s.uninstall.locked());
+    wait(&mut s, "removal done", |s| s.uninstall.phase == basalt_desktop::uninstall::Phase::Done);
+    assert_eq!(s.uninstall.result["problems"], serde_json::json!([]), "{}", s.uninstall.result);
+    assert!(s.uninstall_freed() > 0.);
+    let profile = std::path::PathBuf::from(env("BASALT_E2E_USER_DATA"));
+    let mut left: Vec<String> =
+        std::fs::read_dir(&profile).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    // the chats stay unless asked, and the paired boxes until Quit
+    assert_eq!(left, ["chats", "paired-machines.json"]);
     drop(host);
 }

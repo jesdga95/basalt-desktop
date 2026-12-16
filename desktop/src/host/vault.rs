@@ -175,6 +175,14 @@ impl Store {
         }
         Ok(m)
     }
+    /// Take every saved device token out of the OS keychain (Remove Basalt). The machine list file goes with the
+    /// app's data folder.
+    pub fn forget_all(&self) -> Result<()> {
+        for m in list(&self.doc["machines"]).iter().filter(|m| m["needsPairing"] != true) {
+            self.vault.remove(text(&m["id"]))?;
+        }
+        Ok(())
+    }
     pub fn change(&mut self, id: &str, remove: bool) -> Result<()> {
         let m = self.find(id)?;
         let mut doc = self.doc.clone();

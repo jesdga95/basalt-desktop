@@ -30,6 +30,7 @@ pub struct Agent {
 impl Host {
     async fn agent(&self, method: &str, path: &str, body: &V) -> Result<reqwest::Response> {
         ensure!(path.starts_with("/a/v1/"), "Invalid Agent route.");
+        ensure!(!self.removing(), "Basalt is being removed.");
         let request = {
             let mut slot = self.agent.lock().await;
             if let Some(agent) = slot.as_mut()
@@ -131,6 +132,15 @@ impl Host {
             bail!("The local Manager did not answer on port 7443.");
         }
         Ok(bin)
+    }
+    /// End the Agent and the local Manager this app started, and wait until they have exited.
+    pub async fn stop_children(&self) {
+        if let Some(mut a) = self.agent.lock().await.take() {
+            let _ = a.child.kill().await;
+        }
+        if let Some(mut c) = self.local.lock().await.take() {
+            let _ = c.kill().await;
+        }
     }
     pub async fn pair_local(&self) -> Result<V> {
         let output = command(self.local().await?).args(["pair", "--direct", "--name", &self.name]).output().await?;

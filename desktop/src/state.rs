@@ -83,6 +83,9 @@ pub struct State {
     pub models: V,
     pub logs: VecDeque<V>,
     pub removal: Option<crate::preferences::Removal>,
+    pub uninstall: crate::uninstall::Uninstall,
+    /// The app should end now (after Remove Basalt).
+    pub quit: bool,
     pub editor: crate::model_settings::Editor,
     pub plans: crate::fit::Plans,
     pub transfers: crate::downloads::Transfers,
@@ -140,6 +143,9 @@ impl State {
         args: V,
         reply: impl FnOnce(&mut State, Result<V, String>) + 'static,
     ) -> u64 {
+        if self.uninstall.locked() && !channel.starts_with("remove:") {
+            return 0;
+        }
         self.next += 1;
         self.pending.insert(self.next, Box::new(reply));
         self.outbox.push(json!({"id":self.next,"channel":channel,"args":args}));
@@ -174,6 +180,9 @@ impl State {
             return;
         }
         let v = &packet["data"];
+        if self.uninstall.locked() && packet["event"] != "remove:progress" {
+            return;
+        }
         match text(&packet["event"]) {
             "stream:status" => {
                 self.connected = v["state"] == "open";
@@ -191,6 +200,7 @@ impl State {
             "stream:message" => self.stream(v),
             "agent:event" => self.agent_event(v),
             "pair:progress" => self.setup.report(v),
+            "remove:progress" => self.uninstall_progress(v),
             _ => self.error = "Unknown service message.".into(),
         }
     }

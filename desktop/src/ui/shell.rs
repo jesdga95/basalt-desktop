@@ -255,6 +255,9 @@ impl Desktop {
             if mode == "switch" {
                 return root.child(self.switch_dialog(cx));
             }
+            if mode == "uninstall" {
+                return root.child(self.uninstall_dialog(window, cx));
+            }
             let dialog = match mode {
                 "model-fit" => self.fit_dialog(window, cx),
                 "model-settings" => self.model_editor(window, cx),

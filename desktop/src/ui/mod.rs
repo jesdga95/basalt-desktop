@@ -29,6 +29,7 @@ mod shell;
 mod sidebar;
 mod steps;
 mod streaming;
+mod uninstall_view;
 mod welcome;
 use basalt_desktop::{
     onboarding::{ASK, CODES},
@@ -449,6 +450,10 @@ impl Desktop {
                 });
             }));
         }
+        if self.s.quit {
+            cx.quit();
+            return;
+        }
         if let Some(host) = &self.host {
             for packet in self.s.outbox.drain(..) {
                 if host.requests.try_send(packet).is_err() {
@@ -476,6 +481,10 @@ impl Desktop {
         }
         if s.modal.as_deref() == Some("model-settings") {
             s.close_model();
+            return;
+        }
+        if s.modal.as_deref() == Some("uninstall") {
+            s.close_uninstall();
             return;
         }
         if s.modal.is_some() {

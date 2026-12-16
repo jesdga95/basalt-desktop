@@ -151,6 +151,7 @@ impl Desktop {
         )))
         .child(self.model_files(cx))
         .child(drives(s.data("/m/v1/storage"), cx))
+        .child(self.uninstall_entry(cx))
     }
     fn model_files(&self, cx: &Cx) -> Div {
         let s = &self.s;

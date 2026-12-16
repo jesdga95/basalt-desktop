@@ -41,6 +41,10 @@ Each keeps its state in one folder, by the OS's pattern; `--data-dir` picks anot
 | Agent | `$XDG_DATA_HOME/basalt-agent`, else `~/.local/share/basalt-agent` | `~/Library/Application Support/Basalt/Agent` | `%LOCALAPPDATA%\Basalt\Agent` |
 | Manager | `$XDG_DATA_HOME/basalt-manager`, else `~/.local/share/basalt-manager` | `~/Library/Application Support/Basalt/Manager` | `%LOCALAPPDATA%\Basalt\Manager` |
 
+The Manager notes each pack it downloads in `downloads.json` in its folder, so removing Basalt deletes only those from a
+models folder the user picked. Desktop's own data is `Basalt GPUI` in the OS's data folder (`BASALT_NATIVE_PROFILE`
+picks another); its Agent runs with that folder's `agent` and `chats`, not the Agent folder above.
+
 ## Desktop
 
 Stage trusted builds from the same revision under `desktop/bundle/`. For a manual build, copy

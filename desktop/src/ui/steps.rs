@@ -118,6 +118,11 @@ pub fn spinner(elapsed: f32) -> impl IntoElement {
     mark(Mark::Running(elapsed), 16.)
 }
 
+/// The hex loader at the size of a line of small text.
+pub fn small_spinner(elapsed: f32) -> impl IntoElement {
+    mark(Mark::Running(elapsed), 13.)
+}
+
 pub fn loading(elapsed: f32) -> impl IntoElement {
     mark(Mark::Running(elapsed), 26.)
 }

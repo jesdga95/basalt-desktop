@@ -86,9 +86,12 @@ pub fn test(target: &Path) -> Result<()> {
         _ => root,
     };
     let port = fixture(&root, &bin)?;
+    // The Manager looks for its autostart in the home folder when it removes itself: give it an empty one.
+    fs::create_dir_all(root.join("home"))?;
     let command = || {
         let mut cmd = Command::new(bin.join(format!("basalt-manager{EXE}")));
         cmd.arg("--data-dir").arg(root.join("data")).stdin(Stdio::null());
+        cmd.env("HOME", root.join("home")).env_remove("XDG_CONFIG_HOME");
         cmd
     };
     let mut manager = ChildGuard(command().arg("serve").stdout(Stdio::null()).spawn()?);
@@ -98,16 +101,31 @@ pub fn test(target: &Path) -> Result<()> {
         if output.status.success()
             && let Some(code) = pairing_code(&String::from_utf8_lossy(&output.stdout))
         {
-            return run(cargo("test")
+            run(cargo("test")
                 .args(["-p", DESKTOP, "--test", "session", "--", "--ignored", "--nocapture"])
                 .env("BASALT_E2E_USER_DATA", root.join("profile"))
                 .env("E2E_WORK_DIR", root.join("work"))
                 .env("E2E_BOX_CODE", code)
-                .env("E2E_BOX_PORT", port.to_string()));
+                .env("E2E_BOX_PORT", port.to_string()))?;
+            return removed(&mut manager, &root.join("data"));
         }
         sleep(Duration::from_millis(150));
     }
     bail!("The isolated Manager did not start")
+}
+
+/// After the session removed Basalt from the box, its Manager has exited and only the models are left.
+fn removed(manager: &mut ChildGuard, data: &Path) -> Result<()> {
+    for _ in 0..100 {
+        if manager.0.try_wait()?.is_some() {
+            let left: Vec<_> = fs::read_dir(data)?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
+            ensure!(left == ["models"], "Removal left {left:?} in the Manager's data folder");
+            ensure!(data.join("models/fake.basalt").exists(), "Removal deleted a model");
+            return Ok(());
+        }
+        sleep(Duration::from_millis(200));
+    }
+    bail!("The Manager did not exit after removing Basalt")
 }
 
 #[cfg(test)]
