@@ -358,7 +358,7 @@ impl Desktop {
             notifications: Default::default(),
             salty_art: artwork(ImageFormat::Webp, include_bytes!("../../assets/benchmark/salty-card-rune.webp")),
             art: artwork(ImageFormat::Png, include_bytes!("../../assets/contours.png")),
-            logo: artwork(ImageFormat::Png, include_bytes!("../../assets/app-icon/icons/64x64.png")),
+            logo: artwork(ImageFormat::Png, include_bytes!("../../assets/brand/mark-128.png")),
         }
     }
     pub(crate) fn sync(&mut self, w: &mut Window, cx: &mut Cx) {

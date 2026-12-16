@@ -103,7 +103,7 @@ impl Desktop {
         let header = drag()
             .pl(px(if show_logo { 6. } else { 88. }))
             .gap(px(10.))
-            .when(show_logo, |d| d.child(img(self.logo.clone()).size(px(28.))))
+            .when(show_logo, |d| d.child(img(self.logo.clone()).size(px(20.))))
             .child(
                 label("Basalt", 15., INK)
                     .line_height(px(23.25))
