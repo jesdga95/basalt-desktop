@@ -460,11 +460,60 @@ fn results_read_as_the_model_and_the_row_expect() {
 }
 
 #[test]
-fn salty_is_told_the_config_format_and_the_budget() {
-    let p = agents::salty().prompt;
-    assert!(p.contains("\"models\" array") && p.contains("\"alias\""));
+fn salty_is_told_the_config_tool_and_the_budget() {
+    let p = agents::salty().with_config(&["/m/a.basalt".into()]).prompt;
+    assert!(p.contains("only with suggest_config") && !p.contains("JSON code block"), "{p}");
     assert!(p.contains("at most 6 rounds"));
     assert_eq!(agents::salty().max_rounds, 6);
+}
+
+#[test]
+fn the_config_tool_names_only_the_configured_packs_and_is_gone_without_any() {
+    let files = vec!["/m/a.basalt".to_string(), "/m/b.basalt".to_string()];
+    let a = agents::salty().with_config(&files);
+    let t = a.tools.iter().find(|t| t["function"]["name"] == agents::CONFIG_TOOL).unwrap();
+    let p = &t["function"]["parameters"];
+    assert_eq!(p["properties"]["model"]["enum"], json!(files));
+    assert_eq!(p["required"], json!(["model"]));
+    assert_eq!(p["properties"]["changes"]["type"], "object");
+    let none = agents::salty().with_config(&[]);
+    assert!(!tool_names(&none).contains(&agents::CONFIG_TOOL.to_string()));
+    assert!(none.prompt.contains("no entry to change") && !none.prompt.contains("suggest_config"), "{}", none.prompt);
+}
+
+/// Jay's rename: the question goes out with the tool built from the live config, and the call answers the entry it
+/// would write, matched by its pack file, while nothing is saved.
+#[tokio::test]
+async fn suggest_config_answers_the_renamed_entry_and_writes_nothing() {
+    let args = r#"{"model": "/m/Qwen4-35B-A3B.basalt", "alias": "Qwen4-35B-A3B", "changes": {"max-context": 1048576, "kv": "int8", "gpu": null}}"#;
+    let r = rig(vec![
+        &call_reply(&[
+            ("s1", "suggest_config", args),
+            ("s2", "suggest_config", r#"{"model": "/m/Other.basalt", "alias": "x"}"#),
+        ]),
+        &text_reply("Here is the change."),
+    ])
+    .await;
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agents::salty()), true).await, Outcome::Done);
+    let sent = r.script.lock().unwrap().1.clone();
+    let tool = sent[0]["tools"].as_array().unwrap().iter().find(|t| t["function"]["name"] == "suggest_config").unwrap();
+    assert_eq!(
+        tool["function"]["parameters"]["properties"]["model"]["enum"],
+        json!(["/m/Qwen4-35B-A3B.basalt", "/m/Coder-30B.basalt"])
+    );
+    assert!(sent[0]["messages"][0]["content"].as_str().unwrap().contains("only with suggest_config"));
+    let t = r.turns.snapshot();
+    let want =
+        json!({"alias": "Qwen4-35B-A3B", "model": "/m/Qwen4-35B-A3B.basalt", "max-context": 1048576, "kv": "int8"});
+    assert_eq!(t[2]["entry"], want);
+    let out = t[2]["content"].as_str().unwrap();
+    assert!(out.starts_with("Shown to the user as a config card; nothing is written"), "{out}");
+    assert!(out.contains("\"kv\": \"int8\""), "{out}");
+    assert!(t[3]["entry"].is_null());
+    assert_eq!(
+        t[3]["content"],
+        "Error: suggest_config failed: The config has no model with the file “/m/Other.basalt”."
+    );
 }
 
 /// The whole path the app uses: create a chat, ask, read the events and the saved chat, the title, and a refusal.

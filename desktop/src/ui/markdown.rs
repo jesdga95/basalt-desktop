@@ -512,6 +512,11 @@ impl Parsed {
 }
 fn fence(id: String, lang: String, raw: String, cx: &Cx) -> Div {
     let config = suggestion(&raw);
+    code_card(id, lang, raw, config, cx)
+}
+/// A code block card: the code, then a bar with its label, Copy and, for a config suggestion, the button that opens it
+/// in the config editor. Salty's suggest_config calls draw the same card for the entry they would write.
+pub(super) fn code_card(id: String, lang: String, raw: String, config: Option<Suggestion>, cx: &Cx) -> Div {
     let code = if matches!(lang.as_str(), "diff" | "patch") {
         code_block(&raw)
     } else {
@@ -532,7 +537,7 @@ fn fence(id: String, lang: String, raw: String, cx: &Cx) -> Div {
         .when_some(config, |d, cfg| {
             let title = match cfg {
                 Suggestion::Config(_) => "Use in the editor",
-                Suggestion::Entry(_) => "Save to config",
+                Suggestion::Entry(_) | Suggestion::Edit(_) => "Save to config",
             };
             d.child(action(
                 cx,

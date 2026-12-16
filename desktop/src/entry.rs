@@ -23,10 +23,13 @@ pub fn config(source: &str) -> Result<Value, String> {
     }
     Ok(cfg)
 }
+/// A config change Salty offers: a whole config or one model entry from a reply's code block (earlier chats), or a
+/// suggest_config call, which names its entry by pack file (`model`, `alias`, `changes`).
 #[derive(Debug, PartialEq)]
 pub enum Suggestion {
     Config(String),
     Entry(Value),
+    Edit(Value),
 }
 pub fn suggestion(source: &str) -> Option<Suggestion> {
     if serde_json::from_str::<Value>(source).is_ok_and(|v| v["models"].is_array()) {
@@ -76,6 +79,12 @@ pub fn apply_entry(source: &str, entry: &Value) -> Result<String, String> {
             dest.insert(key.clone(), value.clone());
         }
     }
+    Ok(format!("{cfg:#}\n"))
+}
+/// A suggest_config call applied to the config: the one entry using its pack file gets the alias and changes.
+pub fn apply_edit(source: &str, edit: &Value) -> Result<String, String> {
+    let mut cfg = config(source)?;
+    basalt_common::entry_edit::apply(cfg["models"].as_array_mut().unwrap(), edit)?;
     Ok(format!("{cfg:#}\n"))
 }
 pub fn short_alias(id: &str) -> String {
@@ -185,10 +194,17 @@ impl State {
                     return;
                 }
             },
+            Suggestion::Edit(edit) => match apply_edit(text(&self.config["text"]), edit) {
+                Ok(draft) => draft,
+                Err(e) => {
+                    self.error = e;
+                    return;
+                }
+            },
         };
         self.open_tab(ServerTab::Config);
         self.edit_config(draft);
-        if matches!(suggestion, Suggestion::Entry(_)) {
+        if !matches!(suggestion, Suggestion::Config(_)) {
             self.check_config();
         }
     }
@@ -218,6 +234,35 @@ mod tests {
         assert_eq!(draft["models"], json!([{"alias":"Qwen4-35B-A3B","model":path,"gpu":"0","max-context":1048576}]));
         assert_eq!(s.modal.as_deref(), Some("config-review"));
         assert!(!s.outbox.iter().any(|r| r["args"][0] == "PUT"));
+    }
+    #[test]
+    fn a_config_tool_rename_lands_on_the_entry_with_its_file() {
+        let path = "/models/Qwen4-35B-A3B-NVFP4.basalt";
+        let mut s = State::default();
+        s.config = json!({"text":"// managed\n".to_string() + &json!({"models":[{"alias":"coder","model":"/models/c.basalt"},{"alias":"qwen4","model":path,"gpu":"0","max-context":262144,"kv":"fp8"}]}).to_string()});
+        let edit =
+            json!({"model":path,"alias":"Qwen4-35B-A3B","changes":{"max-context":1048576,"kv":"int8","gpu":null}});
+        s.review(&Suggestion::Edit(edit));
+        let draft = parse(s.field("config")).unwrap();
+        assert_eq!(
+            draft["models"],
+            json!([{"alias":"coder","model":"/models/c.basalt"},{"alias":"Qwen4-35B-A3B","model":path,"max-context":1048576,"kv":"int8"}])
+        );
+        assert_eq!(s.modal.as_deref(), Some("config-review"));
+        assert!(!s.outbox.iter().any(|r| r["args"][0] == "PUT"));
+        let shared = r#"{"models":[{"alias":"a","model":"/two"},{"alias":"b","model":"/two"}]}"#;
+        assert!(apply_edit(shared, &json!({"model":"/two","alias":"c"})).is_err());
+        assert!(apply_edit(shared, &json!({"model":"/three","alias":"c"})).is_err());
+    }
+    #[test]
+    fn earlier_reply_blocks_still_read_as_entries_by_alias() {
+        let block = "{\"alias\": \"Qwen4-35B-A3B\", \"max-context\": 1048576, \"kv\": \"int8\"}";
+        let Some(Suggestion::Entry(entry)) = suggestion(block) else { panic!() };
+        let src = r#"{"models":[{"alias":"qwen4","model":"/q.basalt"}]}"#;
+        // a renaming block without the file still finds no entry: no guess at the only model
+        assert!(apply_entry(src, &entry).is_err());
+        let Some(Suggestion::Entry(entry)) = suggestion("{\"alias\": \"qwen4\", \"kv\": \"int8\"}") else { panic!() };
+        assert_eq!(parse(&apply_entry(src, &entry).unwrap()).unwrap()["models"][0]["kv"], "int8");
     }
     #[test]
     fn model_suggestions_reject_conflicts_and_require_an_alias_for_shared_files() {

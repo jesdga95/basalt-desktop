@@ -979,3 +979,44 @@ fn replay_salty(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn a_config_tool_call_draws_the_card_under_the_answer_and_saves_by_file(cx: &mut TestAppContext) {
+    use super::V;
+    use gpui::ClipboardEntry;
+    let (view, cx) = window(cx, Page::Chat);
+    let path = "/m/Qwen4-35B-A3B.basalt";
+    let args = json!({"model":path,"alias":"Qwen4-35B-A3B","changes":{"max-context":1048576,"kv":"int8"}});
+    let entry = json!({"alias":"Qwen4-35B-A3B","model":path,"max-context":1048576,"kv":"int8"});
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.config = json!({"text":json!({"models":[{"alias":"qwen4","model":path}]}).to_string()});
+            ui.s.salty.id = "salty".into();
+            ui.s.salty.turns = vec![
+                json!({"role":"user","content":"rename it"}),
+                json!({"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"suggest_config","arguments":args.to_string()}}]}),
+                json!({"role":"tool","tool_call_id":"c1","content":"Shown to the user as a config card","entry":entry}),
+                json!({"role":"assistant","content":"Here is the change."}),
+            ];
+            ui.s.show_panel(basalt_desktop::state::Panel::Salty);
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let answer = cx.debug_bounds("salty-answer").unwrap();
+    let copy = cx.debug_bounds("config-copy").unwrap();
+    assert!(copy.top() >= answer.top() && copy.bottom() <= answer.bottom(), "the card sits in the answer");
+    cx.simulate_click(copy.center(), Default::default());
+    cx.update(|_, app| {
+        let item = app.read_from_clipboard().unwrap();
+        assert!(matches!(item.entries(), [ClipboardEntry::String(s)] if serde_json::from_str::<V>(s.text()).unwrap() == entry));
+    });
+    let save = cx.debug_bounds("config-review").unwrap().center();
+    cx.simulate_click(save, Default::default());
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.modal.as_deref(), Some("config-review"));
+        let draft: V = serde_json::from_str(s.field("config")).unwrap();
+        assert_eq!(draft["models"], json!([entry]));
+    });
+}

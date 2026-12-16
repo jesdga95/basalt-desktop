@@ -1,4 +1,5 @@
 use super::{shell::*, *};
+use basalt_desktop::entry::Suggestion;
 use std::ops::Range;
 
 fn groups(turns: &[V]) -> impl Iterator<Item = Range<usize>> + '_ {
@@ -79,6 +80,9 @@ fn description(call: &V, result: &V, live: bool, salty: bool, folder: &str) -> S
         "search_docs" => {
             ("Searched the docs for", "Searching the docs for", "Searched the docs for", "query", "search")
         }
+        "suggest_config" => {
+            ("Suggested a change to", "Suggesting a change to", "Suggested a change to", "model", "edit")
+        }
         _ if salty => ("Read the live state", "Reading the live state", "Read the live state", "", "gauge"),
         "search" => ("Searched for", "Searching for", "Searched for", "query", "search"),
         "list" => ("Listed", "Listing", "Listed", "path", "folder"),
@@ -93,7 +97,9 @@ fn description(call: &V, result: &V, live: bool, salty: bool, folder: &str) -> S
     if target.is_empty() {
         target = text(&result["pending"][key]).into();
     }
-    if name == "read_doc" && !text(&args["section"]).is_empty() {
+    if name == "suggest_config" {
+        target = target.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+    } else if name == "read_doc" && !text(&args["section"]).is_empty() {
         target = [target.as_str(), text(&args["section"])]
             .into_iter()
             .filter(|p| !p.is_empty())
@@ -537,11 +543,29 @@ impl Desktop {
                 if reply.tools > 0 {
                     meta.push(count(reply.tools, "tool call"))
                 }
+                // each config suggestion the reply made, as the card that saves it, under the answer
+                let cards = reply.fold.iter().enumerate().filter_map(|(n, item)| match item {
+                    Item::Step(call, r)
+                        if text(&call["function"]["name"]) == "suggest_config" && r["entry"].is_object() =>
+                    {
+                        let edit: V = serde_json::from_str(text(&call["function"]["arguments"])).unwrap_or_default();
+                        let card = markdown::code_card(
+                            format!("{key}/config/{n}"),
+                            "json".into(),
+                            format!("{:#}", r["entry"]),
+                            Some(Suggestion::Edit(edit)),
+                            cx,
+                        );
+                        Some(card.mt(px(8.)))
+                    }
+                    _ => None,
+                });
                 let answer = col()
                     .w_full()
                     .flex_none()
                     .min_w_0()
                     .child(self.turn(salty, first + i, range.end, cx))
+                    .children(cards)
                     .when(salty && !live && !meta.is_empty(), |d| {
                         d.child(label(meta.join(" · "), 13., 0x74777e).mt(px(12.)).line_height(px(20.15)))
                     })
@@ -618,6 +642,13 @@ mod tests {
             ),
             ("search_docs", json!({"query":"GPU modes"}), "Searched the docs for", "GPU modes", "search"),
             ("state", json!({}), "Read the live state", "", "gauge"),
+            (
+                "suggest_config",
+                json!({"model":"/m/Qwen4-35B-A3B.basalt","alias":"q"}),
+                "Suggested a change to",
+                "Qwen4-35B-A3B.basalt",
+                "edit",
+            ),
         ] {
             let call = json!({"function":{"name":name,"arguments":args.to_string()}});
             let info = description(&call, &result, false, true, "");

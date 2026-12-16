@@ -1,6 +1,7 @@
-//! Shared pack selection, downloads, folder browsing, removal and file helpers.
+//! Shared pack selection, downloads, folder browsing, model entry edits, removal and file helpers.
 pub mod browse;
 pub mod docs;
+pub mod entry_edit;
 pub mod fetch;
 pub mod packs;
 pub mod realpath;

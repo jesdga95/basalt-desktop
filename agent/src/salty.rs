@@ -543,10 +543,32 @@ pub fn search_text(r: &Value) -> String {
     }
 }
 
-/// The live state Salty's every question carries in its system prompt, so facts about the server never wait on a tool
-/// call: the snapshot without the config file, which stays in live_state.
-pub async fn state_block(app: &App, ep: &Endpoint, chat: &str, tz_min: i32) -> String {
-    snapshot(&gather(app, ep).await, chat, &crate::app::clock(tz_min))
+/// The pack files of the config's model entries, each once: the only values suggest_config's `model` takes.
+pub fn config_files(src: &Sources) -> Vec<String> {
+    basalt_common::entry_edit::files(&entries(src).unwrap_or_default())
+}
+
+/// suggest_config: the entry the config holds now with the change applied, matched by its pack file. Nothing is
+/// written; the app shows the entry as a card the user saves.
+pub async fn suggest_config(app: &App, ep: &Endpoint, a: &Value) -> Result<Value, String> {
+    let c = request(&app.clients, ep, reqwest::Method::GET, "/m/v1/config", None).await?;
+    let src = Sources {
+        frame: Value::Null,
+        hardware: Err(String::new()),
+        config: Ok(c),
+        models: Err(String::new()),
+        server: Err(String::new()),
+    };
+    let mut models = entries(&src)?;
+    let i = basalt_common::entry_edit::apply(&mut models, a)?;
+    Ok(models.swap_remove(i))
+}
+
+/// What suggest_config tells the model: the card is on screen and nothing is saved yet.
+pub fn suggested_text(entry: &Value) -> String {
+    format!(
+        "Shown to the user as a config card; nothing is written until they press Save to config. The entry would read:\n{entry:#}"
+    )
 }
 
 /// One Salty tool call.

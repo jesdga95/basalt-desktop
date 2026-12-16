@@ -234,6 +234,34 @@ pub fn places() -> String {
         .join("\n")
 }
 
+/// The tool Salty suggests a config change with; it only exists while the config names a model.
+pub const CONFIG_TOOL: &str = "suggest_config";
+
+impl Agent {
+    /// Salty for one question, given the pack files of the config's model entries: with any, the suggest_config tool
+    /// whose `model` can only be one of them (the engine's tool grammar holds the call to the schema); with none, a line
+    /// that there is no entry to change.
+    pub fn with_config(mut self, files: &[String]) -> Agent {
+        let rule = if files.is_empty() {
+            "The config names no model yet, so there is no entry to change. A pack on disk is added from Models (Use this model).".to_string()
+        } else {
+            self.tools.push(tool(
+                CONFIG_TOOL,
+                "Suggest a change to one model entry of the config file. The user sees it as a config card and saves it with Save to config; nothing is written before. Name the entry by its pack file; give a new alias to rename it, and the keys to set in changes, where null removes a key.",
+                json!({
+                    "model": {"type": "string", "enum": files, "description": "The entry's pack file, as the config names it"},
+                    "alias": {"type": "string", "description": "The entry's new alias; leave out to keep it"},
+                    "changes": {"type": "object", "additionalProperties": true, "description": "Config keys to set on the entry, such as {\"max-context\": 1048576}; a null value removes a key"},
+                }),
+                &["model"],
+            ));
+            format!("Suggest config changes only with {CONFIG_TOOL}, one call per model entry, never as a JSON block. Use only keys you saw in the docs or in the server's config file and command line, which live_state shows. A pack on disk that the config does not name is added from Models (Use this model).")
+        };
+        self.prompt = format!("{}\n\n{rule}", self.prompt);
+        self
+    }
+}
+
 pub fn salty() -> Agent {
     let prompt = [
         "You are Salty, the assistant built into Basalt Desktop. Basalt is an LLM inference server.".to_string(),
@@ -242,7 +270,6 @@ pub fn salty() -> Agent {
         "A tool result starting with \"Error:\" means that tool failed. Tell the user which tool failed and why, in one short sentence. Draw no conclusion from what a failed tool did not return: not finding something is not evidence it is absent.".into(),
         "Never ask the user to paste their config, logs or server state: you read them yourself.".into(),
         "Call search_docs and read_doc before explaining a feature or suggesting configuration, and do not answer those from memory.".into(),
-        "Suggest config changes as one JSON code block holding the model's entry as it appears in the config file's \"models\" array: its \"alias\" and only the keys to change, such as {\"alias\": \"<alias from the config>\", \"<key>\": <value>}. A null value removes a key; a new model also needs \"model\", the pack file's path. The app offers that block as a config diff. Use only keys you saw in the docs or in the server's config file and command line, which live_state shows.".into(),
         format!("The app's places, the only ones to send the user to (there is no other page or panel):\n{}\nThe chat itself is the main view; you are the panel at the right.", places()),
         "You get at most 6 rounds of tool calls per question. Plan them: call several tools in one round when you can. When the budget runs out you will be told, and then you answer from what you have.".into(),
         "Keep answers short.".into(),
