@@ -3,6 +3,7 @@ use std::{env, fs, path::Path};
 fn main() {
     bundle();
     icons();
+    keyboard();
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=app.rc");
@@ -11,6 +12,31 @@ fn main() {
             .manifest_required()
             .expect("Could not embed the Windows application icon");
     }
+}
+
+/// Links the static keyboard libraries from scripts/xkb-static.sh in place of libxkbcommon and libxkbcommon-x11, which
+/// the xkbcommon crate names as shared libraries. GNU ld reads a library file that is not ELF as a linker script, so a
+/// `lib<name>.so` script in a search folder ahead of the system ones pulls in the archives instead.
+fn keyboard() {
+    if env::var("CARGO_CFG_TARGET_OS").unwrap() != "linux" {
+        return;
+    }
+    println!("cargo:rerun-if-env-changed=BASALT_XKB_STATIC");
+    let Some(dir) = env::var_os("BASALT_XKB_STATIC") else {
+        return;
+    };
+    let archive = |name: &str| {
+        let path = Path::new(&dir).join(name);
+        assert!(path.is_file(), "BASALT_XKB_STATIC has no {name}; build it with scripts/xkb-static.sh");
+        println!("cargo:rerun-if-changed={}", path.display());
+        format!("{:?}", path.canonicalize().unwrap())
+    };
+    let (xkbcommon, xcb_xkb) = (archive("libxkbcommon.a"), archive("libxcb-xkb.a"));
+    let out = Path::new(&env::var_os("OUT_DIR").unwrap()).join("xkb");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("libxkbcommon.so"), format!("INPUT({xkbcommon})\n")).unwrap();
+    fs::write(out.join("libxkbcommon-x11.so"), format!("INPUT({xkbcommon} {xcb_xkb} -lxcb)\n")).unwrap();
+    println!("cargo:rustc-link-search=native={}", out.display());
 }
 
 fn icons() {

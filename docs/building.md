@@ -15,7 +15,9 @@ engine in `tools/fake-engine/` runs only during tests.
 - macOS requires Xcode command line tools. Interactive HTML previews use the system WebKit
   on macOS. Other platforms show HTML source. Benchmark cards render and export natively
   on all three platforms using the bundled fonts and artwork.
-- Linux requires the GPUI development libraries listed in CI.
+- Linux requires the GPUI development libraries listed in CI. Packaging also needs the static keyboard libraries:
+  `scripts/xkb-static.sh DIR` (meson >= 1.4, ninja and bison) builds pinned libxkbcommon and libxcb-xkb archives, and
+  `BASALT_XKB_STATIC=DIR` links them in place of the shared libraries, which a stock desktop install lacks.
 
 ## Agent and Manager
 
@@ -100,7 +102,9 @@ cargo xtask verify --launch  # macOS only
 
 The desktop profile in `target/desktop/` keeps the GPUI release settings separate from the
 size-optimized helper binaries. Packaging writes a DMG, Windows executable or Linux tarball
-to `target/dist/` and verifies the embedded binaries. `cargo xtask verify` repeats the checks.
+to `target/dist/` and verifies the embedded binaries. On Linux it also checks that the desktop needs no shared
+library beyond glibc, libgcc and libxcb, so packaging without `BASALT_XKB_STATIC` fails. `cargo xtask verify` repeats
+the checks.
 On macOS, `--launch` tests a temporary app copy with an isolated profile and system tools only.
 
 The Mac bundle is ad-hoc signed. Developer ID signing, notarization and Windows signing

@@ -91,6 +91,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libvulkan-dev
+      # A stock desktop lacks libxkbcommon-x11 and libxcb-xkb, so the package links pinned static builds of both.
+      - name: Static keyboard libraries (cache)
+        if: runner.os == 'Linux'
+        id: xkb
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/basalt-xkb
+          key: xkb-${{ runner.os }}-${{ hashFiles('scripts/xkb-static.sh') }}
+      - name: Static keyboard libraries (build)
+        if: runner.os == 'Linux' && steps.xkb.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y bison ninja-build
+          pipx install meson==1.7.0
+          scripts/xkb-static.sh ~/.cache/basalt-xkb
+      - name: Use the static keyboard libraries
+        if: runner.os == 'Linux'
+        run: echo "BASALT_XKB_STATIC=$HOME/.cache/basalt-xkb" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           pattern: bin-*

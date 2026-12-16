@@ -93,11 +93,34 @@ pub fn verify(target: &Path, root: &Path, all: bool, launch: bool) -> Result<()>
         );
         run(Command::new("codesign").args(["--verify", "--strict"]).arg(&bundle))?;
     }
+    if cfg!(target_os = "linux") {
+        check_linux_libraries(&file)?;
+    }
     if launch {
         ensure!(mac, "Isolated bundle launch requires macOS");
         smoke_test(&bundle)?;
     }
     println!("Verified {}", file.display());
+    Ok(())
+}
+
+/// Shared libraries every desktop Linux install has. Anything else must be linked statically or loaded at runtime with
+/// a clear failure, since users install nothing besides the app.
+const LINUX_LIBRARIES: &[&str] =
+    &["libc.so.6", "libm.so.6", "libgcc_s.so.1", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "libxcb.so.1"];
+
+fn check_linux_libraries(file: &Path) -> Result<()> {
+    let out = Command::new("readelf").arg("-d").arg(file).output().context("Starting readelf")?;
+    ensure!(out.status.success(), "readelf failed on {}", file.display());
+    let text = String::from_utf8_lossy(&out.stdout);
+    for name in text.lines().filter(|l| l.contains("(NEEDED)")).filter_map(|l| l.split('[').nth(1)?.split(']').next()) {
+        ensure!(
+            LINUX_LIBRARIES.contains(&name),
+            "{name} is not on a stock desktop. Link it statically (scripts/xkb-static.sh and BASALT_XKB_STATIC for \
+             libxkbcommon) or load it at runtime."
+        );
+    }
+    println!("Verified the shared libraries of {}", file.display());
     Ok(())
 }
 
