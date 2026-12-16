@@ -178,7 +178,10 @@ pub fn load(paths: &Paths) -> Result<Settings, String> {
         Err(e) => return Err(format!("{}: {e}", p.display())),
     };
     if s.model_dirs.is_empty() {
-        s.model_dirs.push(ModelDir { path: paths.default_models(), writable: true });
+        // the default folder is the Manager's own: it is there whether or not a model was downloaded
+        let default = paths.default_models();
+        std::fs::create_dir_all(&default).map_err(|e| format!("{}: {e}", default.display()))?;
+        s.model_dirs.push(ModelDir { path: default, writable: true });
     }
     Ok(s)
 }
@@ -225,6 +228,20 @@ mod tests {
         assert!(!s.lan);
         assert_eq!(s.model_dirs, vec![ModelDir { path: paths.default_models(), writable: true }]);
         assert!(paths.settings().exists());
+        assert!(paths.default_models().is_dir(), "the default models folder exists without a download");
+    }
+
+    #[test]
+    fn a_chosen_folder_that_went_missing_is_not_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().to_path_buf());
+        let gone = dir.path().join("elsewhere").join("models");
+        let chosen =
+            Settings { model_dirs: vec![ModelDir { path: gone.clone(), writable: true }], ..Settings::default() };
+        save(&paths, &chosen).unwrap();
+        assert_eq!(load(&paths).unwrap().model_dirs[0].path, gone);
+        assert!(!gone.exists());
+        assert!(!paths.default_models().exists());
     }
 
     #[test]

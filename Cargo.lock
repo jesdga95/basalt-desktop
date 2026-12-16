@@ -741,6 +741,7 @@ dependencies = [
  "sysinfo 0.40.5",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

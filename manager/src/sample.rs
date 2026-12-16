@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
-use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::hw::nvidia_smi;
 
@@ -217,10 +217,9 @@ fn engine_pids(sys: &System, engines: &Path, root: Option<u32>) -> HashSet<u32> 
 
 /// The disk holding `path`: the mount point with the longest match.
 fn disk_of(path: &Path) -> Option<DiskNow> {
-    let disks = Disks::new_with_refreshed_list().ok()?;
-    let d =
-        disks.iter().filter(|d| path.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len())?;
-    Some(DiskNow { path: path.to_path_buf(), total_mib: d.total_space() >> 20, free_mib: d.available_space() >> 20 })
+    let disks = basalt_common::browse::disks_raw();
+    let d = basalt_common::browse::disk_holding(&disks, path)?;
+    Some(DiskNow { path: path.to_path_buf(), total_mib: d.3 >> 20, free_mib: d.2 >> 20 })
 }
 
 /// Sample every EVERY and send each sample to the stream as `{"type": "hardware", "data": ...}`.

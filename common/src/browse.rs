@@ -54,10 +54,28 @@ fn refusal(path: &Path, e: std::io::Error) -> Refusal {
 
 /// One folder's entries: folders first, then files, each by name; names starting with a dot are left out. The
 /// folder's links are resolved first, so the answer names where the files really are.
+///
+/// A folder that does not exist opens its nearest existing parent instead (the home folder when none does), so a
+/// remembered or default path that is not there yet never leaves the picker on an error page.
 pub fn list(path: &Path) -> Result<Listing, Refusal> {
     if !path.is_absolute() {
         return Err(Refusal { status: 400, message: format!("{} is not an absolute path", path.display()) });
     }
+    match list_exact(path) {
+        Err(r) if r.status == 404 => match nearest_existing(path) {
+            Some(near) => list_exact(&near),
+            None => Err(r),
+        },
+        other => other,
+    }
+}
+
+/// The closest ancestor of `path` that is a folder, else the home folder.
+fn nearest_existing(path: &Path) -> Option<PathBuf> {
+    path.ancestors().skip(1).find(|p| p.is_dir()).map(Path::to_path_buf).or_else(home)
+}
+
+fn list_exact(path: &Path) -> Result<Listing, Refusal> {
     let dir = std::fs::canonicalize(path).map_err(|e| refusal(path, e))?;
     let dir = plain(dir);
     if !dir.is_dir() {
@@ -342,8 +360,13 @@ pub fn real_mount(fs: &str, mount: &Path, total_bytes: u64) -> bool {
         && (under("/run/media") || !system.iter().any(|s| under(s)))
 }
 
-fn disks_raw() -> Vec<(String, PathBuf, u64, u64)> {
-    sysinfo::Disks::new_with_refreshed_list()
+/// A disk as the file systems report it: file system name, mount point, free bytes, total bytes.
+pub type RawDisk = (String, PathBuf, u64, u64);
+
+/// Every mounted disk: the system's list, plus on Windows the drive letters it leaves out (WinFsp and other
+/// network-style drives), each mount once.
+pub fn disks_raw() -> Vec<RawDisk> {
+    let base = sysinfo::Disks::new_with_refreshed_list()
         .ok()
         .iter()
         .flat_map(|d| d.iter())
@@ -355,12 +378,92 @@ fn disks_raw() -> Vec<(String, PathBuf, u64, u64)> {
                 d.total_space(),
             )
         })
-        .collect()
+        .collect();
+    merge_raw(base, drive_letters())
+}
+
+/// `base` followed by the `extra` disks whose mount it does not already have.
+pub fn merge_raw(mut base: Vec<RawDisk>, extra: Vec<RawDisk>) -> Vec<RawDisk> {
+    // drive letters are case-insensitive; Unix mounts are not
+    let key = |p: &Path| {
+        let s = p.to_string_lossy().into_owned();
+        if cfg!(windows) {
+            s.to_ascii_lowercase()
+        } else {
+            s
+        }
+    };
+    for d in extra {
+        if !base.iter().any(|b| key(&b.1) == key(&d.1)) {
+            base.push(d);
+        }
+    }
+    base
+}
+
+/// The Windows drive letters in use (fixed, removable, network and RAM drives; not CD-ROMs or empty ones), with
+/// their file system, free and total bytes.
+#[cfg(windows)]
+fn drive_letters() -> Vec<RawDisk> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    };
+    const REMOVABLE: u32 = 2;
+    const FIXED: u32 = 3;
+    const REMOTE: u32 = 4;
+    const RAMDISK: u32 = 6;
+    // SAFETY: plain queries; every buffer is sized as the call is told
+    let mask = unsafe { GetLogicalDrives() };
+    let mut out = Vec::new();
+    for i in 0..26u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let root: Vec<u16> = format!("{}:\\", (b'A' + i as u8) as char).encode_utf16().chain([0]).collect();
+        // SAFETY: `root` is NUL-terminated and outlives the calls; the out-pointers are valid locals
+        unsafe {
+            if !matches!(GetDriveTypeW(root.as_ptr()), REMOVABLE | FIXED | REMOTE | RAMDISK) {
+                continue;
+            }
+            let (mut free, mut total, mut all) = (0u64, 0u64, 0u64);
+            if GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, &mut all) == 0 {
+                continue; // not ready
+            }
+            let mut fs = [0u16; 64];
+            let named = GetVolumeInformationW(
+                root.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                fs.as_mut_ptr(),
+                fs.len() as u32,
+            ) != 0;
+            let fs = if named {
+                String::from_utf16_lossy(&fs[..fs.iter().position(|&c| c == 0).unwrap_or(0)])
+            } else {
+                String::new()
+            };
+            out.push((fs, PathBuf::from(String::from_utf16_lossy(&root[..3])), free, total));
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn drive_letters() -> Vec<RawDisk> {
+    Vec::new()
 }
 
 /// The free bytes of the disk holding `path`: the longest mount point it sits under.
-fn free_at(disks: &[(String, PathBuf, u64, u64)], path: &Path) -> Option<u64> {
-    disks.iter().filter(|d| path.starts_with(&d.1)).max_by_key(|d| d.1.as_os_str().len()).map(|d| d.2)
+pub fn free_at(disks: &[RawDisk], path: &Path) -> Option<u64> {
+    disk_holding(disks, path).map(|d| d.2)
+}
+
+/// The disk holding `path`: the longest mount point it sits under.
+pub fn disk_holding<'a>(disks: &'a [RawDisk], path: &Path) -> Option<&'a RawDisk> {
+    disks.iter().filter(|d| path.starts_with(&d.1)).max_by_key(|d| d.1.as_os_str().len())
 }
 
 /// The mounted disks, real ones only, each mount once; the root is "System".
@@ -368,7 +471,7 @@ pub fn disks() -> Vec<Disk> {
     disks_from(disks_raw())
 }
 
-pub fn disks_from(raw: Vec<(String, PathBuf, u64, u64)>) -> Vec<Disk> {
+pub fn disks_from(raw: Vec<RawDisk>) -> Vec<Disk> {
     let mut out: Vec<Disk> = Vec::new();
     for (fs, mount, free, total) in raw {
         if !real_mount(&fs, &mount, total) || out.iter().any(|d| d.mount == mount) {
@@ -481,8 +584,7 @@ mod tests {
             assert_eq!(e.status, 403);
             assert!(e.message.ends_with("locked: permission denied"), "{}", e.message);
         }
-        let missing = list(&d.path().join("missing")).unwrap_err();
-        assert_eq!(missing.status, 404);
+        assert_eq!(list_exact(&d.path().join("missing")).unwrap_err().status, 404);
         assert!(list(Path::new("relative/path")).is_err());
         std::fs::write(d.path().join("f.txt"), b"x").unwrap();
         assert_eq!(list(&d.path().join("f.txt")).unwrap_err().status, 400);
@@ -522,5 +624,29 @@ mod tests {
             labels,
             [("System", Path::new("/")), ("nvme", Path::new("/mnt/nvme")), ("usb", Path::new("/run/media/usb"))]
         );
+    }
+
+    #[test]
+    fn a_missing_folder_opens_its_nearest_existing_parent() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("here")).unwrap();
+        let want = plain(std::fs::canonicalize(d.path().join("here")).unwrap());
+        assert_eq!(list(&d.path().join("here/not/yet/there")).unwrap().path, want);
+        assert_eq!(list(&d.path().join("here/models")).unwrap().path, want);
+        std::fs::write(d.path().join("f.txt"), b"x").unwrap();
+        assert_eq!(list(&d.path().join("f.txt")).unwrap_err().status, 400);
+    }
+
+    #[test]
+    fn extra_drives_merge_without_repeating_a_mount() {
+        let disk = |fs: &str, m: &str, free| (fs.to_string(), PathBuf::from(m), free, 100);
+        let merged = merge_raw(
+            vec![disk("NTFS", "/c", 5), disk("ext4", "/d", 6)],
+            vec![disk("NTFS", "/c", 9), disk("NTFS", "/z", 7)],
+        );
+        let mounts: Vec<_> = merged.iter().map(|d| (d.1.to_str().unwrap(), d.2)).collect();
+        assert_eq!(mounts, [("/c", 5), ("/d", 6), ("/z", 7)], "the first answer for a mount stands");
+        assert_eq!(free_at(&merged, Path::new("/z/models")), Some(7));
+        assert_eq!(disk_holding(&merged, Path::new("/nowhere")), None);
     }
 }

@@ -110,7 +110,7 @@ fn glibc() -> Option<String> {
 }
 
 pub fn probe() -> Machine {
-    use sysinfo::{Disks, System};
+    use sysinfo::System;
     let mut sys = System::new().expect("system info");
     sys.refresh_memory();
     sys.refresh_cpu_all();
@@ -125,14 +125,12 @@ pub fn probe() -> Machine {
         }
     };
     let cuda = nvidia_smi(&[]).as_deref().and_then(parse_cuda);
-    let disk_list = Disks::new_with_refreshed_list().ok();
-    let mut disks: Vec<Disk> = disk_list
-        .iter()
-        .flat_map(|d| d.iter())
-        .map(|d| Disk {
-            mount: d.mount_point().display().to_string(),
-            total_mib: d.total_space() >> 20,
-            free_mib: d.available_space() >> 20,
+    let mut disks: Vec<Disk> = basalt_common::browse::disks_raw()
+        .into_iter()
+        .map(|(_, mount, free, total)| Disk {
+            mount: mount.display().to_string(),
+            total_mib: total >> 20,
+            free_mib: free >> 20,
         })
         .filter(|d| d.total_mib > 1024 && !d.mount.starts_with("/snap") && !d.mount.starts_with("/boot"))
         .collect();
