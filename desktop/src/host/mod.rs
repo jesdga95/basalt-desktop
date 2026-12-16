@@ -42,6 +42,7 @@ struct Host {
     profile: PathBuf,
     agent: Mutex<Option<process::Agent>>,
     local: Mutex<Option<Child>>,
+    local_manager: process::LocalManager,
     store: Mutex<vault::Store>,
     connections: Mutex<HashMap<String, Arc<Mutex<Option<Connection>>>>>,
     /// Set once Remove Basalt starts: nothing reconnects to a Manager or starts the Agent again.
@@ -296,6 +297,7 @@ impl Session {
             name: sysinfo::System::host_name()?,
             agent: Mutex::default(),
             local: Mutex::default(),
+            local_manager: Default::default(),
             store: Mutex::new(store),
             connections: Mutex::default(),
             removing: Default::default(),

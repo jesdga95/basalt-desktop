@@ -197,8 +197,9 @@ impl Host {
         for m in &remote {
             run.manager(m, models).await;
         }
-        // the Agent holds the chats and its folder: it ends before either goes
-        self.stop_children().await;
+        // the Agent holds the chats and its folder: it ends before either goes. This computer's Manager stays until its
+        // own removal has stopped the engine and finished.
+        self.stop_agent().await;
         if chats {
             run.report("Removing chats").await;
             run.local_files(app_roots(&self.profile, false), self.profile.join("chats"), "chats").await;
@@ -261,6 +262,11 @@ mod tests {
     }
 
     fn host(profile: &Path) -> (Host, async_channel::Receiver<V>) {
+        host_with(profile, Default::default())
+    }
+
+    fn host_with(profile: &Path, local_manager: process::LocalManager) -> (Host, async_channel::Receiver<V>) {
+        basalt_common::fetch::install_tls_provider();
         let (out, events) = async_channel::unbounded();
         let store = vault::Store::new(profile, Box::<Memory>::default()).unwrap();
         let host = Host {
@@ -269,6 +275,7 @@ mod tests {
             profile: profile.into(),
             agent: Mutex::default(),
             local: Mutex::default(),
+            local_manager,
             store: Mutex::new(store),
             connections: Mutex::default(),
             removing: Default::default(),
@@ -349,5 +356,91 @@ mod tests {
         assert_eq!(r["problems"][0]["name"], "jay");
         host.removal_quit(&json!({"chats":false})).await.unwrap();
         assert!(host.store.lock().await.token(text(&m["id"])).is_err(), "the token left the keychain");
+    }
+
+    /// A Manager the app starts itself, on a free loopback port with its own data folder holding an engine, NVIDIA
+    /// libraries, caches and a model.
+    fn own_manager(base: &Path) -> (process::LocalManager, PathBuf) {
+        let data = base.join("manager");
+        let files = [
+            ("engines/v9.0.1/bin/basalt", 30_000),
+            ("cuda/13.1.0.3/libcublas.so.13", 40_000),
+            ("cache/conversations/c.bin", 5_000),
+            ("models/keep.basalt", 100),
+        ];
+        for (f, n) in files {
+            fs::create_dir_all(data.join(f).parent().unwrap()).unwrap();
+            fs::write(data.join(f), vec![1u8; n]).unwrap();
+        }
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let settings = json!({"port":port,"lan":false,"name":"Test box",
+                              "model_dirs":[{"path":data.join("models"),"writable":true}]});
+        fs::write(data.join("manager.json"), settings.to_string()).unwrap();
+        (process::LocalManager { port, options: vec!["--data-dir".into(), data.clone().into()] }, data)
+    }
+
+    async fn pair_here(host: &Host) -> V {
+        let m = host.pair_local().await.unwrap();
+        host.store.lock().await.add(m).unwrap()
+    }
+
+    fn left_in(data: &Path) -> Vec<String> {
+        let mut left: Vec<String> =
+            fs::read_dir(data).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        left
+    }
+
+    #[tokio::test]
+    async fn the_manager_this_app_started_removes_basalt_after_the_agent_and_chats() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (local_manager, data) = own_manager(t.path());
+        let (host, events) = host_with(&p, local_manager);
+        let m = pair_here(&host).await;
+        host.agent_request(&json!(["GET", "/a/v1/hello", null, false])).await.unwrap();
+        assert!(host.agent.lock().await.is_some() && host.local.lock().await.is_some());
+        let plan = host.removal_plan().await.unwrap();
+        assert_eq!(plan["machines"][0]["reachable"], true);
+        // when the chats go, the Agent has ended and this computer's Manager still runs
+        let watch = async {
+            loop {
+                let e = events.recv().await.unwrap();
+                if e["data"]["step"] == "Removing chats" {
+                    let manager = host.local.lock().await.as_mut().map(|c| c.try_wait().unwrap().is_none());
+                    return (host.agent.lock().await.is_none(), manager);
+                }
+            }
+        };
+        let args = json!({"models":false,"chats":true,"plan":plan});
+        let (r, seen) = tokio::join!(host.removal_run(&args), tokio::time::timeout(Duration::from_secs(60), watch));
+        let r = r.unwrap();
+        assert_eq!(seen.unwrap(), (true, Some(true)));
+        assert_eq!(r["problems"], json!([]), "{r}");
+        assert_eq!(left_in(&data), ["models"]);
+        assert!(data.join("models/keep.basalt").exists());
+        assert!(!p.join("chats").exists());
+        assert!(host.local.lock().await.is_none() && host.agent.lock().await.is_none());
+        assert!(!host.connections.lock().await.contains_key(text(&m["id"])));
+    }
+
+    #[tokio::test]
+    async fn try_again_starts_this_computers_manager_again() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (local_manager, data) = own_manager(t.path());
+        let (host, _events) = host_with(&p, local_manager);
+        let m = pair_here(&host).await;
+        let plan = host.removal_plan().await.unwrap();
+        // the Manager ends on its own after the app connected to it: the first try finds nobody answering
+        host.local.lock().await.as_mut().unwrap().kill().await.unwrap();
+        let r = host.removal_run(&json!({"models":false,"chats":false,"plan":plan})).await.unwrap();
+        assert_eq!(r["problems"][0]["kind"], "unreachable");
+        assert_eq!(r["problems"][0]["machine"], m["id"]);
+        assert!(data.join("engines").exists());
+        let r = host.removal_run(&json!({"models":false,"chats":false,"plan":plan,"only":[m["id"]]})).await.unwrap();
+        assert_eq!(r["problems"], json!([]), "{r}");
+        assert_eq!(left_in(&data), ["models"]);
+        assert!(host.local.lock().await.is_none());
     }
 }

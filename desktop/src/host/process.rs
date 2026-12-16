@@ -21,6 +21,16 @@ pub async fn asset(profile: &Path, kind: &str, target: &str) -> Result<PathBuf> 
     let dir = profile.to_owned();
     tokio::task::spawn_blocking(move || bin.extract(&dir)).await?
 }
+/// This computer's Manager as the app starts it: the port it answers on and the options before its command.
+pub struct LocalManager {
+    pub port: u16,
+    pub options: Vec<std::ffi::OsString>,
+}
+impl Default for LocalManager {
+    fn default() -> Self {
+        Self { port: 7443, options: Vec::new() }
+    }
+}
 pub struct Agent {
     child: Child,
     port: u16,
@@ -102,7 +112,8 @@ impl Host {
     pub async fn local(&self) -> Result<PathBuf> {
         let mut slot = self.local.lock().await;
         let bin = asset(&self.profile, "manager", LOCAL).await?;
-        let probe = Remote::new(json!({"host":"127.0.0.1","port":7443}))?;
+        let port = self.local_manager.port;
+        let probe = Remote::new(json!({"host":"127.0.0.1","port":port}))?;
         let running = || async {
             matches!(
                 tokio::time::timeout(Duration::from_secs(2), probe.call("GET", "/m/v1/hello", &V::Null)).await,
@@ -116,7 +127,7 @@ impl Host {
                 *slot = None;
             }
             if slot.is_none() {
-                *slot = Some(command(&bin).arg("serve").spawn()?);
+                *slot = Some(command(&bin).args(&self.local_manager.options).arg("serve").spawn()?);
             }
             for _ in 0..100 {
                 if let Some(status) = slot.as_mut().unwrap().try_wait()? {
@@ -129,21 +140,42 @@ impl Host {
                 sleep(Duration::from_millis(200)).await;
             }
             *slot = None;
-            bail!("The local Manager did not answer on port 7443.");
+            bail!("The local Manager did not answer on port {port}.");
         }
         Ok(bin)
     }
-    /// End the Agent and the local Manager this app started, and wait until they have exited.
-    pub async fn stop_children(&self) {
+    /// End the Agent and wait until it has exited.
+    pub async fn stop_agent(&self) {
         if let Some(mut a) = self.agent.lock().await.take() {
             let _ = a.child.kill().await;
         }
+    }
+    /// End the Agent and the local Manager this app started, and wait until they have exited. The connections to this
+    /// computer's Manager go too, so the next one starts it again when it is not running.
+    pub async fn stop_children(&self) {
+        self.stop_agent().await;
         if let Some(mut c) = self.local.lock().await.take() {
             let _ = c.kill().await;
         }
+        let here: Vec<String> = {
+            let store = self.store.lock().await;
+            list(&store.doc["machines"])
+                .iter()
+                .filter(|m| m["kind"] == "local")
+                .map(|m| text(&m["id"]).into())
+                .collect()
+        };
+        let mut connections = self.connections.lock().await;
+        for id in here {
+            connections.remove(&id);
+        }
     }
     pub async fn pair_local(&self) -> Result<V> {
-        let output = command(self.local().await?).args(["pair", "--direct", "--name", &self.name]).output().await?;
+        let output = command(self.local().await?)
+            .args(&self.local_manager.options)
+            .args(["pair", "--direct", "--name", &self.name])
+            .output()
+            .await?;
         ensure!(output.status.success(), "Local pairing failed. {}", String::from_utf8_lossy(&output.stderr));
         let mut m = pair_reply(&output.stdout)?;
         m["host"] = json!("127.0.0.1");
