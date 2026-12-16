@@ -76,7 +76,7 @@ fn nearest_existing(path: &Path) -> Option<PathBuf> {
 }
 
 fn list_exact(path: &Path) -> Result<Listing, Refusal> {
-    let dir = std::fs::canonicalize(path).map_err(|e| refusal(path, e))?;
+    let dir = crate::realpath::real_path(path).map_err(|e| refusal(path, e))?;
     let dir = plain(dir);
     if !dir.is_dir() {
         return Err(Refusal { status: 400, message: format!("{} is not a folder", dir.display()) });

@@ -64,8 +64,8 @@ pub fn read(docs: &Path, rel: &str) -> Result<String, String> {
         return Err(bad());
     }
     let target = docs.join(rel);
-    let real = target.canonicalize().map_err(|_| bad())?;
-    let base = docs.canonicalize().map_err(|_| bad())?;
+    let real = crate::realpath::real_path(&target).map_err(|_| bad())?;
+    let base = crate::realpath::real_path(docs).map_err(|_| bad())?;
     if real != base.join(rel) || !real.is_file() {
         return Err(bad());
     }

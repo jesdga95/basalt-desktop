@@ -11,7 +11,15 @@ const SEARCH_MAX_HITS: usize = 200;
 
 /// `rel` inside `root`, refusing absolute paths, `..` and links that lead outside. `rel` need not exist yet.
 pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+    resolve_with(root, rel, &basalt_common::realpath::real_path)
+}
+
+/// `resolve` with the path canonicalizer passed in (tests make it fail the way a WinFsp drive does).
+///
+/// On a volume Windows cannot canonicalize, `real_path` answers with the lexically normalized absolute path and
+/// refuses links itself, so root and target are normalized the same way and the `starts_with` check below holds.
+fn resolve_with(root: &Path, rel: &str, canon: &dyn Fn(&Path) -> std::io::Result<PathBuf>) -> Result<PathBuf, String> {
+    let root = canon(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let mut out = root.clone();
     for c in Path::new(rel).components() {
         match c {
@@ -27,7 +35,7 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
             break;
         }
     }
-    let real = probe.canonicalize().map_err(|e| format!("{rel}: {e}"))?;
+    let real = canon(&probe).map_err(|e| format!("{rel}: {e}"))?;
     if !real.starts_with(&root) {
         return Err(format!("{rel}: leads outside the folder"));
     }
@@ -36,7 +44,7 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
 
 /// `path` relative to `root`, with forward slashes.
 pub fn rel(root: &Path, path: &Path) -> String {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = basalt_common::realpath::real_path(root).unwrap_or_else(|_| root.to_path_buf());
     let p = path.strip_prefix(&root).unwrap_or(path);
     p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
@@ -318,6 +326,30 @@ mod tests {
         {
             std::os::unix::fs::symlink("/etc", d.path().join("out")).unwrap();
             assert!(resolve(d.path(), "out/passwd").unwrap_err().contains("outside"));
+        }
+    }
+
+    /// A canonicalizer that fails like a WinFsp drive, with the fallback on.
+    fn winfsp(p: &Path) -> std::io::Result<PathBuf> {
+        basalt_common::realpath::real_path_with(p, |_| Err(std::io::Error::from_raw_os_error(1005)), true)
+    }
+
+    #[test]
+    fn paths_stay_inside_a_folder_the_volume_cannot_canonicalize() {
+        let d = folder();
+        let ok = resolve_with(d.path(), "src/charts/bench.ts", &winfsp).unwrap();
+        assert_eq!(ok, d.path().join("src/charts/bench.ts"));
+        assert!(resolve_with(d.path(), "src/new/file.ts", &winfsp).is_ok());
+        assert!(resolve_with(d.path(), "../etc/passwd", &winfsp).is_err());
+        assert!(resolve_with(d.path(), "src/../../x", &winfsp).is_err());
+        // a root that is itself reached through dots still contains its files
+        let dotted = d.path().join("src/..");
+        assert!(resolve_with(&dotted, "logo.png", &winfsp).is_ok());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc", d.path().join("out")).unwrap();
+            assert!(resolve_with(d.path(), "out/passwd", &winfsp).is_err());
+            assert!(resolve_with(d.path(), "out", &winfsp).is_err());
         }
     }
 

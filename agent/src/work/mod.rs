@@ -99,7 +99,7 @@ impl Work {
         if !p.is_absolute() {
             return Err(format!("{path}: give the folder's full path"));
         }
-        let real = p.canonicalize().map_err(|e| format!("{path}: {e}"))?;
+        let real = basalt_common::realpath::real_path(p).map_err(|e| format!("{path}: {e}"))?;
         if !real.is_dir() {
             return Err(format!("{path} is not a folder"));
         }
