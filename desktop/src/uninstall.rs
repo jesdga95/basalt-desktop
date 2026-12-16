@@ -386,7 +386,7 @@ mod tests {
                  "parts":{"engine":2.0e9,"caches":2.5e9,"models":34.4e9,"manager":0.013e9},
                  "model_dirs":[{"path":"/home/jay/.local/share/basalt-manager/models","own":true,"others":false}]}
             ],
-            "app": {"bytes": 47.4e6, "chats": 84e6, "chats_dir": "/home/me/.local/share/Basalt GPUI/chats"},
+            "app": {"bytes": 47.4e6, "chats": 84e6, "chats_dir": "/home/me/.local/share/Basalt Desktop/chats"},
         })
     }
 
@@ -428,8 +428,11 @@ mod tests {
             icon: "cube",
             paths: paths.iter().map(|p| p.to_string()).collect(),
         };
-        let chats =
-            Kept { title: "Chats kept", icon: "file", paths: vec!["/home/me/.local/share/Basalt GPUI/chats".into()] };
+        let chats = Kept {
+            title: "Chats kept",
+            icon: "file",
+            paths: vec!["/home/me/.local/share/Basalt Desktop/chats".into()],
+        };
         assert_eq!(
             kept(&p, false, true),
             [models(&["D:\\Models", "/home/jay/.local/share/basalt-manager/models on jay"])]

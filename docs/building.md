@@ -44,7 +44,7 @@ Each keeps its state in one folder, by the OS's pattern; `--data-dir` picks anot
 | Manager | `$XDG_DATA_HOME/basalt-manager`, else `~/.local/share/basalt-manager` | `~/Library/Application Support/Basalt/Manager` | `%LOCALAPPDATA%\Basalt\Manager` |
 
 The Manager notes each pack it downloads in `downloads.json` in its folder, so removing Basalt deletes only those from a
-models folder the user picked. Desktop's own data is `Basalt GPUI` in the OS's data folder (`BASALT_NATIVE_PROFILE`
+models folder the user picked. Desktop's own data is `Basalt Desktop` in the OS's data folder (`BASALT_NATIVE_PROFILE`
 picks another); its Agent runs with that folder's `agent` and `chats`, not the Agent folder above.
 
 ## Desktop
@@ -76,7 +76,7 @@ and updates their entries, preserving digests of cross builds. `cargo xtask buil
 the host helpers and builds the debug desktop. `cargo xtask run` also launches it.
 The executable is in `target/debug/` with a `Basalt.app` bundle on macOS.
 
-The desktop uses the OS data directory under `Basalt GPUI`. It extracts the selected
+The desktop uses the OS data directory under `Basalt Desktop`. It extracts the selected
 helper into a private checksum-specific cache. Pairing uses Keychain on macOS, Credential
 Manager on Windows and the Secret Service (GNOME Keyring, KWallet) over D-Bus on Linux, which shows its own prompt
 when the keyring is locked. A Linux session without a Secret Service keeps the tokens in `device-tokens.json`

@@ -284,7 +284,7 @@ mod tests {
     }
 
     fn profile(base: &Path) -> PathBuf {
-        let p = base.join("Basalt GPUI");
+        let p = base.join("Basalt Desktop");
         for d in ["agent/docs", "chats", "bin/linux-x64/abc"] {
             fs::create_dir_all(p.join(d)).unwrap();
         }

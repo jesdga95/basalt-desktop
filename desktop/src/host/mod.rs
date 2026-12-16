@@ -18,11 +18,11 @@ use transport::Remote;
 #[cfg(target_os = "linux")]
 pub use vault::linux::KEYRING_LOCKED;
 pub use vault::{System, Vault};
-/// The desktop's data folder: `BASALT_NATIVE_PROFILE`, else `Basalt GPUI` in the OS data folder.
+/// The desktop's data folder: `BASALT_NATIVE_PROFILE`, else `Basalt Desktop` in the OS data folder.
 pub fn profile() -> Option<PathBuf> {
     std::env::var_os("BASALT_NATIVE_PROFILE")
         .map(PathBuf::from)
-        .or_else(|| dirs::data_dir().map(|dir| dir.join("Basalt GPUI")))
+        .or_else(|| dirs::data_dir().map(|dir| dir.join("Basalt Desktop")))
 }
 
 type Events = async_channel::Sender<V>;
