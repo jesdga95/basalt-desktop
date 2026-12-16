@@ -1,5 +1,6 @@
 pub mod cuda;
 pub mod install;
+pub mod lifeline;
 pub mod manifest;
 pub mod releases;
 pub mod source;

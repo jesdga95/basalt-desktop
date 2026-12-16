@@ -64,6 +64,10 @@ enum Cmd {
     Code,
     /// Print what this machine has, as JSON.
     Machine,
+    /// Stop the engine PID once stdin closes: the Manager starts this beside its engine where the system has no
+    /// death signal.
+    #[command(hide = true)]
+    EngineWatch { pid: u32 },
 }
 
 fn main() {
@@ -78,6 +82,13 @@ fn main() {
             Cmd::Code => pair(paths, cli.port, false, "", true).await,
             Cmd::Machine => {
                 println!("{}", serde_json::to_string_pretty(&hw::probe()).unwrap_or_default());
+                Ok(())
+            }
+            Cmd::EngineWatch { pid } => {
+                #[cfg(unix)]
+                tokio::task::spawn_blocking(move || engine::lifeline::watch(pid)).await.map_err(|e| e.to_string())?;
+                #[cfg(not(unix))]
+                let _ = pid;
                 Ok(())
             }
         }
@@ -117,6 +128,14 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
     let owner = auth::new_owner_token(&paths)?;
     let devices = auth::Devices::load(&paths, owner)?;
     let hub = Arc::new(events::Hub::default());
+    // an engine an earlier Manager of this install left running holds the port and the GPU: stop it first
+    let engines = paths.engines();
+    for line in
+        tokio::task::spawn_blocking(move || engine::lifeline::reap_stale(&engines)).await.map_err(|e| e.to_string())?
+    {
+        eprintln!("{line}");
+        hub.log("manager", &line);
+    }
     let sup = server::Supervisor::new(share::binding(&paths, &s).port, hub.clone());
     let addrs = bind_addrs(s.port, s.lan);
     let (name, port, lan) = (s.name.clone(), s.port, s.lan);
