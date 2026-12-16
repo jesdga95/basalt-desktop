@@ -514,6 +514,14 @@ fn fence(id: String, lang: String, raw: String, cx: &Cx) -> Div {
     let config = suggestion(&raw);
     code_card(id, lang, raw, config, cx)
 }
+/// The code card whose Copy was just clicked, and the timer that puts its label back.
+#[derive(Default)]
+pub(super) struct CodeCopied {
+    pub(super) id: Option<String>,
+    _timer: Option<Task<()>>,
+}
+impl Global for CodeCopied {}
+
 /// A code block card: the code, then a bar with its label, Copy and, for a config suggestion, the button that opens it
 /// in the config editor. Salty's suggest_config calls draw the same card for the entry they would write.
 pub(super) fn code_card(id: String, lang: String, raw: String, config: Option<Suggestion>, cx: &Cx) -> Div {
@@ -522,10 +530,28 @@ pub(super) fn code_card(id: String, lang: String, raw: String, config: Option<Su
     } else {
         label(raw.clone(), 13., 0xd7d9dc).font_family("Geist Mono").line_height(px(20.8)).px(px(14.)).py(px(10.))
     };
-    let copy = compact_button("Copy", false)
+    let copied = cx.try_global::<CodeCopied>().is_some_and(|c| c.id.as_deref() == Some(id.as_str()));
+    let key = id.clone();
+    let copy = compact_button(if copied { "Copied" } else { "Copy" }, false)
         .id(SharedString::from(format!("{id}-copy")))
         .cursor_pointer()
-        .on_click(cx.listener(move |ui, _, _, cx| ui.copy_text(raw.clone(), "Copied.", cx)));
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
+            // the button says Copied for a moment, like Copy image; a later copy of any card takes over
+            let delay = cx.background_executor().timer(std::time::Duration::from_millis(1500));
+            let mine = key.clone();
+            let timer = cx.spawn(async move |this, cx| {
+                delay.await;
+                let _ = this.update(cx, |_, cx| {
+                    if cx.global::<CodeCopied>().id.as_deref() == Some(mine.as_str()) {
+                        cx.global_mut::<CodeCopied>().id = None;
+                    }
+                    cx.notify();
+                });
+            });
+            cx.set_global(CodeCopied { id: Some(key.clone()), _timer: Some(timer) });
+            cx.notify();
+        }));
     let bar = row()
         .gap(px(8.))
         .px(px(10.))

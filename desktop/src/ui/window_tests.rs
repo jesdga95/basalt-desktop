@@ -1036,9 +1036,9 @@ fn a_config_tool_call_draws_the_card_under_the_answer_and_saves_by_file(cx: &mut
     cx.update(|_, app| {
         let item = app.read_from_clipboard().unwrap();
         assert!(matches!(item.entries(), [ClipboardEntry::String(s)] if serde_json::from_str::<V>(s.text()).unwrap() == entry));
-        assert_eq!(view.read(app).s.notice, "Copied.");
+        assert!(app.global::<super::markdown::CodeCopied>().id.is_some(), "the card's Copy says Copied");
     });
-    assert!(cx.debug_bounds("toast").is_some(), "Copy shows the toast");
+    assert!(cx.debug_bounds("toast").is_none(), "a code card's Copy answers on its button, not with a toast");
     let save = cx.debug_bounds("config-review").unwrap().center();
     cx.simulate_click(save, Default::default());
     cx.update(|_, app| {
