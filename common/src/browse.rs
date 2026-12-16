@@ -138,9 +138,29 @@ fn writable(dir: &Path) -> bool {
     unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
 }
 
+/// Windows has no access(2) that sees a read-only share (WinFsp and network drives report writable), so the folder
+/// is asked the real way: a test file is made and removed.
 #[cfg(not(unix))]
 fn writable(dir: &Path) -> bool {
-    std::fs::metadata(dir).is_ok_and(|m| !m.permissions().readonly())
+    write_probe(dir).is_ok()
+}
+
+/// Whether a failed write means the folder is read-only or closed to this user, as opposed to a full disk or a
+/// missing folder. On Windows a read-only WinFsp or virtiofs mount answers ERROR_GEN_FAILURE (31).
+pub fn is_read_only(e: &std::io::Error) -> bool {
+    if matches!(e.kind(), ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied) {
+        return true;
+    }
+    // ERROR_WRITE_PROTECT, ERROR_ACCESS_DENIED, ERROR_GEN_FAILURE
+    cfg!(windows) && matches!(e.raw_os_error(), Some(19 | 5 | 31))
+}
+
+/// Makes and removes a test file in `dir`: the proof that Basalt can write there.
+pub fn write_probe(dir: &Path) -> std::io::Result<()> {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let probe = dir.join(format!(".basalt-write-test-{}-{nanos}", std::process::id()));
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&probe)?;
+    std::fs::remove_file(&probe)
 }
 
 const MAGIC: &[u8; 8] = b"BASALTMF";
@@ -540,6 +560,35 @@ mod tests {
         assert!(l.writable);
         assert_eq!(l.crumbs.last().unwrap().path, plain(std::fs::canonicalize(d.path()).unwrap()));
         assert_eq!(l.parent.as_deref(), plain(std::fs::canonicalize(d.path()).unwrap()).parent());
+    }
+
+    #[test]
+    fn read_only_errors_are_told_from_the_others() {
+        use std::io::Error;
+        assert!(is_read_only(&Error::from(ErrorKind::PermissionDenied)));
+        assert!(is_read_only(&Error::from(ErrorKind::ReadOnlyFilesystem)));
+        assert!(!is_read_only(&Error::from(ErrorKind::NotFound)));
+        assert!(!is_read_only(&Error::from_raw_os_error(2)));
+        // on Windows these are write-protect, access denied and the general failure a read-only share gives
+        for code in [19, 5, 31] {
+            assert_eq!(is_read_only(&Error::from_raw_os_error(code)), cfg!(windows), "os error {code}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_refuses_writes_fails_the_probe_as_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        assert!(write_probe(d.path()).is_ok());
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "the test file is removed");
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        // root ignores the mode, so only judge when the folder really refuses
+        if let Err(e) = write_probe(d.path()) {
+            assert!(is_read_only(&e));
+            assert!(!list(d.path()).unwrap().writable);
+        }
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]

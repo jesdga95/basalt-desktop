@@ -301,10 +301,13 @@ async fn settings_patch(State(app): S, Json(b): Json<SettingsPatch>) -> R {
                 return Err(bad(format!("{} is not a folder on this machine", d.display())));
             }
             // the picked folder is the one models folder: models load from it and downloads go to it
-            tempfile::NamedTempFile::new_in(&d)
-                .map_err(|e| bad(format!("can't write to {}: {e}", d.display())))?
-                .close()
-                .map_err(|e| bad(format!("can't remove the test file in {}: {e}", d.display())))?;
+            basalt_common::browse::write_probe(&d).map_err(|e| {
+                if basalt_common::browse::is_read_only(&e) {
+                    bad(format!("{} is read-only. Pick a folder Basalt can write to.", d.display()))
+                } else {
+                    bad(format!("can't write to {}: {e}", d.display()))
+                }
+            })?;
             s.model_dirs = vec![crate::settings::ModelDir { path: d, writable: true }];
         }
         s.clone()
