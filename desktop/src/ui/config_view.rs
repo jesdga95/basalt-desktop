@@ -16,7 +16,7 @@ impl Desktop {
             return body.child(actions.child(dialog_disabled("Saving…")));
         }
         let mut actions = actions
-            .child(action(cx, "config-ask", control("hex", "Ask Salty"), State::ask_config))
+            .child(action(cx, "config-ask", control("hex", "Ask Salty").measure("config-ask", cx), State::ask_config))
             .child(div().flex_1());
         if review {
             actions = actions.child(action(
@@ -88,13 +88,91 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Page, Panel, V, json, window_tests::window};
+    use super::super::{Page, Panel, ServerTab, V, json, window_tests::window};
     use gpui::{Focusable, TestAppContext, VisualTestContext, px, size};
 
     fn click(win: &mut VisualTestContext, name: &'static str) {
         let target = win.debug_bounds(name).unwrap_or_else(|| panic!("Missing {name}"));
         win.simulate_click(target.center(), Default::default());
         win.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn salty_errors_use_the_shared_toast_without_moving_the_editor_or_diff(cx: &mut TestAppContext) {
+        let (view, win) = window(cx, Page::Engine);
+        win.simulate_resize(size(px(1000.), px(680.)));
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.edit_config("{}".into());
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+        for (mode, selector) in [("config", "config-editor"), ("config-review", "config-diff")] {
+            if mode == "config-review" {
+                click(win, "config-check");
+            }
+            let before = win.debug_bounds(selector).unwrap();
+            let footer = win.debug_bounds("config-footer").unwrap();
+            click(win, "config-ask");
+            assert_eq!(win.debug_bounds(selector), Some(before));
+            assert_eq!(win.debug_bounds("config-footer"), Some(footer));
+            win.update(|_, app| assert_eq!(view.read(app).s.error, "Start a model before asking Salty."));
+            click(win, "toast");
+            win.update(|_, app| {
+                let s = &view.read(app).s;
+                assert_eq!(s.modal.as_deref(), Some(mode));
+                assert_eq!(s.field("config"), "{}");
+                assert!(s.error.is_empty(), "{mode}: {}", s.error);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn saved_pack_updates_the_visible_editor_even_when_the_config_event_arrives_first(cx: &mut TestAppContext) {
+        let (view, win) = window(cx, Page::Models);
+        win.simulate_resize(size(px(1100.), px(720.)));
+        let old = json!({"text":r#"{"models":[{"model":"/first","alias":"first"}]}"#});
+        let stale = win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.config = old.clone();
+                ui.s.open_tab(ServerTab::Config);
+                let stale = ui.s.outbox.last().unwrap()["id"].clone();
+                ui.s.add_pack(&json!({"model":"second","path":"/second"}));
+                ui.sync(w, cx);
+                stale
+            })
+        });
+        win.run_until_parked();
+        click(win, "config-check");
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                let id = ui.s.outbox.last().unwrap()["id"].clone();
+                ui.s.receive(json!({"id":id,"reply":{"ok":true,"value":{"valid":true,"diff":"+second"}}}));
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+        click(win, "config-save");
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                let put = ui.s.outbox.last().unwrap().clone();
+                assert_eq!(put["args"][0], "PUT");
+                let saved = put["args"][2]["text"].clone();
+                assert!(saved.as_str().unwrap().contains("/second"));
+                ui.s.receive(json!({"event":"stream:message","data":{"type":"config"}}));
+                let event = ui.s.outbox.last().unwrap()["id"].clone();
+                ui.s.receive(json!({"id":event,"reply":{"ok":true,"value":{"text":saved}}}));
+                ui.s.receive(json!({"id":put["id"],"reply":{"ok":true,"value":{}}}));
+                ui.s.receive(json!({"id":stale,"reply":{"ok":true,"value":old}}));
+                ui.sync(w, cx);
+                assert!(ui.s.shows_config() && ui.s.modal.is_none());
+                assert_eq!(ui.inputs["settings-draft"].read(cx).text(), saved.as_str().unwrap());
+                assert_eq!(ui.s.data("draft-base"), &saved);
+                assert_eq!(ui.s.config["text"], saved);
+                assert!(!ui.s.can_save_settings());
+            })
+        });
     }
 
     #[gpui::test]

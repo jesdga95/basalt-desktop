@@ -214,7 +214,6 @@ impl Desktop {
         if s.menu && !s.side_off {
             root = root.child(self.servers(window, cx));
         }
-        root = root.child(self.toast_layer(window, cx));
         if let Some(mode) = s.modal.as_deref() {
             if matches!(
                 mode,
@@ -266,7 +265,7 @@ impl Desktop {
             };
             root = root.child(dialog);
         }
-        root
+        root.child(self.toast_layer(window, cx))
     }
 }
 

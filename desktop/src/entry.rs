@@ -46,14 +46,27 @@ pub fn apply_entry(source: &str, entry: &Value) -> Result<String, String> {
     if alias.is_empty() {
         return Err("The model entry needs an alias.".into());
     }
-    let i = if let Some(i) = models.iter().position(|v| v["alias"] == alias) {
-        i
-    } else {
-        if !entry["model"].is_string() {
+    let path = text(&entry["model"]);
+    let mut aliases = models.iter().enumerate().filter_map(|(i, v)| (v["alias"] == alias).then_some(i));
+    let mut paths =
+        models.iter().enumerate().filter_map(|(i, v)| (!path.is_empty() && v["model"] == path).then_some(i));
+    let named = aliases.next();
+    let file = paths.next();
+    if aliases.next().is_some() || (named.is_none() && paths.next().is_some()) {
+        return Err("Several entries match this model. Edit the config to choose one.".into());
+    }
+    let i = match (named, file) {
+        (Some(i), Some(_)) if models[i]["model"] != path => {
+            return Err(format!("The alias “{alias}” and the model file match different entries. Check the config."));
+        }
+        (Some(i), _) | (None, Some(i)) => i,
+        (None, None) if path.is_empty() => {
             return Err(format!("The config has no model “{alias}”, and the suggestion names no model file to add."));
         }
-        models.push(json!({}));
-        models.len() - 1
+        (None, None) => {
+            models.push(json!({}));
+            models.len() - 1
+        }
     };
     let dest = models[i].as_object_mut().unwrap();
     for (key, value) in entry.as_object().unwrap() {
@@ -139,7 +152,7 @@ impl State {
             |source: &str| config(source).ok()?.get("models")?.as_array()?.iter().find(|v| v["model"] == path).cloned();
         let name = text(&file["name"]).to_owned();
         if entry(source).is_some() {
-            self.config = cfg.clone();
+            self.accept_config(cfg.clone());
             self.notice = format!("{name} is already in the config.");
             self.inventory();
             return;
@@ -151,10 +164,9 @@ impl State {
         let alias = text(&added["alias"]).to_owned();
         self.call("manager:request", json!(["PUT","/m/v1/config",{"text":draft}]), move |s, _| {
             s.notice = format!("Added {name} as {alias}.");
-            s.get("/m/v1/config", |s, v| {
-                s.config = v;
-                s.inventory();
-            });
+            s.config_written(draft);
+            s.refresh_config();
+            s.inventory();
         });
     }
     pub fn add_pack(&mut self, file: &Value) {
@@ -195,6 +207,28 @@ mod tests {
         );
         assert!(apply_entry(src, &json!({"alias":"b","k":4})).is_err());
         assert!(apply_entry("[]", &json!({"alias":"a"})).is_err());
+    }
+    #[test]
+    fn salty_renames_a_unique_pack_in_place_and_keeps_other_settings() {
+        let path = "/models/Qwen4-35B-A3B-NVFP4.basalt";
+        let mut s = State::default();
+        s.config = json!({"text":json!({"models":[{"alias":"qwen4","model":path,"gpu":"0","max-context":262144}]}).to_string()});
+        s.review(&Suggestion::Entry(json!({"alias":"Qwen4-35B-A3B","model":path,"max-context":1048576})));
+        let draft = parse(s.field("config")).unwrap();
+        assert_eq!(draft["models"], json!([{"alias":"Qwen4-35B-A3B","model":path,"gpu":"0","max-context":1048576}]));
+        assert_eq!(s.modal.as_deref(), Some("config-review"));
+        assert!(!s.outbox.iter().any(|r| r["args"][0] == "PUT"));
+    }
+    #[test]
+    fn model_suggestions_reject_conflicts_and_require_an_alias_for_shared_files() {
+        let src =
+            r#"{"models":[{"alias":"a","model":"/one"},{"alias":"b","model":"/two"},{"alias":"c","model":"/two"}]}"#;
+        assert!(apply_entry(src, &json!({"alias":"a","model":"/two"})).is_err());
+        assert!(apply_entry(src, &json!({"alias":"d","model":"/two"})).is_err());
+        let edit = apply_entry(src, &json!({"alias":"c","model":"/two","gpu":"1"})).unwrap();
+        assert_eq!(parse(&edit).unwrap()["models"][2]["gpu"], "1");
+        let added = apply_entry(src, &json!({"alias":"d","model":"/three"})).unwrap();
+        assert_eq!(parse(&added).unwrap()["models"].as_array().unwrap().len(), 4);
     }
     #[test]
     fn whole_config_is_distinct_from_a_single_suggestion() {

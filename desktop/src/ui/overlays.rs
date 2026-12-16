@@ -7,10 +7,10 @@ struct Toast {
 }
 impl Toast {
     fn current(s: &State) -> Option<Self> {
-        if !s.page.shell() || s.modal.is_some() {
+        let error = !s.error.is_empty();
+        if !s.page.shell() || (s.modal.is_some() && !(error && s.config_dialog_open())) {
             return None;
         }
-        let error = !s.error.is_empty();
         let message = if error { &s.error } else { &s.notice };
         (!message.is_empty()).then(|| Self { message: message.clone(), error })
     }

@@ -10,14 +10,7 @@ impl State {
         self.inventory();
         self.get("/m/v1/recommend", |s, v| s.setup.choices = v);
         self.fetch("/m/v1/speeds");
-        self.request("manager:request", json!(["GET", "/m/v1/config"]), |s, r| {
-            match r {
-                Ok(v) => s.config = v,
-                Err(e) => s.error = e,
-            }
-            s.plans.config_ready = true;
-            s.plan_models();
-        });
+        self.refresh_config();
         self.get("/m/v1/hardware", |s, v| s.hardware = v);
     }
     pub fn refresh_engine(&mut self) {
@@ -90,21 +83,7 @@ impl State {
         if self.data("draft-base").is_null() {
             self.discard_settings_draft();
         }
-        self.get("/m/v1/config", |s, v| {
-            let clean = s.data("draft-base").as_str() == Some(s.field("settings-draft"));
-            s.config = v;
-            if s.shows_config() {
-                if clean || s.field("settings-draft") == text(&s.config["text"]) {
-                    s.discard_settings_draft();
-                }
-                if s.data("draft-base").as_str() != Some(text(&s.config["text"])) {
-                    s.error =
-                        "The server config changed. Copy your edits before discarding this draft to reload.".into();
-                } else {
-                    s.validate_settings_draft()
-                }
-            }
-        });
+        self.refresh_config();
     }
     pub fn server_op(&mut self, op: &str) {
         self.server_op_for(op, None)
@@ -253,15 +232,11 @@ impl State {
             s.notice =
                 if modal.as_deref() == Some("rollback") { "Restored the saved config." } else { "Config saved." }
                     .into();
-            s.get("/m/v1/config", move |s, v| {
-                let reload = s.field("settings-draft") == text(&s.config["text"])
-                    || submitted.as_deref().is_none_or(|t| t == s.field("settings-draft"));
-                s.config = v;
-                if reload && s.data("draft-base").is_string() {
-                    s.cache.remove("settings-viewing");
-                    s.discard_settings_draft();
-                }
-            });
+            if let Some(source) = submitted {
+                s.config_written(source);
+            }
+            s.cache.remove("settings-viewing");
+            s.refresh_config();
             s.fetch("/m/v1/config/history");
             if restart {
                 s.restart_engine()

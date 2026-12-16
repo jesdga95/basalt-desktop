@@ -438,6 +438,7 @@ impl State {
                 }
                 s.stop_plans();
                 s.modal = None;
+                s.config_written(source);
                 s.plans.answers.remove(&s.editor.id);
                 s.editor = Default::default();
                 s.notice = "Saved model settings.".into();
@@ -547,6 +548,20 @@ mod tests {
         s.choose_setting("gpu", "2");
         assert_eq!(s.editor.draft["gpu"], "2");
         assert!(s.editor.draft["gpu-mode"].is_null());
+    }
+    #[test]
+    fn model_save_updates_the_cached_editor_without_waiting_for_a_stream_event() {
+        let mut s = editor();
+        s.discard_settings_draft();
+        s.choose_setting("kv", "int8");
+        s.save_model();
+        let original = s.config.clone();
+        reply(&mut s, original);
+        let saved = s.outbox.last().unwrap()["args"][2]["text"].clone();
+        reply(&mut s, V::Null);
+        assert_eq!(s.config["text"], saved);
+        assert_eq!(s.field("settings-draft"), saved.as_str().unwrap());
+        assert_eq!(config(s.field("settings-draft")).unwrap()["models"][0]["kv"], "int8");
     }
     #[test]
     fn save_preserves_unrelated_settings_and_restarts_only_after_write() {

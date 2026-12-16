@@ -79,6 +79,7 @@ pub struct State {
     pub hardware: V,
     pub engine: V,
     pub config: V,
+    pub(crate) config_read_generation: u64,
     pub models: V,
     pub logs: VecDeque<V>,
     pub removal: Option<crate::preferences::Removal>,
@@ -207,10 +208,7 @@ impl State {
                 self.send_queued();
             }
             "setup" => self.setup_update(v.clone()),
-            "config" => self.get("/m/v1/config", |s, v| {
-                s.config = v;
-                s.plan_models();
-            }),
+            "config" => self.refresh_config(),
             "log" => {
                 for l in list(&v["lines"]) {
                     self.logs.push_back(l.clone());

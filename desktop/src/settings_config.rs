@@ -3,6 +3,52 @@ use crate::state::*;
 use serde_json::{Value, json};
 
 impl State {
+    // Manager notifications and the save response can arrive in either order.
+    // A read started before a confirmed write must never restore the old file.
+    pub(crate) fn refresh_config(&mut self) {
+        self.config_read_generation += 1;
+        let generation = self.config_read_generation;
+        self.request("manager:request", json!(["GET", "/m/v1/config"]), move |s, result| {
+            if s.config_read_generation != generation {
+                return;
+            }
+            match result {
+                Ok(config) => {
+                    s.accept_config(config);
+                    if s.shows_config() && s.data("draft-base") == &s.config["text"] {
+                        s.validate_settings_draft();
+                    }
+                }
+                Err(error) => s.error = error,
+            }
+            if s.page == Page::Models {
+                s.plans.config_ready = true;
+                s.plan_models();
+            }
+        });
+    }
+
+    pub(crate) fn config_written(&mut self, source: String) {
+        self.config_read_generation += 1;
+        let mut config = self.config.clone();
+        config["text"] = Value::String(source);
+        config["valid"] = json!(true);
+        config["problems"] = json!([]);
+        self.accept_config(config);
+    }
+
+    pub(crate) fn accept_config(&mut self, config: Value) {
+        self.config = config;
+        let Some(base) = self.data("draft-base").as_str() else { return };
+        let draft = self.field("settings-draft");
+        let saved = text(&self.config["text"]);
+        if draft == base || draft == saved {
+            self.discard_settings_draft();
+        } else if self.shows_config() && base != saved {
+            self.error = "The server config changed. Copy your edits before discarding this draft to reload.".into();
+        }
+    }
+
     pub fn refresh_settings_storage(&mut self) {
         const STORAGE: &str = "/m/v1/storage";
         if !self.shows_storage() || self.data("reading-storage") == true {
@@ -184,6 +230,26 @@ mod tests {
         assert!(s.data("/m/v1/storage").is_null());
         s.refresh_settings_storage();
         assert_eq!(s.outbox.len(), 1);
+    }
+
+    #[test]
+    fn concurrent_config_changes_preserve_unsaved_edits_and_block_writes() {
+        let mut s = State::default();
+        s.page = Page::Engine;
+        s.server_tab = ServerTab::Config;
+        s.config = json!({"text":"{}"});
+        s.discard_settings_draft();
+        let draft = r#"{"models":[]}"#;
+        s.fields.insert("settings-draft", draft.into());
+        s.validate_settings_draft();
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":true}}}));
+        assert!(s.can_save_settings());
+        s.receive(json!({"event":"stream:message","data":{"type":"config"}}));
+        s.receive(json!({"id":2,"reply":{"ok":true,"value":{"text":"{\"version\":2}"}}}));
+        assert_eq!(s.field("settings-draft"), draft);
+        assert_eq!(s.data("draft-base"), "{}");
+        assert!(!s.can_save_settings());
+        assert!(s.error.contains("server config changed"));
     }
 
     #[test]

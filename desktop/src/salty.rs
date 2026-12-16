@@ -108,9 +108,7 @@ impl State {
         self.send(true);
     }
     pub fn ask_config(&mut self) {
-        if !matches!(self.modal.as_deref(), Some("config" | "config-review"))
-            && !(self.shows_config() && self.modal.is_none())
-        {
+        if !(self.config_dialog_open() || self.shows_config() && self.modal.is_none()) {
             return;
         }
         if self.model().is_empty() {

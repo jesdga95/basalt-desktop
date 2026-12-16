@@ -167,7 +167,7 @@ impl Desktop {
                 .w(px(680.))
                 .gap(px(16.))
                 .child(dialog_header(title, "close-modal", dismiss_dialog, cx))
-                .when(!self.s.error.is_empty(), |d| {
+                .when(!self.s.error.is_empty() && !self.s.config_dialog_open(), |d| {
                     d.child(
                         scroll("dialog-error")
                             .flex_initial()

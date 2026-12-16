@@ -93,6 +93,9 @@ impl State {
     pub fn shows_config(&self) -> bool {
         self.tab() == ServerTab::Config
     }
+    pub fn config_dialog_open(&self) -> bool {
+        matches!(self.modal.as_deref(), Some("config" | "config-review"))
+    }
     pub fn shows_storage(&self) -> bool {
         matches!(self.tab(), ServerTab::Config | ServerTab::Storage | ServerTab::Hardware | ServerTab::Connections)
     }
