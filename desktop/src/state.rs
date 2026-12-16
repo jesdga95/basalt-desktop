@@ -411,6 +411,27 @@ impl State {
             });
         }
     }
+    /// Linux: a keyring prompt was closed, so the error is shown with Try again.
+    #[cfg(target_os = "linux")]
+    pub fn keyring_locked(&self) -> bool {
+        self.error.contains(crate::host::KEYRING_LOCKED)
+    }
+    /// Try again after a closed keyring prompt: allow one more prompt, then repeat what needed the keyring on this
+    /// page (pairing here, over SSH or with a code, or connecting to the paired machine).
+    #[cfg(target_os = "linux")]
+    pub fn retry_keyring(&mut self) {
+        self.error.clear();
+        self.request("keyring:retry", json!([]), |s, r| match r {
+            Err(e) => s.error = e,
+            Ok(_) => match s.page {
+                Page::Install => s.install(),
+                Page::Pair => s.pair(),
+                Page::Machines if s.gpu_here => s.local(),
+                _ if !s.machine.is_null() => s.connect(s.machine.clone()),
+                _ => {}
+            },
+        });
+    }
     pub fn start_page(&self) -> Page {
         if text(&self.engine["active"]).is_empty() {
             return Page::Checking;
@@ -482,6 +503,40 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn try_again_reopens_the_keyring_prompt_then_repeats_the_connection() {
+        let locked = format!("Unlock the OS keychain or pair this machine again.: {}", crate::host::KEYRING_LOCKED);
+        let mut s = State { page: Page::Checking, machine: json!({"id":"m","name":"box"}), ..Default::default() };
+        assert!(!s.keyring_locked());
+        s.error = locked.clone();
+        assert!(s.keyring_locked());
+        s.retry_keyring();
+        assert!(s.error.is_empty());
+        // the prompt is allowed again first, then the connection repeats
+        let sent: Vec<V> = std::mem::take(&mut s.outbox);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["channel"], "keyring:retry");
+        s.receive(json!({"id":sent[0]["id"],"reply":{"ok":true,"value":null}}));
+        let channels: Vec<String> = s.outbox.iter().map(|p| text(&p["channel"]).to_owned()).collect();
+        assert!(channels.contains(&"stream:subscribe".to_owned()), "{channels:?}");
+        assert_eq!(channels.iter().filter(|c| *c == "manager:request").count(), 4, "{channels:?}");
+        assert_eq!(s.page, Page::Checking);
+        // a second Cancel shows the same error and nothing retries by itself
+        s.outbox.clear();
+        let pending: Vec<u64> = s.pending.keys().copied().collect();
+        for id in pending {
+            s.receive(json!({"id":id,"reply":{"ok":false,"error":locked}}));
+        }
+        assert!(s.keyring_locked());
+        assert!(s.outbox.iter().all(|p| p["channel"] != "keyring:retry"));
+        // pairing this PC repeats from the machines list
+        let mut s = State { page: Page::Machines, gpu_here: true, error: locked, ..Default::default() };
+        s.retry_keyring();
+        let id = s.outbox.pop().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":null}}));
+        assert_eq!(s.outbox.last().unwrap()["channel"], "pair:local");
+    }
     #[test]
     fn fit_answers_follow_the_live_alias_across_restarts_and_reconnects() {
         let mut s = State {

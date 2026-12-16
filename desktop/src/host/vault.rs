@@ -31,7 +31,7 @@ impl Vault for System {
 /// Service exists on the session bus (minimal window managers, no session bus), tokens go to `device-tokens.json` in
 /// the desktop's data folder, readable only by the user.
 #[cfg(target_os = "linux")]
-mod linux {
+pub(super) mod linux {
     use super::*;
     use oo7::{
         dbus::{Collection, Service},
@@ -52,17 +52,25 @@ mod linux {
         dbus.name_has_owner(zbus::names::WellKnownName::from_static_str_unchecked(NAME).into()).await.unwrap_or(false)
             || dbus.list_activatable_names().await.is_ok_and(|names| names.iter().any(|n| n.as_str() == NAME))
     }
+    /// The error once a keyring prompt was closed. The window shows it with Try again, which calls [`retry`].
+    pub const KEYRING_LOCKED: &str = "The keyring is locked.";
     #[derive(Debug)]
     struct Dismissed;
     impl std::fmt::Display for Dismissed {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("The keyring prompt was closed. Restart Basalt to unlock the keyring.")
+            f.write_str(KEYRING_LOCKED)
         }
     }
     impl std::error::Error for Dismissed {}
     /// Set once the user closes a keyring prompt. The app retries its connections in the background, so after a
-    /// Cancel no further prompt opens until Basalt restarts; a keyring unlocked some other way still works.
+    /// Cancel no further prompt opens until the user asks with Try again; a keyring unlocked some other way still
+    /// works.
     static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Try again: the next keyring call opens the prompt once more. Calls take turns, so one prompt opens and the
+    /// calls waiting behind it see its answer; another Cancel closes it again.
+    pub fn retry() {
+        CLOSED.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
     /// Keyring calls take turns, so requests made while a prompt is open wait for its answer instead of stacking
     /// prompts of their own.
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -71,7 +79,7 @@ mod linux {
         async_io::block_on(call)
     }
     /// Map a closed prompt to a short message and remember it.
-    fn prompted<T>(result: Result<T, oo7::dbus::Error>) -> Result<T> {
+    pub(super) fn prompted<T>(result: Result<T, oo7::dbus::Error>) -> Result<T> {
         match result {
             Err(oo7::dbus::Error::Dismissed) => {
                 CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -80,7 +88,7 @@ mod linux {
             result => result.context("Could not open the desktop keyring."),
         }
     }
-    fn closed() -> bool {
+    pub(super) fn closed() -> bool {
         CLOSED.load(std::sync::atomic::Ordering::SeqCst)
     }
     /// The default collection. Creating it when missing (no login keyring yet, as after an automatic login) goes
@@ -375,6 +383,21 @@ mod tests {
         linux::write(&path, &tokens).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(linux::read(&path).unwrap()["id"], "secret");
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_closed_prompt_stays_closed_until_try_again() {
+        linux::retry();
+        let e = linux::prompted::<()>(Err(oo7::dbus::Error::Dismissed)).unwrap_err();
+        assert_eq!(e.to_string(), linux::KEYRING_LOCKED);
+        assert!(linux::closed());
+        // the background retries see the same error without a prompt
+        assert!(format!("{:#}", e.context("Unlock the OS keychain.")).ends_with(linux::KEYRING_LOCKED));
+        linux::retry();
+        assert!(!linux::closed());
+        // other failures do not close it
+        assert!(linux::prompted::<()>(Err(oo7::dbus::Error::NotFound("x".into()))).is_err());
+        assert!(!linux::closed());
     }
     #[cfg(target_os = "linux")]
     #[test]

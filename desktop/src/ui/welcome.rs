@@ -7,6 +7,24 @@ fn client() -> &'static str {
 fn link(cx: &Cx, s: &'static str, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(cx, s, div().py(px(10.)).child(shell::underlined_label(s, 15., SECOND)), a)
 }
+/// Linux: a keyring prompt was closed. The error shows as one short line, and Try again opens the prompt once more
+/// before repeating the page's work.
+#[cfg(target_os = "linux")]
+fn keyring(s: &State) -> bool {
+    s.keyring_locked()
+}
+#[cfg(not(target_os = "linux"))]
+fn keyring(_: &State) -> bool {
+    false
+}
+#[cfg(target_os = "linux")]
+fn again(s: &State, action: fn(&mut State)) -> fn(&mut State) {
+    if s.keyring_locked() { State::retry_keyring } else { action }
+}
+#[cfg(not(target_os = "linux"))]
+fn again(_: &State, action: fn(&mut State)) -> fn(&mut State) {
+    action
+}
 fn primary(cx: &Cx, s: impl Into<SharedString>, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(cx, "primary", primary_face(s).hover(|d| d.bg(rgb(0xff8a52))), a)
 }
@@ -157,12 +175,13 @@ impl Desktop {
                     ssh()
                 };
                 let elapsed = self.started.elapsed().as_secs_f32();
+                let retry = again(s, State::install);
                 let actions = l
                     .actions()
                     .when(t.busy, |d| d.child(steps::installing(elapsed)))
                     .when(done, |d| d.child(primary(cx, "Continue", State::advance)))
                     .when(!t.busy && !done, |d| {
-                        d.child(primary(cx, "Try again", State::install)).child(link(cx, "Change the address", |s| {
+                        d.child(primary(cx, "Try again", retry)).child(link(cx, "Change the address", |s| {
                             s.go(Ssh);
                             s.focus = Some("host")
                         }))
@@ -181,11 +200,12 @@ impl Desktop {
                     format!("Finding the fastest model for your {}.", t.card())
                 };
                 if !s.error.is_empty() {
-                    return l.intro(note, "").child(
-                        l.actions()
-                            .child(link(cx, "Try again", State::inspect_machine))
-                            .child(link(cx, "Back", |s| s.go(Machines))),
-                    );
+                    let retry = again(s, State::inspect_machine);
+                    return l.intro(note, "").child(l.actions().child(link(cx, "Try again", retry)).child(link(
+                        cx,
+                        "Back",
+                        |s| s.go(Machines),
+                    )));
                 }
                 l.loading(note, self.started.elapsed().as_secs_f32())
             }
@@ -277,13 +297,14 @@ impl Desktop {
                             .max_w(px(if wide || self.s.page == Ready { 820. } else { 700. }))
                             .flex_none()
                             .child(self.content(&l, cx))
-                            .when(!self.s.error.is_empty(), |d| {
+                            .when(!self.s.error.is_empty() && !keyring(&self.s), |d| {
                                 d.child(
                                     label(self.s.error.clone(), 15., 0xff9b78)
                                         .mt(px(18.))
                                         .debug_selector(|| "setup-error".into()),
                                 )
-                            }),
+                            })
+                            .when(keyring(&self.s), |d| d.child(self.keyring_error(cx))),
                     ),
             )
             .child(
@@ -295,6 +316,21 @@ impl Desktop {
                     .h(px(52.))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
+    }
+    /// The keyring line. Checking and Install have Try again among their actions; elsewhere it follows the line.
+    #[cfg(target_os = "linux")]
+    fn keyring_error(&self, cx: &Cx) -> Div {
+        row()
+            .gap(px(20.))
+            .mt(px(18.))
+            .child(label(basalt_desktop::host::KEYRING_LOCKED, 15., 0xff9b78).debug_selector(|| "setup-error".into()))
+            .when(!matches!(self.s.page, Checking | Install), |d| {
+                d.child(link(cx, "Try again", State::retry_keyring).mt(px(-10.)).mb(px(-10.)))
+            })
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn keyring_error(&self, _: &Cx) -> Div {
+        div()
     }
     fn machines(&self, l: &Layout, cx: &Cx) -> Div {
         let s = &self.s;

@@ -15,6 +15,8 @@ use serde_json::{Value as V, json};
 use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::{process::Child, sync::Mutex, task::JoinHandle, time::sleep};
 use transport::Remote;
+#[cfg(target_os = "linux")]
+pub use vault::linux::KEYRING_LOCKED;
 pub use vault::{System, Vault};
 /// The desktop's data folder: `BASALT_NATIVE_PROFILE`, else `Basalt GPUI` in the OS data folder.
 pub fn profile() -> Option<PathBuf> {
@@ -136,6 +138,11 @@ impl Host {
             "remove:plan" => self.removal_plan().await,
             "remove:run" => self.removal_run(&args[0]).await,
             "remove:quit" => self.removal_quit(&args[0]).await,
+            #[cfg(target_os = "linux")]
+            "keyring:retry" => {
+                vault::linux::retry();
+                Ok(V::Null)
+            }
             _ => bail!("Unknown desktop operation."),
         }
     }
