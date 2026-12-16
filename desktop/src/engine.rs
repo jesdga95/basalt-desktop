@@ -94,6 +94,16 @@ pub fn tiers(f: &V) -> Option<[f64; 4]> {
     let disk = if e["spill"] == true { number(&r["ssd_share"]) } else { 0. };
     Some([hit * (1. - peer), peer, ((1. - hit) * (1. - peer) - disk).max(0.), disk])
 }
+/// The experts of a mixture-of-experts model that its cards hold, (held, total): what the Engine page shows before any
+/// lookup says where they were served from. None for a model without experts.
+pub fn experts_held(f: &V) -> Option<(f64, f64)> {
+    let e = &f["engine"];
+    let total = number(&e["expert_total"]);
+    if f["experts_map"]["kind"] == "weights" || total <= 0. {
+        return None;
+    }
+    Some((number(&e["expert_slots"]).min(total), total))
+}
 pub fn version(tag: &str) -> Vec<u64> {
     tag.trim_start_matches('v').split(['.', '-']).map(|x| x.parse().unwrap_or_default()).collect()
 }
@@ -375,6 +385,20 @@ mod tests {
         let f = json!({"engine":{"spill":true},"requests":[{"hit_rate":0.5,"pcie_share":0.25,"ssd_share":0.125}]});
         assert_eq!(tiers(&f), Some([0.375, 0.25, 0.25, 0.125]));
         assert!(tiers(&json!({"experts_map":{"kind":"weights"}})).is_none());
+    }
+    #[test]
+    fn experts_that_do_not_all_fit_are_counted_before_the_first_lookup() {
+        // Qwen4 on a 16 GB card, just loaded: no request, so no lookups say where the experts were served from
+        let f = json!({"engine":{"expert_slots":6841,"expert_total":10240,"spill":null},"experts_map":{"kind":"experts"},
+                       "requests":[]});
+        assert_eq!(tiers(&f), None);
+        assert_eq!(experts_held(&f), Some((6841., 10240.)));
+        assert_eq!(
+            experts_held(&json!({"engine":{"expert_slots":12000,"expert_total":10240}})),
+            Some((10240., 10240.))
+        );
+        assert_eq!(experts_held(&json!({"engine":{"gpu_weight_bytes":1e9},"experts_map":{"kind":"weights"}})), None);
+        assert_eq!(experts_held(&json!({"engine":{}})), None);
     }
     #[test]
     fn named_model_controls_do_not_follow_the_first_loaded_model() {

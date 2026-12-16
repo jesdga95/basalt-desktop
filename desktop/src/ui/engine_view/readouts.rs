@@ -1,5 +1,5 @@
 use super::*;
-use basalt_desktop::engine::{rates, tiers};
+use basalt_desktop::engine::{experts_held, rates, tiers};
 use chrono::{Local, TimeZone};
 
 fn short(n: f64) -> String {
@@ -112,6 +112,13 @@ pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
             value: if gpu >= 0.9995 { "100".into() } else { format!("{:.1}", gpu * 100.) },
             unit: "%",
             detail: if rest.is_empty() { "None in RAM".into() } else { rest.join(" · ") },
+        }
+    } else if let Some((held, total)) = experts_held(f) {
+        Stat {
+            title: "Experts in VRAM",
+            value: format!("{:.1}", 100. * held / total),
+            unit: "%",
+            detail: format!("{} of {} held", grouped(held), grouped(total)),
         }
     } else {
         let gpu = number(&f["engine"]["gpu_weight_bytes"]);

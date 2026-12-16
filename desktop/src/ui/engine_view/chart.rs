@@ -18,7 +18,10 @@ fn tooltip(time: &str, value: f64, unit: &str) -> String {
     format!("{time}   {}{space}{unit}", tick(value))
 }
 pub(super) fn plot(s: &State, index: usize, seconds: i64, suffix: &'static str, cx: &Cx) -> Stateful<Div> {
-    let series = if index == 2 && basalt_desktop::engine::tiers(&s.frame).is_none() { 3 } else { index };
+    // the third readout is the experts' share in VRAM for a model with experts, else its weights' GiB
+    let weights =
+        basalt_desktop::engine::tiers(&s.frame).is_none() && basalt_desktop::engine::experts_held(&s.frame).is_none();
+    let series = if index == 2 && weights { 3 } else { index };
     let (end, data) = s.history.plot(series, seconds);
     let paused = s.history.paused();
     let peak = data.iter().map(|v| v.1).fold(1., f64::max);
