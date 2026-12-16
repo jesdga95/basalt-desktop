@@ -8,7 +8,8 @@ struct Model {
     status: &'static str,
 }
 
-fn display_name(s: &State, id: &str, file: &str) -> String {
+/// The name a model shows in the app: the catalog's name, else the file or alias without its pack suffix.
+pub(in super::super) fn display_name(s: &State, id: &str, file: &str) -> String {
     let catalog = list(&s.models["catalog"]["models"]);
     if let Some(name) = catalog
         .iter()
@@ -28,6 +29,28 @@ fn display_name(s: &State, id: &str, file: &str) -> String {
     PACK.replace(base, "").split(['-', '_']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// A running engine's model state in words, as the Engine page and the composer's model menu show it.
+pub(in super::super) fn model_status(m: &V) -> &'static str {
+    match text(&m["status"]["value"]) {
+        "loaded" if m["asleep"] == true => "Sleeping",
+        "loaded" => "Loaded",
+        "loading" => "Loading",
+        "failed" => "Failed",
+        "unloaded" => "Unloaded",
+        _ => "Checking",
+    }
+}
+
+/// The colour of a model state's hex.
+pub(in super::super) fn status_color(status: &str) -> u32 {
+    match status {
+        "Loaded" => GREEN,
+        "Failed" => RED,
+        "Starting" | "Stopping" | "Loading" | "Sleeping" => WARN,
+        _ => SOFT,
+    }
+}
+
 fn rows_for(s: &State, power: Power) -> Vec<Model> {
     let mut rows = Vec::new();
     if power == Power::Running {
@@ -36,15 +59,7 @@ fn rows_for(s: &State, power: Power) -> Vec<Model> {
             if id.is_empty() {
                 continue;
             }
-            let status = match text(&m["status"]["value"]) {
-                "loaded" if m["asleep"] == true => "Sleeping",
-                "loaded" => "Loaded",
-                "loading" => "Loading",
-                "failed" => "Failed",
-                "unloaded" => "Unloaded",
-                _ => "Checking",
-            };
-            rows.push(Model { id: id.into(), name: display_name(s, id, ""), status });
+            rows.push(Model { id: id.into(), name: display_name(s, id, ""), status: model_status(m) });
         }
         if rows.is_empty() && !s.model().is_empty() {
             rows.push(Model {
@@ -97,12 +112,7 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
         SOFT,
     )))
     .children(models.into_iter().enumerate().map(|(i, m)| {
-        let color = match m.status {
-            "Loaded" => GREEN,
-            "Failed" => RED,
-            "Starting" | "Stopping" | "Loading" | "Sleeping" => WARN,
-            _ => SOFT,
-        };
+        let color = status_color(m.status);
         info_row()
             .measure(format!("engine-model-{i}"), cx)
             .child(pages::line_name(m.name).min_w_0().flex_1())

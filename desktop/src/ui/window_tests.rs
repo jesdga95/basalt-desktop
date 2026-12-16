@@ -583,29 +583,142 @@ fn model_menu_and_thinking_level_follow_the_selected_model(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
-fn model_menu_rows_share_one_check_column(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Page::Chat);
+fn open_model_menu(view: &Entity<Desktop>, cx: &mut VisualTestContext, models: serde_json::Value, pick: &str) {
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.server = json!({"state":"running"});
-            ui.s.frame = json!({"models":[
-                {"id":"Qwen4-35B-A3B","status":{"value":"unloaded"}},
-                {"id":"gemma","status":{"value":"loaded"}}
-            ]});
-            ui.s.pick_model("gemma");
+            ui.s.frame = json!({ "models": models });
+            ui.s.pick_model(pick);
             ui.s.modal = Some("plus".into());
             ui.sync(w, cx)
         })
     });
     cx.run_until_parked();
-    let unchecked = cx.debug_bounds("pick-model-name-0").unwrap();
-    let checked = cx.debug_bounds("pick-model-name-1").unwrap();
-    assert_eq!(unchecked.left(), checked.left(), "names start in one column");
-    assert!(unchecked.size.width > gpui::px(100.), "names fill the row");
-    let heading = cx.debug_bounds("model-menu-heading").unwrap();
-    // The heading text (9px inset) starts at the check column: a 17px icon and a 9px gap before the name.
-    assert_eq!(heading.left() + gpui::px(9.), checked.left() - gpui::px(26.));
+}
+
+#[gpui::test]
+fn model_menu_icons_and_names_share_one_centre_line(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    let models = json!([
+        {"id":"Qwen4-35B-A3B","status":{"value":"loaded"}},
+        {"id":"gemma","status":{"value":"unloaded"}}
+    ]);
+    open_model_menu(&view, cx, models, "Qwen4-35B-A3B");
+    let rows = [
+        ("pick-model-0-icon", "pick-model-0-name"),
+        ("pick-model-1-icon", "pick-model-1-name"),
+        ("attach-icon", "attach-name"),
+        ("agent-settings-icon", "agent-settings-name"),
+    ]
+    .map(|(icon, name)| (cx.debug_bounds(icon).unwrap(), cx.debug_bounds(name).unwrap()));
+    let (first_icon, first_name) = rows[0];
+    for (icon, name) in rows {
+        assert_eq!(icon.size, gpui::size(gpui::px(17.), gpui::px(17.)), "one icon box");
+        assert_eq!(icon.center().x, first_icon.center().x, "check, cube, clip and sliders share one column");
+        assert!((icon.center().y - name.center().y).abs() <= gpui::px(0.5), "icon {icon:?} and text {name:?}");
+        assert_eq!(name.left(), first_name.left(), "names start in one column");
+    }
+    for i in 0..2 {
+        let state = cx.debug_bounds(["pick-model-0-state", "pick-model-1-state"][i]).unwrap();
+        let (icon, _) = rows[i];
+        assert!((state.center().y - icon.center().y).abs() <= gpui::px(0.5), "the hex sits on the row's line");
+    }
+    // The state column mirrors the icon column: the same inset from the row's right edge as the icon from its left.
+    let state = cx.debug_bounds("pick-model-0-state").unwrap();
+    let menu = cx.debug_bounds("composer-menu").unwrap();
+    assert_eq!(menu.right() - state.right(), first_icon.left() - menu.left());
+    assert_eq!(menu.size.width, gpui::px(270.), "short names keep the narrow menu");
+}
+
+#[gpui::test]
+fn model_menu_states_read_as_words(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    let models = json!([
+        {"id":"a","status":{"value":"loaded"}},
+        {"id":"b","status":{"value":"unloaded"}},
+        {"id":"c","status":{"value":"loading"}},
+        {"id":"d","status":{"value":"failed"}},
+        {"id":"e","status":{"value":"loaded"},"asleep":true}
+    ]);
+    open_model_menu(&view, cx, models, "a");
+    cx.update(|_, app| {
+        let ui = view.read(app);
+        let states = ui.menu_models().iter().map(|m| m.status).collect::<Vec<_>>();
+        assert_eq!(states, ["Loaded", "Unloaded", "Loading", "Failed", "Sleeping"]);
+    });
+    use super::engine_view::status_color;
+    assert_eq!(
+        ["Loaded", "Unloaded", "Loading", "Failed"].map(status_color),
+        [0x7fbf8e, 0x9c9fa6, 0xd9a35a, 0xe0786c],
+        "the Engine page's colours"
+    );
+    for key in ["pick-model-0-state", "pick-model-4-state"] {
+        assert!(cx.debug_bounds(key).is_some(), "every model row ends with its hex");
+    }
+    // Hovering a hex names its state.
+    let failed = cx.debug_bounds("pick-model-3-state").unwrap().center();
+    cx.simulate_mouse_move(failed, None, Default::default());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tooltip").is_some(), "the hex has a tooltip");
+}
+
+#[gpui::test]
+fn model_menu_keeps_long_names_apart(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    // Two quants of one model: the display names would match, so the rows show the ids, which differ only at the end.
+    // Two names that share a long start, and one that is already distinct where it is cut.
+    let models = json!([
+        {"id":"Llama-4-Scout-17B-16E-Instruct-Q4_K_M","status":{"value":"loaded"}},
+        {"id":"Llama-4-Scout-17B-16E-Instruct-Q8_0","status":{"value":"unloaded"}},
+        {"id":"Llama-4-Maverick-17B-128E-Instruct-Long-Context","status":{"value":"unloaded"}},
+        {"id":"Llama-4-Scout-17B-16E-Instruct-Long-Context-Vision","status":{"value":"unloaded"}},
+        {"id":"Llama-4-Scout-17B-16E-Instruct-Long-Context-Text","status":{"value":"unloaded"}},
+        {"id":"gemma","status":{"value":"unloaded"}}
+    ]);
+    open_model_menu(&view, cx, models, "gemma");
+    let menu = cx.debug_bounds("composer-menu").unwrap();
+    assert_eq!(menu.size.width, gpui::px(340.), "long names widen the menu up to its cap");
+    let names = cx.update(|_, app| view.read(app).menu_models().into_iter().map(|m| m.name).collect::<Vec<_>>());
+    assert_eq!(names[0], "Llama-4-Scout-17B-16E-Instruct-Q4_K_M");
+    assert_eq!(names[3], "Llama 4 Scout 17B 16E Instruct Long Context Vision");
+    assert_eq!(names[5], "gemma");
+    let rooms =
+        ["pick-model-0-name", "pick-model-1-name", "pick-model-2-name", "pick-model-3-name", "pick-model-4-name"]
+            .map(|k| cx.debug_bounds(k).unwrap().size.width);
+    let shown = cx.update(|w, _| {
+        (0..5)
+            .map(|i| {
+                let shape =
+                    |t: String| w.text_system().shape_line(t.into(), gpui::px(14.), &[w.text_style().to_run(0)], None);
+                let line = shape(names[i].clone());
+                assert!(line.width > rooms[i], "{} is cut", names[i]);
+                let dots = shape("…".into()).width;
+                super::shell::cut_to_fit(&names[i], &super::shell::Cut::Apart(names.clone()), rooms[i] - dots, &line)
+            })
+            .collect::<Vec<_>>()
+    });
+    // The quants keep their ends; the Maverick row, already distinct at its start, keeps the plain end ellipsis.
+    assert!(
+        shown[0].starts_with("Llama-4-Scout") && shown[0].ends_with("Q4_K_M") && shown[0].contains('…'),
+        "{shown:?}"
+    );
+    assert!(shown[1].starts_with("Llama-4-Scout") && shown[1].ends_with("Q8_0") && shown[1].contains('…'), "{shown:?}");
+    assert!(shown[2].starts_with("Llama 4 Maverick 17B 128E") && shown[2].ends_with('…'), "{shown:?}");
+    // Names with words lose whole words in the middle and keep the ones that tell them apart.
+    for (i, end) in [(3, "Context Vision"), (4, "Context Text")] {
+        let (head, tail) = shown[i].split_once('…').unwrap();
+        assert!(head.starts_with("Llama 4 Scout") && tail.ends_with(end), "{shown:?}");
+        assert!(names[i].starts_with(&format!("{head} ")) && names[i].ends_with(&format!(" {tail}")), "{shown:?}");
+    }
+    // A cut name shows in full on hover; a name that fits has no tooltip.
+    for (key, tip) in [("pick-model-5-name", false), ("pick-model-1-name", true)] {
+        let at = cx.debug_bounds(key).unwrap().center();
+        cx.simulate_mouse_move(at, None, Default::default());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("tooltip").is_some(), tip, "{key}");
+    }
 }
 
 #[gpui::test]

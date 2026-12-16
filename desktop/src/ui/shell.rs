@@ -11,13 +11,30 @@ pub fn icon(name: &'static str) -> Svg {
 }
 // Measure against the final flex allocation so a long line ends with a complete ellipsis.
 pub(super) fn ellipsized(value: String, family: &'static str, size: f32, color: u32) -> impl IntoElement {
-    fitted(value, family, size, color, false)
+    fitted(value, family, size, color, Cut::End)
 }
 /// For paths: both ends stay and the middle gives way to "…".
 pub(super) fn ellipsized_middle(value: String, family: &'static str, size: f32, color: u32) -> impl IntoElement {
-    fitted(value, family, size, color, true)
+    fitted(value, family, size, color, Cut::Middle)
 }
-fn fitted(value: String, family: &'static str, size: f32, color: u32, middle: bool) -> impl IntoElement {
+/// For names in a list: the end gives way to "…", unless the part left would also start one of `others`;
+/// then the middle gives way, so the ends that tell them apart stay.
+pub(super) fn ellipsized_apart(
+    value: String,
+    others: Vec<String>,
+    family: &'static str,
+    size: f32,
+    color: u32,
+) -> impl IntoElement {
+    // the line height of `label`, so the name sits on the same line as a label beside an icon
+    fitted(value, family, size, color, Cut::Apart(others)).h(px(size * 1.5))
+}
+pub(super) enum Cut {
+    End,
+    Middle,
+    Apart(Vec<String>),
+}
+fn fitted(value: String, family: &'static str, size: f32, color: u32, cut: Cut) -> Canvas<ShapedLine> {
     canvas(
         move |bounds, window, _| {
             let shape = |text: SharedString| {
@@ -30,18 +47,8 @@ fn fitted(value: String, family: &'static str, size: f32, color: u32, middle: bo
             if line.width <= bounds.size.width {
                 return line;
             }
-            let dots = shape("…".into());
-            let room = bounds.size.width - dots.width;
-            if !middle {
-                let end = line.index_for_x(room).unwrap_or(0);
-                return shape(format!("{}…", &line.text[..end]).into());
-            }
-            // the tail (the folder's own name, "on <box>") gets a little more than half
-            let text = line.text.clone();
-            let cut = line.index_for_x(line.width - room * 0.55).unwrap_or(0);
-            let tail = text[cut..].char_indices().nth(1).map_or(text.len(), |(i, _)| cut + i);
-            let head = line.index_for_x(room - (line.width - line.x_for_index(tail))).unwrap_or(0);
-            shape(format!("{}…{}", &text[..head], &text[tail..]).into())
+            let dots = shape("…".into()).width;
+            shape(cut_to_fit(&line.text, &cut, bounds.size.width - dots, &line).into())
         },
         |bounds, line, window, cx| {
             let _ = line.paint(bounds.origin, bounds.size.height, window, cx);
@@ -50,6 +57,34 @@ fn fitted(value: String, family: &'static str, size: f32, color: u32, middle: bo
     .min_w_0()
     .flex_1()
     .h(px(size * 1.55))
+}
+/// `text` cut with "…" to fit `room` (the width less the "…").
+pub(super) fn cut_to_fit(text: &str, cut: &Cut, room: Pixels, line: &ShapedLine) -> String {
+    let end = line.index_for_x(room).unwrap_or(0);
+    let middle = match cut {
+        Cut::End => false,
+        Cut::Middle => true,
+        Cut::Apart(others) => others.iter().any(|o| o != text && o.starts_with(&text[..end])),
+    };
+    if !middle {
+        return format!("{}…", &text[..end]);
+    }
+    // the tail (the folder's own name, "on <box>", a model's quant) gets a little more than half
+    let split = line.index_for_x(line.width - room * 0.55).unwrap_or(0);
+    let tail = text[split..].char_indices().nth(1).map_or(text.len(), |(i, _)| split + i);
+    let head = line.index_for_x(room - (line.width - line.x_for_index(tail))).unwrap_or(0);
+    let (mut head, mut tail) = (&text[..head], &text[tail..]);
+    if matches!(cut, Cut::Apart(_)) {
+        // names lose whole words: "Llama 4 Scout…Long Context Text"
+        if !text[head.len()..].starts_with(' ') {
+            head = head.rsplit_once(' ').map_or(head, |(h, _)| h);
+        }
+        if !text[..text.len() - tail.len()].ends_with(' ') {
+            tail = tail.split_once(' ').map_or(tail, |(_, t)| t);
+        }
+        (head, tail) = (head.trim_end(), tail.trim_start());
+    }
+    format!("{head}…{tail}")
 }
 pub fn control(name: &'static str, title: impl Into<SharedString>) -> Div {
     let title = title.into();

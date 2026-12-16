@@ -7,6 +7,7 @@ mod log;
 mod models;
 mod readouts;
 pub(super) use hardware::system;
+pub(super) use models::{display_name, model_status, status_color};
 pub(super) use readouts::{request_info, slot_info};
 mod versions;
 const INK: u32 = 0xe9eaec;

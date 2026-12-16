@@ -560,51 +560,72 @@ impl Desktop {
                         .absolute()
                         .bottom(px(40.))
                         .left_0()
-                        .w(px(if mode == "plus" { 270. } else { 300. }))
-                        .child(overlays::popover(content, cx).measure("composer-menu", cx)),
+                        .w(px(if mode == "plus" { self.plus_menu_width(cx) } else { 300. }))
+                        .child(overlays::popover(content, cx).w_full().measure("composer-menu", cx)),
                 ))
             })
     }
     fn composer_options(&self, mode: &str, cx: &Cx) -> Div {
         let s = &self.s;
         if mode == "plus" {
-            let models = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).collect::<Vec<_>>();
+            let models = self.menu_models();
             let mut d = col().gap(px(2.));
             if models.len() > 1 {
-                let heading =
-                    label("Model", 12.5, fields_view::DIM).line_height(px(19.375)).px(px(9.)).pt(px(4.)).pb(px(2.));
-                d = d.child(heading.flex_none().measure("model-menu-heading", cx)).child(
-                    scroll("chat-models").flex_initial().max_h(px(270.)).gap(px(2.)).children(
-                        models.into_iter().enumerate().map(|(i, m)| {
-                            let id = text(&m["id"]).to_owned();
-                            let state = m["status"]["value"].as_str().unwrap_or("idle").to_owned();
-                            // Every row keeps the icon column, so names line up with the rows below.
-                            let check = if s.chat_model() == id {
-                                icon("check").into_any_element()
+                let room = self.plus_menu_width(cx) - PLUS_ROW_CHROME;
+                let names = models.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+                d = d.child(scroll("chat-models").flex_initial().max_h(px(270.)).gap(px(2.)).children(
+                    models.into_iter().enumerate().map(|(i, m)| {
+                        let key = format!("pick-model-{i}");
+                        let mark =
+                            if s.chat_model() == m.id { icon("check").text_color(rgb(ACCENT)) } else { icon("cube") };
+                        let cut = text_width(cx, &m.name, 14.) > room;
+                        let full = SharedString::from(m.name.clone());
+                        let name = div()
+                            .id(SharedString::from(format!("{key}-name")))
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(ellipsized_apart(m.name, names.clone(), "Geist", 14., FG))
+                            .when(cut, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(full.clone())).into()))
+                            .measure(format!("{key}-name"), cx);
+                        let color = engine_view::status_color(m.status);
+                        let hex = div()
+                            .id(SharedString::from(format!("{key}-state")))
+                            .flex()
+                            .flex_none()
+                            .size(px(17.))
+                            .items_center()
+                            .justify_center()
+                            .child(if m.status == "Loading" {
+                                steps::pulsing_hexagon(color, 8., 9.)
                             } else {
-                                div().size(px(17.)).flex_none().into_any_element()
-                            };
-                            let face = control("", "")
-                                .flex_none()
-                                .child(check)
-                                .child(
-                                    label(id.clone(), 14., FG)
-                                        .truncate()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .measure(format!("pick-model-name-{i}"), cx),
-                                )
-                                .child(label(state, 13., SOFT).flex_none());
-                            action(cx, ("pick-model", i), face, move |s| s.pick_model(&id))
-                        }),
-                    ),
-                );
+                                steps::status_hexagon(color, 8., 9.).into_any_element()
+                            })
+                            .tooltip(move |_, cx| cx.new(|_| Tip(m.status.into())).into())
+                            .measure(format!("{key}-state"), cx);
+                        let id = m.id;
+                        let face = plus_row(cx, &key, mark, name).child(hex);
+                        action(cx, ("pick-model", i), face, move |s| s.pick_model(&id))
+                    }),
+                ));
                 // the same rule as the sidebar menu's, between the models and the actions
                 d = d.child(div().h(px(1.)).my(px(4.)).mx(px(2.)).bg(rgb(HOVER)).flex_none());
             }
+            let text =
+                |key: &str, title: &'static str| label(title, 14., FG).truncate().measure(format!("{key}-name"), cx);
             return d
-                .child(action(cx, "attach", control("clip", "Attach files"), |s| s.picker("attach")))
-                .child(action(cx, "agent-settings", control("sliders", "Agent settings"), State::agent_settings));
+                .child(action(
+                    cx,
+                    "attach",
+                    plus_row(cx, "attach", icon("clip"), text("attach", "Attach files")),
+                    |s| s.picker("attach"),
+                ))
+                .child(action(
+                    cx,
+                    "agent-settings",
+                    plus_row(cx, "agent-settings", icon("sliders"), text("agent-settings", "Agent settings")),
+                    State::agent_settings,
+                ));
         }
         if mode == "think" {
             let basalt_desktop::composer::Thinking::Efforts { efforts, selected, default } = s.thinking() else {
@@ -644,6 +665,61 @@ impl Desktop {
                 move |s| s.choose_composer(key, value),
             )
         }))
+    }
+}
+/// The "+" menu's row: one 17px icon column, the name, then whatever ends the row.
+fn plus_row(cx: &Cx, key: &str, mark: Svg, name: impl IntoElement) -> Div {
+    let mark = div().flex().flex_none().size(px(17.)).items_center().justify_center().child(mark);
+    row()
+        .gap(px(9.))
+        .px(px(9.))
+        .h(px(32.))
+        .rounded(px(7.))
+        .hover(|d| d.bg(rgb(HOVER)))
+        .child(mark.measure(format!("{key}-icon"), cx))
+        .child(name)
+}
+/// The "+" menu's narrowest width, and the widest it grows to for long model names.
+const PLUS_MENU: (f32, f32) = (270., 340.);
+/// Everything in the "+" menu's width but a model's name: popover and row insets, icon, gaps, the state's column.
+const PLUS_ROW_CHROME: f32 = 6. * 2. + 9. * 2. + 17. + 9. + 9. + 17.;
+fn text_width(cx: &Cx, value: &str, size: f32) -> f32 {
+    let system = cx.text_system();
+    let id = system.resolve_font(&font("Geist"));
+    value.chars().filter_map(|c| system.advance(id, px(size), c).ok()).map(|a| f32::from(a.width)).sum()
+}
+pub(super) struct MenuModel {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) status: &'static str,
+}
+impl Desktop {
+    /// The models the "+" menu offers, by display name; a name two models share shows their ids instead.
+    pub(super) fn menu_models(&self) -> Vec<MenuModel> {
+        let s = &self.s;
+        let models = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).collect::<Vec<_>>();
+        let names = models.iter().map(|m| engine_view::display_name(s, text(&m["id"]), "")).collect::<Vec<_>>();
+        models
+            .iter()
+            .zip(&names)
+            .map(|(m, name)| {
+                let id = text(&m["id"]).to_owned();
+                let shared = names.iter().filter(|n| *n == name).count() > 1;
+                MenuModel {
+                    name: if shared { id.clone() } else { name.clone() },
+                    id,
+                    status: engine_view::model_status(m),
+                }
+            })
+            .collect()
+    }
+    fn plus_menu_width(&self, cx: &Cx) -> f32 {
+        let models = self.menu_models();
+        if models.len() < 2 {
+            return PLUS_MENU.0;
+        }
+        let widest = models.iter().map(|m| text_width(cx, &m.name, 14.)).fold(0., f32::max);
+        (widest.ceil() + 1. + PLUS_ROW_CHROME).clamp(PLUS_MENU.0, PLUS_MENU.1)
     }
 }
 impl Desktop {
