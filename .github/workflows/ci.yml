@@ -74,7 +74,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # 24.04, not latest: the glibc the binary needs is the build system's, so this keeps 24.04 desktops working.
+          - os: ubuntu-24.04
             file: Basalt-linux-x64.tar.gz
           - os: windows-latest
             file: Basalt-windows-x64.exe
