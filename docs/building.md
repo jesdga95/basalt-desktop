@@ -82,6 +82,12 @@ Manager on Windows and the Secret Service (GNOME Keyring, KWallet) over D-Bus on
 when the keyring is locked. A Linux session without a Secret Service keeps the tokens in `device-tokens.json`
 (mode 0600) in the data folder instead. The pairing file is `paired-machines.json`.
 
+On Linux the desktop adds itself to the app menu at startup: `com.basaltllm.desktop.desktop` in
+`$XDG_DATA_HOME/applications` (else `~/.local/share/applications`) and its icon in `icons/hicolor/<size>/apps/` there.
+It rewrites the entry only when the binary moved (`Exec` differs) or the entry came from another version
+(`X-Basalt-Version`), so edits to other keys stay; Remove Basalt deletes both. Runs with `BASALT_NATIVE_PROFILE` set
+leave the menu alone.
+
 ## Checks
 
 ```sh

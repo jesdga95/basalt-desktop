@@ -221,7 +221,8 @@ impl Host {
         Ok(json!({"freed": run.done, "problems": run.problems}))
     }
 
-    /// Quit after removing: the saved device tokens and the app's data folder go (the chats stay unless removed).
+    /// Quit after removing: the saved device tokens, the Linux menu entry and the app's data folder go (the chats stay
+    /// unless removed).
     pub async fn removal_quit(&self, a: &V) -> Result<V> {
         self.removing.store(true, std::sync::atomic::Ordering::SeqCst);
         self.stop_children().await;
@@ -229,6 +230,8 @@ impl Host {
         let roots = app_roots(&self.profile, a["chats"] != true);
         let profile = self.profile.clone();
         let out = tokio::task::spawn_blocking(move || remove::delete(&roots, &profile, &mut |_| {})).await?;
+        #[cfg(target_os = "linux")]
+        crate::launcher::remove_at_uninstall()?;
         match out.left.first() {
             Some(l) => bail!("{}: {}", l.path.display(), l.error),
             None => Ok(V::Null),

@@ -14,6 +14,8 @@ pub mod entry;
 pub mod fit;
 pub mod git_actions;
 pub mod html;
+#[cfg(target_os = "linux")]
+pub mod launcher;
 pub mod machines;
 pub mod model_settings;
 mod navigation;

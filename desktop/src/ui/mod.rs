@@ -642,6 +642,8 @@ fn main_titlebar() -> TitlebarOptions {
     }
 }
 pub(crate) fn run() {
+    #[cfg(target_os = "linux")]
+    basalt_desktop::launcher::check_at_startup();
     launch(default_window_size(), true, Desktop::new)
 }
 pub(crate) fn launch(
