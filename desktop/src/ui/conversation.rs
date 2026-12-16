@@ -569,22 +569,36 @@ impl Desktop {
         let s = &self.s;
         if mode == "plus" {
             let models = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).collect::<Vec<_>>();
-            let mut d = col().gap(px(6.));
+            let mut d = col().gap(px(2.));
             if models.len() > 1 {
-                d = d.child(head("Model")).child(scroll("chat-models").flex_initial().max_h(px(270.)).children(
-                    models.into_iter().enumerate().map(|(i, m)| {
-                        let id = text(&m["id"]).to_owned();
-                        let state = m["status"]["value"].as_str().unwrap_or("idle").to_owned();
-                        action(
-                            cx,
-                            ("pick-model", i),
-                            control(if s.chat_model() == id { "check" } else { "" }, id.clone())
-                                .justify_between()
-                                .child(label(state, 13., SOFT)),
-                            move |s| s.pick_model(&id),
-                        )
-                    }),
-                ));
+                let heading =
+                    label("Model", 12.5, fields_view::DIM).line_height(px(19.375)).px(px(9.)).pt(px(4.)).pb(px(2.));
+                d = d.child(heading.flex_none().measure("model-menu-heading", cx)).child(
+                    scroll("chat-models").flex_initial().max_h(px(270.)).gap(px(2.)).children(
+                        models.into_iter().enumerate().map(|(i, m)| {
+                            let id = text(&m["id"]).to_owned();
+                            let state = m["status"]["value"].as_str().unwrap_or("idle").to_owned();
+                            // Every row keeps the icon column, so names line up with the rows below.
+                            let check = if s.chat_model() == id {
+                                icon("check").into_any_element()
+                            } else {
+                                div().size(px(17.)).flex_none().into_any_element()
+                            };
+                            let face = control("", "")
+                                .flex_none()
+                                .child(check)
+                                .child(
+                                    label(id.clone(), 14., FG)
+                                        .truncate()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .measure(format!("pick-model-name-{i}"), cx),
+                                )
+                                .child(label(state, 13., SOFT).flex_none());
+                            action(cx, ("pick-model", i), face, move |s| s.pick_model(&id))
+                        }),
+                    ),
+                );
             }
             return d
                 .child(action(cx, "attach", control("clip", "Attach files"), |s| s.picker("attach")))

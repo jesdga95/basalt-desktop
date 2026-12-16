@@ -584,6 +584,31 @@ fn model_menu_and_thinking_level_follow_the_selected_model(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn model_menu_rows_share_one_check_column(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({"models":[
+                {"id":"Qwen4-35B-A3B","status":{"value":"unloaded"}},
+                {"id":"gemma","status":{"value":"loaded"}}
+            ]});
+            ui.s.pick_model("gemma");
+            ui.s.modal = Some("plus".into());
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let unchecked = cx.debug_bounds("pick-model-name-0").unwrap();
+    let checked = cx.debug_bounds("pick-model-name-1").unwrap();
+    assert_eq!(unchecked.left(), checked.left(), "names start in one column");
+    assert!(unchecked.size.width > gpui::px(100.), "names fill the row");
+    let heading = cx.debug_bounds("model-menu-heading").unwrap();
+    // The heading text (9px inset) starts at the check column: a 17px icon and a 9px gap before the name.
+    assert_eq!(heading.left() + gpui::px(9.), checked.left() - gpui::px(26.));
+}
+
+#[gpui::test]
 fn agent_rounds_reject_invalid_values_and_escape_returns_to_settings(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Chat);
     cx.update(|w,app|view.update(app,|ui,cx|{
