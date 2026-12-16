@@ -806,6 +806,7 @@ dependencies = [
  "unicode-linebreak",
  "unicode-segmentation",
  "urlencoding",
+ "wayland-client",
  "windows-sys 0.61.2",
  "wry",
 ]

@@ -12,6 +12,8 @@ mod fields_view;
 mod file_image;
 mod fit_view;
 mod input;
+#[cfg(target_os = "linux")]
+mod linux_frame;
 mod markdown;
 mod model_editor;
 mod model_list;
@@ -549,7 +551,7 @@ impl Render for Desktop {
         let shell = self.s.page.shell();
         let body = if shell { self.shell(w, cx) } else { self.welcome(w, cx) };
         // Pages with a top bar carry the caption buttons in it; the others get a standalone strip.
-        let body = if cfg!(windows) && !shell {
+        let body = if (cfg!(windows) || linux_csd(w)) && !shell {
             col().size_full().child(caption::strip(w.is_maximized(), BG)).child(body.flex_1().min_h_0().h_auto())
         } else {
             body
@@ -564,7 +566,22 @@ impl Render for Desktop {
             .capture_key_up(cx.listener(Self::sidebar_key_up))
             .on_key_down(cx.listener(Self::keyboard))
             .child(body)
+            .children(linux_edges(w))
     }
+}
+/// Linux window whose frame Basalt draws itself (client-side decorations): it gets the Windows caption buttons.
+fn linux_csd(_window: &Window) -> bool {
+    #[cfg(target_os = "linux")]
+    return linux_frame::client(_window).is_some();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+/// Resize bands for a Linux window with client-side decorations.
+fn linux_edges(_window: &Window) -> Option<Div> {
+    #[cfg(target_os = "linux")]
+    return linux_frame::edges(_window);
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 // Test windows can observe final layout without approximating text advances in a headless font system.
 #[cfg(debug_assertions)]
@@ -660,6 +677,8 @@ pub(crate) fn launch(
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(960.), px(640.))),
                 titlebar: Some(main_titlebar()),
+                #[cfg(target_os = "linux")]
+                window_decorations: Some(linux_frame::requested()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| build(window, cx)),
@@ -682,6 +701,8 @@ impl AssetSource for Icons {
 }
 #[cfg(test)]
 mod caption_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod linux_frame_tests;
 #[cfg(test)]
 #[path = "../../tests/support/scenes.rs"]
 mod parity_scenes;

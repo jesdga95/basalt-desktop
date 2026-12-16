@@ -1,5 +1,6 @@
 //! Windows caption strip: Basalt draws its own title bar and Windows treats the marked areas as real caption
-//! buttons (Snap Layouts, double-click to maximize, drag, Aero Snap).
+//! buttons (Snap Layouts, double-click to maximize, drag, Aero Snap). Linux windows with client-side decorations
+//! draw the same strip and buttons; `linux_frame` gives them their behaviour.
 //!
 //! Every marked area also occludes: the window's root tracks focus and calls `prevent_default` on any mouse
 //! down it can see, and GPUI then swallows `WM_NCLBUTTONDOWN` instead of letting Windows start the drag or
@@ -16,8 +17,10 @@ const CLOSE: u32 = 0xc42b1c;
 
 fn button(id: &'static str, glyph: &'static str, area: WindowControlArea) -> Div {
     let close = area == WindowControlArea::Close;
-    row()
-        .group(id)
+    let d = row();
+    #[cfg(target_os = "linux")]
+    let d = super::linux_frame::press(d, area);
+    d.group(id)
         .debug_selector(|| id.to_string())
         .w(px(BUTTON_WIDTH))
         .h_full()
@@ -59,7 +62,7 @@ pub(super) fn strip(maximized: bool, background: u32) -> Div {
         .flex_none()
         .bg(rgb(background))
         .child(
-            div()
+            drag_area()
                 .debug_selector(|| "caption-drag".into())
                 .h_full()
                 .flex_1()
@@ -67,4 +70,13 @@ pub(super) fn strip(maximized: bool, background: u32) -> Div {
                 .window_control_area(WindowControlArea::Drag),
         )
         .child(buttons(maximized, STRIP_HEIGHT))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn drag_area() -> Div {
+    div()
+}
+#[cfg(target_os = "linux")]
+fn drag_area() -> Div {
+    super::linux_frame::drag(div())
 }

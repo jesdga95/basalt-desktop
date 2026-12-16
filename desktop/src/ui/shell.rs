@@ -140,8 +140,14 @@ pub fn code_block(body: &str) -> Div {
         },
     ))
 }
+#[cfg(not(target_os = "linux"))]
 pub(super) fn drag() -> Div {
     row().h(px(52.)).flex_none().on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+}
+/// Linux: drag moves, double-click maximizes or restores, right-click opens the window menu.
+#[cfg(target_os = "linux")]
+pub(super) fn drag() -> Div {
+    super::linux_frame::drag(row().h(px(52.)).flex_none())
 }
 impl Desktop {
     pub fn shell(&self, window: &Window, cx: &Cx) -> Div {
@@ -190,7 +196,7 @@ impl Desktop {
             .relative()
             .child(div().absolute().bottom_0().w_full().left_0().h(px(1.)).bg(rgb(0x1c1d20)))
             .pl(px(28.))
-            .pr(px(if cfg!(windows) { 0. } else { 12. }))
+            .pr(px(if cfg!(windows) || linux_csd(window) { 0. } else { 12. }))
             .gap(px(12.))
             .when(s.side_off, |d| {
                 d.pl(px(if cfg!(target_os = "macos") && !window.is_fullscreen() { 92. } else { 12. }))
@@ -213,7 +219,9 @@ impl Desktop {
                     }),
                 ),
             )
-            .when(cfg!(windows), |d| d.child(caption::divider()).child(caption::buttons(window.is_maximized(), 52.)));
+            .when(cfg!(windows) || linux_csd(window), |d| {
+                d.child(caption::divider()).child(caption::buttons(window.is_maximized(), 52.))
+            });
         let body = if s.page == Chat { self.conversation(false, window, cx) } else { self.server_page(window, cx) };
         let mut root = row()
             .size_full()

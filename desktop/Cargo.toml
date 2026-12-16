@@ -65,3 +65,4 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSG
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+wayland-client = "0.31"

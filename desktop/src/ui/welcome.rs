@@ -233,7 +233,7 @@ impl Desktop {
     }
     pub fn welcome(&self, window: &mut Window, cx: &Cx) -> Div {
         let mut size = window.viewport_size();
-        if cfg!(windows) {
+        if cfg!(windows) || linux_csd(window) {
             size.height -= px(caption::STRIP_HEIGHT);
         }
         let l = Layout { w: size.width.into(), h: size.height.into() };
