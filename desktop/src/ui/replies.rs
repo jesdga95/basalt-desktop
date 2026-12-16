@@ -2,13 +2,23 @@ use super::{shell::*, *};
 use basalt_desktop::entry::Suggestion;
 use std::ops::Range;
 
-/// The block a suggest_config call changes, as its row and card name it: "engine block", "server block", or the
-/// entry's pack file name.
+/// The block a suggest_config call changes, as its activity row names it: "Engine", "Server", or the entry's pack file.
 fn config_target(target: &str) -> String {
     match target {
-        "engine" | "server" => format!("{target} block"),
+        "engine" => "Engine".into(),
+        "server" => "Server".into(),
         t => t.rsplit(['/', '\\']).next().unwrap_or_default().to_owned(),
     }
+}
+
+/// The label in a suggest_config card's bar: "Engine", "Server", or "Model" for a model entry.
+fn config_card_label(target: &str) -> String {
+    match target {
+        "engine" => "Engine",
+        "server" => "Server",
+        _ => "Model",
+    }
+    .into()
 }
 
 fn groups(turns: &[V]) -> impl Iterator<Item = Range<usize>> + '_ {
@@ -560,7 +570,7 @@ impl Desktop {
                         let edit: V = serde_json::from_str(text(&call["function"]["arguments"])).unwrap_or_default();
                         let card = markdown::code_card(
                             format!("{key}/config/{n}"),
-                            config_target(text(&edit["target"])),
+                            config_card_label(text(&edit["target"])),
                             format!("{:#}", r["block"]),
                             Some(Suggestion::Edit(edit)),
                             cx,
@@ -662,7 +672,7 @@ mod tests {
                 "suggest_config",
                 json!({"target":"engine","changes":{"idle-sleep":300}}),
                 "Suggested a change to",
-                "engine block",
+                "Engine",
                 "edit",
             ),
         ] {
