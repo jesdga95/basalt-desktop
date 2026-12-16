@@ -38,6 +38,9 @@ pub struct Status {
     pub command: Option<Vec<String>>,
 }
 
+/// How often the follower asks the engine's /health.
+const HEALTH_EVERY: Duration = Duration::from_secs(1);
+
 /// Where the running (or last started) engine listens and the key the Manager sends it.
 struct Conn {
     port: u16,
@@ -239,24 +242,42 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Poll /health until the server answers, then relay its state stream while it runs.
+    /// Poll /health while the engine runs and keep its last answer in the status, so it moves with the engine (the
+    /// model checks, then the load); relay its state stream alongside, started again whenever it ends.
     async fn follow(self: Arc<Self>) {
+        let mut relay: Option<tokio::task::JoinHandle<()>> = None;
         loop {
             let state = self.status().state;
             if !matches!(state, State::Starting | State::Running) {
-                return;
+                break;
             }
-            if let Ok(r) = self.keyed(self.http.get(self.url("/health"))).timeout(Duration::from_secs(5)).send().await {
-                if let Ok(h) = r.json::<Value>().await {
-                    self.status.lock().unwrap().health = Some(h);
-                    if state == State::Starting {
-                        self.set(State::Running, None);
+            if let Some(h) = self.health().await {
+                {
+                    let mut st = self.status.lock().unwrap();
+                    if !matches!(st.state, State::Starting | State::Running) {
+                        break;
                     }
-                    self.relay_state().await;
+                    st.health = Some(h);
+                }
+                if state == State::Starting {
+                    self.set(State::Running, None);
+                }
+                if relay.as_ref().is_none_or(|r| r.is_finished()) {
+                    let me = self.clone();
+                    relay = Some(tokio::spawn(async move { me.relay_state().await }));
                 }
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(HEALTH_EVERY).await;
         }
+        if let Some(r) = relay {
+            r.abort();
+        }
+    }
+
+    /// The engine's /health answer, whatever its status code (a starting engine answers 503 with its progress).
+    async fn health(&self) -> Option<Value> {
+        let r = self.keyed(self.http.get(self.url("/health"))).timeout(Duration::from_secs(5)).send().await.ok()?;
+        r.json::<Value>().await.ok()
     }
 
     async fn relay_state(&self) {
@@ -297,15 +318,11 @@ impl Supervisor {
                 State::Stopped | State::Stopping => return Err("the engine stopped".into()),
                 _ => {}
             }
-            // asked fresh each time: the follower reads /health once, then relays the state stream
+            // asked fresh each time: the follower's copy can be a second old
             if s.state == State::Running {
-                if let Ok(r) =
-                    self.keyed(self.http.get(self.url("/health"))).timeout(Duration::from_secs(5)).send().await
-                {
-                    if let Ok(h) = r.json::<Value>().await {
-                        if h["status"] == "ok" && h["loading"] != true {
-                            return Ok(());
-                        }
+                if let Some(h) = self.health().await {
+                    if h["status"] == "ok" && h["loading"] != true {
+                        return Ok(());
                     }
                 }
             }
@@ -509,6 +526,65 @@ mod tests {
             drop(c);
             assert!(ended(flag).await, "{path}: the engine request outlived its client");
         }
+    }
+
+    #[tokio::test]
+    async fn the_health_in_the_status_follows_the_engine_while_its_state_stream_stays_open() {
+        basalt_common::fetch::install_tls_provider();
+        use std::sync::atomic::AtomicUsize;
+        let (asked, streams) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (a, st) = (asked.clone(), streams.clone());
+        // a starting engine: 503 with its checks' progress for the first answers, then ok; its state stream stays open
+        let app = axum::Router::new()
+            .route(
+                "/health",
+                axum::routing::get(move || {
+                    let n = a.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if n < 2 {
+                            let body = json!({"status": "starting", "startup": {"checked": n, "total": 2}});
+                            (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::Json(body))
+                        } else {
+                            (axum::http::StatusCode::OK, axum::Json(json!({"status": "ok", "loading": n < 3})))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/state/stream",
+                axum::routing::get(move || {
+                    st.fetch_add(1, Ordering::SeqCst);
+                    let s = futures_util::stream::unfold((), |()| async {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Some((Ok::<_, std::io::Error>(axum::body::Bytes::from("data: {}\n\n")), ()))
+                    });
+                    async move { axum::body::Body::from_stream(s) }
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let sup = Supervisor::new(port, Arc::new(Hub::default()));
+        sup.set(State::Starting, None);
+        tokio::spawn(sup.clone().follow());
+        let mut seen = Vec::new();
+        for _ in 0..100 {
+            if let Some(h) = sup.status().health {
+                if seen.last() != Some(&h) {
+                    seen.push(h.clone());
+                }
+                if h["status"] == "ok" && h["loading"] == false {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(seen.first().map(|h| h["status"].clone()), Some(json!("starting")), "{seen:?}");
+        assert_eq!(seen.last(), Some(&json!({"status": "ok", "loading": false})), "{seen:?}");
+        assert_eq!(sup.status().state, State::Running);
+        // one stream the whole time: the health moved on while it was relayed
+        assert_eq!(streams.load(Ordering::SeqCst), 1);
+        sup.set(State::Stopped, None);
     }
 
     #[test]
