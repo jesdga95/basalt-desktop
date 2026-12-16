@@ -1007,10 +1007,13 @@ fn a_config_tool_call_draws_the_card_under_the_answer_and_saves_by_file(cx: &mut
     let copy = cx.debug_bounds("config-copy").unwrap();
     assert!(copy.top() >= answer.top() && copy.bottom() <= answer.bottom(), "the card sits in the answer");
     cx.simulate_click(copy.center(), Default::default());
+    cx.run_until_parked();
     cx.update(|_, app| {
         let item = app.read_from_clipboard().unwrap();
         assert!(matches!(item.entries(), [ClipboardEntry::String(s)] if serde_json::from_str::<V>(s.text()).unwrap() == entry));
+        assert_eq!(view.read(app).s.notice, "Copied.");
     });
+    assert!(cx.debug_bounds("toast").is_some(), "Copy shows the toast");
     let save = cx.debug_bounds("config-review").unwrap().center();
     cx.simulate_click(save, Default::default());
     cx.update(|_, app| {

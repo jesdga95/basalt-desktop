@@ -525,7 +525,7 @@ pub(super) fn code_card(id: String, lang: String, raw: String, config: Option<Su
     let copy = compact_button("Copy", false)
         .id(SharedString::from(format!("{id}-copy")))
         .cursor_pointer()
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(raw.clone())));
+        .on_click(cx.listener(move |ui, _, _, cx| ui.copy_text(raw.clone(), "Copied.", cx)));
     let bar = row()
         .gap(px(8.))
         .px(px(10.))
