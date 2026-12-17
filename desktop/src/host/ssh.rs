@@ -52,10 +52,11 @@ const START_TASK: &str = r#"$ErrorActionPreference='Stop';
 $a=New-ScheduledTaskAction -Execute (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe') -Argument 'serve';
 Register-ScheduledTask -TaskName 'Basalt Manager' -Action $a -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null;
 Start-ScheduledTask -TaskName 'Basalt Manager'"#;
-/// Prints the installed Manager's `--version` when its task runs the installed binary, else nothing.
+/// Prints the installed Manager's `--version` when its task exists, else nothing. The task's own settings are the
+/// user's: a working install is never replaced for them.
 const PROBE_TASK: &str = r#"$e = Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe'
 $t = Get-ScheduledTask -TaskName 'Basalt Manager' -ErrorAction SilentlyContinue
-if ($t -and $t.Actions[0].Execute -eq $e -and (Test-Path -LiteralPath $e -PathType Leaf)) {
+if ($t -and (Test-Path -LiteralPath $e -PathType Leaf)) {
     try { & $e --version } catch {}
 }"#;
 const START_EXISTING_TASK: &str = r#"$ErrorActionPreference='Stop'
@@ -70,17 +71,22 @@ if (Get-ScheduledTask -TaskName 'Basalt Manager' -ErrorAction SilentlyContinue) 
     Start-Sleep -Seconds 1
 }
 Move-Item -Force -LiteralPath (Join-Path $d '@STAGED@') -Destination (Join-Path $d 'basalt-manager.exe')"#;
-/// Prints the installed Manager's `--version` when the unit runs the installed binary, else nothing.
+/// Prints the installed Manager's `--version` when its unit exists, else nothing. The unit's text is the user's:
+/// a working install is never replaced for it.
 fn linux_probe() -> String {
     format!(
-        "u=~/.config/systemd/user/basalt-manager.service; b=~/{DIR}/basalt-manager; \
-         if grep -qx 'ExecStart=%h/{DIR}/basalt-manager serve' \"$u\" 2>/dev/null && test -f \"$b\" -a -x \"$b\"; \
+        "b=~/{DIR}/basalt-manager; \
+         if test -f ~/.config/systemd/user/basalt-manager.service && test -f \"$b\" && test -x \"$b\"; \
          then \"$b\" --version 2>/dev/null || true; fi"
     )
 }
-/// An atomic rename over whatever an earlier attempt left at the target path.
+/// An atomic rename over a file an earlier attempt left at the target path. POSIX `mv` renames over a file in place
+/// (rename(2)); only a directory there would take the file inside it, so that fails instead.
 fn linux_install(staged: &str) -> String {
-    format!("cd ~/{DIR} && chmod 700 {staged} && mv -fT {staged} basalt-manager")
+    format!(
+        "cd ~/{DIR} && chmod 700 {staged} && if test -d basalt-manager; \
+         then echo 'A folder named basalt-manager is in the way.' >&2; exit 1; fi && mv -f {staged} basalt-manager"
+    )
 }
 /// The installed version from a probe's output: a complete install the app keeps and updates in place.
 fn installed(probe: &str) -> Option<semver::Version> {
@@ -328,6 +334,13 @@ mod tests {
         // The service and a working binary: kept.
         std::fs::write(units.join("basalt-manager.service"), unit).unwrap();
         assert_eq!(probe(), Some(semver::Version::new(0, 1, 0)));
+        // So is a working install whose unit the user changed: it updates through the upgrade's own checks.
+        let custom = format!(
+            "[Service]\nEnvironment=RUST_LOG=debug\nExecStart={}/basalt-manager serve --lan\nNice=5\n",
+            bin.display()
+        );
+        std::fs::write(units.join("basalt-manager.service"), custom).unwrap();
+        assert_eq!(probe(), Some(semver::Version::new(0, 1, 0)));
         // A binary that does not run is installed again.
         executable(&manager, "#!/bin/sh\nexit 1\n");
         assert_eq!(probe(), None);
@@ -338,5 +351,13 @@ mod tests {
         assert_eq!(std::fs::read(&manager).unwrap(), b"new");
         assert_eq!(std::fs::metadata(&manager).unwrap().permissions().mode() & 0o777, 0o700);
         assert!(!bin.join("install-1.new").exists());
+        // A folder in its place is not moved into.
+        std::fs::remove_file(&manager).unwrap();
+        std::fs::create_dir(&manager).unwrap();
+        std::fs::write(bin.join("install-2.new"), b"new").unwrap();
+        let script = linux_install("install-2.new");
+        let o = std::process::Command::new("sh").arg("-c").arg(script).env("HOME", home).output().unwrap();
+        assert!(!o.status.success());
+        assert!(bin.join("install-2.new").exists() && std::fs::read_dir(&manager).unwrap().next().is_none());
     }
 }

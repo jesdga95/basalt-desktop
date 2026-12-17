@@ -40,8 +40,10 @@ the backup on failure. A failed restore reports both errors. Existing settings a
 folder.
 
 A Manager newer than Desktop stays in place. One speaking a newer protocol blocks the connection until Desktop is
-updated. Adding a machine again over SSH keeps a complete install and repairs anything less: a missing service, a
-leftover file at the binary's path or a binary that does not run. Do not delete the pairing to fix a version mismatch.
+updated. Adding a machine again over SSH keeps a working install, also one whose unit or task the user changed, and
+repairs only a missing service or a binary that is missing or does not report its version. A working install is
+never replaced there: an older one updates through the checks above. Do not delete the pairing to fix a version
+mismatch.
 
 ## Maintainer checklist
 
