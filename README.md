@@ -38,6 +38,26 @@ Ways to reach a machine:
   app embeds the Manager binaries and checks the selected build against its SHA-256 digest before upload.
   It verifies the uploaded file on the machine before installation.
 
+## Install
+
+Download the file for your computer from [GitHub Releases](https://github.com/jesdga95/basalt-desktop/releases).
+The 0.1.0 builds are not code signed (no Apple notarization, no Windows publisher certificate), so each system warns
+once on the first launch. Basalt never turns off a system security check for you. Each release lists the SHA-256 of
+every file in the signed `release.json` if you want to check your download.
+
+- **Windows:** run `Basalt-windows-x64-Setup.exe`. Microsoft Defender SmartScreen shows "Windows protected your PC"
+  and "Microsoft Defender SmartScreen prevented an unrecognized app from starting". Select **More info**, then
+  **Run anyway**. It installs for your user, with no administrator prompt.
+- **macOS (Apple silicon):** open `Basalt-macos-arm64.dmg` and drag Basalt to Applications. The first launch shows
+  "Basalt Not Opened" with only **Done** and **Move to Trash**, because Apple cannot check the app. Select **Done**,
+  open System Settings, Privacy & Security, scroll to Security, select **Open Anyway** next to Basalt and confirm
+  with your password. On macOS 14 and earlier, Control-click Basalt and choose **Open** instead. This is needed once per download.
+- **Linux (x86_64):** make `Basalt-linux-x64.AppImage` executable (`chmod +x`) and run it from a folder you can
+  write to, so it can update itself.
+
+Basalt then checks for updates in the background and installs them when you quit. See
+[Updates](docs/updates.md) for busy machines and manual installs.
+
 ## Updates
 
 Packaged releases download verified updates in the background and install them on quit.
@@ -57,9 +77,6 @@ Use `cargo xtask dist` to package and verify a release in `target/dist/`. On mac
 release app is `target/desktop/Basalt.app`. [CI artifacts](docs/building.md#github-actions)
 include the desktop packages and the Manager and Agent builds. The desktop, helper
 binaries, integration tests and build tooling share a single Cargo workspace.
-
-Pair machines again when moving from an older desktop profile. The native app stores new device
-tokens in the OS credential store and leaves the previous pairing file intact.
 
 ## Docs
 
