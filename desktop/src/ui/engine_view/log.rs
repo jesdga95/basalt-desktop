@@ -65,16 +65,18 @@ impl Desktop {
                 }
             },
         );
-        let copy = pages::tool("Copy", Some("copy")).h(px(32.)).px(px(9.)).id("log-copy").cursor_pointer().on_click(
-            cx.listener(|ui, _, w, cx| {
+        let copy = pages::tool("Copy", Some("copy"))
+            .h(px(32.))
+            .px(px(9.))
+            .measure("log-copy", cx)
+            .id("log-copy")
+            .cursor_pointer()
+            .on_click(cx.listener(|ui, _, _, cx| {
                 let text = filtered(&ui.s).iter().map(|(v, _)| text(&v["text"])).collect::<Vec<_>>().join("\n");
                 if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    ui.s.notice = "Copied.".into();
-                    ui.sync(w, cx)
+                    ui.copy_text(text, "Copied.", cx);
                 }
-            }),
-        );
+            }));
         let toolbar = row()
             .gap(px(10.))
             .flex_wrap()

@@ -7,11 +7,11 @@ use super::{
 use basalt_desktop::sharing::{base, examples, mask};
 
 fn copy(cx: &Cx, id: impl Into<ElementId>, view: Div, value: String) -> Stateful<Div> {
+    let id = id.into();
+    let view = if let ElementId::Name(name) = &id { view.measure(name.clone(), cx) } else { view };
     view.id(id).cursor_pointer().tooltip(|_, cx| cx.new(|_| Tip("Copy".into())).into()).on_click(cx.listener(
-        move |ui, _, w, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-            ui.s.notice = "Copied.".into();
-            ui.sync(w, cx);
+        move |ui, _, _, cx| {
+            ui.copy_text(value.clone(), "Copied.", cx);
         },
     ))
 }

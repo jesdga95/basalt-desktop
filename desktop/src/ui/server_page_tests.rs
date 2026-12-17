@@ -622,3 +622,96 @@ fn running_with_unknown_reclaim_never_presents_failed_context_limits(cx: &mut Te
     }
     cx.update(|_, app| assert!(view.read(app).s.outbox.is_empty()));
 }
+
+#[gpui::test]
+fn consecutive_copies_restart_the_toast_timer(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Settings);
+    win.simulate_resize(size(px(1280.), px(800.)));
+
+    let click = |win: &mut VisualTestContext, id: &'static str| {
+        let pos = win.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).center();
+        win.simulate_click(pos, Default::default());
+        win.run_until_parked();
+    };
+
+    // API Sharing
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server_tab = super::ServerTab::Api;
+            ui.s.cache.insert(
+                "/m/v1/share".into(),
+                json!({"share_api":true,"share_port":8080,"addresses":[{"address":"127.0.0.1"}]}),
+            );
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    click(win, "copy-openai");
+    win.update(|_, app| {
+        assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "http://127.0.0.1:8080/v1");
+        assert_eq!(view.read(app).s.notice, "Copied.");
+    });
+    win.background_executor.advance_clock(std::time::Duration::from_millis(2000));
+    win.run_until_parked();
+    click(win, "copy-anthropic");
+    win.update(|_, app| {
+        assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "http://127.0.0.1:8080");
+        assert_eq!(view.read(app).s.notice, "Copied.");
+    });
+    win.background_executor.advance_clock(std::time::Duration::from_millis(1000));
+    win.run_until_parked();
+    win.update(|_, app| assert_eq!(view.read(app).s.notice, "Copied."));
+    win.background_executor.advance_clock(std::time::Duration::from_millis(1501));
+    win.run_until_parked();
+    win.update(|_, app| assert!(view.read(app).s.notice.is_empty()));
+
+    // Engine Log
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.page = Page::Engine;
+            ui.s.server_tab = super::ServerTab::Log;
+            ui.s.logs = vec![json!({"source":"engine","text":"Line 1"})].into();
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    click(win, "log-copy");
+    win.update(|_, app| {
+        assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "Line 1");
+        assert_eq!(view.read(app).s.notice, "Copied.");
+    });
+    win.background_executor.advance_clock(std::time::Duration::from_millis(2000));
+    win.run_until_parked();
+    click(win, "log-copy");
+    win.background_executor.advance_clock(std::time::Duration::from_millis(1000));
+    win.run_until_parked();
+    win.update(|_, app| assert_eq!(view.read(app).s.notice, "Copied."));
+    win.background_executor.advance_clock(std::time::Duration::from_millis(1501));
+    win.run_until_parked();
+    win.update(|_, app| assert!(view.read(app).s.notice.is_empty()));
+
+    // Config Editor
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server_tab = super::ServerTab::Config;
+            ui.s.config = json!({"text":"{}","path":"/etc/basalt/basalt_config.json"});
+            ui.s.discard_settings_draft();
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    click(win, "settings-copy");
+    win.update(|_, app| {
+        assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "/etc/basalt/basalt_config.json");
+        assert_eq!(view.read(app).s.notice, "Copied the path.");
+    });
+    win.background_executor.advance_clock(std::time::Duration::from_millis(2000));
+    win.run_until_parked();
+    click(win, "settings-copy");
+    win.background_executor.advance_clock(std::time::Duration::from_millis(1000));
+    win.run_until_parked();
+    win.update(|_, app| assert_eq!(view.read(app).s.notice, "Copied the path."));
+    win.background_executor.advance_clock(std::time::Duration::from_millis(1501));
+    win.run_until_parked();
+    win.update(|_, app| assert!(view.read(app).s.notice.is_empty()));
+}

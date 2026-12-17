@@ -257,10 +257,8 @@ impl Desktop {
                         let hint = SharedString::from(format!("Copy path · {path}"));
                         move |_, cx| cx.new(|_| Tip(hint.clone())).into()
                     })
-                    .on_click(cx.listener(move |ui, _, w, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                        ui.s.notice = "Copied the path.".into();
-                        ui.sync(w, cx);
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.copy_text(path.clone(), "Copied the path.", cx);
                     })),
             )
             .when(!viewing, |d| {
