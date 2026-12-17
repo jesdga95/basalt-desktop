@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use std::path::Path;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
-use upgrade::USER_SYSTEMD;
+use upgrade::{USER_SYSTEMD, WINDOWS_PRINCIPAL};
 const DETECT: &str = "Detect the system";
 const FIND: &str = "Find the bundled Manager";
 const LINUX: [&str; 9] = [
@@ -48,9 +48,11 @@ const CREATE_DIR: &str =
     r#"$d = Join-Path $env:LOCALAPPDATA 'Basalt\Manager'; New-Item -ItemType Directory -Force $d | Out-Null; $d"#;
 const CHECK_FILE: &str =
     r#"(Get-FileHash -Algorithm SHA256 (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.new')).Hash"#;
+/// Starts at boot, so the Manager runs while nobody is signed in.
 const START_TASK: &str = r#"$ErrorActionPreference='Stop';
+@PRINCIPAL@;
 $a=New-ScheduledTaskAction -Execute (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe') -Argument 'serve';
-Register-ScheduledTask -TaskName 'Basalt Manager' -Action $a -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null;
+Register-ScheduledTask -TaskName 'Basalt Manager' -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $principal -Force | Out-Null;
 Start-ScheduledTask -TaskName 'Basalt Manager'"#;
 /// Prints the installed Manager's `--version` when its task exists, else nothing. The task's own settings are the
 /// user's: a working install is never replaced for them.
@@ -262,7 +264,7 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
                 Ok(_) => "enabled".into(),
                 Err(e) => format!("Not enabled ({e}). The Manager stops when you log out."),
             },
-            "Start the task" => t.run(START_TASK, true).await?,
+            "Start the task" => t.run(&START_TASK.replace("@PRINCIPAL@", WINDOWS_PRINCIPAL), true).await?,
             "Pair" => {
                 let script = if win {
                     format!(

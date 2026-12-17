@@ -103,6 +103,8 @@ async fn hello(remote: &Remote) -> Result<V> {
 }
 
 /// systemd's user manager needs XDG_RUNTIME_DIR, which SSH sessions on hosts without pam_systemd lack.
+/// A scheduled task for this user that runs whether or not they are signed in (S4U), with no stored password.
+pub(super) const WINDOWS_PRINCIPAL: &str = "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType S4U";
 pub(super) const USER_SYSTEMD: &str = r#"export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}""#;
 
 /// Refuse a Manager that this Desktop cannot talk to yet, without starting its update.
@@ -340,7 +342,11 @@ impl Target<'_> {
         let path = if win { format!("/{}/{name}.exe", dir.replace('\\', "/")) } else { format!("{dir}/{name}") };
         self.upload(&bin, &path).await?;
         let script = if win {
-            WINDOWS_UPGRADE.replace("@ID@", &id).replace("@HASH@", sha).replace("@FROM@", &from.to_string())
+            WINDOWS_UPGRADE
+                .replace("@PRINCIPAL@", WINDOWS_PRINCIPAL)
+                .replace("@ID@", &id)
+                .replace("@HASH@", sha)
+                .replace("@FROM@", &from.to_string())
         } else {
             linux_upgrade(&name, sha, from)
         };
@@ -383,11 +389,12 @@ exit "$status""#
 // Start-ScheduledTask returns before the task runs, so wait for a result other than "not yet run" (0x41303) or
 // "running" (0x41301), with a deadline.
 const WINDOWS_UPGRADE: &str = r#"$ErrorActionPreference='Stop'
+@PRINCIPAL@
 $exe = Join-Path $env:LOCALAPPDATA 'Basalt\Manager\upgrade-@ID@.exe'
 $name = 'Basalt Upgrade @ID@'
 if ((Get-FileHash -Algorithm SHA256 $exe).Hash -ne '@HASH@') { throw 'The uploaded Manager failed the checksum check.' }
 $action = New-ScheduledTaskAction -Execute $exe -Argument 'upgrade @FROM@'
-Register-ScheduledTask -TaskName $name -Action $action | Out-Null
+Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
 $result = $null
 try {
     Start-ScheduledTask -TaskName $name
@@ -413,6 +420,19 @@ if ($result -ne 0) { throw "The new Manager did not start (code $result)." }"#;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_windows_tasks_run_as_this_user_without_a_signed_in_session() {
+        assert!(WINDOWS_PRINCIPAL.ends_with("-LogonType S4U"));
+        for script in [WINDOWS_UPGRADE, super::super::START_TASK] {
+            let registers: Vec<_> = script.lines().filter(|l| l.contains("Register-ScheduledTask")).collect();
+            assert_eq!(registers.len(), 1);
+            assert!(registers[0].contains("-Principal $principal"), "{registers:?}");
+            assert!(script.contains("@PRINCIPAL@"));
+        }
+        assert!(super::super::START_TASK.contains("-AtStartup"));
+        assert!(!super::super::START_TASK.contains("-AtLogOn"));
+    }
 
     #[test]
     fn older_protocols_update_first_and_only_newer_ones_block() {
