@@ -147,7 +147,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path().to_path_buf());
         let devices = Devices::load(&paths, "owner".into()).unwrap();
-        let (token, id) = devices.add("Jay's laptop").unwrap();
+        let (token, id) = devices.add("Alex's laptop").unwrap();
         assert!(devices.check(&token));
         assert!(!devices.check("nope"));
         let reloaded = Devices::load(&paths, "owner".into()).unwrap();

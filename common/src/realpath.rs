@@ -167,14 +167,14 @@ mod tests {
     #[test]
     fn verbatim_drive_and_unc_paths_become_plain() {
         let p = |s: &str| plain_str(s);
-        assert_eq!(p(r"\\?\C:\Users\jdga\Documents").as_deref(), Some(r"C:\Users\jdga\Documents"));
+        assert_eq!(p(r"\\?\C:\Users\alex\Documents").as_deref(), Some(r"C:\Users\alex\Documents"));
         assert_eq!(p(r"\\?\C:\").as_deref(), Some(r"C:\"));
         assert_eq!(p(r"\\?\z:\a b\c").as_deref(), Some(r"z:\a b\c"));
         assert_eq!(p(r"\\?\UNC\server\share\x").as_deref(), Some(r"\\server\share\x"));
         assert_eq!(p(r"\\?\UNC\server\share").as_deref(), Some(r"\\server\share"));
         // not verbatim, or not a form with a plain twin
         assert_eq!(p(r"C:\Users"), None);
-        assert_eq!(p("/home/jay"), None);
+        assert_eq!(p("/home/user"), None);
         assert_eq!(p(r"\\?\Volume{1234}\x"), None);
         assert_eq!(p(r"\\?\C:"), None);
         assert_eq!(p(r"\\.\C:\x"), None);
@@ -213,9 +213,9 @@ mod tests {
     #[test]
     fn real_path_answers_plain_on_windows_only() {
         let d = tempfile::tempdir().unwrap();
-        let verbatim = |_: &Path| Ok(PathBuf::from(r"\\?\C:\Users\jdga\Documents"));
-        assert_eq!(real_path_with(d.path(), verbatim, true).unwrap(), PathBuf::from(r"C:\Users\jdga\Documents"));
-        assert_eq!(real_path_with(d.path(), verbatim, false).unwrap(), PathBuf::from(r"\\?\C:\Users\jdga\Documents"));
+        let verbatim = |_: &Path| Ok(PathBuf::from(r"\\?\C:\Users\alex\Documents"));
+        assert_eq!(real_path_with(d.path(), verbatim, true).unwrap(), PathBuf::from(r"C:\Users\alex\Documents"));
+        assert_eq!(real_path_with(d.path(), verbatim, false).unwrap(), PathBuf::from(r"\\?\C:\Users\alex\Documents"));
         let odd = |_: &Path| Ok(PathBuf::from(r"\\?\C:\a\nul"));
         assert_eq!(real_path_with(d.path(), odd, true).unwrap(), PathBuf::from(r"\\?\C:\a\nul"));
     }

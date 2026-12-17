@@ -66,7 +66,7 @@ pub fn boxes(machines: &V) -> Vec<String> {
     names
 }
 
-/// "this computer and jay": where Basalt is removed from.
+/// "this computer and box": where Basalt is removed from.
 pub fn places(machines: &V) -> String {
     let mut all = vec!["this computer".to_owned()];
     all.extend(boxes(machines));
@@ -394,9 +394,9 @@ mod tests {
                 {"id":"l","name":"desk","kind":"local","reachable":true,
                  "parts":{"engine":1.0e9,"caches":1.9e9,"models":52.9e9,"manager":0.05e9},
                  "model_dirs":[{"path":"D:\\Models","own":false,"others":true}]},
-                {"id":"b","name":"jay","kind":"ssh","reachable":true,
+                {"id":"b","name":"box","kind":"ssh","reachable":true,
                  "parts":{"engine":2.0e9,"caches":2.5e9,"models":34.4e9,"manager":0.013e9},
-                 "model_dirs":[{"path":"/home/jay/.local/share/basalt-manager/models","own":true,"others":false}]}
+                 "model_dirs":[{"path":"/home/user/.local/share/basalt-manager/models","own":true,"others":false}]}
             ],
             "app": {"bytes": 47.4e6, "chats": 84e6, "chats_dir": "/home/me/.local/share/Basalt Desktop/chats"},
         })
@@ -404,12 +404,12 @@ mod tests {
 
     #[test]
     fn the_sentence_names_every_paired_box_once() {
-        let m = json!([{"kind":"local","name":"desk"},{"kind":"ssh","name":"jay"},{"kind":"lan","name":"lab"},
-                       {"kind":"lan","name":"jay"}]);
-        assert_eq!(places(&m), "this computer, jay and lab");
-        assert!(summary(&m).ends_with("Basalt's app data, on this computer, jay and lab."));
+        let m = json!([{"kind":"local","name":"desk"},{"kind":"ssh","name":"box"},{"kind":"lan","name":"lab"},
+                       {"kind":"lan","name":"box"}]);
+        assert_eq!(places(&m), "this computer, box and lab");
+        assert!(summary(&m).ends_with("Basalt's app data, on this computer, box and lab."));
         assert_eq!(places(&json!([{"kind":"local","name":"desk"}])), "this computer");
-        assert_eq!(places(&json!([{"kind":"ssh","name":"jay"}])), "this computer and jay");
+        assert_eq!(places(&json!([{"kind":"ssh","name":"box"}])), "this computer and box");
     }
 
     #[test]
@@ -447,7 +447,7 @@ mod tests {
         };
         assert_eq!(
             kept(&p, false, true),
-            [models(&["D:\\Models", "/home/jay/.local/share/basalt-manager/models on jay"])]
+            [models(&["D:\\Models", "/home/user/.local/share/basalt-manager/models on box"])]
         );
         // with models removed, a picked folder still holds what Basalt did not download
         let others = Kept { title: "Other models kept", icon: "cube", paths: vec!["D:\\Models".into()] };
@@ -463,12 +463,12 @@ mod tests {
     #[test]
     fn the_title_never_says_removed_while_a_machine_has_it() {
         assert_eq!(done_title(&json!({"problems":[]})), "Basalt is removed");
-        let away = json!({"problems":[{"kind":"unreachable","machine":"b","name":"jay","remote":true}]});
-        assert_eq!(done_title(&away), "Removed, except on jay");
-        let two = json!({"problems":[{"kind":"unreachable","name":"jay","remote":true},
+        let away = json!({"problems":[{"kind":"unreachable","machine":"b","name":"box","remote":true}]});
+        assert_eq!(done_title(&away), "Removed, except on box");
+        let two = json!({"problems":[{"kind":"unreachable","name":"box","remote":true},
                                      {"kind":"in_use","name":"lab","remote":true,"part":"caches"},
-                                     {"kind":"failed","name":"jay","remote":true,"part":"engine","error":"x"}]});
-        assert_eq!(done_title(&two), "Removed, except on jay and lab");
+                                     {"kind":"failed","name":"box","remote":true,"part":"engine","error":"x"}]});
+        assert_eq!(done_title(&two), "Removed, except on box and lab");
         let here = json!({"problems":[{"kind":"in_use","machine":"l","name":"desk","remote":false,"part":"engine"}]});
         assert_eq!(done_title(&here), "Removed, except files in use");
         let failed = json!({"problems":[{"kind":"failed","machine":"","name":"","part":"","error":"denied"}]});
@@ -479,12 +479,12 @@ mod tests {
     fn problems_are_one_row_each() {
         let row =
             |title: &str, detail: &str, commands| Problem { title: title.into(), detail: detail.into(), commands };
-        let r = json!({"problems":[{"kind":"unreachable","machine":"b","name":"jay","os":"linux","root":""}]});
-        assert_eq!(problems(&r), [row("jay did not answer", "Basalt is still installed there", true)]);
+        let r = json!({"problems":[{"kind":"unreachable","machine":"b","name":"box","os":"linux","root":""}]});
+        assert_eq!(problems(&r), [row("box did not answer", "Basalt is still installed there", true)]);
         let r = json!({"problems":[{"kind":"in_use","machine":"l","name":"desk","part":"engine","program":"basalt.exe","pid":8124}]});
         assert_eq!(problems(&r), [row("Engine files in use", "basalt.exe (process 8124) has them open", false)]);
-        let r = json!({"problems":[{"kind":"in_use","machine":"b","name":"jay","remote":true,"part":"caches"}]});
-        assert_eq!(problems(&r), [row("Cache files in use on jay", "A program has them open", false)]);
+        let r = json!({"problems":[{"kind":"in_use","machine":"b","name":"box","remote":true,"part":"caches"}]});
+        assert_eq!(problems(&r), [row("Cache files in use on box", "A program has them open", false)]);
         let r = json!({"problems":[{"kind":"unreachable","name":"a"},{"kind":"unreachable","name":"b"},
                                    {"kind":"failed","name":"","part":"","error":"Access is denied."}]});
         assert_eq!(
@@ -511,8 +511,8 @@ mod tests {
         assert!(win.contains("Get-ChildItem $d -Exclude models"));
         let both = commands("", "", true);
         assert!(both.starts_with("# Linux\n") && both.contains("# Windows (PowerShell)\n"));
-        let r = json!({"problems":[{"kind":"unreachable","name":"jay","os":"linux","root":"/home/jay/.local/share/basalt-manager"}]});
-        assert!(copy_text(&r, true).starts_with("# jay\nsystemctl"));
+        let r = json!({"problems":[{"kind":"unreachable","name":"box","os":"linux","root":"/home/user/.local/share/basalt-manager"}]});
+        assert!(copy_text(&r, true).starts_with("# box\nsystemctl"));
     }
 
     #[test]
@@ -553,10 +553,10 @@ mod tests {
         assert!(s.outbox.is_empty());
         s.receive(json!({"event":"remove:progress","data":{"step":"Clearing the caches","done":5,"total":10}}));
         assert_eq!(s.uninstall.progress["done"], 5);
-        let away = json!([{"kind":"unreachable","machine":"b","name":"jay","remote":true}]);
+        let away = json!([{"kind":"unreachable","machine":"b","name":"box","remote":true}]);
         s.receive(json!({"id":run["id"],"reply":{"ok":true,"value":{"freed":4e9,"problems":away}}}));
         assert_eq!(s.uninstall.phase, Phase::Done);
-        assert_eq!(done_title(&s.uninstall.result), "Removed, except on jay");
+        assert_eq!(done_title(&s.uninstall.result), "Removed, except on box");
         s.retry_uninstall();
         let again = s.outbox.pop().unwrap();
         assert_eq!(again["args"][0]["only"], json!(["b"]));

@@ -352,8 +352,8 @@ mod tests {
             used,
         };
         let saved = vec![
-            folder("f_old", r"\\?\C:\Users\jdga\Documents", &["git status"], 5),
-            folder("f_new", r"C:\Users\jdga\Documents", &["cargo test", "git status"], 9),
+            folder("f_old", r"\\?\C:\Users\alex\Documents", &["git status"], 5),
+            folder("f_new", r"C:\Users\alex\Documents", &["cargo test", "git status"], 9),
             folder("f_net", r"\\?\UNC\srv\share\x", &[], 1),
             folder("f_odd", r"\\?\C:\a\nul", &[], 2),
         ];
@@ -362,7 +362,7 @@ mod tests {
         got.sort_by_key(|f| f.id.clone());
         assert_eq!(got.len(), 3);
         let docs = got.iter().find(|f| f.id == "f_new").unwrap();
-        assert_eq!(docs.path, PathBuf::from(r"C:\Users\jdga\Documents"));
+        assert_eq!(docs.path, PathBuf::from(r"C:\Users\alex\Documents"));
         assert_eq!(docs.allow, vec!["git status".to_string(), "cargo test".to_string()]);
         assert_eq!(got.iter().find(|f| f.id == "f_net").unwrap().path, PathBuf::from(r"\\srv\share\x"));
         assert_eq!(got.iter().find(|f| f.id == "f_odd").unwrap().path, PathBuf::from(r"\\?\C:\a\nul"));

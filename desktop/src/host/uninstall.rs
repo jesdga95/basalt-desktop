@@ -349,7 +349,7 @@ mod tests {
         let (host, _events) = host(&p);
         // nothing listens on this port
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let m = json!({"name":"jay","kind":"lan","host":"127.0.0.1","port":free,"fingerprint":"ab".repeat(32),
+        let m = json!({"name":"box","kind":"lan","host":"127.0.0.1","port":free,"fingerprint":"ab".repeat(32),
                        "token":"t"});
         let m = host.store.lock().await.add(m).unwrap();
         let plan = host.removal_plan().await.unwrap();
@@ -357,7 +357,7 @@ mod tests {
         let r = host.removal_run(&json!({"models":false,"chats":false,"plan":plan})).await.unwrap();
         assert_eq!(r["problems"][0]["kind"], "unreachable");
         assert_eq!(r["problems"][0]["machine"], m["id"]);
-        assert_eq!(r["problems"][0]["name"], "jay");
+        assert_eq!(r["problems"][0]["name"], "box");
         host.removal_quit(&json!({"chats":false})).await.unwrap();
         assert!(host.store.lock().await.token(text(&m["id"])).is_err(), "the token left the keychain");
     }

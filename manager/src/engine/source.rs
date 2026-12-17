@@ -634,13 +634,13 @@ mod tests {
             "schema": 1, "ok": false,
             "python": {"version": "3.12.14", "executable": "/home/u/engines/v1/.venv/bin/python"},
             "cuda": {"cublas": {"found": true, "path": "/home/u/data/cuda/13.1.0.3/libcublas.so.13", "version": "13.1.0"}},
-            "disk": {"path": "/mnt/nvme/models", "free_bytes": 37580963840u64, "total_bytes": 1u64 << 40},
+            "disk": {"path": "/data/models", "free_bytes": 37580963840u64, "total_bytes": 1u64 << 40},
             "checks": [
                 {"id": "cublas", "status": "ok", "message": "cuBLAS 13.1.0 (/home/u/data/cuda/13.1.0.3/libcublas.so.13)"},
                 {"id": "python", "status": "ok", "message": "Python 3.12.14 (/home/u/engines/v1/.venv/bin/python) with the packages uv.lock pins"},
-                {"id": "model", "status": "ok", "message": "model: /mnt/nvme/models/qwen4-35b-a3b.basalt"},
+                {"id": "model", "status": "ok", "message": "model: /data/models/qwen4-35b-a3b.basalt"},
                 {"id": "port", "status": "ok", "message": "port 8080 on 0.0.0.0: this server"},
-                {"id": "disk", "status": "warn", "message": "disk: 5.0 GiB free for /mnt/nvme/models: a model pack is tens of GiB, so free space or choose another folder"},
+                {"id": "disk", "status": "warn", "message": "disk: 5.0 GiB free for /data/models: a model pack is tens of GiB, so free space or choose another folder"},
                 {"id": "web_port", "status": "fail", "message": "port 9 is in use (--web-port N)"}
             ]
         })
@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(at("Python").detail, "/home/u/engines/v1/.venv/bin/python");
         assert_eq!(
             (at("Model").value.as_str(), at("Model").detail.as_str()),
-            ("qwen4-35b-a3b.basalt", "/mnt/nvme/models/qwen4-35b-a3b.basalt")
+            ("qwen4-35b-a3b.basalt", "/data/models/qwen4-35b-a3b.basalt")
         );
         assert_eq!(at("Port 8080 on 0.0.0.0").value, "this server");
         assert_eq!(at("Port 8080 on 0.0.0.0").level, "ok");

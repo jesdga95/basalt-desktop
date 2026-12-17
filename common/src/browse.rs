@@ -654,15 +654,15 @@ mod tests {
             raw("overlay", "/var/lib/docker/overlay2/x/merged", 500 << 30),
             raw("squashfs", "/snap/core/1", 100 << 20),
             raw("vfat", "/boot/efi", 1 << 30),
-            raw("ext4", "/mnt/nvme", 2 << 40),
-            raw("ext4", "/mnt/nvme", 2 << 40),
+            raw("ext4", "/data", 2 << 40),
+            raw("ext4", "/data", 2 << 40),
             raw("proc", "/proc", 0),
             raw("xfs", "/run/media/usb", 64 << 30),
         ]);
         let labels: Vec<(&str, &Path)> = disks.iter().map(|d| (d.label.as_str(), d.mount.as_path())).collect();
         assert_eq!(
             labels,
-            [("System", Path::new("/")), ("nvme", Path::new("/mnt/nvme")), ("usb", Path::new("/run/media/usb"))]
+            [("System", Path::new("/")), ("data", Path::new("/data")), ("usb", Path::new("/run/media/usb"))]
         );
     }
 

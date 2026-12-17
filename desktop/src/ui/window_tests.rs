@@ -1265,7 +1265,7 @@ fn a_machine_whose_token_is_gone_offers_pairing_again_and_removal(cx: &mut TestA
     assert_eq!(saved["machines"].as_array().unwrap().len(), 1);
 }
 
-/// Jay's idle-sleep for every model: the engine card sits under the answer and Save to config rewrites the engine
+/// The idle-sleep for every model: the engine card sits under the answer and Save to config rewrites the engine
 /// block alone, its keys in their order with the new one last; the comment line, the models list and the server block
 /// keep every byte.
 #[gpui::test]
