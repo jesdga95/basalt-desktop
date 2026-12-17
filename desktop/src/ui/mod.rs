@@ -555,6 +555,9 @@ impl Render for Desktop {
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
             w.request_animation_frame();
         }
+        if self.s.page == Page::Settings && self.s.tab() == ServerTab::About && self.s.update_waiting() {
+            w.request_animation_frame();
+        }
         let shell = self.s.page.shell();
         let body = if shell { self.shell(w, cx) } else { self.welcome(w, cx) };
         // Pages with a top bar carry the caption buttons in it; the others get a standalone strip.

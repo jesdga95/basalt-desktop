@@ -50,6 +50,10 @@ struct Connection {
     checked: bool,
 }
 struct Host {
+    /// This host, for tasks that outlive the request that started them.
+    this: std::sync::Weak<Host>,
+    /// Machines whose Manager is being updated (ssh/upgrade.rs).
+    upgrading: std::sync::Mutex<std::collections::HashSet<String>>,
     updates: Updates,
     out: Events,
     name: String,
@@ -103,7 +107,7 @@ impl Host {
         }
         let remote = Arc::new(Remote::new(ep)?);
         if check {
-            ssh::upgrade::synchronize(self, &m, &remote).await?;
+            ssh::upgrade::negotiate(self, &m, &remote).await?;
         }
         *conn = Some(Connection { remote: remote.clone(), tunnel, checked: check });
         Ok(remote)
@@ -207,8 +211,11 @@ impl Host {
                 Err(e) => Err(e),
             };
             if let Err(e) = result {
-                if push(&self.out, "stream:status", json!({"state":"reconnecting","error":message(&e)})).await.is_err()
-                {
+                // A Manager update restarts the service: the sidebar says so, and the stream simply reconnects.
+                let id = self.store.lock().await.current()["id"].clone();
+                let updating = self.upgrading.lock().unwrap().contains(text(&id));
+                let error = if updating { String::new() } else { message(&e) };
+                if push(&self.out, "stream:status", json!({"state":"reconnecting","error":error})).await.is_err() {
                     return;
                 }
                 // a machine whose token is gone stays unreachable until it is paired again
@@ -362,11 +369,14 @@ impl Session {
         let (out, events) = async_channel::bounded(256);
         let store = vault::Store::new(&profile, vault)?;
         let updates = Updates::default();
-        let host = Arc::new(Host {
+        let name = sysinfo::System::host_name()?;
+        let host = Arc::new_cyclic(|this| Host {
+            this: this.clone(),
+            upgrading: Default::default(),
             updates: updates.clone(),
             out,
             profile,
-            name: sysinfo::System::host_name()?,
+            name,
             agent: Mutex::default(),
             local: Mutex::default(),
             local_manager: Default::default(),

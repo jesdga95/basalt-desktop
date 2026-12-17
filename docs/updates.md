@@ -21,21 +21,27 @@ The Agent and local Manager launched by Desktop come from the same build. Engine
 Use Engine → Versions to change the engine separately.
 
 An SSH Manager is a persistent service. Closing Desktop can leave it and its engine running. When connecting to the
-machine, Desktop checks its pinned certificate, product, protocol and version. Desktop uploads the bundled Manager
-over SSH only for an older version with an idle engine. Listing machines and using a LAN connection do not upgrade it.
-The remote worker checks the service, reserves an idle Manager and keeps a backup before replacing the executable.
-It tests the original certificate and an authenticated request after startup, and attempts to restore the backup on
-failure. Existing settings and device pairings stay in the same folder.
+machine, Desktop checks its pinned certificate, product, protocol and version, then connects. An older Manager,
+including one that speaks an older protocol, is updated beside the connection: the sidebar shows "Updating Manager"
+while the bundled Manager uploads over SSH and replaces it. A Manager whose engine is running is not stopped: the
+sidebar shows "Stop engine to update Manager" and Desktop tries again every 15 seconds until it is idle. Listing
+machines and using a LAN connection do not update it.
 
-If the machine is busy, finish its work and reconnect. A compatible newer Manager stays in place. For a manually
-managed LAN installation or a development build without the reservation route, install the matching Manager on the
-host while idle. An unsupported protocol blocks the connection. Do not delete the pairing to fix a version mismatch.
+The remote worker runs as its own transient user unit (or scheduled task on Windows), so a dropped SSH session neither
+stops it nor deletes the binary it installs. It checks the service, reserves an idle Manager and keeps a backup before
+replacing the executable. It tests the original certificate and an authenticated request after startup, and restores
+the backup on failure. A failed restore reports both errors. Existing settings and device pairings stay in the same
+folder.
+
+A Manager newer than Desktop stays in place. One speaking a newer protocol blocks the connection until Desktop is
+updated. Adding a machine again over SSH keeps a complete install and repairs anything less: a missing service, a
+leftover file at the binary's path or a binary that does not run. Do not delete the pairing to fix a version mismatch.
 
 ## Maintainer checklist
 
-1. Keep the Desktop, Agent and Manager workspace versions together. Protocol 1 changes must be additive. Keep
-   previous clients working on shared machines. A breaking change needs a compatible transition release before
-   changing the protocol. Keep data changes readable by the previous Manager for rollback.
+1. Keep the Desktop, Agent and Manager workspace versions together. A protocol bump is allowed: Desktop updates
+   older Managers in place. Keep the update contract in docs/protocol.md stable across protocols, and keep data
+   changes readable by the previous Manager for rollback.
 2. Before the first release, confirm ownership of the private key matching `keys/release.pub`. If unavailable, use
    `cargo run --locked -p basalt-sign -- keygen /secure/path/release` outside the checkout and commit only the public
    key before distributing Desktop. Back up the private key offline. Changing the public key after release requires

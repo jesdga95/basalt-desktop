@@ -2,6 +2,13 @@
 
 Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same protocol on 127.0.0.1.
 
+## Updates
+
+Desktop updates any Manager with an older version, also one with an older `protocol`, and refuses only a newer
+protocol. The update needs three routes from the running Manager, which keep their shape across every protocol:
+`GET /m/v1/hello` (`product`, `version`, `protocol`, `os`, `arch`), `GET /m/v1/server` (`state`, `pid`) and
+`POST /m/v1/upgrade/reserve`. The staged binary's `upgrade <from>` command exits 75 when the Manager is in use.
+
 ## Transport
 
 - HTTPS on port 7443 with the Manager's self-signed certificate. The app pins the certificate by the SHA-256 of its DER

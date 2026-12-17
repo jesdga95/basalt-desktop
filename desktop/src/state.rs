@@ -87,6 +87,8 @@ pub struct State {
     pub removal: Option<crate::preferences::Removal>,
     pub uninstall: crate::uninstall::Uninstall,
     pub update: V,
+    /// The last `manager:update` of a machine whose Manager is updating or waiting to update.
+    pub manager_update: V,
     pub manual_updates: bool,
     /// The app should end after removal or handing off a verified update.
     pub quit: bool,
@@ -210,7 +212,7 @@ impl State {
             }
             "stream:message" => self.stream(v),
             "agent:event" => self.agent_event(v),
-            "manager:update" if v["id"] == self.machine["id"] => self.notice = text(&v["message"]).into(),
+            "manager:update" => self.manager_update(v),
             "update" => self.update = v.clone(),
             "pair:progress" => self.setup.report(v),
             "remove:progress" => self.uninstall_progress(v),

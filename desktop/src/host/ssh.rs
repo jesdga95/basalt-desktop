@@ -5,6 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use std::path::Path;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
+use upgrade::USER_SYSTEMD;
 const DETECT: &str = "Detect the system";
 const FIND: &str = "Find the bundled Manager";
 const LINUX: [&str; 9] = [
@@ -41,7 +42,7 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 EOF
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+@USER_SYSTEMD@
 systemctl --user daemon-reload && systemctl --user enable basalt-manager && systemctl --user restart basalt-manager"#;
 const CREATE_DIR: &str =
     r#"$d = Join-Path $env:LOCALAPPDATA 'Basalt\Manager'; New-Item -ItemType Directory -Force $d | Out-Null; $d"#;
@@ -51,6 +52,40 @@ const START_TASK: &str = r#"$ErrorActionPreference='Stop';
 $a=New-ScheduledTaskAction -Execute (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe') -Argument 'serve';
 Register-ScheduledTask -TaskName 'Basalt Manager' -Action $a -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null;
 Start-ScheduledTask -TaskName 'Basalt Manager'"#;
+/// Prints the installed Manager's `--version` when its task runs the installed binary, else nothing.
+const PROBE_TASK: &str = r#"$e = Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe'
+$t = Get-ScheduledTask -TaskName 'Basalt Manager' -ErrorAction SilentlyContinue
+if ($t -and $t.Actions[0].Execute -eq $e -and (Test-Path -LiteralPath $e -PathType Leaf)) {
+    try { & $e --version } catch {}
+}"#;
+const START_EXISTING_TASK: &str = r#"$ErrorActionPreference='Stop'
+if ((Get-ScheduledTask -TaskName 'Basalt Manager').State -ne 'Running') {
+    Start-ScheduledTask -TaskName 'Basalt Manager'
+}"#;
+/// Stop a running task first: Windows cannot replace a running executable.
+const INSTALL_WINDOWS: &str = r#"$ErrorActionPreference='Stop'
+$d = Join-Path $env:LOCALAPPDATA 'Basalt\Manager'
+if (Get-ScheduledTask -TaskName 'Basalt Manager' -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName 'Basalt Manager'
+    Start-Sleep -Seconds 1
+}
+Move-Item -Force -LiteralPath (Join-Path $d '@STAGED@') -Destination (Join-Path $d 'basalt-manager.exe')"#;
+/// Prints the installed Manager's `--version` when the unit runs the installed binary, else nothing.
+fn linux_probe() -> String {
+    format!(
+        "u=~/.config/systemd/user/basalt-manager.service; b=~/{DIR}/basalt-manager; \
+         if grep -qx 'ExecStart=%h/{DIR}/basalt-manager serve' \"$u\" 2>/dev/null && test -f \"$b\" -a -x \"$b\"; \
+         then \"$b\" --version 2>/dev/null || true; fi"
+    )
+}
+/// An atomic rename over whatever an earlier attempt left at the target path.
+fn linux_install(staged: &str) -> String {
+    format!("cd ~/{DIR} && chmod 700 {staged} && mv -fT {staged} basalt-manager")
+}
+/// The installed version from a probe's output: a complete install the app keeps and updates in place.
+fn installed(probe: &str) -> Option<semver::Version> {
+    semver::Version::parse(probe.trim().strip_prefix("basalt-manager ")?).ok()
+}
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -158,16 +193,10 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
     let win = os == "windows";
     let plan: &[&str] = if win { &WINDOWS } else { &LINUX };
     report(DETECT, true, &format!("{os} {arch}"), plan).await?;
-    // A second computer pairing to an installed Manager must not replace a live or newer binary.
-    let existing = if win {
-        t.run(
-            r#"if (Test-Path (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe')) { 'installed' }"#,
-            true,
-        )
-        .await?
-    } else {
-        t.run(&format!("if test -x ~/{DIR}/basalt-manager; then echo installed; fi"), false).await?
-    } == "installed";
+    // A complete install stays: a second computer must not replace a live or newer Manager, and an older one updates
+    // in place once paired. Anything less (no service, a leftover file, a binary that does not run) is installed again.
+    let probe = if win { t.run(PROBE_TASK, true).await? } else { t.run(&linux_probe(), false).await? };
+    let existing = installed(&probe);
     let target = format!("{os}-{arch}");
     report(FIND, false, "", &[]).await?;
     let bin = asset(&host.profile, "manager", &target).await?;
@@ -178,9 +207,15 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
     for &step in &plan[2..] {
         report(step, false, "", &[]).await?;
         let output = match step {
-            "Start the service" if existing => t.run("systemctl --user start basalt-manager.service",false).await?,
-            "Start the task" if existing => t.run("$ErrorActionPreference='Stop'; if ((Get-ScheduledTask -TaskName 'Basalt Manager').State -ne 'Running') { Start-ScheduledTask -TaskName 'Basalt Manager' }",true).await?,
-            _ if existing && step != "Pair" => "Already installed".into(),
+            "Start the service" if existing.is_some() => {
+                t.run(&format!("{USER_SYSTEMD}; systemctl --user start basalt-manager.service"), false).await?
+            }
+            "Start the task" if existing.is_some() => t.run(START_EXISTING_TASK, true).await?,
+            "Create folders" | "Upload the Manager" | "Check the upload" | "Install the Manager"
+                if let Some(version) = &existing =>
+            {
+                format!("Already installed ({version})")
+            }
             "Create folders" => {
                 dir = if win {
                     t.run(CREATE_DIR, true).await?
@@ -195,33 +230,28 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
                 dir.clone()
             }
             "Upload the Manager" => {
-                let path = if win {
-                    format!("/{}/{staged}", dir.replace('\\', "/"))
-                } else {
-                    format!("{dir}/{staged}")
-                };
+                let path =
+                    if win { format!("/{}/{staged}", dir.replace('\\', "/")) } else { format!("{dir}/{staged}") };
                 t.upload(&bin, &path).await?;
                 String::new()
             }
             "Check the upload" => {
                 let got = if win {
-                    t.run(&CHECK_FILE.replace("basalt-manager.new",&staged), true).await?
+                    t.run(&CHECK_FILE.replace("basalt-manager.new", &staged), true).await?
                 } else {
                     t.run(&format!("sha256sum ~/{DIR}/{staged}"), false).await?
                 };
-                ensure!(
-                    got.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case(sha)),
-                    "The uploaded Manager failed the checksum check."
-                );
+                if !got.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case(sha)) {
+                    if !win {
+                        let _ = t.run(&format!("rm -f ~/{DIR}/{staged}"), false).await;
+                    }
+                    bail!("The uploaded Manager failed the checksum check.");
+                }
                 "checksum matches".into()
             }
-            "Install the Manager" if win => t.run(&format!(r#"$ErrorActionPreference='Stop'; $d=Join-Path $env:LOCALAPPDATA 'Basalt\Manager'; Move-Item -LiteralPath (Join-Path $d '{staged}') -Destination (Join-Path $d 'basalt-manager.exe')"#),true).await?,
-            "Install the Manager" => {
-                let command =
-                    format!("cd ~/{DIR} && chmod 700 {staged} && ln {staged} basalt-manager && rm {staged}");
-                t.run(&command, false).await?
-            }
-            "Start the service" => t.run(SERVICE, false).await?,
+            "Install the Manager" if win => t.run(&INSTALL_WINDOWS.replace("@STAGED@", &staged), true).await?,
+            "Install the Manager" => t.run(&linux_install(&staged), false).await?,
+            "Start the service" => t.run(&SERVICE.replace("@USER_SYSTEMD@", USER_SYSTEMD), false).await?,
             "Keep it running after logout" => match t.run("loginctl enable-linger \"$USER\"", false).await {
                 Ok(_) => "enabled".into(),
                 Err(e) => format!("Not enabled ({e}). The Manager stops when you log out."),
@@ -257,4 +287,56 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
         report(step, true, &output, &[]).await?;
     }
     bail!("The installation did not pair.")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn sh(home: &Path, script: &str) -> String {
+        let o = std::process::Command::new("sh").arg("-c").arg(script).env("HOME", home).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap().trim().into()
+    }
+
+    fn executable(path: &Path, body: &str) {
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn only_a_complete_install_is_kept_and_anything_less_is_repaired() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let bin = home.join(DIR);
+        let units = home.join(".config/systemd/user");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&units).unwrap();
+        let manager = bin.join("basalt-manager");
+        let probe = || installed(&sh(home, &linux_probe()));
+        // An upload that stopped before the binary was installed: nothing to keep.
+        assert_eq!(probe(), None);
+        // A leftover that is not executable, then a binary without its service.
+        std::fs::write(&manager, b"partial").unwrap();
+        let unit = SERVICE.split("<<'EOF'\n").nth(1).unwrap().split("\nEOF").next().unwrap();
+        std::fs::write(units.join("basalt-manager.service"), unit).unwrap();
+        assert_eq!(probe(), None);
+        std::fs::remove_file(units.join("basalt-manager.service")).unwrap();
+        executable(&manager, "#!/bin/sh\necho basalt-manager 0.1.0\n");
+        assert_eq!(probe(), None);
+        // The service and a working binary: kept.
+        std::fs::write(units.join("basalt-manager.service"), unit).unwrap();
+        assert_eq!(probe(), Some(semver::Version::new(0, 1, 0)));
+        // A binary that does not run is installed again.
+        executable(&manager, "#!/bin/sh\nexit 1\n");
+        assert_eq!(probe(), None);
+        // The install replaces a leftover in one rename.
+        std::fs::set_permissions(&manager, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(bin.join("install-1.new"), b"new").unwrap();
+        sh(home, &linux_install("install-1.new"));
+        assert_eq!(std::fs::read(&manager).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&manager).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(!bin.join("install-1.new").exists());
+    }
 }

@@ -175,6 +175,7 @@ impl Desktop {
             .child(header)
             .child(nav)
             .child(history)
+            .when_some(self.manager_update_row(window, cx), Div::child)
             .when(s.update_ready(), |d| {
                 d.child(action(
                     cx,
@@ -184,6 +185,25 @@ impl Desktop {
                 ))
             })
             .child(self.machine_row(cx))
+    }
+    /// While the current machine's Manager updates: a hex loader and a short label. While it waits for the engine to
+    /// stop: what to do, opening the Engine page.
+    fn manager_update_row(&self, window: &Window, cx: &Cx) -> Option<Stateful<Div>> {
+        let line = row().flex_none().gap(px(8.)).px(px(12.)).py(px(8.));
+        match self.s.manager_updating()? {
+            "updating" => {
+                window.request_animation_frame();
+                let loader = steps::small_spinner(self.started.elapsed().as_secs_f32());
+                Some(line.child(loader).child(label("Updating Manager", 14., SOFT)).id("manager-updating"))
+            }
+            "waiting" => Some(action(
+                cx,
+                "manager-waiting",
+                line.child(label("Stop engine to update Manager", 14., SOFT).min_w_0().truncate()),
+                |s| s.go(Engine),
+            )),
+            _ => None,
+        }
     }
     fn history_row(&self, chat: &V, cx: &Cx) -> Stateful<Div> {
         let s = &self.s;

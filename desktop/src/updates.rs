@@ -1,7 +1,36 @@
 use crate::state::{State, text};
-use serde_json::json;
+use serde_json::{Value as V, json};
 
 impl State {
+    /// The sidebar line while the current machine's Manager updates ("updating") or waits for the engine to stop
+    /// ("waiting"); None otherwise.
+    pub fn manager_updating(&self) -> Option<&str> {
+        let v = &self.manager_update;
+        (!self.machine.is_null() && v["id"] == self.machine["id"]).then(|| text(&v["state"]))
+    }
+
+    pub(crate) fn manager_update(&mut self, v: &V) {
+        let current = v["id"] == self.machine["id"];
+        match text(&v["state"]) {
+            "updating" | "waiting" => self.manager_update = v.clone(),
+            state => {
+                if self.manager_update["id"] == v["id"] {
+                    self.manager_update = V::Null;
+                }
+                if current && state == "done" {
+                    self.notice = "Manager updated.".into();
+                } else if current {
+                    self.error = format!("Manager not updated. {}", text(&v["message"]));
+                }
+            }
+        }
+    }
+
+    /// Checking, downloading or restarting: About shows the hex loader.
+    pub fn update_waiting(&self) -> bool {
+        matches!(text(&self.update["state"]), "checking" | "downloading" | "restarting")
+    }
+
     pub fn update_ready(&self) -> bool {
         self.update["state"] == "ready"
     }
@@ -62,6 +91,31 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_updates_show_for_the_current_machine_only() {
+        let mut s = State::default();
+        s.machine = json!({"id":"a"});
+        let event = |id: &str, state: &str, message: &str| {
+            let data = json!({"id":id,"state":state,"message":message});
+            json!({"event":"manager:update","data":data})
+        };
+        s.receive(event("b", "waiting", ""));
+        assert_eq!(s.manager_updating(), None);
+        assert!(s.error.is_empty() && s.notice.is_empty());
+        s.receive(event("a", "waiting", ""));
+        assert_eq!(s.manager_updating(), Some("waiting"));
+        s.receive(event("a", "updating", ""));
+        assert_eq!(s.manager_updating(), Some("updating"));
+        s.receive(event("a", "done", ""));
+        assert_eq!(s.manager_updating(), None);
+        assert_eq!(s.notice, "Manager updated.");
+        s.receive(event("a", "failed", "The update took too long."));
+        assert_eq!(s.error, "Manager not updated. The update took too long.");
+        s.error.clear();
+        s.receive(event("b", "failed", "The update took too long."));
+        assert!(s.error.is_empty());
+    }
 
     #[test]
     fn explicit_restart_waits_for_work_and_handoff() {

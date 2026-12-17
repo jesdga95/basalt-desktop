@@ -112,7 +112,12 @@ impl Desktop {
             "downloading" => format!("Downloading {version} · {}%", v["percent"]),
             _ => "Desktop updates".into(),
         };
-        let mut top = row().justify_between().gap(px(12.)).py(px(12.)).child(label(detail, 14., INK));
+        let waiting = s.update_waiting();
+        let detail = row()
+            .gap(px(8.))
+            .when(waiting, |d| d.child(steps::small_spinner(self.started.elapsed().as_secs_f32())))
+            .child(label(detail, 14., INK));
+        let mut top = row().justify_between().gap(px(12.)).py(px(12.)).child(detail);
         if s.update_ready() {
             top = top.child(action(cx, "update-restart", face("Restart to update"), State::restart_updated));
         } else if matches!(status, "" | "current" | "error") {
