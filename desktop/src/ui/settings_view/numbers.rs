@@ -132,15 +132,19 @@ impl Desktop {
                     .child(label("MiB", 13., SOFT)),
             );
         }
-        body = body.child(line("In use", usage));
+        body = body.child(line("In use", usage).when(dirs.is_empty(), |d| d.border_b_0()));
         if !dirs.is_empty() {
             let paths: SharedString = dirs.iter().map(|v| text(&v["path"])).collect::<Vec<_>>().join("\n").into();
             body = body.child(
                 line("Folders", folder_groups(dirs))
+                    .border_b_0()
                     .id("settings-folders")
                     .tooltip(move |_, cx| cx.new(|_| Tip(paths.clone())).into()),
             );
         }
-        col().flex_none().child(heading("Conversation cache").measure("settings-cache", cx)).child(body)
+        col()
+            .flex_none()
+            .child(heading("Conversation cache").measure("settings-cache", cx))
+            .child(pages::card().px(px(20.)).child(body))
     }
 }

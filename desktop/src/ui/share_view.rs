@@ -66,28 +66,23 @@ impl Desktop {
             return section.child(body).child(empty("Only this computer's Basalt app can reach the engine."));
         }
         let port = sh["share_port"].as_u64().unwrap_or_default();
-        body = body.child(heading("Connection")).child(
+        let mut connection = vec![
             line("Port", "Where apps connect")
                 .when(saving == Some("share_port") && s.modal.is_none(), |d| d.child(steps::save_indicator(SOFT)))
                 .child(self.setting_number("settings-port", 72., cx)),
-        );
+        ];
         let addresses = list(&sh["addresses"]);
         let url = addresses.first().map(|a| base(text(&a["address"]), port));
         if let Some(u) = &url {
             let openai = format!("{u}/v1");
-            body = body.child(url_row(cx, "copy-openai", "OpenAI", "Base URL", openai)).child(url_row(
-                cx,
-                "copy-anthropic",
-                "Anthropic",
-                "Base URL",
-                u.clone(),
-            ));
+            connection.push(url_row(cx, "copy-openai", "OpenAI", "Base URL", openai));
+            connection.push(url_row(cx, "copy-anthropic", "Anthropic", "Base URL", u.clone()));
         } else {
-            body = body.child(empty("This computer has no private network address to share on."))
+            connection.push(empty("This computer has no private network address to share on."))
         }
         let models = list(&sh["models"]);
         if !models.is_empty() {
-            body = body.child(line("Model names", "Put one in the client's model field.").child(
+            connection.push(line("Model names", "Put one in the client's model field.").child(
                 row().max_w(relative(0.6)).gap(px(6.)).flex_wrap().children(models.iter().enumerate().map(|(i, m)| {
                     copy(
                         cx,
@@ -104,6 +99,7 @@ impl Desktop {
                 })),
             ));
         }
+        body = body.child(heading("Connection")).child(pages::card_rows(connection));
         if addresses.len() > 1 {
             let open = s.data("share-more") == true;
             body = body.child(expand(cx, "share-more", "Other addresses", open));
@@ -118,17 +114,21 @@ impl Desktop {
         let require = sh["share_key"] == true;
         let key = sh["key"].as_str().filter(|_| require);
         let visible = s.data("share-visible") == true;
-        body = body.child(heading("Authentication")).child(toggle(
-            cx,
-            saving,
-            "share_key",
-            "Require a key",
-            if require { "Apps send this key with each request." } else { "Apps connect without a key." },
-            require,
-        ));
+        let mut auth = pages::card().px(px(20.)).child(
+            toggle(
+                cx,
+                saving,
+                "share_key",
+                "Require a key",
+                if require { "Apps send this key with each request." } else { "Apps connect without a key." },
+                require,
+            )
+            .when(key.is_none(), |d| d.border_b_0()),
+        );
         if let Some(k) = key {
-            body = body.child(
+            auth = auth.child(
                 line("API key", "Clients send it as their API key.")
+                    .border_b_0()
                     .child(
                         label(if visible { k.to_owned() } else { mask(k) }, 13., 0xe9eaec)
                             .font_family("Geist Mono")
@@ -146,6 +146,7 @@ impl Desktop {
                     ),
             );
         }
+        body = body.child(heading("Authentication")).child(auth);
         if let Some(url) = url {
             let open = s.data("share-examples") == true;
             body = body.child(expand(cx, "share-examples", "Use it from…", open));

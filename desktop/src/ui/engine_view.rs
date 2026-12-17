@@ -241,7 +241,7 @@ impl Desktop {
                 let power = Power::read(s);
                 if power == Power::Running {
                     body = body.child(if s.frame.is_object() {
-                        readouts::summary(s, width, cx)
+                        pages::card().px(px(20.)).pt(px(18.)).pb(px(14.)).child(readouts::summary(s, width - 40., cx))
                     } else {
                         fact("Waiting for engine data…", SOFT)
                     });

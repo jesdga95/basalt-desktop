@@ -158,11 +158,7 @@ impl Desktop {
             )
             .child(state)
             .when_some(button, Div::child);
-        col()
-            .flex_none()
-            .bg(rgb(CARD))
-            .rounded(px(10.))
-            .overflow_hidden()
+        pages::card()
             .measure("version-card", cx)
             .child(head)
             .when(status == "downloading", |d| {
@@ -173,11 +169,7 @@ impl Desktop {
                 d.child(action(
                     cx,
                     "update-auto",
-                    row()
-                        .gap(px(12.))
-                        .px(px(20.))
-                        .py(px(12.))
-                        .bg(rgb(SELECTED))
+                    pages::card_foot()
                         .measure("update-auto", cx)
                         .child(pages::line_text("Auto-download", "Get new versions in the background"))
                         .child(toggle_switch(!s.manual_updates, false)),
@@ -188,7 +180,7 @@ impl Desktop {
     pub(super) fn storage_page(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let path = models_folder(s);
-        let mut body = col().flex_none();
+        let mut body = col().flex_none().px(px(20.)).pt(px(18.)).pb(px(4.));
         let storage = s.data("/m/v1/storage");
         let disk = model_disk(s);
         if let (Some(free), Some(total)) = (disk["free_mib"].as_f64(), disk["total_mib"].as_f64())
@@ -235,14 +227,23 @@ impl Desktop {
                     }),
                 ));
         }
-        body.child(line("Models folder", path.to_owned()).measure("settings-folder", cx).child(action(
-            cx,
-            "settings-change",
-            face("Change").measure("settings-change", cx),
-            |s| s.picker("server-folder"),
-        )))
-        .child(self.model_files(cx))
-        .child(drives(s.data("/m/v1/storage"), cx))
+        let folder = pages::card_foot()
+            .measure("settings-folder", cx)
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(pages::line_name("Models folder"))
+                    .child(label(path.to_owned(), 13., SOFT).line_height(px(20.15)).truncate()),
+            )
+            .child(action(cx, "settings-change", face("Change").measure("settings-change", cx), |s| {
+                s.picker("server-folder")
+            }));
+        col()
+            .flex_none()
+            .child(pages::card().child(body).child(folder))
+            .child(self.model_files(cx))
+            .child(drives(s.data("/m/v1/storage"), cx))
     }
     fn model_files(&self, cx: &Cx) -> Div {
         let s = &self.s;
@@ -351,7 +352,7 @@ impl Desktop {
         let right = col()
             .min_w_0()
             .child(pages::section_title("Connection details").mb(px(10.)))
-            .child(facts(s).measure("settings-facts", cx))
+            .child(pages::card().px(px(20.)).pt(px(16.)).pb(px(12.)).child(facts(s).measure("settings-facts", cx)))
             .child(row().mt(px(12.)).child(pages::tab_link(
                 cx,
                 "settings-hardware",
@@ -526,8 +527,8 @@ fn facts(s: &State) -> Div {
     let mut body = rows().child(
         row()
             .gap(px(12.))
-            .py(px(14.))
-            .mb(px(9.))
+            .pb(px(12.))
+            .mb(px(6.))
             .border_b_1()
             .border_color(rgba(0xffffff10))
             .child(icon("server").size(px(22.)).text_color(rgb(SOFT)))

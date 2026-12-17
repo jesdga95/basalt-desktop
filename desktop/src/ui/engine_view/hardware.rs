@@ -105,16 +105,11 @@ pub(super) fn detail(s: &State, width: f32, cx: &Cx) -> Div {
                     && cards.iter().any(|g| g["engine_mib"].is_number()),
                 |d| d.child(small(format!("{active} of {} in use", cards.len()))),
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .mt(px(22.))
-                    .mb(px(36.))
-                    .flex_wrap()
-                    .gap(px(40.))
-                    .children(cards.iter().enumerate().map(|(i, g)| gpu(g, i, false, cx).w(px(column_width(width))))),
-            )
+            .child(div().flex().flex_none().mt(px(22.)).mb(px(36.)).flex_wrap().gap(px(40.)).children(
+                cards.iter().enumerate().map(|(i, g)| {
+                    pages::card().p(px(20.)).w(px(column_width(width))).child(gpu(g, i, false, cx).w_full())
+                }),
+            ))
     }
     body.child(pages::section_title("System")).child(system(s))
 }
