@@ -168,8 +168,10 @@ fn about_opens_remove_basalt_and_storage_does_not_list_it(cx: &mut TestAppContex
         })
     });
     win.run_until_parked();
-    let about = win.debug_bounds("uninstall-entry").unwrap();
-    assert!(about.bottom() <= win.debug_bounds("settings-support").unwrap().top());
+    let remove = win.debug_bounds("uninstall-entry").unwrap();
+    let support = win.debug_bounds("settings-support").unwrap();
+    assert!(win.debug_bounds("version-card").unwrap().bottom() <= support.top());
+    assert!(support.bottom() <= remove.top());
     click(win, "uninstall-open");
     win.update(|_, app| {
         let s = &view.read(app).s;
@@ -177,4 +179,31 @@ fn about_opens_remove_basalt_and_storage_does_not_list_it(cx: &mut TestAppContex
         assert_eq!(s.uninstall.phase, basalt_desktop::uninstall::Phase::Form);
         assert_eq!(s.outbox.last().unwrap()["channel"], "remove:plan");
     });
+}
+/// Which of the update check, the restart and the Auto-download switch About shows for `update`. A new window each
+/// time: a frame keeps the debug bounds of elements that an earlier frame drew.
+fn about_actions(cx: &mut TestAppContext, update: serde_json::Value) -> [bool; 3] {
+    let (view, win) = window(cx, Page::Models);
+    click(win, "tab-Storage");
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.page = Page::Settings;
+            ui.s.server_tab = ServerTab::About;
+            ui.s.update = update;
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    ["update-check", "update-restart", "update-auto"].map(|id| win.debug_bounds(id).is_some())
+}
+#[gpui::test]
+fn about_offers_one_update_action_per_state(cx: &mut TestAppContext) {
+    let mut show = |update| about_actions(cx, update);
+    assert_eq!(show(json!({"state":"current"})), [true, false, true]);
+    assert_eq!(show(json!({"state":"error","message":"Couldn’t reach the update server"})), [true, false, true]);
+    assert_eq!(show(json!({"state":"checking"})), [false, false, true]);
+    assert_eq!(show(json!({"state":"downloading","version":"0.1.1","percent":42})), [false, false, true]);
+    assert_eq!(show(json!({"state":"ready","version":"0.1.1"})), [false, true, true]);
+    assert_eq!(show(json!({"state":"restarting","version":"0.1.1"})), [false, false, true]);
+    assert_eq!(show(json!({"state":"unpackaged"})), [false, false, false]);
 }

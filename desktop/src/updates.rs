@@ -69,9 +69,9 @@ impl State {
         });
     }
 
-    /// Checking, downloading or restarting: About shows the hex loader.
+    /// Checking or restarting: About shows the hex loader. A download shows its meter instead.
     pub fn update_waiting(&self) -> bool {
-        matches!(text(&self.update["state"]), "checking" | "downloading" | "restarting")
+        matches!(text(&self.update["state"]), "checking" | "restarting")
     }
 
     pub fn update_ready(&self) -> bool {

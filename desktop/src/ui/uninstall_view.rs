@@ -1,6 +1,6 @@
 //! The Remove Basalt dialog: the switches and what removing frees, the same card's footer as the progress, then the
 //! result with what stays, the OS's last step and Quit.
-use super::{pages::line, settings_view::face, shell::*, *};
+use super::{pages, settings_view::face, shell::*, *};
 use basalt_desktop::uninstall::{self as un, Phase};
 
 const INK: u32 = 0xe9eaec;
@@ -41,9 +41,19 @@ fn disk_note(text: String) -> Div {
 impl Desktop {
     /// Settings → About, the row under Basalt Desktop: where Remove Basalt starts.
     pub(super) fn uninstall_entry(&self, cx: &Cx) -> Div {
-        line("Remove Basalt", format!("From {}", un::places(&self.s.machines)))
+        // The last row on About, set apart from Support Basalt above it.
+        row()
+            .flex_none()
+            .gap(px(12.))
+            .pt(px(22.))
             .measure("uninstall-entry", cx)
-            .child(action(cx, "uninstall-open", face("Remove").measure("uninstall-open", cx), State::open_uninstall))
+            .child(pages::line_text("Remove Basalt", format!("From {}", un::places(&self.s.machines))))
+            .child(action(
+                cx,
+                "uninstall-open",
+                face("Remove").text_color(rgb(RED)).measure("uninstall-open", cx),
+                State::open_uninstall,
+            ))
     }
 
     pub(super) fn uninstall_dialog(&self, window: &Window, cx: &Cx) -> Div {

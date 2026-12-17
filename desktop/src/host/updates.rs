@@ -41,7 +41,7 @@ fn friendly(e: &anyhow::Error) -> String {
     let Some(http) = http_error(e) else { return message(e) };
     match http.status() {
         Some(status) => format!("The update server answered {}. Basalt tries again later.", status.as_u16()),
-        None => "Couldn’t reach the update server. Check your connection.".into(),
+        None => "Couldn’t reach the update server".into(),
     }
 }
 

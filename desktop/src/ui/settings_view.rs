@@ -49,6 +49,16 @@ pub(super) fn face(t: &'static str) -> Div {
 fn version(t: impl Into<SharedString>) -> Div {
     label(t, 14., INK).font_family("BasaltMedium").line_height(px(21.695)).flex_none()
 }
+/// "Windows · x86_64": the system's own name, then the architecture.
+fn platform() -> String {
+    let os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        other => other,
+    };
+    format!("{os} · {}", std::env::consts::ARCH)
+}
 impl Desktop {
     pub(super) fn sync_settings_clock(&mut self, w: &mut Window, cx: &mut Cx) {
         if !self.s.shows_config() {
@@ -79,64 +89,101 @@ impl Desktop {
     pub fn settings(&self, width: f32, cx: &Cx) -> Div {
         match self.s.tab() {
             ServerTab::Api => self.share_section(cx),
-            ServerTab::About => col()
-                .child(line(
-                    "Basalt Desktop",
-                    format!(
-                        "Version {} · {} · {}",
-                        env!("CARGO_PKG_VERSION"),
-                        std::env::consts::OS,
-                        std::env::consts::ARCH
-                    ),
-                ))
-                .child(self.desktop_updates(cx))
-                .child(self.uninstall_entry(cx))
-                .child(support(cx)),
+            ServerTab::About => {
+                col().gap(px(30.)).child(self.version_card(cx)).child(support(cx)).child(self.uninstall_entry(cx))
+            }
             _ => self.server_details(width, cx),
         }
     }
-    fn desktop_updates(&self, cx: &Cx) -> Div {
+    /// The running version, the update state with its one action, and the Auto-download switch.
+    fn version_card(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let v = &s.update;
-        let version = text(&v["version"]);
+        let next = text(&v["version"]);
         let status = text(&v["state"]);
-        if status == "unpackaged" {
-            return empty("Automatic updates are available in the packaged app.");
-        }
-        let detail = match status {
-            "ready" => format!("Version {version} will install when you quit."),
-            "restarting" => "Restarting Basalt…".into(),
-            "checking" => "Checking for updates…".into(),
-            "current" => "Basalt is up to date.".into(),
-            "error" => "Could not check or install the update.".into(),
-            "downloading" => format!("Downloading {version} · {}%", v["percent"]),
-            _ => "Desktop updates".into(),
+        let (word, color, detail) = match status {
+            "current" => ("Up to date".into(), GREEN, "Newest version".into()),
+            "checking" => ("Checking".into(), INK, "Looking for a newer version".into()),
+            "downloading" => {
+                let percent = v["percent"].as_u64().unwrap_or_default();
+                (format!("Downloading {next}"), INK, format!("{percent}% · installs when you quit"))
+            }
+            "ready" => (format!("{next} is ready"), INK, "Installs when you quit".into()),
+            "restarting" => ("Restarting".into(), INK, String::new()),
+            "error" => ("Check failed".into(), RED, text(&v["message"]).to_owned()),
+            "unpackaged" => ("Updates off".into(), INK, "Available in the packaged app".into()),
+            _ => (String::new(), INK, String::new()),
         };
-        let waiting = s.update_waiting();
-        let detail = row()
-            .gap(px(8.))
-            .when(waiting, |d| d.child(steps::small_spinner(self.started.elapsed().as_secs_f32())))
-            .child(label(detail, 14., INK));
-        let mut top = row().justify_between().gap(px(12.)).py(px(12.)).child(detail);
-        if s.update_ready() {
-            top = top.child(action(cx, "update-restart", face("Restart to update"), State::restart_updated));
-        } else if matches!(status, "" | "current" | "error") {
-            top = top.child(action(cx, "update-check", face("Check for updates"), State::check_updates));
-        }
+        let state = col()
+            .items_end()
+            .min_w_0()
+            .child(
+                row()
+                    .gap(px(8.))
+                    .when(s.update_waiting(), |d| d.child(steps::small_spinner(self.started.elapsed().as_secs_f32())))
+                    .when(!word.is_empty(), |d| d.child(pages::line_name(word).text_color(rgb(color)))),
+            )
+            .when(!detail.is_empty(), |d| d.child(pages::line_detail(detail)));
+        let button = match status {
+            "ready" => Some(action(
+                cx,
+                "update-restart",
+                compact_button("Restart to update", true).measure("update-restart", cx),
+                State::restart_updated,
+            )),
+            "" | "current" => Some(action(
+                cx,
+                "update-check",
+                face("Check for updates").measure("update-check", cx),
+                State::check_updates,
+            )),
+            "error" => {
+                Some(action(cx, "update-check", face("Try again").measure("update-check", cx), State::check_updates))
+            }
+            _ => None,
+        };
+        let head = row()
+            .gap(px(16.))
+            .p(px(20.))
+            .child(img(self.logo.clone()).size(px(44.)).flex_none())
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(label("Basalt Desktop", 13., SOFT).line_height(px(20.15)))
+                    .child(
+                        label(env!("CARGO_PKG_VERSION"), 22., INK).font_family("BasaltSemibold").line_height(px(28.)),
+                    )
+                    .child(label(platform(), 13., DIM).line_height(px(20.15))),
+            )
+            .child(state)
+            .when_some(button, Div::child);
         col()
             .flex_none()
-            .child(top)
-            .when(status == "error", |d| d.child(label(text(&v["message"]).to_owned(), 13., SOFT)))
-            .child(action(
-                cx,
-                "update-auto",
-                row()
-                    .justify_between()
-                    .py(px(10.))
-                    .child(label("Download future updates automatically", 14., SOFT))
-                    .child(toggle_switch(!s.manual_updates, false)),
-                State::toggle_updates,
-            ))
+            .bg(rgb(CARD))
+            .rounded(px(10.))
+            .overflow_hidden()
+            .measure("version-card", cx)
+            .child(head)
+            .when(status == "downloading", |d| {
+                let fraction = v["percent"].as_f64().unwrap_or_default() / 100.;
+                d.child(div().px(px(20.)).pb(px(18.)).child(pages::meter(fraction, ACCENT)))
+            })
+            .when(status != "unpackaged", |d| {
+                d.child(action(
+                    cx,
+                    "update-auto",
+                    row()
+                        .gap(px(12.))
+                        .px(px(20.))
+                        .py(px(12.))
+                        .bg(rgb(SELECTED))
+                        .measure("update-auto", cx)
+                        .child(pages::line_text("Auto-download", "Get new versions in the background"))
+                        .child(toggle_switch(!s.manual_updates, false)),
+                    State::toggle_updates,
+                ))
+            })
     }
     pub(super) fn storage_page(&self, cx: &Cx) -> Div {
         let s = &self.s;
@@ -528,16 +575,15 @@ fn facts(s: &State) -> Div {
 }
 fn support(cx: &Cx) -> Div {
     let choices = [
-        ("GitHub Sponsors", "monthly or one-time", "https://github.com/sponsors/jesdga95", "support-github"),
-        ("Ko-fi", "monthly or one-time", "https://ko-fi.com/jesdga", "support-kofi"),
-        ("PayPal", "one-time", "https://paypal.me/jesdga", "support-paypal"),
+        ("GitHub Sponsors", "Monthly or one-time", "https://github.com/sponsors/jesdga95", "support-github"),
+        ("Ko-fi", "Monthly or one-time", "https://ko-fi.com/jesdga", "support-kofi"),
+        ("PayPal", "One-time", "https://paypal.me/jesdga", "support-paypal"),
     ];
     let links = row().gap(px(10.)).children(choices.into_iter().map(|(title, note, url, symbol)| {
         col()
             .flex_1()
             .px(px(14.))
             .py(px(12.))
-            .gap(px(2.))
             .bg(rgb(SELECTED))
             .rounded(px(8.))
             .group(symbol)
@@ -551,8 +597,8 @@ fn support(cx: &Cx) -> Div {
                     .text_color(rgb(0x5f6268))
                     .group_hover(symbol, |d| d.text_color(rgb(ACCENT))),
             )
-            .child(version(title))
-            .child(label(note, 12., DIM).line_height(px(18.6)))
+            .child(pages::line_name(title))
+            .child(pages::line_detail(note).text_color(rgb(DIM)))
             .on_click(move |_, _, cx| cx.open_url(url))
     }));
     let alternative = row()
@@ -561,23 +607,20 @@ fn support(cx: &Cx) -> Div {
         .child(label("No money needed to help: a", 13., DIM).line_height(px(20.15)))
         .child(
             label("community benchmark run", 13., SOFT)
+                .line_height(px(20.15))
                 .underline()
                 .id("community")
                 .cursor_pointer()
                 .hover(|d| d.text_color(rgb(INK)))
                 .on_click(|_, _, cx| cx.open_url("https://github.com/jesdga95/basalt/blob/main/docs/community.md")),
         )
-        .child(label("from your hardware helps too.", 13., DIM));
+        .child(label("from your hardware helps too.", 13., DIM).line_height(px(20.15)));
     let about = "Basalt is free. Sponsorship pays for the tokens behind its development and for time on more hardware to test on.";
-    col().flex_none().child(heading("Support Basalt")).child(
+    col().flex_none().child(pages::section_title("Support Basalt").mb(px(10.))).child(
         col()
             .measure("settings-support", cx)
-            .p(px(18.))
             .gap(px(16.))
-            .border_b_1()
-            .border_color(rgba(0xffffff10))
-            .mb(px(8.))
-            .child(label(about, 14., SOFT))
+            .child(label(about, 13., SOFT).line_height(px(20.15)))
             .child(links)
             .child(alternative),
     )

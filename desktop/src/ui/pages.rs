@@ -8,14 +8,15 @@ pub(super) fn line_name(name: impl Into<SharedString>) -> Div {
     label(name, 15., 0xe9eaec).line_height(px(23.25)).font_family("BasaltMedium").truncate()
 }
 
+/// A row's label over its 13px secondary line.
+pub(super) fn line_text(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
+    col().flex_1().min_w_0().child(line_name(name)).child(line_detail(detail))
+}
+pub(super) fn line_detail(detail: impl Into<SharedString>) -> Div {
+    label(detail, 13., SOFT).line_height(px(20.15)).truncate()
+}
 pub(crate) fn line(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
-    line_card().child(
-        col()
-            .flex_1()
-            .min_w_0()
-            .child(line_name(name))
-            .child(label(detail, 13., SOFT).line_height(px(20.15)).truncate()),
-    )
+    line_card().child(line_text(name, detail))
 }
 pub(super) fn section_title(name: &'static str) -> Div {
     label(name, 16., FG).font_family("BasaltSemibold").line_height(px(23.)).flex_none()
