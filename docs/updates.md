@@ -39,6 +39,11 @@ replacing the executable. It tests the original certificate and an authenticated
 the backup on failure. A failed restore reports both errors. Existing settings and device pairings stay in the same
 folder.
 
+On Windows the Manager task starts at boot and runs as the SSH user whether or not anyone is signed in, with no stored
+password (an S4U logon). The upgrade task runs the same way. Installing or updating over SSH needs an administrator
+account on that PC: Windows refuses Task Scheduler changes from a standard user's SSH session ("Access is denied" or
+"Cannot connect to CIM server"). A Manager installed by an older Desktop keeps its sign-in task until it is reinstalled.
+
 A Manager newer than Desktop stays in place. One speaking a newer protocol blocks the connection until Desktop is
 updated. Adding a machine again over SSH keeps a working install, also one whose unit or task the user changed, and
 repairs only a missing service or a binary that is missing or does not report its version. A working install is
