@@ -27,11 +27,19 @@ async fn moving<T>(step: impl std::future::Future<Output = reqwest::Result<T>>, 
     }
 }
 
+fn http_error(e: &anyhow::Error) -> Option<&reqwest::Error> {
+    e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>())
+}
+
+/// The feed answers 404 until the first release is published: nothing is newer than this build.
+fn unpublished(e: &anyhow::Error) -> bool {
+    http_error(e).and_then(reqwest::Error::status) == Some(reqwest::StatusCode::NOT_FOUND)
+}
+
 /// An update error as the About page shows it: network and server errors in words, the rest as they are.
 fn friendly(e: &anyhow::Error) -> String {
-    let Some(http) = e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>()) else { return message(e) };
+    let Some(http) = http_error(e) else { return message(e) };
     match http.status() {
-        Some(reqwest::StatusCode::NOT_FOUND) => "No Desktop release is published yet.".into(),
         Some(status) => format!("The update server answered {}. Basalt tries again later.", status.as_u16()),
         None => "Couldn’t reach the update server. Check your connection.".into(),
     }
@@ -201,10 +209,14 @@ impl Host {
             .user_agent(concat!("Basalt-Desktop/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(12))
             .build()?;
-        let (data, sig) = tokio::try_join!(
+        let feed = tokio::try_join!(
             metadata(&client, "release.json", 1024 * 1024),
             metadata(&client, "release.json.minisig", 8192)
-        )?;
+        );
+        let (data, sig) = match feed {
+            Err(e) if unpublished(&e) => return Ok(json!({"state":"current"})),
+            feed => feed?,
+        };
         let key = PublicKey::from_box(KEY.to_owned().into())?;
         let Some(asset) = select(&data, &sig, &key)? else { return Ok(json!({"state":"current"})) };
         let version = asset.Version.clone();
@@ -282,6 +294,18 @@ mod tests {
             Ok(7)
         };
         assert_eq!(moving(slow, limit).await.unwrap(), 7);
+    }
+
+    #[test]
+    fn an_unpublished_feed_is_current_and_other_http_errors_read_in_words() {
+        let status = |code: u16| -> anyhow::Error {
+            let response = http::Response::builder().status(code).body("").unwrap();
+            reqwest::Response::from(response).error_for_status().unwrap_err().into()
+        };
+        assert!(unpublished(&status(404)));
+        assert!(!unpublished(&status(503)));
+        assert!(!unpublished(&anyhow::anyhow!("The Desktop update signature is invalid.")));
+        assert_eq!(friendly(&status(503)), "The update server answered 503. Basalt tries again later.");
     }
 
     #[test]

@@ -805,6 +805,7 @@ dependencies = [
  "gpui",
  "hex",
  "hmac 0.13.0",
+ "http",
  "image",
  "lol_html",
  "lyon_tessellation",

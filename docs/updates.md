@@ -63,7 +63,8 @@ mismatch.
    busy deferral, a failed restart and recovery. Verify the draft manifest locally with
    `cargo run --locked -p basalt-sign -- verify release.json --public keys/release.pub` and compare installer hashes.
    Publish the reviewed draft as the latest stable release. Automatic checks use anonymous downloads and require
-   public assets. If an update is faulty, ship a higher patch version with the fix.
+   public assets; while the feed has no published release, About reads up to date. If an update is faulty, ship a
+   higher patch version with the fix.
 
 Desktop authenticates the manifest with Minisign, then checks the platform, exact package name, byte count and
 SHA-256 before handing off to Velopack. Only stable versions newer than the running build are eligible. Forks
