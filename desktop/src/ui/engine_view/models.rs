@@ -116,7 +116,7 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
         info_row()
             .measure(format!("engine-model-{i}"), cx)
             .child(pages::line_name(m.name).min_w_0().flex_1())
-            .child(row().gap(px(7.)).child(steps::status_hexagon(color, 8., 9.)).child(label(m.status, 13., color)))
+            .child(row().gap(px(7.)).child(steps::status_hexagon(color)).child(label(m.status, 13., color)))
     }))
 }
 

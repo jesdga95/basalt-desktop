@@ -352,7 +352,7 @@ impl Desktop {
 fn machine_icon(m: &V) -> &'static str {
     if m["kind"] == "local" { "laptop" } else { "server" }
 }
-fn status_mark(s: &State, m: &V, small: bool) -> AnyElement {
+fn status_mark(s: &State, m: &V) -> AnyElement {
     use basalt_desktop::machines::ServerStatus::*;
     let status = s.server_status(m);
     let color = match status {
@@ -361,11 +361,10 @@ fn status_mark(s: &State, m: &V, small: bool) -> AnyElement {
         Idle => ICON,
         Offline => RED,
     };
-    let (width, height) = if small { (8., 9.) } else { (10., 11.) };
     if status == Starting {
-        steps::pulsing_hexagon(color, width, height)
+        steps::pulsing_hexagon(color, 10., 11.)
     } else {
-        steps::status_hexagon(color, width, height).into_any_element()
+        steps::status_hexagon(color).into_any_element()
     }
 }
 fn pick_server(s: &mut State, index: usize) {
@@ -402,7 +401,7 @@ impl Desktop {
                             .measure("machine-name", cx),
                     )
                     // Optically center the mark on the server name's lowercase letters.
-                    .child(div().flex_none().relative().top(px(1.)).child(status_mark(s, &s.machine, true))),
+                    .child(div().flex_none().relative().top(px(1.)).child(status_mark(s, &s.machine))),
             );
         let trigger = overlays::menu_trigger(cx, "machines", machine, s.menu, State::toggle_servers)
             .track_focus(&keys.machine)
@@ -445,7 +444,7 @@ impl Desktop {
                 .child(icon(symbol).size(px(16.)).text_color(rgb(ICON)))
                 .child(ellipsized(title.to_owned(), "Geist", 14., INK));
             if let Some(m) = machine {
-                item = item.child(div().pl(px(8.)).flex_none().child(status_mark(s, m, false)));
+                item = item.child(div().pl(px(8.)).flex_none().child(status_mark(s, m)));
             }
             let id = match machine {
                 Some(_) if current => "server-current".into(),

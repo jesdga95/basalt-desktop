@@ -186,7 +186,7 @@ impl Desktop {
                 .children(commands)
                 .when(retry, |d| d.child(action(cx, "uninstall-retry", face("Try again"), State::retry_uninstall)));
             retry = false;
-            let hex = row().size(px(16.)).justify_center().child(steps::status_hexagon(AMBER, 10., 11.));
+            let hex = row().size(px(16.)).justify_center().child(steps::status_hexagon(AMBER));
             rows = rows.child(
                 done_row(("uninstall-problem", i), hex, p.title, vec![p.detail], false)
                     .measure(format!("uninstall-problem-{i}"), cx)

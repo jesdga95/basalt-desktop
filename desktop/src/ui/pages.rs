@@ -109,7 +109,7 @@ fn tabs(s: &State, width: f32, cx: &Cx) -> Div {
                     .whitespace_nowrap()
                     .hover(|d| d.text_color(rgb(0xffffff))),
             )
-            .when(t == ServerTab::Versions && s.switching(), |d| d.child(steps::pulsing_hexagon(0xd9a35a, 8., 9.)))
+            .when(t == ServerTab::Versions && s.switching(), |d| d.child(steps::pulsing_hexagon(0xd9a35a, 10., 11.)))
             .when(t == ServerTab::Downloads && !s.transfers.active.is_empty(), |d| {
                 d.child(label(s.transfers.active.len().to_string(), 12., ACCENT))
             });
@@ -160,7 +160,7 @@ fn header(s: &State, width: f32, cx: &Cx) -> Div {
             let color = if s.connected { GREEN } else { MUTED };
             let meta = row()
                 .gap(px(8.))
-                .child(steps::status_hexagon(color, 9., 10.))
+                .child(steps::status_hexagon(color))
                 .child(label(if s.connected { "Connected" } else { "Disconnected" }, 13., color))
                 .child(label(
                     format!(

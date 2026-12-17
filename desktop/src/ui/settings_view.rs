@@ -326,7 +326,7 @@ impl Desktop {
                 )
                 .when_else(
                     current,
-                    |d| d.child(steps::status_hexagon(GREEN, 8., 9.)).child(label("Current", 13., GREEN)),
+                    |d| d.child(steps::status_hexagon(GREEN)).child(label("Current", 13., GREEN)),
                     |d| d.child(action(cx, ("select-server", i), face("Switch"), move |s| s.select(server.clone()))),
                 )
                 .child(action(cx, ("forget", i), face("Forget"), move |s| s.ask_removal(target.clone())));

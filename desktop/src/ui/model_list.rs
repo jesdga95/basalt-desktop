@@ -231,7 +231,7 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
     }
     .to_owned();
     cell.group("model-fit")
-        .child(steps::hexagon(color))
+        .child(steps::status_hexagon(color))
         .child(
             label(word, 13., SOFT)
                 .line_height(px(20.15))
@@ -357,7 +357,7 @@ impl Desktop {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(rgb(if gpu { ACCENT } else { 0x36373b }))
-                .child(steps::status_hexagon(if gpu { GREEN } else { ICON }, 9., 10.))
+                .child(steps::status_hexagon(if gpu { GREEN } else { ICON }))
                 .child(label("Fits on GPU", 13., if gpu { INK } else { SOFT })),
             move |s| {
                 s.cache.insert("gpu-only".into(), json!(!gpu));

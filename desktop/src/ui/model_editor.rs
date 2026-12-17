@@ -19,8 +19,8 @@ fn quick(s: &State, max: u64, cx: &Cx) -> Div {
                     .text_size(px(13.))
                     .line_height(px(20.15))
                     .hover(|d| d.text_color(rgb(FG)))
-                    .when(on, |d| d.font_family("BasaltMedium").child(steps::status_hexagon(ACCENT, 9., 10.)))
-                    .when(!on, |d| d.child(steps::outline_hexagon(9., 10.)))
+                    .when(on, |d| d.font_family("BasaltMedium").child(steps::status_hexagon(ACCENT)))
+                    .when(!on, |d| d.child(steps::outline_hexagon(10., 11.)))
                     .child(context(n as f64)),
                 move |s| s.choose_setting("max-context", &n.to_string()),
             )
@@ -180,7 +180,7 @@ impl Desktop {
                 row()
                     .pt(px(2.))
                     .gap(px(7.))
-                    .child(steps::status_hexagon(if e.running { GREEN } else { 0x5f6268 }, 8., 9.))
+                    .child(steps::status_hexagon(if e.running { GREEN } else { 0x5f6268 }))
                     .child(word(if e.running { "Running" } else { "Stopped" }, 13., SOFT)),
             );
         let ctx = row()

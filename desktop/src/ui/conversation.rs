@@ -597,9 +597,9 @@ impl Desktop {
                             .items_center()
                             .justify_center()
                             .child(if m.status == "Loading" {
-                                steps::pulsing_hexagon(color, 8., 9.)
+                                steps::pulsing_hexagon(color, 10., 11.)
                             } else {
-                                steps::status_hexagon(color, 8., 9.).into_any_element()
+                                steps::status_hexagon(color).into_any_element()
                             })
                             .tooltip(move |_, cx| cx.new(|_| Tip(m.status.into())).into())
                             .measure(format!("{key}-state"), cx);

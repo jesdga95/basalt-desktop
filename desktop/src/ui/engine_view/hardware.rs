@@ -59,7 +59,7 @@ fn gpu(g: &V, i: usize, compact: bool, cx: &Cx) -> Div {
             col().gap(px(4.)).child(small(key)).child(label(value, 19., FG).font_family("BasaltMedium"))
         }),
     );
-    body.child(title.child(steps::status_hexagon(color, 8., 9.)).child(label(id, 13., color)))
+    body.child(title.child(steps::status_hexagon(color)).child(label(id, 13., color)))
         .child(row().justify_between().child(small("VRAM")).child(amount))
         .child(meter)
         .child(stats)

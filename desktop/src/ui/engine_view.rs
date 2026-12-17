@@ -47,7 +47,7 @@ pub(super) fn check_link(s: &State, narrow: bool, cx: &Cx) -> Stateful<Div> {
         row()
             .pb(px(7.))
             .gap(px(7.))
-            .child(steps::status_hexagon(color, 8., 9.))
+            .child(steps::status_hexagon(color))
             .child(label(if narrow { "Checks" } else { title }, 13., SOFT))
             .child(icon("chev").text_color(rgb(DIM)).size(px(14.))),
         |s| s.modal = Some("engine-checks".into()),
@@ -79,7 +79,7 @@ pub(super) fn checks(s: &State, window: &Window, cx: &Cx) -> Div {
             info_row()
                 .measure(format!("engine-check-{i}"), cx)
                 .id(("check", i))
-                .child(steps::status_hexagon(color, 8., 9.))
+                .child(steps::status_hexagon(color))
                 .child(
                     col()
                         .flex_1()
@@ -125,19 +125,17 @@ pub(super) fn header(s: &State, width: f32, cx: &Cx) -> (String, Div, Div) {
     let power = Power::read(s);
     let (status, color) = power.status();
     let version = text(&s.engine["active"]);
-    let meta = row()
-        .flex_wrap()
-        .gap(px(8.))
-        .child(steps::status_hexagon(color, 9., 10.))
-        .child(label(status, 13., color))
-        .when(!version.is_empty(), |d| {
+    let meta = row().flex_wrap().gap(px(8.)).child(steps::status_hexagon(color)).child(label(status, 13., color)).when(
+        !version.is_empty(),
+        |d| {
             d.child(div().w(px(1.)).h(px(12.)).mx(px(3.)).bg(rgb(0x38393e))).child(pages::tab_link(
                 cx,
                 "active-version",
                 format!("Basalt {version}"),
                 ServerTab::Versions,
             ))
-        });
+        },
+    );
     let compact = width < 420.;
     let meta = if compact && power == Power::Running {
         col().child(meta).child(row().child(models::controls(s, cx)))

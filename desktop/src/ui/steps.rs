@@ -130,10 +130,11 @@ pub fn loading(elapsed: f32) -> impl IntoElement {
 pub fn outline_hexagon(width: f32, height: f32) -> impl IntoElement {
     draw_hexagon(width, height, true, Some(0x5f6268))
 }
-pub fn hexagon(color: u32) -> impl IntoElement {
-    status_hexagon(color, 10., 11.)
+/// The status mark: a filled pointy-top hex at the one standard size, never a dot.
+pub fn status_hexagon(color: u32) -> impl IntoElement {
+    filled_hexagon(color, 10., 11.)
 }
-pub fn status_hexagon(color: u32, width: f32, height: f32) -> impl IntoElement {
+fn filled_hexagon(color: u32, width: f32, height: f32) -> impl IntoElement {
     draw_hexagon(width, height, false, Some(color))
 }
 // Follow the surrounding control's color, including its hover state.
@@ -205,7 +206,7 @@ pub(super) fn save_indicator(color: u32) -> impl IntoElement {
 }
 
 pub(super) fn pulsing_hexagon(color: u32, width: f32, height: f32) -> AnyElement {
-    let dot = status_hexagon(color, width, height);
+    let dot = filled_hexagon(color, width, height);
     if reduce_motion() {
         return dot.into_any_element();
     }

@@ -68,9 +68,8 @@ fn config_bar(s: &State, cx: &Cx) -> Div {
             if reason.is_empty() {
                 reason = value.clone();
             }
-            item = item
-                .child(steps::status_hexagon(RED, 8., 9.))
-                .child(label(value, 13., INK).line_height(px(20.15)).truncate());
+            item =
+                item.child(steps::status_hexagon(RED)).child(label(value, 13., INK).line_height(px(20.15)).truncate());
             checks = std::mem::replace(&mut checks, div()).child(item.id(title).cursor_pointer().on_click(
                 cx.listener(move |ui, _, w, cx| {
                     let input = &ui.inputs["settings-draft"];
@@ -80,9 +79,9 @@ fn config_bar(s: &State, cx: &Cx) -> Div {
             ));
         } else {
             let mark = if waiting {
-                steps::pulsing_hexagon(0xd9a35a, 8., 9.)
+                steps::pulsing_hexagon(0xd9a35a, 10., 11.)
             } else {
-                steps::status_hexagon(GREEN, 8., 9.).into_any_element()
+                steps::status_hexagon(GREEN).into_any_element()
             };
             let title = if waiting { title.trim_end_matches(" OK") } else { title };
             checks = std::mem::replace(&mut checks, div())

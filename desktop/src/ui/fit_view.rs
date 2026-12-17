@@ -393,7 +393,7 @@ fn uncertain_restart(a: &V, reason: &str, cx: &Cx) -> Div {
             row()
                 .gap(px(8.))
                 .items_center()
-                .child(steps::hexagon(WARN))
+                .child(steps::status_hexagon(WARN))
                 .child(word("Restart estimate unavailable", 14., FG).font_family("BasaltSemibold"))
                 .id("fit-raw-reason")
                 .tooltip(move |_, cx| cx.new(|_| Tip(raw.clone())).into()),
@@ -461,7 +461,10 @@ impl Desktop {
             .flex_none()
             .measure("ms-verdict", cx)
             .child(
-                row().gap(px(9.)).child(steps::hexagon(color)).child(word(name, 15., FG).font_family("BasaltSemibold")),
+                row()
+                    .gap(px(9.))
+                    .child(steps::status_hexagon(color))
+                    .child(word(name, 15., FG).font_family("BasaltSemibold")),
             )
             .when(!detail.is_empty(), |v| {
                 v.child(word(detail, 13., SOFT).ml(px(19.)).id("ms-shortage").when(m["verdict"] == "no", |d| {
@@ -591,7 +594,7 @@ impl Desktop {
                     .flex_none()
                     .gap(px(8.))
                     .measure("fit-verdict", cx)
-                    .child(steps::hexagon(color))
+                    .child(steps::status_hexagon(color))
                     .child(word(verdict, 15., FG).font_family("BasaltSemibold")),
             )
             .when(m["verdict"] == "no", |v| v.child(note(why_line(a))))
