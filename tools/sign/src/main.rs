@@ -29,7 +29,7 @@ enum Cmd {
         #[arg(long, default_value = "release.json")]
         out: PathBuf,
     },
-    /// Write FILE.minisig, a detached signature of FILE, with the secret key in KEY (or $BASALT_SIGN_KEY).
+    /// Write FILE.minisig, a detached signature of FILE, with the secret key in KEY (or $BASALT_DESKTOP_SIGN_KEY).
     Sign {
         file: PathBuf,
         #[arg(long)]
@@ -151,7 +151,8 @@ fn sha256_file(path: &Path) -> Result<(String, u64), String> {
 fn sign(file: &Path, key: Option<PathBuf>) -> Result<(), String> {
     let text = match key {
         Some(p) => fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?,
-        None => std::env::var("BASALT_SIGN_KEY").map_err(|_| "give --key or set BASALT_SIGN_KEY".to_string())?,
+        None => std::env::var("BASALT_DESKTOP_SIGN_KEY")
+            .map_err(|_| "give --key or set BASALT_DESKTOP_SIGN_KEY".to_string())?,
     };
     let sk_box = minisign::SecretKeyBox::from_string(&text).map_err(|e| e.to_string())?;
     let sk = SecretKey::from_unencrypted_box(sk_box).map_err(|e| e.to_string())?;

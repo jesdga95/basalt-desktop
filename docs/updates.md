@@ -51,10 +51,10 @@ mismatch.
    older Managers in place. Keep the update contract in docs/protocol.md stable across protocols, and keep data
    changes readable by the previous Manager for rollback.
 2. `keys/release.pub` is the Basalt Desktop release key (Minisign key ID 7FE0EBE5A2085B34). Its private half lives
-   only in the `release` environment secret `BASALT_SIGN_KEY` and an offline backup. Changing the public key after
+   only in the `release` environment secret `BASALT_DESKTOP_SIGN_KEY` and an offline backup. Changing the public key after
    release requires a bridge signed with the previous key.
 3. Protect main, version tags and the GitHub `release` environment. Limit deployments to release tags, require
-   review and store the complete unencrypted private key as the environment secret `BASALT_SIGN_KEY`. Never put
+   review and store the complete unencrypted private key as the environment secret `BASALT_DESKTOP_SIGN_KEY`. Never put
    this key in a build job, fork or artifact. Enable both workflows and check all three platforms on main first.
 4. Push a stable tag such as `v0.1.0` matching the workspace version on main. The release workflow checks the six
    assets, signs `release.json` and verifies `release.json.minisig` against the embedded public key. A missing or
