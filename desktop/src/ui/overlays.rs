@@ -39,8 +39,10 @@ impl Desktop {
         }
         self.notifications.visible = current.clone();
         self.notifications.timer = current.map(|toast| {
+            let delay =
+                cx.background_executor().timer(std::time::Duration::from_millis(if toast.error { 9000 } else { 2500 }));
             cx.spawn(async move |this, cx| {
-                Timer::after(std::time::Duration::from_millis(if toast.error { 9000 } else { 2500 })).await;
+                delay.await;
                 let _ = this.update(cx, |ui, cx| {
                     if Toast::current(&ui.s).as_ref() == Some(&toast) {
                         ui.s.error.clear();
