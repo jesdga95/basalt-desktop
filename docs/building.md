@@ -11,7 +11,8 @@ engine in `tools/fake-engine/` runs only during tests.
 - For the static Linux Manager: the `x86_64-unknown-linux-musl` target (`rustup target add x86_64-unknown-linux-musl`)
   and a C compiler for it. `musl-tools` (package, needs root) provides `musl-gcc`. Without it, any gcc works:
   set `CC_x86_64_unknown_linux_musl=gcc`.
-- Windows requires Visual Studio Build Tools with MSVC and the Windows SDK.
+- Windows requires Visual Studio Build Tools with MSVC, the Windows SDK, CMake and NASM.
+  On x64, setting `AWS_LC_SYS_PREBUILT_NASM=1` uses the pinned dependency's prebuilt objects if NASM is absent.
 - macOS requires Xcode command line tools. Interactive HTML previews use the system WebKit
   on macOS. Other platforms show HTML source. Benchmark cards render and export natively
   on all three platforms using the bundled fonts and artwork.
@@ -113,8 +114,16 @@ library beyond glibc, libgcc and libxcb, so packaging without `BASALT_XKB_STATIC
 the checks.
 On macOS, `--launch` tests a temporary app copy with an isolated profile and system tools only.
 
-The Mac bundle is ad-hoc signed. Developer ID signing, notarization and Windows signing
-are separate release steps.
+For a self-updating installation, run the following after `cargo xtask dist` on a native release target.
+This requires the .NET 10 SDK, Bash and Python 3 on the build machine. End users do not need the SDK.
+
+```sh
+dotnet tool install --global vpk --version 1.2.161
+scripts/package-updates.sh
+```
+
+The Mac bundle is ad-hoc signed. Read the [release checklist](updates.md#maintainer-checklist)
+before distributing a build.
 
 ## GitHub Actions
 
@@ -130,9 +139,11 @@ that executable with the one in the package.
 
 | Desktop | CI artifact | Release file |
 |---|---|---|
-| Linux x64 | `app-ubuntu-latest` | `Basalt-linux-x64.tar.gz` |
-| Windows x64 | `app-windows-latest` | `Basalt-windows-x64.exe` |
+| Linux x64 | `app-ubuntu-24.04` | `Basalt-linux-x64.AppImage` |
+| Windows x64 | `app-windows-latest` | `Basalt-windows-x64-Setup.exe` |
 | macOS Apple Silicon | `app-macos-latest` | `Basalt-macos-arm64.dmg` |
 
-Pushing a `v*` tag runs the same workflow and prepares a draft release with those three
-files. The individual Managers and Agents remain available as CI artifacts.
+Each artifact includes the installer and the matching full Velopack package in `target/release-assets/`.
+CI applies a package to an older installation on Linux and macOS. The Linux helper job also tests Manager
+replacement, a failed start and rollback with a temporary home and no GPU. The release workflow creates
+a signed manifest and prepares a draft. See [Updates](updates.md) for signing, promotion and recovery.

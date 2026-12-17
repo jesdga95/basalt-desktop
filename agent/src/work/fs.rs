@@ -305,7 +305,8 @@ mod tests {
     use super::*;
 
     fn folder() -> tempfile::TempDir {
-        let d = tempfile::tempdir().unwrap();
+        // On macOS /var is a symlink. The simulated WinFsp volume rejects symlink ancestors.
+        let d = tempfile::tempdir_in(basalt_common::realpath::real_path(&std::env::temp_dir()).unwrap()).unwrap();
         std::fs::create_dir_all(d.path().join("src/charts")).unwrap();
         std::fs::create_dir_all(d.path().join("node_modules/x")).unwrap();
         std::fs::write(d.path().join("src/charts/bench.ts"), "const a = 1;\nlegend: top\nconst b = 2;\n").unwrap();

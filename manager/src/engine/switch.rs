@@ -153,6 +153,16 @@ impl Switcher {
     /// Switch to `tag`, installing it from `asset` when it is not installed yet. On a failed start the old version
     /// and config come back and the error says why.
     pub async fn switch(&self, tag: &str, asset: Option<Asset>, choice: ConfigChoice) -> Result<String, String> {
+        // Every accepted switch needs a terminal event, including failures before activation.
+        let result = self.perform_switch(tag, asset, choice).await;
+        if let Err(reason) = &result {
+            self.hub.log("manager", reason);
+            self.job(tag, "failed", "failed", Some(reason));
+        }
+        result
+    }
+
+    async fn perform_switch(&self, tag: &str, asset: Option<Asset>, choice: ConfigChoice) -> Result<String, String> {
         let dir = self.paths.engines().join(tag);
         if !source::engine_binary(&dir).exists() {
             let asset = asset.ok_or(format!("Basalt {tag} is not installed and has no build for this machine"))?;
@@ -201,8 +211,6 @@ impl Switcher {
             Err(why) => {
                 let back = self.roll_back(&before, change, was_running).await;
                 let msg = format!("Basalt {tag} did not start: {why}. {back}");
-                self.hub.log("manager", &msg);
-                self.job(tag, "rolled back", "failed", Some(&msg));
                 Err(msg)
             }
         }
@@ -486,6 +494,19 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_foreve
 
         fn active(s: &Switcher) -> (String, Option<String>) {
             (install::active(&s.paths).unwrap().0, versions::previous(&s.paths))
+        }
+
+        #[tokio::test]
+        async fn early_switch_failure_finishes_the_job() {
+            let d = tempfile::tempdir().unwrap();
+            let s = switcher(d.path());
+            let mut events = s.hub.subscribe();
+            let reason = s.switch("missing", None, ConfigChoice::Ask).await.unwrap_err();
+            let jobs: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).filter(|v| v["type"] == "job").collect();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0]["id"], "switch-missing");
+            assert_eq!(jobs[0]["state"], "failed");
+            assert_eq!(jobs[0]["error"], reason);
         }
 
         #[tokio::test]

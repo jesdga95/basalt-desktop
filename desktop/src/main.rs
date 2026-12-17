@@ -3,5 +3,6 @@
 mod ui;
 
 fn main() {
+    basalt_desktop::host::Updates::startup();
     ui::run();
 }

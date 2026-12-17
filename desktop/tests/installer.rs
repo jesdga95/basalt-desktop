@@ -14,6 +14,7 @@ fn isolated_ssh_install_uses_the_embedded_linux_manager() {
             r#"#!/bin/sh
 case "$*" in
 *adsa*) echo probe >> "$FIXTURE/probes"; echo "ssh: Could not resolve hostname adsa: nodename nor servname provided, or not known" >&2; exit 255;;
+*"--version"*) if [ -n "$BASALT_TEST_INSTALLED" ]; then echo 'basalt-manager 0.0.1'; fi;;
 *uname*) echo 'Linux x86_64';;
 *mkdir*) echo '/fixture/bin';;
 *sha256sum*) if [ -x /usr/bin/sha256sum ]; then /usr/bin/sha256sum "$FIXTURE/upload"; else /usr/bin/shasum -a 256 "$FIXTURE/upload"; fi;;
@@ -26,7 +27,7 @@ esac
         (
             "scp",
             r#"#!/bin/sh
-[ "$4" = "fixture:/fixture/bin/basalt-manager.new" ] || exit 10
+case "$4" in fixture:/fixture/bin/install-*.new) ;; *) exit 10;; esac
 /bin/cp "$3" "$FIXTURE/upload"
 if [ -n "$BASALT_TEST_BAD_UPLOAD" ]; then echo damaged >>"$FIXTURE/upload"; fi
 "#,
@@ -54,6 +55,11 @@ if [ -n "$BASALT_TEST_BAD_UPLOAD" ]; then echo damaged >>"$FIXTURE/upload"; fi
     run.env_remove("BASALT_TEST_DNS");
     assert!(run.env("BASALT_TEST_BAD_UPLOAD", "1").status().unwrap().success());
     assert_eq!(saved, fs::read_to_string(dir.path().join("paired-machines.json")).unwrap());
+    run.env_remove("BASALT_TEST_BAD_UPLOAD");
+    // A complete install is kept: nothing is uploaded, the service is started and the machine pairs.
+    fs::remove_file(dir.path().join("upload")).unwrap();
+    assert!(run.env("BASALT_TEST_INSTALLED", "1").status().unwrap().success());
+    assert!(!dir.path().join("upload").exists());
 }
 
 #[test]
@@ -66,6 +72,7 @@ fn installer_child() {
     let target = if dns { "demo@adsa" } else { "fixture" };
     host.requests.send_blocking(json!({"id":1,"channel":"pair:ssh","args":[target,[],7]})).unwrap();
     let mut complete = vec![];
+    let mut outputs = vec![];
     loop {
         let event = host.events.recv_blocking().unwrap();
         assert!(!event.to_string().contains("fixture-secret"));
@@ -88,12 +95,16 @@ fn installer_child() {
         assert_eq!(event["data"]["progressId"], 7);
         if event["data"]["done"] == true {
             complete.push(text(&event["data"]["step"]).to_owned());
+            outputs.push(text(&event["data"]["output"]).to_owned());
         }
     }
     assert_eq!(complete.len(), 9);
     assert_eq!(complete[1], "Find the bundled Manager");
     assert_eq!(complete[4], "Check the upload");
     assert_eq!(complete[8], "Pair");
+    let kept = std::env::var_os("BASALT_TEST_INSTALLED").is_some();
+    assert_eq!(outputs[5] == "Already installed (0.0.1)", kept, "{outputs:?}");
+    assert_eq!(outputs[4] == "checksum matches", !kept, "{outputs:?}");
     host.requests.send_blocking(json!({"id":2,"channel":"machines:current","args":[]})).unwrap();
     let reply: V = host.events.recv_blocking().unwrap();
     assert_eq!(reply["reply"]["value"]["host"], "fixture");

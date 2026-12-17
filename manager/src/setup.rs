@@ -30,7 +30,7 @@ pub fn routes() -> Router<Arc<App>> {
 pub struct Progress(Mutex<Value>);
 
 impl Progress {
-    fn get(&self) -> Value {
+    pub(crate) fn get(&self) -> Value {
         let v = self.0.lock().unwrap().clone();
         if v.is_null() {
             json!({"state": "idle", "lanes": []})
@@ -523,6 +523,7 @@ async fn failed_verification_clears_full_progress() {
         sup: Supervisor::new(0, hub),
         downloads: Arc::new(Downloads::new(paths.downloaded())),
         http: basalt_common::fetch::client(),
+        maintenance: Default::default(),
         switching: Default::default(),
         releases: Default::default(),
         setup: Default::default(),

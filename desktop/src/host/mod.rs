@@ -5,6 +5,8 @@ mod process;
 mod ssh;
 mod transport;
 mod uninstall;
+mod updates;
+pub use updates::Updates;
 mod vault;
 use crate::{
     bundle::LOCAL,
@@ -42,11 +44,29 @@ async fn push(out: &Events, event: &str, data: V) -> Result<()> {
 fn port(v: &V) -> Result<u16> {
     v.as_u64().and_then(|v| u16::try_from(v).ok()).filter(|v| *v != 0).context("Invalid Manager port.")
 }
+/// How far a connection was checked. Each level allows the ones below it.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Checked {
+    /// Only the routes every protocol keeps (docs/protocol.md, "Updates"): the Manager update itself.
+    No,
+    /// The Manager speaks this Desktop's protocol: requests that never start an update.
+    Protocol,
+    /// Checked on connecting, which also starts a due update.
+    Negotiated,
+}
 struct Connection {
     remote: Arc<Remote>,
     tunnel: Option<Child>,
+    checked: Checked,
 }
 struct Host {
+    /// This host, for tasks that outlive the request that started them.
+    this: std::sync::Weak<Host>,
+    /// Manager updates running and failed in this session (ssh/upgrade.rs).
+    upgrades: std::sync::Mutex<ssh::upgrade::Upgrades>,
+    /// Woken when a Manager update ends, so a connection waiting for it retries at once.
+    upgraded: tokio::sync::Notify,
+    updates: Updates,
     out: Events,
     name: String,
     profile: PathBuf,
@@ -64,10 +84,14 @@ impl Host {
     }
     async fn connection(&self, id: &str) -> Result<Arc<Remote>> {
         ensure!(!self.removing(), "Basalt is being removed.");
-        self.link(id).await
+        self.open(id, Checked::Negotiated).await
     }
-    /// The connection to a paired machine's Manager, starting the local one when needed.
+    /// The connection to a paired machine's Manager, starting the local one when needed. It never starts an update,
+    /// and refuses a Manager that speaks another protocol.
     async fn link(&self, id: &str) -> Result<Arc<Remote>> {
+        self.open(id, Checked::Protocol).await
+    }
+    async fn open(&self, id: &str, check: Checked) -> Result<Arc<Remote>> {
         let slot = self.connections.lock().await.entry(id.into()).or_default().clone();
         let mut conn = slot.lock().await;
         if let Some(c) = conn.as_mut() {
@@ -75,7 +99,7 @@ impl Host {
                 Some(t) => t.try_wait()?.is_none(),
                 None => true,
             };
-            if alive {
+            if alive && c.checked >= check {
                 return Ok(c.remote.clone());
             }
         }
@@ -95,15 +119,37 @@ impl Host {
             tunnel = Some(t);
         }
         let remote = Arc::new(Remote::new(ep)?);
-        *conn = Some(Connection { remote: remote.clone(), tunnel });
+        match check {
+            Checked::Negotiated => ssh::upgrade::negotiate(self, &m, &remote).await?,
+            Checked::Protocol => ssh::upgrade::admit(self, &m, &remote).await?,
+            Checked::No => {}
+        }
+        *conn = Some(Connection { remote: remote.clone(), tunnel, checked: check });
         Ok(remote)
     }
     async fn current(&self) -> Result<Arc<Remote>> {
         let id = self.store.lock().await.doc["current"].clone();
         self.connection(text(&id)).await
     }
+    /// Hold startup reads and the stream until the Manager is compatible. Register before
+    /// negotiation so even an update that finishes during the check wakes this request.
+    async fn ready(&self) -> Result<Arc<Remote>> {
+        let id = self.store.lock().await.doc["current"].clone();
+        loop {
+            let finished = self.upgraded.notified();
+            match self.connection(text(&id)).await {
+                Err(e) if e.is::<ssh::upgrade::Updating>() => {
+                    let running = self.upgrades.lock().unwrap().running(text(&id));
+                    if running {
+                        finished.await;
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
     async fn peek(&self, id: &str) -> Result<V> {
-        let c = self.connection(id).await?;
+        let c = self.link(id).await?;
         let server = c.call("GET", "/m/v1/server", &V::Null).await?;
         let mut result = json!({"state":server["state"],"model":""});
         if server["state"] == "running"
@@ -146,9 +192,27 @@ impl Host {
                 self.store.lock().await.add(m)
             }
             "agent:request" => self.agent_request(args).await,
+            "manager:startup" => self.ready().await?.call("GET", text(&args[0]), &V::Null).await,
+            "manager:stop-for-update" => self.stop_for_update(args).await,
             "manager:request" => self.current().await?.call(text(&args[0]), text(&args[1]), &args[2]).await,
             "benchmark:plan" => Ok(bench::plan(&args[0])),
             "benchmark:step" => bench::step(self.current().await?.as_ref(), args).await,
+            "update:automatic" => {
+                let path = self.profile.join("manual-updates");
+                if args[0] == true {
+                    if path.try_exists()? {
+                        std::fs::remove_file(path)?;
+                    }
+                } else {
+                    std::fs::write(path, [])?;
+                }
+                Ok(args[0].clone())
+            }
+            "update:restart" => {
+                ensure!(!self.removing(), "Basalt is being removed.");
+                self.updates.apply(true)?;
+                Ok(V::Null)
+            }
             "remove:plan" => self.removal_plan().await,
             "remove:run" => self.removal_run(&args[0]).await,
             "remove:quit" => self.removal_quit(&args[0]).await,
@@ -164,13 +228,28 @@ impl Host {
         let mut delay = 500;
         while !self.removing() {
             let start = std::time::Instant::now();
-            let result = match self.current().await {
-                Ok(c) => c.stream(&self.out).await,
+            let result = match self.ready().await {
+                Ok(c) => {
+                    let result = c.stream(&self.out).await;
+                    // A persistent tunnel can outlive its Manager. Negotiate again after a service restart.
+                    let id = self.store.lock().await.current()["id"].clone();
+                    let slot = self.connections.lock().await.get(text(&id)).cloned();
+                    if let Some(slot) = slot
+                        && let Some(conn) = slot.lock().await.as_mut()
+                        && Arc::ptr_eq(&conn.remote, &c)
+                    {
+                        conn.checked = Checked::No;
+                    }
+                    result
+                }
                 Err(e) => Err(e),
             };
             if let Err(e) = result {
-                if push(&self.out, "stream:status", json!({"state":"reconnecting","error":message(&e)})).await.is_err()
-                {
+                // A Manager update restarts the service: the sidebar says so, and the stream simply reconnects.
+                let id = self.store.lock().await.current()["id"].clone();
+                let updating = self.upgrades.lock().unwrap().running(text(&id));
+                let error = if updating { String::new() } else { message(&e) };
+                if push(&self.out, "stream:status", json!({"state":"reconnecting","error":error})).await.is_err() {
                     return;
                 }
                 // a machine whose token is gone stays unreachable until it is paired again
@@ -181,8 +260,10 @@ impl Host {
             if start.elapsed() > Duration::from_secs(15) {
                 delay = 500;
             }
-            sleep(Duration::from_millis(delay)).await;
-            delay = (delay * 2).min(15000);
+            tokio::select! {
+                _ = sleep(Duration::from_millis(delay)) => delay = (delay * 2).min(15000),
+                _ = self.upgraded.notified() => delay = 500,
+            }
         }
     }
     async fn reply(&self, id: &V, r: Result<V>) {
@@ -193,6 +274,8 @@ impl Host {
         let _ = self.out.send(json!({"id":id,"reply":reply})).await;
     }
     async fn dispatch(self: Arc<Self>, rx: async_channel::Receiver<V>) {
+        let (check, checks) = async_channel::bounded(1);
+        let mut watch = Some(checks);
         let mut stream: Option<JoinHandle<()>> = None;
         let mut agent = None;
         let mut active = HashMap::<i64, (V, JoinHandle<()>)>::new();
@@ -205,6 +288,14 @@ impl Host {
             active.retain(|_, (_, j)| !j.is_finished());
             scoped.retain(|j| !j.is_finished());
             match ch {
+                "update:watch" => {
+                    if let Some(requests) = watch.take() {
+                        tokio::spawn(host.watch_updates(requests));
+                    }
+                }
+                "update:check" => {
+                    let _ = check.try_send(());
+                }
                 "agent:subscribe" => {
                     agent.get_or_insert_with(|| {
                         tokio::spawn(async move {
@@ -231,6 +322,7 @@ impl Host {
                 "remove:run" => {
                     // stop everything that talks to a Manager or the Agent; the removal reaches them itself
                     self.removing.store(true, std::sync::atomic::Ordering::SeqCst);
+                    self.updates.cancel();
                     for t in stream.take().into_iter().chain(agent.take()) {
                         t.abort();
                         let _ = t.await;
@@ -281,7 +373,8 @@ impl Host {
                         self.reply(id, Err(anyhow::anyhow!("Duplicate request number."))).await;
                         continue;
                     }
-                    let bound = ch == "manager:request" || ch == "agent:request" && a[3] == true;
+                    let bound = matches!(ch, "manager:request" | "manager:startup" | "manager:stop-for-update")
+                        || ch == "agent:request" && a[3] == true;
                     let pending = id.clone();
                     let job = tokio::spawn(async move {
                         let r = host.call(text(&p["channel"]), &p["args"]).await;
@@ -302,6 +395,7 @@ impl Host {
 pub struct Session {
     pub requests: async_channel::Sender<V>,
     pub events: async_channel::Receiver<V>,
+    pub updates: Updates,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Session {
@@ -311,10 +405,16 @@ impl Session {
         let (requests, rx) = async_channel::unbounded();
         let (out, events) = async_channel::bounded(256);
         let store = vault::Store::new(&profile, vault)?;
-        let host = Arc::new(Host {
+        let updates = Updates::default();
+        let name = sysinfo::System::host_name()?;
+        let host = Arc::new_cyclic(|this| Host {
+            this: this.clone(),
+            upgrades: Default::default(),
+            upgraded: Default::default(),
+            updates: updates.clone(),
             out,
             profile,
-            name: sysinfo::System::host_name()?,
+            name,
             agent: Mutex::default(),
             local: Mutex::default(),
             local_manager: Default::default(),
@@ -327,7 +427,7 @@ impl Session {
             rt.block_on(host.dispatch(rx));
             rt.shutdown_timeout(Duration::from_secs(3));
         })?;
-        Ok(Self { requests, events, thread: Some(thread) })
+        Ok(Self { requests, events, updates, thread: Some(thread) })
     }
 }
 impl Drop for Session {

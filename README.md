@@ -38,6 +38,13 @@ Ways to reach a machine:
   app embeds the Manager binaries and checks the selected build against its SHA-256 digest before upload.
   It verifies the uploaded file on the machine before installation.
 
+## Updates
+
+Packaged releases download verified updates in the background and install them on quit.
+Settings → About also offers a manual check and restart. A local launch uses the bundled helpers.
+When you connect over SSH, Desktop updates an older Manager once the machine is idle, keeping your pairing.
+[Update and recovery instructions](docs/updates.md) cover first launch, busy machines and manual installs.
+
 ## Build and run
 
 Stage the platform builds as described in [Building and releasing](docs/building.md), then run the following from the repository root.

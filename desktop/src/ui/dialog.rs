@@ -7,6 +7,9 @@ pub(super) fn dismiss_dialog(s: &mut State) {
         Some("cancel-pack") => {
             s.cache.remove("cancel-pack");
         }
+        Some("update-stop") => {
+            s.cache.remove("confirm-update-stop");
+        }
         Some("picture") => {
             s.cache.remove("picture");
         }

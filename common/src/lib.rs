@@ -7,3 +7,6 @@ pub mod packs;
 pub mod realpath;
 pub mod remove;
 pub mod util;
+
+/// Desktop and Manager must agree before using the paired API. Keep changes within a protocol additive.
+pub const MANAGER_PROTOCOL: u32 = 1;

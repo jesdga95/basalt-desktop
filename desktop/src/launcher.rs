@@ -1,6 +1,6 @@
 //! The Linux menu entry: `applications/com.basaltllm.desktop.desktop` and the app icon in
-//! `icons/hicolor/<size>/apps/` under the user's data folder (`$XDG_DATA_HOME`, else `~/.local/share`), so the one-file
-//! tarball shows up in the app grid and search with its name and icon. The id matches the window's app id.
+//! `icons/hicolor/<size>/apps/` under the user's data folder (`$XDG_DATA_HOME`, else `~/.local/share`), so Basalt
+//! shows up in the app grid and search with its name and icon. The id matches the window's app id.
 //!
 //! The entry is Basalt's: it is written when missing, when the binary moved (its `Exec` differs) or when it came from
 //! another version (its `X-Basalt-Version` differs or is missing), and left alone otherwise, so edits stay until one of
@@ -184,7 +184,8 @@ pub fn check_at_startup() {
     if std::env::var_os("BASALT_NATIVE_PROFILE").is_some() {
         return;
     }
-    let (Some(data), Ok(exe)) = (dirs::data_dir(), std::env::current_exe()) else {
+    // The executable inside an AppImage is mounted at a different path on every launch.
+    let (Some(data), Some(exe)) = (dirs::data_dir(), crate::host::Updates::executable().ok()) else {
         return;
     };
     let _ = DATA.set(data.clone());

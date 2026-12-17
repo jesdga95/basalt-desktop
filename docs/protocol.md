@@ -2,6 +2,17 @@
 
 Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same protocol on 127.0.0.1.
 
+## Updates
+
+Desktop updates any Manager with an older version, also one with an older `protocol`, and refuses only a newer
+protocol. Four routes keep their shape across protocols. Desktop reads `GET /m/v1/hello` (`product`, `version`,
+`protocol`, `os`, `arch`) and `GET /m/v1/server` (`state`, `pid`). Only after the user confirms stopping the
+running engine may Desktop send `POST /m/v1/server/stop`. The staged binary calls `POST /m/v1/upgrade/reserve`
+and exits 75 when the Manager is in use.
+
+For an older protocol, the startup reads and stream wait until negotiation succeeds. Desktop rejects other
+requests while blocked. A failed update keeps the machine blocked.
+
 ## Transport
 
 - HTTPS on port 7443 with the Manager's self-signed certificate. The app pins the certificate by the SHA-256 of its DER
@@ -16,6 +27,7 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 | Method and path | Body | Answer |
 |---|---|---|
 | GET /m/v1/hello | | `{product, version, protocol, name, fingerprint, os, arch}` |
+| POST /m/v1/upgrade/reserve | Owner token only | `{version}` reserves an idle Manager for replacement. Conflicting work returns 409. New mutations wait for restart or fail with 409 until the 60-second reservation expires. |
 | POST /m/v1/pair/start | `{X, name}` | `{session, Y, confirm}` (see [pairing](pairing.md)) |
 | POST /m/v1/pair/finish | `{session, confirm}` | `{token, device}` |
 | GET /m/v1/devices, DELETE /m/v1/devices/{id} | | paired devices; revoke one |

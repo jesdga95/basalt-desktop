@@ -86,7 +86,11 @@ pub struct State {
     pub logs: VecDeque<V>,
     pub removal: Option<crate::preferences::Removal>,
     pub uninstall: crate::uninstall::Uninstall,
-    /// The app should end now (after Remove Basalt).
+    pub update: V,
+    /// Updates keep running when the user selects another machine.
+    pub(crate) manager_updates: HashMap<String, V>,
+    pub manual_updates: bool,
+    /// The app should end after removal or handing off a verified update.
     pub quit: bool,
     pub editor: crate::model_settings::Editor,
     pub plans: crate::fit::Plans,
@@ -208,6 +212,8 @@ impl State {
             }
             "stream:message" => self.stream(v),
             "agent:event" => self.agent_event(v),
+            "manager:update" => self.manager_update(v),
+            "update" => self.update = v.clone(),
             "pair:progress" => self.setup.report(v),
             "remove:progress" => self.uninstall_progress(v),
             _ => self.error = "Unknown service message.".into(),
@@ -398,7 +404,10 @@ impl State {
         self.fetch("/a/v1/hello");
         self.connecting = 4;
         for key in ["engine", "server", "config", "setup"] {
-            self.request("manager:request", json!(["GET", format!("/m/v1/{key}")]), move |s, r| {
+            self.request("manager:startup", json!([format!("/m/v1/{key}")]), move |s, r| {
+                if s.page != Page::Checking {
+                    return;
+                }
                 match r {
                     Ok(v) => match key {
                         "engine" => s.engine = v,
@@ -560,7 +569,7 @@ mod tests {
         s.receive(json!({"id":sent[0]["id"],"reply":{"ok":true,"value":null}}));
         let channels: Vec<String> = s.outbox.iter().map(|p| text(&p["channel"]).to_owned()).collect();
         assert!(channels.contains(&"stream:subscribe".to_owned()), "{channels:?}");
-        assert_eq!(channels.iter().filter(|c| *c == "manager:request").count(), 4, "{channels:?}");
+        assert_eq!(channels.iter().filter(|c| *c == "manager:startup").count(), 4, "{channels:?}");
         assert_eq!(s.page, Page::Checking);
         // a second Cancel shows the same error and nothing retries by itself
         s.outbox.clear();
@@ -608,7 +617,7 @@ mod tests {
         s.outbox.clear();
         s.connect(lan.clone());
         assert_eq!(s.page, Page::Repair);
-        assert!(s.outbox.iter().all(|p| p["channel"] != "manager:request" && p["channel"] != "stream:subscribe"));
+        assert!(s.outbox.iter().all(|p| p["channel"] != "manager:startup" && p["channel"] != "stream:subscribe"));
         s.repair(&lan);
         assert_eq!((s.page, s.setup.host.as_str(), s.setup.port), (Page::Pair, "10.0.0.2", 7443));
         // this PC: pair the local Manager again
