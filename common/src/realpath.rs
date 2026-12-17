@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn the_fallback_names_an_existing_path_without_dots() {
-        let d = tempfile::tempdir().unwrap();
+        let d = tempfile::tempdir_in(real_path(&std::env::temp_dir()).unwrap()).unwrap();
         std::fs::create_dir_all(d.path().join("a/b")).unwrap();
         let odd = d.path().join("a/./b/../b");
         let got = real_path_with(&odd, unrecognized, true).unwrap();
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn the_fallback_reports_a_missing_path() {
-        let d = tempfile::tempdir().unwrap();
+        let d = tempfile::tempdir_in(real_path(&std::env::temp_dir()).unwrap()).unwrap();
         let e = real_path_with(&d.path().join("nope"), unrecognized, true).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }
@@ -229,7 +229,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_fallback_refuses_a_link_anywhere_on_the_path() {
-        let d = tempfile::tempdir().unwrap();
+        let d = tempfile::tempdir_in(real_path(&std::env::temp_dir()).unwrap()).unwrap();
         std::fs::create_dir_all(d.path().join("real/sub")).unwrap();
         std::os::unix::fs::symlink(d.path().join("real"), d.path().join("link")).unwrap();
         let e = real_path_with(&d.path().join("link/sub"), unrecognized, true).unwrap_err();
