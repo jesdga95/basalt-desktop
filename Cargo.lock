@@ -816,6 +816,7 @@ dependencies = [
  "oo7",
  "pulldown-cmark",
  "rand 0.10.5",
+ "rcgen",
  "regex",
  "reqwest",
  "resvg 0.51.0",

@@ -1,7 +1,10 @@
 //! Only an actual connection can update a Manager. Peeking at the machine list and uninstalling never do.
-//! Connecting only checks the version; the update itself runs beside the connection and reports `manager:update`.
+//! Connecting checks the version. A Manager speaking this Desktop's protocol stays usable while its update runs
+//! beside the connection; one speaking an older protocol gets no other request until its update finished. The update
+//! reports `manager:update`, and one that failed is not tried again in this session.
 use super::*;
 use semver::Version;
+use std::collections::{HashMap, HashSet};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How often a machine that is in use is asked again.
@@ -9,9 +12,42 @@ const RETRY: Duration = Duration::from_secs(15);
 /// The exit code of a Manager upgrade that did not start because the machine is in use (manager/src/upgrade.rs).
 const BUSY_EXIT: i32 = 75;
 
-/// The Manager version to update from, or None when the running Manager can stay. Only a Manager speaking a newer
-/// protocol than this Desktop blocks: an older one is replaced from the bundle (docs/protocol.md, "Updates").
-fn upgrade_from(hello: &V, current: &str) -> Result<Option<Version>> {
+/// Manager updates of this session, by machine.
+#[derive(Default)]
+pub(in crate::host) struct Upgrades {
+    running: HashSet<String>,
+    /// Updates that failed. The working version stays, and the same update is not tried again.
+    failed: HashMap<String, Failed>,
+}
+struct Failed {
+    from: Version,
+    to: &'static str,
+    reason: String,
+}
+impl Upgrades {
+    pub(in crate::host) fn running(&self, id: &str) -> bool {
+        self.running.contains(id)
+    }
+    /// Why the update of `id` from `from` to this build failed in this session, if it did.
+    fn failed(&self, id: &str, from: &Version) -> Option<&str> {
+        self.failed.get(id).filter(|f| f.from == *from && f.to == VERSION).map(|f| f.reason.as_str())
+    }
+}
+
+/// What a Manager that answered `hello` may do.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    /// Current: use it.
+    Use,
+    /// Same protocol, older version: use it, and update it beside the connection.
+    Update(Version),
+    /// Older protocol: update it before anything else talks to it.
+    UpdateFirst(Version),
+}
+
+/// Only a Manager speaking a newer protocol than this Desktop blocks for good: an older one is replaced from the
+/// bundle (docs/protocol.md, "Updates").
+fn plan(hello: &V, current: &str) -> Result<Plan> {
     ensure!(hello["product"] == "basalt-manager", "This is not a Basalt Manager.");
     let ours = u64::from(basalt_common::MANAGER_PROTOCOL);
     let protocol = hello["protocol"].as_u64().context("This is not a Basalt Manager.")?;
@@ -23,7 +59,34 @@ fn upgrade_from(hello: &V, current: &str) -> Result<Option<Version>> {
         protocol == ours || older,
         "This Manager does not match Basalt Desktop. Add the machine again to reinstall it."
     );
-    Ok(older.then_some(running))
+    Ok(match (older, protocol == ours) {
+        (false, _) => Plan::Use,
+        (true, true) => Plan::Update(running),
+        (true, false) => Plan::UpdateFirst(running),
+    })
+}
+
+/// Whether requests may reach this Manager now, given its plan and this session's updates. `queue` starts a due
+/// update over SSH.
+fn decide(host: &Host, m: &V, plan: &Plan, queue: bool) -> Result<()> {
+    let id = text(&m["id"]);
+    let ssh = m["kind"] == "ssh" && m["lan"] != true;
+    let (from, first) = match plan {
+        Plan::Use => return Ok(()),
+        Plan::Update(from) => (from, false),
+        Plan::UpdateFirst(from) => (from, true),
+    };
+    if let Some(reason) = host.upgrades.lock().unwrap().failed(id, from) {
+        // The working version stays. One too old to talk to stays blocked until the machine is added again.
+        ensure!(!first, "Manager not updated. {reason} Add the machine again to retry.");
+        return Ok(());
+    }
+    ensure!(ssh || !first, "This Manager is older than Basalt Desktop. Update it on that machine.");
+    if ssh && queue {
+        host.queue_upgrade(m);
+    }
+    ensure!(!first, "Updating the Manager.");
+    Ok(())
 }
 
 async fn hello(remote: &Remote) -> Result<V> {
@@ -33,10 +96,15 @@ async fn hello(remote: &Remote) -> Result<V> {
 /// systemd's user manager needs XDG_RUNTIME_DIR, which SSH sessions on hosts without pam_systemd lack.
 pub(super) const USER_SYSTEMD: &str = r#"export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}""#;
 
-/// Check the Manager behind a new connection, starting its stopped service, and queue an update when it is older.
+/// Refuse a Manager that this Desktop cannot talk to yet, without starting its update.
+pub(in crate::host) async fn admit(host: &Host, m: &V, remote: &Remote) -> Result<()> {
+    decide(host, m, &plan(&hello(remote).await?, VERSION)?, false)
+}
+
+/// Check the Manager behind a new connection, starting its stopped service, and start an update when it is older.
 pub(in crate::host) async fn negotiate(host: &Host, m: &V, remote: &Remote) -> Result<()> {
     let ssh = m["kind"] == "ssh" && m["lan"] != true;
-    let updating = host.upgrading.lock().unwrap().contains(text(&m["id"]));
+    let updating = host.upgrades.lock().unwrap().running(text(&m["id"]));
     let info = match hello(remote).await {
         Ok(info) => info,
         // The update stops the service for a moment. Starting it here would race the swap.
@@ -68,10 +136,7 @@ pub(in crate::host) async fn negotiate(host: &Host, m: &V, remote: &Remote) -> R
         }
         Err(e) => return Err(e),
     };
-    if upgrade_from(&info, VERSION)?.is_some() && ssh {
-        host.queue_upgrade(m);
-    }
-    Ok(())
+    decide(host, m, &plan(&info, VERSION)?, true)
 }
 
 /// One round of an update: the Manager is current, was busy, or was just replaced.
@@ -95,20 +160,22 @@ impl Shown {
     }
 }
 
-/// Removes a machine from [`Host::upgrading`] when its update task ends, also when it panics.
+/// Ends a machine's entry in [`Upgrades`] when its update task ends, also when it panics, and wakes connections
+/// waiting for it.
 struct Upgrading<'a>(&'a Host, String);
 impl Drop for Upgrading<'_> {
     fn drop(&mut self) {
-        self.0.upgrading.lock().unwrap().remove(&self.1);
+        self.0.upgrades.lock().unwrap().running.remove(&self.1);
+        self.0.upgraded.notify_waiters();
     }
 }
 
 impl Host {
-    /// Start one update task per machine. The task keeps the connection usable and waits while the engine runs.
+    /// Start one update task per machine. The task waits while the engine runs.
     fn queue_upgrade(&self, m: &V) {
         let id = text(&m["id"]).to_owned();
         let Some(host) = self.this.upgrade() else { return };
-        if !self.upgrading.lock().unwrap().insert(id.clone()) {
+        if !self.upgrades.lock().unwrap().running.insert(id.clone()) {
             return;
         }
         let m = m.clone();
@@ -121,19 +188,32 @@ impl Host {
     async fn update_manager(&self, id: &str, m: &V) {
         let mut shown = Shown::default();
         let mut replaced = false;
+        // The version an update was attempted from: once one ran, its failure is final for this session.
+        let mut tried = None;
         loop {
             if self.removing() || self.store.lock().await.find(id).is_err() {
                 return;
             }
-            let (state, message) = match self.update_round(id, m, replaced, &mut shown).await {
+            let (state, message) = match self.update_round(id, m, replaced, &mut tried, &mut shown).await {
                 Ok(Round::Current) if shown.0.is_none() => return,
                 Ok(Round::Current) => ("done", String::new()),
                 Ok(Round::Replaced) => {
                     replaced = true;
                     continue;
                 }
-                Ok(Round::Busy) => ("waiting", String::new()),
-                Err(e) => ("failed", message(&e)),
+                Ok(Round::Busy) => {
+                    tried = None;
+                    ("waiting", String::new())
+                }
+                Err(e) => {
+                    let reason = message(&e);
+                    // Once an attempt ran, it is not tried again until the app or the Manager's version changes.
+                    if let Some(from) = tried.take() {
+                        let failed = Failed { from, to: VERSION, reason: reason.clone() };
+                        self.upgrades.lock().unwrap().failed.insert(id.into(), failed);
+                    }
+                    ("failed", reason)
+                }
             };
             if let Some(state) = shown.next(state)
                 && push(&self.out, "manager:update", json!({"id":id,"state":state,"message":message})).await.is_err()
@@ -147,10 +227,28 @@ impl Host {
         }
     }
 
-    async fn update_round(&self, id: &str, m: &V, replaced: bool, shown: &mut Shown) -> Result<Round> {
-        let remote = self.link(id).await?;
-        let info = hello(&remote).await?;
-        let Some(from) = upgrade_from(&info, VERSION)? else { return Ok(Round::Current) };
+    async fn update_round(
+        &self,
+        id: &str,
+        m: &V,
+        replaced: bool,
+        tried: &mut Option<Version>,
+        shown: &mut Shown,
+    ) -> Result<Round> {
+        // Only the routes every protocol keeps: hello, server and the reservation the staged binary makes.
+        let mut remote = self.open(id, Checked::No).await?;
+        let info = match hello(&remote).await {
+            Ok(info) => info,
+            Err(_) => {
+                // A connection made meanwhile may have replaced the tunnel this one used: ask through the current one.
+                remote = self.open(id, Checked::No).await?;
+                hello(&remote).await?
+            }
+        };
+        let from = match plan(&info, VERSION)? {
+            Plan::Use => return Ok(Round::Current),
+            Plan::Update(from) | Plan::UpdateFirst(from) => from,
+        };
         ensure!(!replaced, "The previous version is still running.");
         // The Manager repeats this check under its maintenance lock right before it stops.
         let status = remote.call("GET", "/m/v1/server", &V::Null).await?;
@@ -160,11 +258,12 @@ impl Host {
         if let Some(state) = shown.next("updating") {
             push(&self.out, "manager:update", json!({"id":id,"state":state,"message":""})).await?;
         }
+        *tried = Some(from.clone());
         let target = Target::new(text(&m["sshTarget"]), &m["sshArgs"])?;
         let platform = format!("{}-{}", text(&info["os"]), text(&info["arch"]));
         match tokio::time::timeout(Duration::from_secs(180), target.upgrade(self, &platform, &from)).await {
             Ok(result) => Ok(if result? { Round::Replaced } else { Round::Busy }),
-            Err(_) => bail!("The update took too long. Basalt tries again on the next connection."),
+            Err(_) => bail!("The update took too long."),
         }
     }
 }
@@ -216,20 +315,25 @@ impl Target<'_> {
 }
 
 /// The transient unit belongs to the user's service manager, not the SSH session: a dropped connection neither stops
-/// it nor deletes the binary it runs, because the Manager opens its own executable before anything else.
+/// it nor deletes the binary it runs, because the Manager opens its own executable before anything else. Its error
+/// output goes to a file rather than the session, and is passed on once it ended.
 fn linux_upgrade(name: &str, sha: &str, from: &Version) -> String {
     format!(
         r#"set -eu
 {USER_SYSTEMD}
 cd ~/{DIR}
-trap 'rm -f {name}' EXIT
+trap 'rm -f {name} {name}.err' EXIT
 trap 'exit 129' HUP INT TERM
 if ! echo '{sha}  {name}' | sha256sum -c --status -; then
     echo 'The uploaded Manager failed the checksum check.' >&2
     exit 1
 fi
 chmod 700 {name}
-systemd-run --user --quiet --wait --collect -p Type=exec "$PWD/{name}" upgrade '{from}'"#
+status=0
+systemd-run --user --quiet --wait --collect -p Type=exec -p "StandardError=file:$PWD/{name}.err" \
+    "$PWD/{name}" upgrade '{from}' || status=$?
+if [ -s {name}.err ]; then cat {name}.err >&2; fi
+exit "$status""#
     )
 }
 
@@ -269,27 +373,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn older_protocols_upgrade_and_only_newer_ones_block() {
+    fn older_protocols_update_first_and_only_newer_ones_block() {
         let ours = basalt_common::MANAGER_PROTOCOL;
         let current = "1.5.0";
         let run = |protocol: u32, version: &str| {
             let h = json!({"product":"basalt-manager","protocol":protocol,"version":version});
-            upgrade_from(&h, current).map(|v| v.map(|v| v.to_string()))
+            plan(&h, current)
         };
+        let v = |s: &str| Version::parse(s).unwrap();
         for version in ["1.4.0", current, "1.6.0"] {
             assert!(run(ours + 1, version).is_err(), "newer protocol, {version}");
         }
-        assert_eq!(run(ours, "1.4.0").unwrap().as_deref(), Some("1.4.0"));
-        assert_eq!(run(ours, current).unwrap(), None);
-        assert_eq!(run(ours, "1.6.0").unwrap(), None);
-        assert_eq!(run(ours - 1, "1.4.0").unwrap().as_deref(), Some("1.4.0"));
+        assert_eq!(run(ours, "1.4.0").unwrap(), Plan::Update(v("1.4.0")));
+        assert_eq!(run(ours, current).unwrap(), Plan::Use);
+        assert_eq!(run(ours, "1.6.0").unwrap(), Plan::Use);
+        assert_eq!(run(ours - 1, "1.4.0").unwrap(), Plan::UpdateFirst(v("1.4.0")));
         assert!(run(ours - 1, current).is_err());
         assert!(run(ours - 1, "1.6.0").is_err());
         let mut h = json!({"product":"basalt-manager","protocol":ours,"version":"0.9.0;invalid"});
-        assert!(upgrade_from(&h, current).is_err());
+        assert!(plan(&h, current).is_err());
         h["version"] = json!("1.0.0");
         h["product"] = json!("other");
-        assert!(upgrade_from(&h, current).is_err());
+        assert!(plan(&h, current).is_err());
+    }
+
+    #[test]
+    fn a_failed_update_is_final_for_that_manager_and_build_only() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        let mut u = Upgrades::default();
+        u.failed.insert("a".into(), Failed { from: v("0.1.0"), to: VERSION, reason: "No space left.".into() });
+        assert_eq!(u.failed("a", &v("0.1.0")), Some("No space left."));
+        // Another Manager version on that machine, another machine, or another build tries again.
+        assert_eq!(u.failed("a", &v("0.1.1")), None);
+        assert_eq!(u.failed("b", &v("0.1.0")), None);
+        u.failed.get_mut("a").unwrap().to = "0.0.0-other";
+        assert_eq!(u.failed("a", &v("0.1.0")), None);
     }
 
     #[test]
@@ -316,5 +434,7 @@ mod tests {
     fn the_linux_script_keeps_the_service_environment() {
         let script = linux_upgrade("upgrade-ab", &"0".repeat(64), &Version::new(0, 1, 0));
         assert!(script.contains(USER_SYSTEMD) && script.contains("-p Type=exec") && script.contains("'0.1.0'"));
+        // The worker's own error reaches the caller although it does not run in the SSH session.
+        assert!(script.contains("StandardError=file:$PWD/upgrade-ab.err") && script.contains("cat upgrade-ab.err >&2"));
     }
 }

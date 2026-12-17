@@ -8,6 +8,8 @@ Desktop updates any Manager with an older version, also one with an older `proto
 protocol. The update needs three routes from the running Manager, which keep their shape across every protocol:
 `GET /m/v1/hello` (`product`, `version`, `protocol`, `os`, `arch`), `GET /m/v1/server` (`state`, `pid`) and
 `POST /m/v1/upgrade/reserve`. The staged binary's `upgrade <from>` command exits 75 when the Manager is in use.
+These are the only routes Desktop calls on a Manager speaking an older protocol: every other request waits until the
+update finished, and a failed update leaves that machine refused rather than spoken to in the wrong protocol.
 
 ## Transport
 

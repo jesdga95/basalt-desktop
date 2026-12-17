@@ -21,11 +21,17 @@ The Agent and local Manager launched by Desktop come from the same build. Engine
 Use Engine → Versions to change the engine separately.
 
 An SSH Manager is a persistent service. Closing Desktop can leave it and its engine running. When connecting to the
-machine, Desktop checks its pinned certificate, product, protocol and version, then connects. An older Manager,
-including one that speaks an older protocol, is updated beside the connection: the sidebar shows "Updating Manager"
-while the bundled Manager uploads over SSH and replaces it. A Manager whose engine is running is not stopped: the
-sidebar shows "Stop engine to update Manager" and Desktop tries again every 15 seconds until it is idle. Listing
-machines and using a LAN connection do not update it.
+machine, Desktop checks its pinned certificate, product, protocol and version, then connects. An older Manager that
+speaks the same protocol is updated beside the connection: the sidebar shows "Updating Manager" while the bundled
+Manager uploads over SSH and replaces it, and the machine stays usable. One that speaks an older protocol is updated
+before anything else talks to it: until the update finished, the machine is not usable and only the update's own
+routes reach it. A Manager whose engine is running is not stopped: the sidebar shows "Stop engine to update Manager"
+and Desktop tries again every 15 seconds until it is idle. Listing machines and using a LAN connection do not update
+it, and an older protocol over LAN is refused.
+
+An update that fails keeps the working Manager, and Desktop does not try that version again on that machine until it
+restarts. A Manager speaking the same protocol stays usable. One speaking an older protocol stays blocked with the
+reason; adding the machine again tries the update again.
 
 The remote worker runs as its own transient user unit (or scheduled task on Windows), so a dropped SSH session neither
 stops it nor deletes the binary it installs. It checks the service, reserves an idle Manager and keeps a backup before

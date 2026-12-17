@@ -271,7 +271,8 @@ mod tests {
         let store = vault::Store::new(profile, Box::<Memory>::default()).unwrap();
         let host = Host {
             this: Default::default(),
-            upgrading: Default::default(),
+            upgrades: Default::default(),
+            upgraded: Default::default(),
             updates: Default::default(),
             out,
             name: "test".into(),

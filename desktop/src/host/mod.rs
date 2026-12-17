@@ -44,16 +44,28 @@ async fn push(out: &Events, event: &str, data: V) -> Result<()> {
 fn port(v: &V) -> Result<u16> {
     v.as_u64().and_then(|v| u16::try_from(v).ok()).filter(|v| *v != 0).context("Invalid Manager port.")
 }
+/// How far a connection was checked. Each level allows the ones below it.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Checked {
+    /// Only the routes every protocol keeps (docs/protocol.md, "Updates"): the Manager update itself.
+    No,
+    /// The Manager speaks this Desktop's protocol: requests that never start an update.
+    Protocol,
+    /// Checked on connecting, which also starts a due update.
+    Negotiated,
+}
 struct Connection {
     remote: Arc<Remote>,
     tunnel: Option<Child>,
-    checked: bool,
+    checked: Checked,
 }
 struct Host {
     /// This host, for tasks that outlive the request that started them.
     this: std::sync::Weak<Host>,
-    /// Machines whose Manager is being updated (ssh/upgrade.rs).
-    upgrading: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Manager updates running and failed in this session (ssh/upgrade.rs).
+    upgrades: std::sync::Mutex<ssh::upgrade::Upgrades>,
+    /// Woken when a Manager update ends, so a connection waiting for it retries at once.
+    upgraded: tokio::sync::Notify,
     updates: Updates,
     out: Events,
     name: String,
@@ -72,13 +84,14 @@ impl Host {
     }
     async fn connection(&self, id: &str) -> Result<Arc<Remote>> {
         ensure!(!self.removing(), "Basalt is being removed.");
-        self.open(id, true).await
+        self.open(id, Checked::Negotiated).await
     }
-    /// The connection to a paired machine's Manager, starting the local one when needed.
+    /// The connection to a paired machine's Manager, starting the local one when needed. It never starts an update,
+    /// and refuses a Manager that speaks another protocol.
     async fn link(&self, id: &str) -> Result<Arc<Remote>> {
-        self.open(id, false).await
+        self.open(id, Checked::Protocol).await
     }
-    async fn open(&self, id: &str, check: bool) -> Result<Arc<Remote>> {
+    async fn open(&self, id: &str, check: Checked) -> Result<Arc<Remote>> {
         let slot = self.connections.lock().await.entry(id.into()).or_default().clone();
         let mut conn = slot.lock().await;
         if let Some(c) = conn.as_mut() {
@@ -86,7 +99,7 @@ impl Host {
                 Some(t) => t.try_wait()?.is_none(),
                 None => true,
             };
-            if alive && (!check || c.checked) {
+            if alive && c.checked >= check {
                 return Ok(c.remote.clone());
             }
         }
@@ -106,8 +119,10 @@ impl Host {
             tunnel = Some(t);
         }
         let remote = Arc::new(Remote::new(ep)?);
-        if check {
-            ssh::upgrade::negotiate(self, &m, &remote).await?;
+        match check {
+            Checked::Negotiated => ssh::upgrade::negotiate(self, &m, &remote).await?,
+            Checked::Protocol => ssh::upgrade::admit(self, &m, &remote).await?,
+            Checked::No => {}
         }
         *conn = Some(Connection { remote: remote.clone(), tunnel, checked: check });
         Ok(remote)
@@ -204,7 +219,7 @@ impl Host {
                         && let Some(conn) = slot.lock().await.as_mut()
                         && Arc::ptr_eq(&conn.remote, &c)
                     {
-                        conn.checked = false;
+                        conn.checked = Checked::No;
                     }
                     result
                 }
@@ -213,7 +228,7 @@ impl Host {
             if let Err(e) = result {
                 // A Manager update restarts the service: the sidebar says so, and the stream simply reconnects.
                 let id = self.store.lock().await.current()["id"].clone();
-                let updating = self.upgrading.lock().unwrap().contains(text(&id));
+                let updating = self.upgrades.lock().unwrap().running(text(&id));
                 let error = if updating { String::new() } else { message(&e) };
                 if push(&self.out, "stream:status", json!({"state":"reconnecting","error":error})).await.is_err() {
                     return;
@@ -226,8 +241,10 @@ impl Host {
             if start.elapsed() > Duration::from_secs(15) {
                 delay = 500;
             }
-            sleep(Duration::from_millis(delay)).await;
-            delay = (delay * 2).min(15000);
+            tokio::select! {
+                _ = sleep(Duration::from_millis(delay)) => delay = (delay * 2).min(15000),
+                _ = self.upgraded.notified() => delay = 500,
+            }
         }
     }
     async fn reply(&self, id: &V, r: Result<V>) {
@@ -372,7 +389,8 @@ impl Session {
         let name = sysinfo::System::host_name()?;
         let host = Arc::new_cyclic(|this| Host {
             this: this.clone(),
-            upgrading: Default::default(),
+            upgrades: Default::default(),
+            upgraded: Default::default(),
             updates: updates.clone(),
             out,
             profile,
