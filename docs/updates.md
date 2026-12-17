@@ -50,10 +50,9 @@ mismatch.
 1. Keep the Desktop, Agent and Manager workspace versions together. A protocol bump is allowed: Desktop updates
    older Managers in place. Keep the update contract in docs/protocol.md stable across protocols, and keep data
    changes readable by the previous Manager for rollback.
-2. Before the first release, confirm ownership of the private key matching `keys/release.pub`. If unavailable, use
-   `cargo run --locked -p basalt-sign -- keygen /secure/path/release` outside the checkout and commit only the public
-   key before distributing Desktop. Back up the private key offline. Changing the public key after release requires
-   a bridge signed with the previous key.
+2. `keys/release.pub` is the Basalt Desktop release key (Minisign key ID 7FE0EBE5A2085B34). Its private half lives
+   only in the `release` environment secret `BASALT_SIGN_KEY` and an offline backup. Changing the public key after
+   release requires a bridge signed with the previous key.
 3. Protect main, version tags and the GitHub `release` environment. Limit deployments to release tags, require
    review and store the complete unencrypted private key as the environment secret `BASALT_SIGN_KEY`. Never put
    this key in a build job, fork or artifact. Enable both workflows and check all three platforms on main first.
