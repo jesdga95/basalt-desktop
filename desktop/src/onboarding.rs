@@ -353,6 +353,7 @@ impl State {
             Progress if self.setup.progress["state"] == "failed" => {
                 self.start_setup(self.setup.progress["engine_only"] == true)
             }
+            Checking if self.modal.as_deref() == Some("update-stop") => self.stop_for_update(),
             Ready => {
                 self.stop_demo();
                 self.go(Chat)

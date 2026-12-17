@@ -329,9 +329,12 @@ fn manager_update_child() {
                 }
                 if state.manager_updating() == Some("blocked") && !confirmed {
                     assert_eq!(state.page, Page::Checking);
-                    state.stop_for_update();
+                    state.ask_stop_for_update();
+                    assert_eq!(state.modal.as_deref(), Some("update-stop"));
                     assert!(state.outbox.iter().all(|p| p["channel"] != "manager:stop-for-update"));
                     state.stop_for_update();
+                    assert!(state.modal.is_none());
+                    assert!(state.outbox.iter().any(|p| p["channel"] == "manager:stop-for-update"));
                     confirmed = true;
                 }
                 std::thread::sleep(Duration::from_millis(20));

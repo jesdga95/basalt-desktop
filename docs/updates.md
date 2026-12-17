@@ -25,7 +25,7 @@ machine, Desktop checks its pinned certificate, product, protocol and version, t
 speaks the same protocol is updated beside the connection: the sidebar shows "Updating Manager" while the bundled
 Manager uploads over SSH and replaces it, and the machine stays usable. If the protocol is older, Desktop waits
 for the update and resumes startup automatically. With an engine running, the user can wait or choose
-"Stop engine and update" and confirm. Desktop checks the engine PID again before stopping it. Other busy work
+"Stop engine" and confirm. Desktop checks the engine PID again before stopping it. Other busy work
 such as downloads only delays the update. Desktop rechecks every 15 seconds and after a confirmed stop.
 Listing machines and using a LAN connection do not update the Manager. Desktop refuses an older protocol over LAN.
 

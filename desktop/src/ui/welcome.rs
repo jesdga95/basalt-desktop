@@ -57,6 +57,20 @@ impl Layout {
             )
             .child(label(lede, body, 0xaab3ba).max_w(px(body * 32.)).mb(px((self.h * 0.036).clamp(16., 32.))))
     }
+    /// A wait with nothing to choose yet: the hex loader beside a short title, and one sentence under it.
+    fn waiting(&self, title: &'static str, detail: &'static str, elapsed: f32) -> Div {
+        let size = (self.w * 0.026).clamp(22., 30.);
+        col()
+            .w_full()
+            .child(
+                row()
+                    .gap(px(14.))
+                    .mb(px((self.h * 0.02).clamp(10., 18.)))
+                    .child(steps::loading(elapsed))
+                    .child(label(title, size, FG).font_family("BasaltDisplay").line_height(px(size * 1.06))),
+            )
+            .child(label(detail, (self.h * 0.022).clamp(16., 18.), 0xaab3ba))
+    }
     fn loading(&self, note: String, elapsed: f32) -> Div {
         let size = (self.w * 0.026).clamp(22., 30.);
         let block = |w, h| div().w(px(w)).max_w_full().h(px(h)).rounded(px(4.)).bg(rgb(LINE));
@@ -231,37 +245,23 @@ impl Desktop {
                 if let Some(stage @ ("blocked" | "busy" | "updating")) = s.manager_updating() {
                     let back = link(cx, "Back", |s| s.go(Machines));
                     if stage == "blocked" && s.data("stopping-for-update") != true {
-                        let confirming = s.data("confirm-update-stop").is_array();
-                        let (title, detail, button) = if confirming {
-                            (
-                                "Stop the engine?",
-                                "This interrupts active requests and unloads all models on this machine.",
-                                "Confirm stop",
-                            )
-                        } else {
-                            (
-                                "Manager update required",
-                                "The engine is running. Basalt will update the Manager when the engine stops.",
-                                "Stop engine and update",
-                            )
-                        };
-                        let cancel = if confirming {
-                            link(cx, "Cancel", |s| {
-                                s.cache.remove("confirm-update-stop");
-                            })
-                        } else {
-                            back
-                        };
                         return l
-                            .intro(title, detail)
-                            .child(l.actions().child(primary(cx, button, State::stop_for_update)).child(cancel));
+                            .intro(
+                                "Update required",
+                                "The engine is running. Basalt will update the Manager when the engine stops.",
+                            )
+                            .child(
+                                l.actions().child(primary(cx, "Stop engine", State::ask_stop_for_update)).child(back),
+                            );
                     }
-                    let title = match stage {
-                        "blocked" => "Stopping the engine…",
-                        "busy" => "Waiting for the machine to be idle…",
-                        _ => "Updating the Manager…",
+                    let (title, detail) = match stage {
+                        "blocked" => ("Stopping engine", "The update starts when the engine stops."),
+                        "busy" => ("Machine busy", "The update starts when the machine is idle."),
+                        _ => ("Updating Manager", "Basalt continues when the update finishes."),
                     };
-                    return l.intro(title, "").child(l.actions().child(back));
+                    return l
+                        .waiting(title, detail, self.started.elapsed().as_secs_f32())
+                        .child(l.actions().child(back));
                 }
                 let note = if s.machine.is_null() && s.gpu_here {
                     "Setting up this PC.".into()
@@ -387,6 +387,18 @@ impl Desktop {
                     .h(px(52.))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
+            .when(self.s.modal.as_deref() == Some("update-stop"), |d| {
+                d.child(
+                    DialogPrompt::new(
+                        "Stop the engine?",
+                        "This interrupts active requests and unloads all models on this machine.",
+                        "Stop",
+                        State::stop_for_update,
+                    )
+                    .destructive()
+                    .show(&self.s, cx),
+                )
+            })
     }
     /// The keychain line. Checking and Install have Try again among their actions; elsewhere it follows the line.
     fn keyring_error(&self, cx: &Cx) -> Div {

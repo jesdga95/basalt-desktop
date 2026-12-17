@@ -196,7 +196,7 @@ impl Desktop {
                 let loader = steps::small_spinner(self.started.elapsed().as_secs_f32());
                 Some(line.child(loader).child(label("Updating Manager", 14., SOFT)).id("manager-updating"))
             }
-            "busy" => Some(line.child(label("Manager update pending", 14., SOFT)).id("manager-busy")),
+            "busy" => Some(line.child(label("Update pending", 14., SOFT)).id("manager-busy")),
             "waiting" => Some(action(
                 cx,
                 "manager-waiting",

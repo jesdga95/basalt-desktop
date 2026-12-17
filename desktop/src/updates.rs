@@ -10,7 +10,11 @@ impl State {
         let id = text(&v["id"]);
         let current = v["id"] == self.machine["id"];
         if current {
+            // Any change to the update (a new engine pid included) withdraws an open confirmation.
             self.cache.remove("confirm-update-stop");
+            if self.modal.as_deref() == Some("update-stop") {
+                self.modal = None;
+            }
         }
         match text(&v["state"]) {
             "updating" | "waiting" | "blocked" | "busy" => {
@@ -27,14 +31,32 @@ impl State {
         }
     }
 
-    pub fn stop_for_update(&mut self) {
+    /// Open the Stop engine confirmation for the update that waits on the current machine's engine.
+    pub fn ask_stop_for_update(&mut self) {
         if self.manager_updating() != Some("blocked") || self.data("stopping-for-update") == true {
             return;
         }
         let update = &self.manager_updates[text(&self.machine["id"])];
         let target = json!([update["id"], update["pid"]]);
-        if self.cache.remove("confirm-update-stop").as_ref() != Some(&target) {
-            self.cache.insert("confirm-update-stop".into(), target);
+        self.error.clear();
+        self.cache.insert("confirm-update-stop".into(), target);
+        self.modal = Some("update-stop".into());
+    }
+
+    /// Confirmed in the dialog: stop the engine the dialog was opened for, then update.
+    pub fn stop_for_update(&mut self) {
+        if self.modal.as_deref() != Some("update-stop") {
+            return;
+        }
+        self.modal = None;
+        let Some(target) = self.cache.remove("confirm-update-stop") else {
+            return;
+        };
+        if self.manager_updating() != Some("blocked") || self.data("stopping-for-update") == true {
+            return;
+        }
+        let update = &self.manager_updates[text(&self.machine["id"])];
+        if target != json!([update["id"], update["pid"]]) {
             return;
         }
         self.error.clear();
