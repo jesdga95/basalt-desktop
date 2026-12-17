@@ -98,7 +98,7 @@ scripts/check.sh
 This checks formatting, stages the host helpers, runs Clippy and tests the workspace.
 `cargo xtask integration` runs just the model-free session with a temporary loopback
 Manager, the embedded Agent and a stand-in engine. The installer test uses local SSH and SCP
-stand-ins. [Visual checks](visual-parity.md) use an isolated fixture.
+stand-ins.
 
 ## Distribution
 

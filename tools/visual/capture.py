@@ -173,7 +173,7 @@ def capture_config_review(directory, width, height):
 
 def capture(reference, directory, cases):
     if not (reference / "fixture.json").is_file():
-        raise RuntimeError("Supply a saved visual baseline with --reference. See docs/visual-parity.md.")
+        raise RuntimeError("Supply a saved visual baseline with --reference.")
     os.environ.update(PARITY_DIR=str(directory), PARITY_SIZES=json.dumps(SIZES))
     shutil.copyfile(reference / "fixture.json", directory / "fixture.json")
     for measurement in reference.glob("*-electron.json"):

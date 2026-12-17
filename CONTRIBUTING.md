@@ -50,5 +50,3 @@ Use [the build guide](docs/building.md) to stage helper binaries before checking
 ## License
 
 By contributing you agree that your contributions are licensed under the MIT license.
-
-For UI migrations, follow the [screen-by-screen visual review](docs/visual-parity.md).
