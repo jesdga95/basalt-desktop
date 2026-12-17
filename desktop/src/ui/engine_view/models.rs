@@ -120,6 +120,61 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
     }))
 }
 
+/// The model row whose name was just copied, and the timer that puts its indicator back.
+#[derive(Default)]
+pub(in super::super) struct ModelCopied {
+    pub(in super::super) id: Option<String>,
+    _timer: Option<Task<()>>,
+}
+impl Global for ModelCopied {}
+
+fn copy_name(cx: &Cx, index: usize, name: String) -> Stateful<Div> {
+    let copied = cx.try_global::<ModelCopied>().is_some_and(|c| c.id.as_deref() == Some(name.as_str()));
+    let badge = icon(if copied { "check" } else { "copy" })
+        .size(px(13.))
+        .text_color(rgb(if copied { GREEN } else { DIM }))
+        .when(!copied, |d| d.opacity(0.).group_hover("engine-model-copy", |d| d.opacity(1.)));
+    let value = name.clone();
+    row()
+        .group("engine-model-copy")
+        .flex_1()
+        .min_w_0()
+        .h(px(32.))
+        .px(px(6.))
+        .gap(px(6.))
+        .rounded(px(6.))
+        .child(label(name, 13., INK).font_family("BasaltMedium").line_height(px(20.15)).min_w_0().truncate())
+        .child(badge)
+        .when(copied, |d| {
+            d.child(
+                label("Copied", 12., GREEN)
+                    .line_height(px(18.6))
+                    .flex_none()
+                    .measure(format!("engine-copied-{index}"), cx),
+            )
+        })
+        .measure(format!("engine-copy-{index}"), cx)
+        .id(("engine-copy", index))
+        .cursor_pointer()
+        .tooltip(|_, cx| cx.new(|_| Tip("Copy model name".into())).into())
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+            let delay = cx.background_executor().timer(std::time::Duration::from_millis(1500));
+            let mine = value.clone();
+            let timer = cx.spawn(async move |this, cx| {
+                delay.await;
+                let _ = this.update(cx, |_, cx| {
+                    if cx.try_global::<ModelCopied>().is_some_and(|c| c.id.as_deref() == Some(mine.as_str())) {
+                        cx.global_mut::<ModelCopied>().id = None;
+                    }
+                    cx.notify();
+                });
+            });
+            cx.set_global(ModelCopied { id: Some(value.clone()), _timer: Some(timer) });
+            cx.notify();
+        }))
+}
+
 fn operation(cx: &Cx, index: usize, id: &str, op: &'static str, title: &'static str) -> Stateful<Div> {
     let key = if index == 0 { format!("engine-{op}") } else { format!("engine-{op}-{index}") };
     let target = (!id.is_empty()).then(|| id.to_owned());
@@ -166,8 +221,7 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
         .children(models.into_iter().enumerate().map(|(i, m)| {
             let op = |key, title| operation(cx, i, &m.id, key, title);
             let name = if m.id.is_empty() { m.name } else { m.id.clone() };
-            let line =
-                row().flex_none().py(px(5.)).pl(px(10.)).gap(px(4.)).child(ellipsized(name, "BasaltMedium", 13., INK));
+            let line = row().flex_none().py(px(5.)).pl(px(4.)).gap(px(4.)).child(copy_name(cx, i, name));
             match m.status {
                 "Loaded" | "Sleeping" => line
                     .child(if m.status == "Sleeping" { op("wake", "Wake") } else { op("sleep", "Sleep") })

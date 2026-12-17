@@ -228,7 +228,7 @@ async fn fake_manager(dir: PathBuf, protocol: u64) -> (u16, String) {
 fn answer(dir: &Path, line: &str, protocol: u64) -> String {
     let upgraded = dir.join("upgraded").exists();
     let mut log = fs::OpenOptions::new().create(true).append(true).open(dir.join("requests")).unwrap();
-    writeln!(log, "{line}").unwrap();
+    log.write_all(format!("{line}\n").as_bytes()).unwrap();
     match line {
         "GET /m/v1/hello" => {
             let ours = u64::from(basalt_common::MANAGER_PROTOCOL);
