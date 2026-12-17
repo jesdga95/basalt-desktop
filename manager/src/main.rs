@@ -100,7 +100,7 @@ fn main() {
     });
     if let Err(e) = result {
         eprintln!("basalt-manager: error: {e}");
-        std::process::exit(1);
+        std::process::exit(if e == upgrade::BUSY { upgrade::BUSY_EXIT } else { 1 });
     }
 }
 

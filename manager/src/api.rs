@@ -26,6 +26,9 @@ use crate::settings::{Paths, Settings};
 
 pub use basalt_common::MANAGER_PROTOCOL as PROTOCOL;
 
+mod config_routes;
+use config_routes::*;
+
 pub struct App {
     pub maintenance: crate::upgrade::Maintenance,
     pub paths: Paths,
@@ -515,14 +518,14 @@ async fn engine_install(State(app): S, Json(b): Json<Tag>) -> R {
     let rel = rels.into_iter().find(|r| r.tag == b.tag).ok_or(bad(format!("no release {}", b.tag)))?;
     let asset = rel.pick.ok_or(bad(format!("{} does not fit this machine: {}", b.tag, rel.problems.join("; "))))?;
     let (paths, http, hub, tag) = (app.paths.clone(), app.http.clone(), app.hub.clone(), b.tag.clone());
-    app.maintenance.installing.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let installing = crate::upgrade::Installing::new(app.clone());
     tokio::spawn(async move {
+        let _installing = installing;
         if let Err(e) = install::install(paths, http, hub.clone(), tag.clone(), asset).await {
             hub.log("manager", &format!("engine {tag}: {e}"));
             hub.send(json!({"type": "job", "id": format!("engine-{tag}"), "kind": "engine", "tag": tag,
                             "state": "failed", "error": e}));
         }
-        app.maintenance.installing.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     });
     Ok(Json(json!({"job": format!("engine-{}", b.tag)})))
 }
@@ -698,93 +701,6 @@ pub(crate) fn store(app: &App) -> config::Store {
 
 pub(crate) fn schema(app: &App) -> Option<Value> {
     active_dir(app).and_then(|d| source::config_schema(&d))
-}
-
-async fn config_get(State(app): S) -> R {
-    let st = store(&app);
-    let text = st.read().map_err(fail)?;
-    let problems = config::check(&text, schema(&app).as_ref(), &st.dir());
-    Ok(Json(json!({"path": st.path, "text": text, "valid": problems.is_empty(), "problems": problems,
-                   "schema": schema(&app).is_some()})))
-}
-
-#[derive(Deserialize)]
-struct Text {
-    text: String,
-}
-
-async fn config_check(State(app): S, Json(b): Json<Text>) -> R {
-    let st = store(&app);
-    let problems = config::check(&b.text, schema(&app).as_ref(), &st.dir());
-    let diff = config::diff(&st.read().map_err(fail)?, &b.text);
-    Ok(Json(json!({"valid": problems.is_empty(), "problems": problems, "diff": diff})))
-}
-
-async fn config_put(State(app): S, Json(b): Json<Text>) -> Result<Json<Value>, Response> {
-    match store(&app).write(&b.text, schema(&app).as_ref()) {
-        Ok(kept) => {
-            app.hub.send(json!({"type": "config", "kept": kept}));
-            Ok(Json(json!({"kept": kept})))
-        }
-        Err(problems) => Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"error": "the config has problems", "problems": problems})),
-        )
-            .into_response()),
-    }
-}
-
-async fn config_history(State(app): S) -> R {
-    Ok(Json(json!(store(&app).history())))
-}
-
-async fn config_version(State(app): S, UrlPath(id): UrlPath<String>) -> R {
-    let st = store(&app);
-    let text = st.version(&id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e))?;
-    let diff = config::diff(&st.read().map_err(fail)?, &text);
-    Ok(Json(json!({"id": id, "text": text, "diff": diff})))
-}
-
-#[derive(Deserialize)]
-struct Id {
-    id: String,
-}
-
-async fn config_rollback(State(app): S, Json(b): Json<Id>) -> Result<Json<Value>, Response> {
-    match store(&app).rollback(&b.id, schema(&app).as_ref()) {
-        Ok(kept) => {
-            app.hub.send(json!({"type": "config", "kept": kept}));
-            Ok(Json(json!({"restored": b.id, "kept": kept})))
-        }
-        Err(problems) => Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"error": "that version has problems now", "problems": problems})),
-        )
-            .into_response()),
-    }
-}
-
-#[derive(Deserialize)]
-struct Propose {
-    /// The pack's full path on this machine.
-    path: String,
-    setup: usize,
-    alias: String,
-}
-
-async fn config_propose(State(app): S, Json(b): Json<Propose>) -> R {
-    let setups = recommend_for(&app, &probe().await).await;
-    let setup = setups.get(b.setup).ok_or(bad(format!("no setup {}", b.setup)))?;
-    let st = store(&app);
-    let current = st.read().map_err(fail)?;
-    let value: Value = serde_json::from_str(&config::strip_comments(&current)).unwrap_or(json!({}));
-    let text = serde_json::to_string_pretty(&crate::recommend::apply(&value, setup, &b.path, &b.alias))
-        .map_err(|e| fail(e.to_string()))?
-        + "\n";
-    let problems = config::check(&text, schema(&app).as_ref(), &st.dir());
-    Ok(Json(
-        json!({"text": text, "diff": config::diff(&current, &text), "valid": problems.is_empty(), "problems": problems}),
-    ))
 }
 
 async fn recommend(State(app): S) -> R {

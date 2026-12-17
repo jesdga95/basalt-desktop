@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Real TLS, pairing, binary replacement and rollback in an isolated Linux home. No system service or engine.
+# Covers: a rejected start rolls back, a failed restore reports both errors, a busy Manager exits 75 and stays,
+# a staged binary deleted mid-upgrade (a dropped SSH session) still installs, and a plain upgrade.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname)" == Linux ]]
@@ -28,6 +30,7 @@ set -eu
 [[ $1 == --user && $3 == basalt-manager.service ]]
 case $2 in
     start)
+        [[ ! -e "$HOME/reject-all" ]] || exit 1
         if [[ -e "$HOME/reject" ]] && cmp -s "$bin" "$HOME/candidate"; then
             mv "$HOME/reject" "$HOME/rejected"
             exit 1
@@ -35,6 +38,8 @@ case $2 in
         "$bin" serve </dev/null >>"$HOME/service.log" 2>&1 &
         echo $! > "$HOME/pid" ;;
     stop)
+        # A dropped SSH session: the installer's shell deletes the staged binary once the service stopped.
+        rm -f "$HOME/drop/staged"
         [[ -e "$HOME/pid" ]] || exit 0
         pid=$(cat "$HOME/pid")
         kill "$pid"
@@ -74,6 +79,43 @@ if "$work/candidate" upgrade 0.0.1; then exit 1; fi
 test -e "$work/rejected"
 cmp "$bin" "$work/old"
 check_pairing
-"$work/candidate" upgrade 0.0.1
+
+# The previous version does not start either: the original error stays in the report.
+touch "$work/reject-all"
+if "$work/candidate" upgrade 0.0.1 2>"$work/err"; then exit 1; fi
+grep -q "Could not start the Manager service. Restoring Manager 0.0.1 failed too: Could not start" "$work/err"
+cmp "$bin" "$work/old"
+rm "$work/reject-all"
+systemctl --user start basalt-manager.service
+for _ in {1..100}; do check_pairing 2>/dev/null && break; sleep .1; done
+check_pairing
+
+# A reservation held elsewhere means the Manager is in use: exit 75, nothing replaced.
+python3 - "$port" "$work/cert.der" "$root/owner.token" <<'PY'
+import http.client, ssl, sys
+with open(sys.argv[2], "rb") as f:
+    context = ssl.create_default_context(cadata=f.read())
+token = open(sys.argv[3]).read().strip()
+conn = http.client.HTTPSConnection("localhost", int(sys.argv[1]), context=context, timeout=5)
+conn.request("POST", "/m/v1/upgrade/reserve", headers={"Authorization": "Bearer " + token})
+assert conn.getresponse().status == 200
+PY
+set +e
+"$work/candidate" upgrade 0.0.1 2>"$work/err"
+code=$?
+set -e
+[[ $code == 75 ]]
+grep -q "It updates when the engine stops" "$work/err"
+cmp "$bin" "$work/old"
+check_pairing
+systemctl --user stop basalt-manager.service
+systemctl --user start basalt-manager.service
+for _ in {1..100}; do check_pairing 2>/dev/null && break; sleep .1; done
+
+# The staged binary disappears after the upgrade started: the running process installs itself anyway.
+mkdir "$work/drop"
+cp "$work/candidate" "$work/drop/staged"
+"$work/drop/staged" upgrade 0.0.1
+test ! -e "$work/drop/staged"
 cmp "$bin" "$work/candidate"
 check_pairing
