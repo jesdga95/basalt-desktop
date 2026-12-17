@@ -435,6 +435,74 @@ fn engine_model_menu_targets_the_selected_model(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn engine_model_menu_copies_model_name_without_closing(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.simulate_resize(size(px(1000.), px(680.)));
+    let long_id = "very-long-model-identifier-that-truncates-inside-the-menu";
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({"models":[
+                {"id":long_id,"status":{"value":"loaded"}},
+                {"id":"second","status":{"value":"loaded"},"asleep":true}
+            ]});
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    let toggle = win.debug_bounds("engine-model-toggle").expect("missing engine-model-toggle").center();
+    win.simulate_click(toggle, Default::default());
+    win.run_until_parked();
+
+    let copy0 = win.debug_bounds("engine-copy-0").expect("missing engine-copy-0");
+    let sleep0 = win.debug_bounds("engine-sleep").expect("missing engine-sleep");
+    assert!(copy0.right() <= sleep0.left(), "copy0 {copy0:?} overlaps sleep0 {sleep0:?}");
+
+    let copy1 = win.debug_bounds("engine-copy-1").expect("missing engine-copy-1").center();
+    win.simulate_click(copy1, Default::default());
+    win.run_until_parked();
+    win.update(|_, app| {
+        assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "second");
+        let s = &view.read(app).s;
+        assert_eq!(s.modal.as_deref(), Some("engine-model-menu"));
+        assert!(s.outbox.is_empty());
+        assert_eq!(app.global::<super::engine_view::ModelCopied>().id.as_deref(), Some("second"));
+    });
+    assert!(win.debug_bounds("engine-copied-1").is_some());
+    assert!(win.debug_bounds("engine-copied-0").is_none());
+
+    win.background_executor.advance_clock(std::time::Duration::from_millis(1000));
+    win.run_until_parked();
+    win.simulate_click(copy0.center(), Default::default());
+    win.run_until_parked();
+    win.update(|_, app| {
+        assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), long_id);
+        let s = &view.read(app).s;
+        assert_eq!(s.modal.as_deref(), Some("engine-model-menu"));
+        assert!(s.outbox.is_empty());
+        assert_eq!(app.global::<super::engine_view::ModelCopied>().id.as_deref(), Some(long_id));
+    });
+    let copied0 = win.debug_bounds("engine-copied-0").expect("missing engine-copied-0");
+    let copy0_after = win.debug_bounds("engine-copy-0").expect("missing engine-copy-0");
+    let sleep0_after = win.debug_bounds("engine-sleep").expect("missing engine-sleep");
+    assert!(copied0.right() <= copy0_after.right());
+    assert_eq!(copy0_after.size.height, copy0.size.height);
+    assert!(copy0_after.right() <= sleep0_after.left());
+
+    win.background_executor.advance_clock(std::time::Duration::from_millis(1000));
+    win.run_until_parked();
+    win.update(|_, app| {
+        assert_eq!(app.global::<super::engine_view::ModelCopied>().id.as_deref(), Some(long_id));
+    });
+
+    win.background_executor.advance_clock(std::time::Duration::from_millis(501));
+    win.run_until_parked();
+    win.update(|_, app| {
+        assert!(app.global::<super::engine_view::ModelCopied>().id.is_none());
+    });
+}
+
+#[gpui::test]
 fn engine_confirmations_and_scrollable_checks_have_fixed_actions(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Engine);
     win.simulate_resize(size(px(1000.), px(680.)));
