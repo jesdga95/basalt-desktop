@@ -5,11 +5,13 @@ Basalt Desktop talks to one Basalt Manager per machine. Local mode is the same p
 ## Updates
 
 Desktop updates any Manager with an older version, also one with an older `protocol`, and refuses only a newer
-protocol. The update needs three routes from the running Manager, which keep their shape across every protocol:
-`GET /m/v1/hello` (`product`, `version`, `protocol`, `os`, `arch`), `GET /m/v1/server` (`state`, `pid`) and
-`POST /m/v1/upgrade/reserve`. The staged binary's `upgrade <from>` command exits 75 when the Manager is in use.
-These are the only routes Desktop calls on a Manager speaking an older protocol: every other request waits until the
-update finished, and a failed update leaves that machine refused rather than spoken to in the wrong protocol.
+protocol. Four routes keep their shape across protocols. Desktop reads `GET /m/v1/hello` (`product`, `version`,
+`protocol`, `os`, `arch`) and `GET /m/v1/server` (`state`, `pid`). Only after the user confirms stopping the
+running engine may Desktop send `POST /m/v1/server/stop`. The staged binary calls `POST /m/v1/upgrade/reserve`
+and exits 75 when the Manager is in use.
+
+For an older protocol, the startup reads and stream wait until negotiation succeeds. Desktop rejects other
+requests while blocked. A failed update keeps the machine blocked.
 
 ## Transport
 

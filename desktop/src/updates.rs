@@ -2,21 +2,22 @@ use crate::state::{State, text};
 use serde_json::{Value as V, json};
 
 impl State {
-    /// The sidebar line while the current machine's Manager updates ("updating") or waits for the engine to stop
-    /// ("waiting"); None otherwise.
     pub fn manager_updating(&self) -> Option<&str> {
-        let v = &self.manager_update;
-        (!self.machine.is_null() && v["id"] == self.machine["id"]).then(|| text(&v["state"]))
+        self.manager_updates.get(text(&self.machine["id"]))?["state"].as_str()
     }
 
     pub(crate) fn manager_update(&mut self, v: &V) {
+        let id = text(&v["id"]);
         let current = v["id"] == self.machine["id"];
+        if current {
+            self.cache.remove("confirm-update-stop");
+        }
         match text(&v["state"]) {
-            "updating" | "waiting" => self.manager_update = v.clone(),
+            "updating" | "waiting" | "blocked" | "busy" => {
+                self.manager_updates.insert(id.into(), v.clone());
+            }
             state => {
-                if self.manager_update["id"] == v["id"] {
-                    self.manager_update = V::Null;
-                }
+                self.manager_updates.remove(id);
                 if current && state == "done" {
                     self.notice = "Manager updated.".into();
                 } else if current {
@@ -24,6 +25,26 @@ impl State {
                 }
             }
         }
+    }
+
+    pub fn stop_for_update(&mut self) {
+        if self.manager_updating() != Some("blocked") || self.data("stopping-for-update") == true {
+            return;
+        }
+        let update = &self.manager_updates[text(&self.machine["id"])];
+        let target = json!([update["id"], update["pid"]]);
+        if self.cache.remove("confirm-update-stop").as_ref() != Some(&target) {
+            self.cache.insert("confirm-update-stop".into(), target);
+            return;
+        }
+        self.error.clear();
+        self.cache.insert("stopping-for-update".into(), json!(true));
+        self.request("manager:stop-for-update", target, |s, result| {
+            s.cache.remove("stopping-for-update");
+            if let Err(e) = result {
+                s.error = e;
+            }
+        });
     }
 
     /// Checking, downloading or restarting: About shows the hex loader.

@@ -2,7 +2,10 @@
 //! Manager updates over SSH against a fake Manager behind fixture `ssh` and `scp` commands. The fake answers `hello`
 //! as an old build until the fixture upgrade marks it replaced, and logs every request it gets.
 mod support;
-use basalt_desktop::{host::Session, state::text};
+use basalt_desktop::{
+    host::Session,
+    state::{Page, State, text},
+};
 use serde_json::{Value as V, json};
 use std::{
     fs,
@@ -98,6 +101,28 @@ fn an_older_protocol_whose_update_failed_stays_blocked_and_is_tried_once() {
 }
 
 #[test]
+fn a_failed_status_read_is_not_retried_by_startup_or_the_stream() {
+    let dir = run("status-failed", basalt_common::MANAGER_PROTOCOL - 1, false);
+    let log = requests(dir.path());
+    assert_eq!(log.iter().filter(|l| *l == "GET /m/v1/server").count(), 1, "{log:?}");
+    assert!(log.iter().all(|l| stable(l)), "{log:?}");
+}
+
+#[test]
+fn startup_resumes_after_a_confirmed_stop_and_upgrade() {
+    let dir = run("stop", basalt_common::MANAGER_PROTOCOL - 1, false);
+    let log = requests(dir.path());
+    let stop = log.iter().position(|l| l == "POST /m/v1/server/stop").unwrap();
+    let upgrade = log.iter().position(|l| l == "upgrade").unwrap();
+    assert!(stop < upgrade && log[..stop].iter().all(|l| stable(l)), "{log:?}");
+    assert!(log[stop + 1..upgrade].iter().all(|l| stable(l)), "{log:?}");
+    assert_eq!(log.iter().filter(|l| *l == "POST /m/v1/server/stop").count(), 1);
+    for path in ["engine", "server", "config", "setup", "stream"] {
+        assert!(log[upgrade..].contains(&format!("GET /m/v1/{path}")), "{log:?}");
+    }
+}
+
+#[test]
 fn the_same_protocol_updates_beside_the_connection() {
     let dir = run("beside", basalt_common::MANAGER_PROTOCOL, false);
     let log = requests(dir.path());
@@ -169,8 +194,28 @@ async fn fake_manager(dir: PathBuf, protocol: u64) -> (u16, String) {
                 let mut words = head.split_whitespace();
                 let line = format!("{} {}", words.next().unwrap_or(""), words.next().unwrap_or(""));
                 let body = answer(&dir, &line, protocol);
+                if line == "GET /m/v1/stream" {
+                    let key = head
+                        .lines()
+                        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("Sec-WebSocket-Key")))
+                        .unwrap()
+                        .1
+                        .trim();
+                    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+                    let reply = format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                    );
+                    tls.write_all(reply.as_bytes()).await.unwrap();
+                    let _ = tls.read(&mut byte).await;
+                    return;
+                }
+                let status = if line == "GET /m/v1/server" && dir.join("status-failed").exists() {
+                    "500 Error"
+                } else {
+                    "200 OK"
+                };
                 let reply =
-                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()) + &body;
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()) + &body;
                 let _ = tls.write_all(reply.as_bytes()).await;
                 let _ = tls.shutdown().await;
             });
@@ -190,7 +235,13 @@ fn answer(dir: &Path, line: &str, protocol: u64) -> String {
             let (protocol, version) = if upgraded { (ours, VERSION) } else { (protocol, "0.0.1") };
             json!({"product":"basalt-manager","protocol":protocol,"version":version,"os":"linux","arch":"x64"})
         }
+        "GET /m/v1/server" if dir.join("running").exists() => json!({"state":"running","pid":42}),
         "GET /m/v1/server" => json!({"state":"stopped","pid":null}),
+        "GET /m/v1/engine" => json!({"active":"1"}),
+        "POST /m/v1/server/stop" => {
+            fs::remove_file(dir.join("running")).unwrap();
+            json!({"state":"stopped","pid":null})
+        }
         _ => json!({"ok":true}),
     }
     .to_string()
@@ -250,6 +301,43 @@ fn manager_update_child() {
     assert_eq!(paired["ok"], true, "{paired}");
     let id = paired["value"]["id"].clone();
     match mode.as_str() {
+        "status-failed" => {
+            fs::write(dir.join("status-failed"), "").unwrap();
+            app.call("stream:subscribe", json!([]));
+            for _ in 0..3 {
+                let r = app.call("manager:startup", json!(["/m/v1/engine"]));
+                assert!(text(&r["error"]).contains("HTTP 500"), "{r}");
+            }
+            app.wait_update("failed", Duration::from_secs(5));
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        "stop" => {
+            fs::write(dir.join("running"), "").unwrap();
+            let mut state = State::default();
+            state.select(paired["value"].clone());
+            let until = Instant::now() + Duration::from_secs(20);
+            let mut confirmed = false;
+            while state.page != Page::Models || !state.connected {
+                assert!(Instant::now() < until, "{:?} {} {:?}", state.page, state.error, requests(&dir));
+                for request in std::mem::take(&mut state.outbox) {
+                    if !text(&request["channel"]).starts_with("agent:") {
+                        app.session.requests.send_blocking(request).unwrap();
+                    }
+                }
+                while let Ok(event) = app.session.events.try_recv() {
+                    state.receive(event);
+                }
+                if state.manager_updating() == Some("blocked") && !confirmed {
+                    assert_eq!(state.page, Page::Checking);
+                    state.stop_for_update();
+                    assert!(state.outbox.iter().all(|p| p["channel"] != "manager:stop-for-update"));
+                    state.stop_for_update();
+                    confirmed = true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(confirmed && state.error.is_empty(), "{}", state.error);
+        }
         "first" => {
             // Until the update finished, the old Manager gets nothing but the update's own routes.
             let r = app.state();

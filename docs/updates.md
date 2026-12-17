@@ -23,15 +23,15 @@ Use Engine → Versions to change the engine separately.
 An SSH Manager is a persistent service. Closing Desktop can leave it and its engine running. When connecting to the
 machine, Desktop checks its pinned certificate, product, protocol and version, then connects. An older Manager that
 speaks the same protocol is updated beside the connection: the sidebar shows "Updating Manager" while the bundled
-Manager uploads over SSH and replaces it, and the machine stays usable. One that speaks an older protocol is updated
-before anything else talks to it: until the update finished, the machine is not usable and only the update's own
-routes reach it. A Manager whose engine is running is not stopped: the sidebar shows "Stop engine to update Manager"
-and Desktop tries again every 15 seconds until it is idle. Listing machines and using a LAN connection do not update
-it, and an older protocol over LAN is refused.
+Manager uploads over SSH and replaces it, and the machine stays usable. If the protocol is older, Desktop waits
+for the update and resumes startup automatically. With an engine running, the user can wait or choose
+"Stop engine and update" and confirm. Desktop checks the engine PID again before stopping it. Other busy work
+such as downloads only delays the update. Desktop rechecks every 15 seconds and after a confirmed stop.
+Listing machines and using a LAN connection do not update the Manager. Desktop refuses an older protocol over LAN.
 
-An update that fails keeps the working Manager, and Desktop does not try that version again on that machine until it
-restarts. A Manager speaking the same protocol stays usable. One speaking an older protocol stays blocked with the
-reason; adding the machine again tries the update again.
+An update failure, including a failed status check, prevents another attempt for the same machine and Manager
+version in this Desktop session. A Manager speaking the same protocol stays usable. An older protocol stays
+blocked with the reason. Adding the machine again retries the update.
 
 The remote worker runs as its own transient user unit (or scheduled task on Windows), so a dropped SSH session neither
 stops it nor deletes the binary it installs. It checks the service, reserves an idle Manager and keeps a backup before

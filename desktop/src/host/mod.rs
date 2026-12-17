@@ -131,6 +131,23 @@ impl Host {
         let id = self.store.lock().await.doc["current"].clone();
         self.connection(text(&id)).await
     }
+    /// Hold startup reads and the stream until the Manager is compatible. Register before
+    /// negotiation so even an update that finishes during the check wakes this request.
+    async fn ready(&self) -> Result<Arc<Remote>> {
+        let id = self.store.lock().await.doc["current"].clone();
+        loop {
+            let finished = self.upgraded.notified();
+            match self.connection(text(&id)).await {
+                Err(e) if e.is::<ssh::upgrade::Updating>() => {
+                    let running = self.upgrades.lock().unwrap().running(text(&id));
+                    if running {
+                        finished.await;
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
     async fn peek(&self, id: &str) -> Result<V> {
         let c = self.link(id).await?;
         let server = c.call("GET", "/m/v1/server", &V::Null).await?;
@@ -175,6 +192,8 @@ impl Host {
                 self.store.lock().await.add(m)
             }
             "agent:request" => self.agent_request(args).await,
+            "manager:startup" => self.ready().await?.call("GET", text(&args[0]), &V::Null).await,
+            "manager:stop-for-update" => self.stop_for_update(args).await,
             "manager:request" => self.current().await?.call(text(&args[0]), text(&args[1]), &args[2]).await,
             "benchmark:plan" => Ok(bench::plan(&args[0])),
             "benchmark:step" => bench::step(self.current().await?.as_ref(), args).await,
@@ -209,7 +228,7 @@ impl Host {
         let mut delay = 500;
         while !self.removing() {
             let start = std::time::Instant::now();
-            let result = match self.current().await {
+            let result = match self.ready().await {
                 Ok(c) => {
                     let result = c.stream(&self.out).await;
                     // A persistent tunnel can outlive its Manager. Negotiate again after a service restart.
@@ -354,7 +373,8 @@ impl Host {
                         self.reply(id, Err(anyhow::anyhow!("Duplicate request number."))).await;
                         continue;
                     }
-                    let bound = ch == "manager:request" || ch == "agent:request" && a[3] == true;
+                    let bound = matches!(ch, "manager:request" | "manager:startup" | "manager:stop-for-update")
+                        || ch == "agent:request" && a[3] == true;
                     let pending = id.clone();
                     let job = tokio::spawn(async move {
                         let r = host.call(text(&p["channel"]), &p["args"]).await;

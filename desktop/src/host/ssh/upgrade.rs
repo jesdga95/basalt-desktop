@@ -4,7 +4,7 @@
 //! reports `manager:update`, and one that failed is not tried again in this session.
 use super::*;
 use semver::Version;
-use std::collections::{HashMap, HashSet};
+use tokio::sync::Notify;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How often a machine that is in use is asked again.
@@ -15,7 +15,7 @@ const BUSY_EXIT: i32 = 75;
 /// Manager updates of this session, by machine.
 #[derive(Default)]
 pub(in crate::host) struct Upgrades {
-    running: HashSet<String>,
+    running: HashMap<String, Arc<Notify>>,
     /// Updates that failed. The working version stays, and the same update is not tried again.
     failed: HashMap<String, Failed>,
 }
@@ -26,7 +26,7 @@ struct Failed {
 }
 impl Upgrades {
     pub(in crate::host) fn running(&self, id: &str) -> bool {
-        self.running.contains(id)
+        self.running.contains_key(id)
     }
     /// Why the update of `id` from `from` to this build failed in this session, if it did.
     fn failed(&self, id: &str, from: &Version) -> Option<&str> {
@@ -66,6 +66,15 @@ fn plan(hello: &V, current: &str) -> Result<Plan> {
     })
 }
 
+/// Only startup reads and the stream wait for this condition. Other requests fail immediately.
+#[derive(Debug)]
+pub(in crate::host) struct Updating;
+impl std::fmt::Display for Updating {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Updating the Manager.")
+    }
+}
+
 /// Whether requests may reach this Manager now, given its plan and this session's updates. `queue` starts a due
 /// update over SSH.
 fn decide(host: &Host, m: &V, plan: &Plan, queue: bool) -> Result<()> {
@@ -83,9 +92,9 @@ fn decide(host: &Host, m: &V, plan: &Plan, queue: bool) -> Result<()> {
     }
     ensure!(ssh || !first, "This Manager is older than Basalt Desktop. Update it on that machine.");
     if ssh && queue {
-        host.queue_upgrade(m);
+        host.queue_upgrade(m, from.clone());
     }
-    ensure!(!first, "Updating the Manager.");
+    ensure!(!first, Updating);
     Ok(())
 }
 
@@ -108,7 +117,7 @@ pub(in crate::host) async fn negotiate(host: &Host, m: &V, remote: &Remote) -> R
     let info = match hello(remote).await {
         Ok(info) => info,
         // The update stops the service for a moment. Starting it here would race the swap.
-        Err(_) if updating => bail!("Updating the Manager."),
+        Err(_) if updating => bail!(Updating),
         Err(e)
             if ssh
                 && e.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect())
@@ -139,22 +148,30 @@ pub(in crate::host) async fn negotiate(host: &Host, m: &V, remote: &Remote) -> R
     decide(host, m, &plan(&info, VERSION)?, true)
 }
 
+fn engine_pid(status: &V) -> Option<u64> {
+    match text(&status["state"]) {
+        "running" | "starting" => status["pid"].as_u64(),
+        _ => None,
+    }
+}
+
 /// One round of an update: the Manager is current, was busy, or was just replaced.
 #[derive(Debug, PartialEq)]
 enum Round {
     Current,
+    Engine { pid: u64, blocked: bool },
     Busy,
     Replaced,
 }
 
-/// What the update reports to the window, sent only when it changes: "updating", "waiting", then "done" or "failed".
+/// Report changes to the window, including a change of the engine awaiting confirmation.
 #[derive(Default)]
-struct Shown(Option<&'static str>);
+struct Shown(Option<(&'static str, Option<u64>)>);
 impl Shown {
     /// The state to send for this round, if it differs from the last one sent.
-    fn next(&mut self, state: &'static str) -> Option<&'static str> {
-        (self.0 != Some(state)).then(|| {
-            self.0 = Some(state);
+    fn next(&mut self, state: &'static str, pid: Option<u64>) -> Option<&'static str> {
+        (self.0 != Some((state, pid))).then(|| {
+            self.0 = Some((state, pid));
             state
         })
     }
@@ -172,28 +189,48 @@ impl Drop for Upgrading<'_> {
 
 impl Host {
     /// Start one update task per machine. The task waits while the engine runs.
-    fn queue_upgrade(&self, m: &V) {
+    fn queue_upgrade(&self, m: &V, from: Version) {
         let id = text(&m["id"]).to_owned();
         let Some(host) = self.this.upgrade() else { return };
-        if !self.upgrades.lock().unwrap().running.insert(id.clone()) {
-            return;
+        let wake = Arc::new(Notify::new());
+        {
+            let mut updates = self.upgrades.lock().unwrap();
+            if updates.running(&id) || updates.failed(&id, &from).is_some() {
+                return;
+            }
+            updates.running.insert(id.clone(), wake.clone());
         }
         let m = m.clone();
         tokio::spawn(async move {
             let _done = Upgrading(&host, id.clone());
-            host.update_manager(&id, &m).await;
+            host.update_manager(&id, &m, from, &wake).await;
         });
     }
 
-    async fn update_manager(&self, id: &str, m: &V) {
+    /// The only user action allowed during an older-protocol update. Recheck the paired
+    /// machine and the engine the user confirmed before sending the fixed stop request.
+    pub(in crate::host) async fn stop_for_update(&self, args: &V) -> Result<V> {
+        let m = self.store.lock().await.current();
+        let id = text(&m["id"]);
+        ensure!(m["kind"] == "ssh" && m["lan"] != true && args[0] == id, "The machine changed.");
+        let wake = self.upgrades.lock().unwrap().running.get(id).cloned().context("The update ended.")?;
+        let remote = self.open(id, Checked::No).await?;
+        ensure!(matches!(plan(&hello(&remote).await?, VERSION)?, Plan::UpdateFirst(_)), "The Manager changed.");
+        let status = remote.call("GET", "/m/v1/server", &V::Null).await?;
+        ensure!(engine_pid(&status).is_some() && status["pid"] == args[1], "The engine changed.");
+        remote.call("POST", "/m/v1/server/stop", &V::Null).await?;
+        wake.notify_one();
+        Ok(V::Null)
+    }
+
+    async fn update_manager(&self, id: &str, m: &V, mut tried: Version, wake: &Notify) {
         let mut shown = Shown::default();
         let mut replaced = false;
-        // The version an update was attempted from: once one ran, its failure is final for this session.
-        let mut tried = None;
         loop {
             if self.removing() || self.store.lock().await.find(id).is_err() {
                 return;
             }
+            let mut pid = None;
             let (state, message) = match self.update_round(id, m, replaced, &mut tried, &mut shown).await {
                 Ok(Round::Current) if shown.0.is_none() => return,
                 Ok(Round::Current) => ("done", String::new()),
@@ -201,29 +238,33 @@ impl Host {
                     replaced = true;
                     continue;
                 }
-                Ok(Round::Busy) => {
-                    tried = None;
-                    ("waiting", String::new())
+                Ok(Round::Engine { pid: engine, blocked }) => {
+                    pid = Some(engine);
+                    (if blocked { "blocked" } else { "waiting" }, String::new())
                 }
+                Ok(Round::Busy) => ("busy", String::new()),
                 Err(e) => {
                     let reason = message(&e);
-                    // Once an attempt ran, it is not tried again until the app or the Manager's version changes.
-                    if let Some(from) = tried.take() {
-                        let failed = Failed { from, to: VERSION, reason: reason.clone() };
-                        self.upgrades.lock().unwrap().failed.insert(id.into(), failed);
-                    }
+                    // Negotiation already identified the version, even if the first status read failed.
+                    let failed = Failed { from: tried.clone(), to: VERSION, reason: reason.clone() };
+                    self.upgrades.lock().unwrap().failed.insert(id.into(), failed);
                     ("failed", reason)
                 }
             };
-            if let Some(state) = shown.next(state)
-                && push(&self.out, "manager:update", json!({"id":id,"state":state,"message":message})).await.is_err()
+            if let Some(state) = shown.next(state, pid)
+                && push(&self.out, "manager:update", json!({"id":id,"state":state,"message":message,"pid":pid}))
+                    .await
+                    .is_err()
             {
                 return;
             }
-            if state != "waiting" {
+            if !matches!(state, "waiting" | "blocked" | "busy") {
                 return;
             }
-            sleep(RETRY).await;
+            tokio::select! {
+                _ = sleep(RETRY) => {}
+                _ = wake.notified() => {}
+            }
         }
     }
 
@@ -232,7 +273,7 @@ impl Host {
         id: &str,
         m: &V,
         replaced: bool,
-        tried: &mut Option<Version>,
+        tried: &mut Version,
         shown: &mut Shown,
     ) -> Result<Round> {
         // Only the routes every protocol keeps: hello, server and the reservation the staged binary makes.
@@ -245,20 +286,21 @@ impl Host {
                 hello(&remote).await?
             }
         };
-        let from = match plan(&info, VERSION)? {
+        let (from, blocked) = match plan(&info, VERSION)? {
             Plan::Use => return Ok(Round::Current),
-            Plan::Update(from) | Plan::UpdateFirst(from) => from,
+            Plan::Update(from) => (from, false),
+            Plan::UpdateFirst(from) => (from, true),
         };
         ensure!(!replaced, "The previous version is still running.");
+        *tried = from.clone();
         // The Manager repeats this check under its maintenance lock right before it stops.
         let status = remote.call("GET", "/m/v1/server", &V::Null).await?;
         if !matches!(text(&status["state"]), "stopped" | "failed") || !status["pid"].is_null() {
-            return Ok(Round::Busy);
+            return Ok(engine_pid(&status).map_or(Round::Busy, |pid| Round::Engine { pid, blocked }));
         }
-        if let Some(state) = shown.next("updating") {
+        if let Some(state) = shown.next("updating", None) {
             push(&self.out, "manager:update", json!({"id":id,"state":state,"message":""})).await?;
         }
-        *tried = Some(from.clone());
         let target = Target::new(text(&m["sshTarget"]), &m["sshArgs"])?;
         let platform = format!("{}-{}", text(&info["os"]), text(&info["arch"]));
         match tokio::time::timeout(Duration::from_secs(180), target.upgrade(self, &platform, &from)).await {
@@ -415,7 +457,7 @@ mod tests {
         let mut shown = Shown::default();
         let sent: Vec<_> = ["waiting", "waiting", "updating", "waiting", "waiting", "updating", "done"]
             .into_iter()
-            .filter_map(|s| shown.next(s))
+            .filter_map(|s| shown.next(s, None))
             .collect();
         assert_eq!(sent, ["waiting", "updating", "waiting", "updating", "done"]);
     }

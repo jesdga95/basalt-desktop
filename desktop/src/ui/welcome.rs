@@ -228,6 +228,41 @@ impl Desktop {
                 )
             }
             Checking => {
+                if let Some(stage @ ("blocked" | "busy" | "updating")) = s.manager_updating() {
+                    let back = link(cx, "Back", |s| s.go(Machines));
+                    if stage == "blocked" && s.data("stopping-for-update") != true {
+                        let confirming = s.data("confirm-update-stop").is_array();
+                        let (title, detail, button) = if confirming {
+                            (
+                                "Stop the engine?",
+                                "This interrupts active requests and unloads all models on this machine.",
+                                "Confirm stop",
+                            )
+                        } else {
+                            (
+                                "Manager update required",
+                                "The engine is running. Basalt will update the Manager when the engine stops.",
+                                "Stop engine and update",
+                            )
+                        };
+                        let cancel = if confirming {
+                            link(cx, "Cancel", |s| {
+                                s.cache.remove("confirm-update-stop");
+                            })
+                        } else {
+                            back
+                        };
+                        return l
+                            .intro(title, detail)
+                            .child(l.actions().child(primary(cx, button, State::stop_for_update)).child(cancel));
+                    }
+                    let title = match stage {
+                        "blocked" => "Stopping the engine…",
+                        "busy" => "Waiting for the machine to be idle…",
+                        _ => "Updating the Manager…",
+                    };
+                    return l.intro(title, "").child(l.actions().child(back));
+                }
                 let note = if s.machine.is_null() && s.gpu_here {
                     "Setting up this PC.".into()
                 } else if t.machine.is_null() {
