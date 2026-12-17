@@ -16,6 +16,26 @@ const ID: &str = "BasaltDesktop";
 const KEY: &str = include_str!("../../../keys/release.pub");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const INTERVAL: Duration = Duration::from_secs(6 * 3600);
+/// A download that receives nothing for this long stops. A slow one that keeps moving finishes.
+const STALL: Duration = Duration::from_secs(60);
+
+/// `step` unless it makes no progress within `limit`.
+async fn moving<T>(step: impl std::future::Future<Output = reqwest::Result<T>>, limit: Duration) -> Result<T> {
+    match tokio::time::timeout(limit, step).await {
+        Ok(result) => Ok(result?),
+        Err(_) => bail!("The download stalled. Basalt tries again later."),
+    }
+}
+
+/// An update error as the About page shows it: network and server errors in words, the rest as they are.
+fn friendly(e: &anyhow::Error) -> String {
+    let Some(http) = e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>()) else { return message(e) };
+    match http.status() {
+        Some(reqwest::StatusCode::NOT_FOUND) => "No Desktop release is published yet.".into(),
+        Some(status) => format!("The update server answered {}. Basalt tries again later.", status.as_u16()),
+        None => "Couldn’t reach the update server. Check your connection.".into(),
+    }
+}
 
 fn select(data: &[u8], signature: &[u8], key: &PublicKey) -> Result<Option<VelopackAsset>> {
     let signature = SignatureBox::from_string(std::str::from_utf8(signature)?)?;
@@ -192,11 +212,11 @@ impl Host {
         let file = dir.path().join(&asset.FileName);
         if !packages.join(&asset.FileName).exists() {
             let url = format!("{RELEASES}/download/v{version}/{}", asset.FileName);
-            let mut response = client.get(url).timeout(Duration::from_secs(900)).send().await?.error_for_status()?;
+            let mut response = moving(client.get(url).send(), STALL).await?.error_for_status()?;
             let mut dest = tokio::fs::File::create(&file).await?;
             let mut bytes = 0;
             let mut progress = None;
-            while let Some(chunk) = response.chunk().await? {
+            while let Some(chunk) = moving(response.chunk(), STALL).await? {
                 use tokio::io::AsyncWriteExt;
                 bytes += chunk.len() as u64;
                 ensure!(bytes <= asset.Size, "Desktop update exceeds signed size.");
@@ -238,7 +258,7 @@ impl Host {
             if push(&self.out, "update", json!({"state":"checking"})).await.is_err() {
                 return;
             }
-            let status = self.check_update().await.unwrap_or_else(|e| json!({"state":"error","message":message(&e)}));
+            let status = self.check_update().await.unwrap_or_else(|e| json!({"state":"error","message":friendly(&e)}));
             let ready = status["state"] == "ready";
             if push(&self.out, "update", status).await.is_err() || ready {
                 return;
@@ -251,6 +271,18 @@ impl Host {
 mod tests {
     use super::*;
     use minisign::{KeyAlgorithm, KeyPair};
+
+    #[tokio::test]
+    async fn a_stalled_download_stops_and_a_moving_one_continues() {
+        let limit = Duration::from_millis(50);
+        let stalled = moving(std::future::pending::<reqwest::Result<()>>(), limit).await.unwrap_err();
+        assert_eq!(friendly(&stalled), "The download stalled. Basalt tries again later.");
+        let slow = async {
+            sleep(Duration::from_millis(30)).await;
+            Ok(7)
+        };
+        assert_eq!(moving(slow, limit).await.unwrap(), 7);
+    }
 
     #[test]
     fn only_signed_stable_target_specific_upgrades() {
