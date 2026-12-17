@@ -23,7 +23,7 @@ if-addrs = "0.16.0"
 jsonschema = { version = "0.66.0", default-features = false }
 libc = "0.2.191"
 liblzma = { version = "0.4.9", features = ["static"] }
-mdns-sd = "0.22.1"
+mdns-sd = "0.23.0"
 minisign = "0.11.0"
 semver = "1.0.28"
 rand = "0.10.5"
