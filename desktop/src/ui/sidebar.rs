@@ -68,6 +68,28 @@ pub(super) fn icon_control(symbol: &'static str, width: f32, height: f32, size: 
             icon(symbol).size(px(size)).text_color(rgb(ICON)).group_hover("sidebar-icon", |d| d.text_color(rgb(INK))),
         )
 }
+/// The small card above the machine row for an app or Manager update: its mark in the machine icon's column, a label
+/// lined up with the machine name, and a quiet second line.
+fn update_card(mark: impl IntoElement, title: &'static str, detail: String) -> Div {
+    row()
+        .flex_none()
+        .gap(px(12.))
+        .px(px(12.))
+        .py(px(9.))
+        .mb(px(6.))
+        .rounded(px(8.))
+        .bg(rgb(SELECTED))
+        .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(mark))
+        .child(
+            col()
+                .min_w_0()
+                .child(label(title, 14., INK).line_height(px(20.)).font_family("BasaltMedium").truncate())
+                .child(label(detail, 13., SOFT).line_height(px(18.)).truncate()),
+        )
+}
+fn update_icon(name: &'static str, color: u32) -> Svg {
+    icon(name).size(px(20.)).text_color(rgb(color))
+}
 fn nav_item(name: &'static str, title: &'static str, selected: bool) -> Div {
     row()
         .px(px(12.))
@@ -177,30 +199,34 @@ impl Desktop {
             .child(history)
             .when_some(self.manager_update_row(window, cx), Div::child)
             .when(s.update_ready(), |d| {
+                let next = text(&s.update["version"]).to_owned();
                 d.child(action(
                     cx,
                     "update-ready",
-                    row().flex_none().px(px(12.)).py(px(8.)).child(label("Update ready", 14., ACCENT)),
+                    update_card(update_icon("update", ACCENT), "Update ready", next).hover(|d| d.bg(rgb(HOVER))),
                     |s| s.open_tab(ServerTab::About),
                 ))
             })
             .child(self.machine_row(cx))
     }
-    /// While the current machine's Manager updates: a hex loader and a short label. While it waits for the engine to
-    /// stop: what to do, opening the Engine page.
+    /// While the current machine's Manager updates: a hex loader and the version it installs. While it waits for the
+    /// engine: that it is pending, or what to do, opening the Engine page.
     fn manager_update_row(&self, window: &Window, cx: &Cx) -> Option<Stateful<Div>> {
-        let line = row().flex_none().gap(px(8.)).px(px(12.)).py(px(8.));
         match self.s.manager_updating()? {
             "updating" => {
                 window.request_animation_frame();
                 let loader = steps::small_spinner(self.started.elapsed().as_secs_f32());
-                Some(line.child(loader).child(label("Updating Manager", 14., SOFT)).id("manager-updating"))
+                let version = env!("CARGO_PKG_VERSION").to_owned();
+                Some(update_card(loader, "Updating Manager", version).id("manager-updating"))
             }
-            "busy" => Some(line.child(label("Update pending", 14., SOFT)).id("manager-busy")),
+            "busy" => {
+                Some(update_card(update_icon("clock", DIM), "Update pending", "Engine busy".into()).id("manager-busy"))
+            }
             "waiting" => Some(action(
                 cx,
                 "manager-waiting",
-                line.child(label("Stop engine to update Manager", 14., SOFT).min_w_0().truncate()),
+                update_card(update_icon("stop", ACCENT), "Stop engine", "To update Manager".into())
+                    .hover(|d| d.bg(rgb(HOVER))),
                 |s| s.go(Engine),
             )),
             _ => None,
