@@ -14,12 +14,12 @@ case "$(uname -s)-$(uname -m)" in
         ;;
     Linux-x86_64)
         channel=linux-x64
-        cp target/desktop/basalt-desktop "$work/app/"
+        cp target/desktop/basalt-desktop LICENSE THIRD_PARTY_LICENSES "$work/app/"
         args=(-p "$work/app" -e basalt-desktop -i desktop/assets/app-icon/icon.png -r linux-x64)
         ;;
     MINGW*-x86_64|MSYS*-x86_64)
         channel=windows-x64
-        cp target/desktop/basalt-desktop.exe "$work/app/"
+        cp target/desktop/basalt-desktop.exe LICENSE THIRD_PARTY_LICENSES "$work/app/"
         args=(-p "$work/app" -e basalt-desktop.exe -i desktop/assets/app-icon/icon.ico -r win-x64)
         ;;
     *) echo 'Unsupported release platform.' >&2; exit 1 ;;

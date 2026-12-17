@@ -27,6 +27,9 @@ pub fn build(target: &Path, dist: bool) -> Result<PathBuf> {
             fs::copy(binary, exe.with_extension("new"))?;
             fs::rename(exe.with_extension("new"), &exe)?;
             fs::copy("desktop/assets/app-icon/icon.icns", contents.join("Resources/Basalt.icns"))?;
+            for notice in ["LICENSE", "THIRD_PARTY_LICENSES"] {
+                fs::copy(notice, contents.join("Resources").join(notice))?;
+            }
             fs::write(
                 contents.join("Info.plist"),
                 include_str!("Info.plist").replace("@VERSION@", env!("CARGO_PKG_VERSION")),

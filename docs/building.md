@@ -122,6 +122,11 @@ dotnet tool install --global vpk --version 1.2.161
 scripts/package-updates.sh
 ```
 
+Every package carries `LICENSE` and `THIRD_PARTY_LICENSES`. Regenerate the latter after a dependency change with
+`cargo install cargo-about --locked --features cli`, then
+`cargo about generate --locked -c tools/licenses/about.toml --all-features --workspace tools/licenses/about.hbs -o THIRD_PARTY_LICENSES`.
+A license outside the accepted list in `about.toml` fails the run and needs a decision.
+
 The Mac bundle is ad-hoc signed. Read the [release checklist](updates.md#maintainer-checklist)
 before distributing a build.
 
