@@ -130,7 +130,7 @@ impl Desktop {
         })
         .detach();
         ui.s.manual_updates = profile.join("manual-updates").exists();
-        ui.s.outbox.push(json!({"channel":"update:watch"}));
+        ui.s.watch_updates();
         let rx = host.events.clone();
         ui.host = Some(host);
         cx.spawn_in(window, async move |this, cx| {

@@ -83,7 +83,12 @@ impl State {
             return;
         }
         self.update = json!({"state":"checking"});
-        self.outbox.push(json!({"channel":"update:check"}));
+        self.call("update:check", json!([]), |_, _| {});
+    }
+
+    /// Starts the background update checks; their results arrive as "update" events.
+    pub fn watch_updates(&mut self) {
+        self.call("update:watch", json!([]), |_, _| {});
     }
 
     pub fn toggle_updates(&mut self) {
@@ -134,6 +139,23 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host answers every request, these included: each reply must find its request (a reply without an id
+    /// reads as an unknown message and flashed an error on "Setting up this PC.").
+    #[test]
+    fn update_requests_take_their_replies() {
+        let mut s = State::default();
+        s.watch_updates();
+        s.check_updates();
+        let sent = std::mem::take(&mut s.outbox);
+        assert_eq!(sent.len(), 2);
+        for p in sent {
+            assert!(p["id"].as_u64().is_some(), "{p}");
+            s.receive(json!({"id":p["id"],"reply":{"ok":true,"value":null}}));
+        }
+        assert_eq!(s.error, "");
+        assert_eq!(s.update["state"], "checking");
+    }
 
     #[test]
     fn manager_updates_show_for_the_current_machine_only() {
