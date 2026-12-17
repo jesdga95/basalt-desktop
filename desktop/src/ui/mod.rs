@@ -121,6 +121,16 @@ impl Desktop {
                 return ui;
             }
         };
+        let updates = host.updates.clone();
+        App::on_app_quit(cx, move |_| {
+            if let Err(e) = updates.apply(false) {
+                eprintln!("Could not install Desktop update: {e:#}");
+            }
+            async {}
+        })
+        .detach();
+        ui.s.manual_updates = profile.join("manual-updates").exists();
+        ui.s.outbox.push(json!({"channel":"update:watch"}));
         let rx = host.events.clone();
         ui.host = Some(host);
         cx.spawn_in(window, async move |this, cx| {

@@ -175,6 +175,14 @@ impl Desktop {
             .child(header)
             .child(nav)
             .child(history)
+            .when(s.update_ready(), |d| {
+                d.child(action(
+                    cx,
+                    "update-ready",
+                    row().flex_none().px(px(12.)).py(px(8.)).child(label("Update ready", 14., ACCENT)),
+                    |s| s.open_tab(ServerTab::About),
+                ))
+            })
             .child(self.machine_row(cx))
     }
     fn history_row(&self, chat: &V, cx: &Cx) -> Stateful<Div> {

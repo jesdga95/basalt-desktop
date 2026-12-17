@@ -174,7 +174,7 @@ impl Host {
             (remove::disk_use(&profile).saturating_sub(chats), chats)
         })
         .await?;
-        let exe = std::env::current_exe().unwrap_or_default();
+        let exe = super::Updates::executable().unwrap_or_default();
         Ok(json!({
             "machines": rows,
             "app": {"bytes": app, "chats": chats, "chats_dir": self.profile.join("chats")},
@@ -270,6 +270,7 @@ mod tests {
         let (out, events) = async_channel::unbounded();
         let store = vault::Store::new(profile, Box::<Memory>::default()).unwrap();
         let host = Host {
+            updates: Default::default(),
             out,
             name: "test".into(),
             profile: profile.into(),

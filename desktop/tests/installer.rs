@@ -14,6 +14,7 @@ fn isolated_ssh_install_uses_the_embedded_linux_manager() {
             r#"#!/bin/sh
 case "$*" in
 *adsa*) echo probe >> "$FIXTURE/probes"; echo "ssh: Could not resolve hostname adsa: nodename nor servname provided, or not known" >&2; exit 255;;
+*"test -x"*) exit 0;;
 *uname*) echo 'Linux x86_64';;
 *mkdir*) echo '/fixture/bin';;
 *sha256sum*) if [ -x /usr/bin/sha256sum ]; then /usr/bin/sha256sum "$FIXTURE/upload"; else /usr/bin/shasum -a 256 "$FIXTURE/upload"; fi;;
@@ -26,7 +27,7 @@ esac
         (
             "scp",
             r#"#!/bin/sh
-[ "$4" = "fixture:/fixture/bin/basalt-manager.new" ] || exit 10
+case "$4" in fixture:/fixture/bin/install-*.new) ;; *) exit 10;; esac
 /bin/cp "$3" "$FIXTURE/upload"
 if [ -n "$BASALT_TEST_BAD_UPLOAD" ]; then echo damaged >>"$FIXTURE/upload"; fi
 "#,

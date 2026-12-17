@@ -284,12 +284,13 @@ pub fn copy_text(result: &V, models: bool) -> String {
         .join("\n\n")
 }
 
-/// The OS's own last step for the app itself, from where it runs: the app ships as a disk image with Basalt.app on
-/// macOS, a single .exe on Windows and a tar.gz holding one program on Linux. `{title, path}`, the path empty when
-/// the title says it all.
+/// The last step depends on whether the app is installed or portable.
 pub fn last_step(os: &str, exe: &Path) -> V {
     let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    if os == "windows" && exe.parent().is_some_and(|dir| dir.ends_with("current") && dir.join("sq.version").is_file()) {
+        return json!({"title":"Uninstall Basalt from Settings → Apps → Installed apps","path":""});
+    }
     if os == "macos"
         && let Some(app) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))
     {
@@ -375,6 +376,17 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_windows_build_uses_the_os_uninstaller() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("current");
+        std::fs::create_dir(&dir).unwrap();
+        let exe = dir.join("Basalt.exe");
+        assert_eq!(last_step("windows", &exe)["title"], "Delete Basalt.exe");
+        std::fs::write(dir.join("sq.version"), []).unwrap();
+        assert_eq!(last_step("windows", &exe)["path"], "");
+    }
 
     fn plan() -> V {
         json!({

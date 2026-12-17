@@ -1,3 +1,4 @@
+pub(super) mod upgrade;
 use super::process::{asset, command, pair_reply};
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -21,9 +22,9 @@ const WINDOWS: [&str; 8] = [
     DETECT,
     FIND,
     "Create folders",
-    "Stop the running Manager",
     "Upload the Manager",
     "Check the upload",
+    "Install the Manager",
     "Start the task",
     "Pair",
 ];
@@ -44,9 +45,8 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 systemctl --user daemon-reload && systemctl --user enable basalt-manager && systemctl --user restart basalt-manager"#;
 const CREATE_DIR: &str =
     r#"$d = Join-Path $env:LOCALAPPDATA 'Basalt\Manager'; New-Item -ItemType Directory -Force $d | Out-Null; $d"#;
-const STOP_TASK: &str = r#"if(Get-ScheduledTask -TaskName 'Basalt Manager' -ErrorAction SilentlyContinue){Stop-ScheduledTask -TaskName 'Basalt Manager' -ErrorAction Stop}"#;
 const CHECK_FILE: &str =
-    r#"(Get-FileHash -Algorithm SHA256 (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe')).Hash"#;
+    r#"(Get-FileHash -Algorithm SHA256 (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.new')).Hash"#;
 const START_TASK: &str = r#"$ErrorActionPreference='Stop';
 $a=New-ScheduledTaskAction -Execute (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe') -Argument 'serve';
 Register-ScheduledTask -TaskName 'Basalt Manager' -Action $a -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null;
@@ -158,15 +158,29 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
     let win = os == "windows";
     let plan: &[&str] = if win { &WINDOWS } else { &LINUX };
     report(DETECT, true, &format!("{os} {arch}"), plan).await?;
+    // A second computer pairing to an installed Manager must not replace a live or newer binary.
+    let existing = if win {
+        t.run(
+            r#"if (Test-Path (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe')) { 'installed' }"#,
+            true,
+        )
+        .await?
+    } else {
+        t.run(&format!("if test -x ~/{DIR}/basalt-manager; then echo installed; fi"), false).await?
+    } == "installed";
     let target = format!("{os}-{arch}");
     report(FIND, false, "", &[]).await?;
     let bin = asset(&host.profile, "manager", &target).await?;
     let sha = crate::bundle::find("manager", &target)?.sha;
     report(FIND, true, "", &[]).await?;
     let mut dir = String::new();
+    let staged = format!("install-{:032x}.new", rand::random::<u128>());
     for &step in &plan[2..] {
         report(step, false, "", &[]).await?;
         let output = match step {
+            "Start the service" if existing => t.run("systemctl --user start basalt-manager.service",false).await?,
+            "Start the task" if existing => t.run("$ErrorActionPreference='Stop'; if ((Get-ScheduledTask -TaskName 'Basalt Manager').State -ne 'Running') { Start-ScheduledTask -TaskName 'Basalt Manager' }",true).await?,
+            _ if existing && step != "Pair" => "Already installed".into(),
             "Create folders" => {
                 dir = if win {
                     t.run(CREATE_DIR, true).await?
@@ -180,21 +194,20 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
                 );
                 dir.clone()
             }
-            "Stop the running Manager" => t.run(STOP_TASK, true).await?,
             "Upload the Manager" => {
                 let path = if win {
-                    format!("/{}/basalt-manager.exe", dir.replace('\\', "/"))
+                    format!("/{}/{staged}", dir.replace('\\', "/"))
                 } else {
-                    format!("{dir}/basalt-manager.new")
+                    format!("{dir}/{staged}")
                 };
                 t.upload(&bin, &path).await?;
                 String::new()
             }
             "Check the upload" => {
                 let got = if win {
-                    t.run(CHECK_FILE, true).await?
+                    t.run(&CHECK_FILE.replace("basalt-manager.new",&staged), true).await?
                 } else {
-                    t.run(&format!("sha256sum ~/{DIR}/basalt-manager.new"), false).await?
+                    t.run(&format!("sha256sum ~/{DIR}/{staged}"), false).await?
                 };
                 ensure!(
                     got.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case(sha)),
@@ -202,9 +215,10 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
                 );
                 "checksum matches".into()
             }
+            "Install the Manager" if win => t.run(&format!(r#"$ErrorActionPreference='Stop'; $d=Join-Path $env:LOCALAPPDATA 'Basalt\Manager'; Move-Item -LiteralPath (Join-Path $d '{staged}') -Destination (Join-Path $d 'basalt-manager.exe')"#),true).await?,
             "Install the Manager" => {
                 let command =
-                    format!("cd ~/{DIR} && chmod 755 basalt-manager.new && mv -f basalt-manager.new basalt-manager");
+                    format!("cd ~/{DIR} && chmod 700 {staged} && ln {staged} basalt-manager && rm {staged}");
                 t.run(&command, false).await?
             }
             "Start the service" => t.run(SERVICE, false).await?,

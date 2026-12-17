@@ -89,10 +89,49 @@ impl Desktop {
                         std::env::consts::ARCH
                     ),
                 ))
+                .child(self.desktop_updates(cx))
                 .child(self.uninstall_entry(cx))
                 .child(support(cx)),
             _ => self.server_details(width, cx),
         }
+    }
+    fn desktop_updates(&self, cx: &Cx) -> Div {
+        let s = &self.s;
+        let v = &s.update;
+        let version = text(&v["version"]);
+        let status = text(&v["state"]);
+        if status == "unpackaged" {
+            return empty("Automatic updates are available in the packaged app.");
+        }
+        let detail = match status {
+            "ready" => format!("Version {version} will install when you quit."),
+            "restarting" => "Restarting Basalt…".into(),
+            "checking" => "Checking for updates…".into(),
+            "current" => "Basalt is up to date.".into(),
+            "error" => "Could not check or install the update.".into(),
+            "downloading" => format!("Downloading {version} · {}%", v["percent"]),
+            _ => "Desktop updates".into(),
+        };
+        let mut top = row().justify_between().gap(px(12.)).py(px(12.)).child(label(detail, 14., INK));
+        if s.update_ready() {
+            top = top.child(action(cx, "update-restart", face("Restart to update"), State::restart_updated));
+        } else if matches!(status, "" | "current" | "error") {
+            top = top.child(action(cx, "update-check", face("Check for updates"), State::check_updates));
+        }
+        col()
+            .flex_none()
+            .child(top)
+            .when(status == "error", |d| d.child(label(text(&v["message"]).to_owned(), 13., SOFT)))
+            .child(action(
+                cx,
+                "update-auto",
+                row()
+                    .justify_between()
+                    .py(px(10.))
+                    .child(label("Download future updates automatically", 14., SOFT))
+                    .child(toggle_switch(!s.manual_updates, false)),
+                State::toggle_updates,
+            ))
     }
     pub(super) fn storage_page(&self, cx: &Cx) -> Div {
         let s = &self.s;

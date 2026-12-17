@@ -86,7 +86,9 @@ pub struct State {
     pub logs: VecDeque<V>,
     pub removal: Option<crate::preferences::Removal>,
     pub uninstall: crate::uninstall::Uninstall,
-    /// The app should end now (after Remove Basalt).
+    pub update: V,
+    pub manual_updates: bool,
+    /// The app should end after removal or handing off a verified update.
     pub quit: bool,
     pub editor: crate::model_settings::Editor,
     pub plans: crate::fit::Plans,
@@ -208,6 +210,8 @@ impl State {
             }
             "stream:message" => self.stream(v),
             "agent:event" => self.agent_event(v),
+            "manager:update" if v["id"] == self.machine["id"] => self.notice = text(&v["message"]).into(),
+            "update" => self.update = v.clone(),
             "pair:progress" => self.setup.report(v),
             "remove:progress" => self.uninstall_progress(v),
             _ => self.error = "Unknown service message.".into(),
