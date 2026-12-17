@@ -58,7 +58,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility","NSWorkspace"] }
-wry = { version = "0.53", default-features = false }
+wry = { version = "0.58", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Foundation", "Win32_System_LibraryLoader"] }
