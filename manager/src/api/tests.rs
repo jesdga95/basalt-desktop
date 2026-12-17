@@ -1,0 +1,206 @@
+use super::*;
+
+#[test]
+fn source_addresses() {
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    assert!(source_allowed(ip("127.0.0.1"), false));
+    assert!(source_allowed(ip("::1"), false));
+    assert!(!source_allowed(ip("192.168.1.5"), false));
+    for a in [
+        "192.168.1.5",
+        "10.0.0.2",
+        "172.16.4.4",
+        "169.254.1.1",
+        "100.100.1.1",
+        "fd00::1",
+        "fe80::1",
+        "::ffff:192.168.1.5",
+    ] {
+        assert!(source_allowed(ip(a), true), "{a}");
+    }
+    for a in ["8.8.8.8", "100.200.1.1", "2001:db8::1", "::ffff:8.8.8.8"] {
+        assert!(!source_allowed(ip(a), true), "{a}");
+    }
+}
+
+/// A Manager on a loopback port with one paired device; returns its URL, the owner token and the device token.
+pub(crate) async fn serve_for_test(dir: &std::path::Path) -> (String, String, String) {
+    basalt_common::fetch::install_tls_provider();
+    let paths = Paths::new(dir.to_path_buf());
+    let devices = Devices::load(&paths, "owner-secret".into()).unwrap();
+    let (device, _) = devices.add("laptop").unwrap();
+    let hub = Arc::new(Hub::default());
+    let app = Arc::new(App {
+        paths: paths.clone(),
+        fingerprint: String::new(),
+        settings: RwLock::new(Settings::default()),
+        devices,
+        pairing: Pairing::default(),
+        hub: hub.clone(),
+        sup: Supervisor::new(0, hub),
+        downloads: Arc::new(Downloads::new(paths.downloaded())),
+        http: basalt_common::fetch::client(),
+        maintenance: Default::default(),
+        switching: Default::default(),
+        releases: Default::default(),
+        setup: Default::default(),
+        speeds: Default::default(),
+        speeds_gate: Default::default(),
+        hardware: Default::default(),
+        removal: Default::default(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let router = router(app).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (url, "owner-secret".into(), device)
+}
+
+#[tokio::test]
+async fn picking_a_folder_preserves_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, owner, _) = serve_for_test(dir.path()).await;
+    let file = dir.path().join(".basalt-write-check");
+    std::fs::write(&file, "keep").unwrap();
+    let r = basalt_common::fetch::client()
+        .patch(format!("{url}/m/v1/settings"))
+        .bearer_auth(owner)
+        .json(&json!({"model_dir": dir.path()}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    assert_eq!(std::fs::read(file).unwrap(), b"keep");
+}
+
+#[test]
+fn a_config_names_a_model_only_with_a_model_file() {
+    assert!(!has_model(""));
+    assert!(!has_model("{\"version\": 2, \"models\": []}"));
+    assert!(!has_model("{\"models\": [{\"alias\": \"a\"}]}"));
+    assert!(has_model("// c\n{\"models\": [{\"alias\": \"a\", \"model\": \"/m/a.basalt\"}]}"));
+}
+
+#[tokio::test]
+async fn editing_an_active_version_copy_leaves_the_shared_config_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned());
+    let tag = "v9.0.1";
+    let bin = source::engine_binary(&paths.engines().join(tag));
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, b"test").unwrap();
+    install::activate(&paths, tag).unwrap();
+    std::fs::write(paths.config(), "{}").unwrap();
+    let copy = paths.version_config(tag);
+    std::fs::write(&copy, r#"{"version":1}"#).unwrap();
+    let (url, owner, _) = serve_for_test(dir.path()).await;
+    let http = basalt_common::fetch::client();
+    let url = format!("{url}/m/v1/config");
+    let current: Value = http.get(&url).bearer_auth(&owner).send().await.unwrap().json().await.unwrap();
+    assert_eq!(current["path"], json!(copy));
+    let text = r#"{"version":2,"models":[]}"#;
+    let r = http.put(url).bearer_auth(owner).json(&json!({"text":text})).send().await.unwrap();
+    assert!(r.status().is_success());
+    assert_eq!(std::fs::read_to_string(copy).unwrap().trim(), text);
+    assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), "{}");
+}
+
+#[tokio::test]
+async fn starting_with_no_model_in_the_config_says_a_model_is_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, owner, _) = serve_for_test(dir.path()).await;
+    let paths = Paths::new(dir.path().to_path_buf());
+    let eng = paths.engines().join("v0.7.4");
+    let bin = crate::engine::source::engine_binary(&eng);
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, "x").unwrap();
+    crate::engine::install::activate(&paths, "v0.7.4").unwrap();
+    let c = basalt_common::fetch::client();
+    // no config file, then a config with no model
+    for text in [None, Some("{\"version\": 2, \"models\": []}\n")] {
+        if let Some(t) = text {
+            std::fs::write(paths.config(), t).unwrap();
+        }
+        let r = c.post(format!("{url}/m/v1/server/start")).bearer_auth(&owner).send().await.unwrap();
+        assert!(r.status().is_client_error());
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(v["error"], NO_MODEL);
+    }
+}
+
+#[tokio::test]
+async fn the_engines_docs_are_listed_and_served_as_plain_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, owner, _) = serve_for_test(dir.path()).await;
+    let c = basalt_common::fetch::client();
+    let get = |path: &str| c.get(format!("{url}/m/v1/engine/docs{path}")).bearer_auth(&owner).send();
+    // no engine installed
+    assert_eq!(get("").await.unwrap().status(), 404);
+    // an installed engine with a docs folder, and a file outside it
+    let paths = Paths::new(dir.path().to_path_buf());
+    let eng = paths.engines().join("v0.7.4-dev");
+    let bin = crate::engine::source::engine_binary(&eng);
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, "x").unwrap();
+    crate::engine::install::activate(&paths, "v0.7.4-dev").unwrap();
+    std::fs::create_dir_all(eng.join("docs/configuration")).unwrap();
+    std::fs::write(eng.join("docs/configuration/kv.md"), "# KV\n\nint8\n").unwrap();
+    std::fs::write(eng.join("docs/schema.json"), "{}").unwrap();
+    std::fs::write(eng.join("secret.md"), "no").unwrap();
+
+    let list: Value = get("").await.unwrap().json().await.unwrap();
+    assert_eq!(list["tag"], "v0.7.4-dev");
+    assert_eq!(list["pages"], json!([{"path": "configuration/kv.md", "size": 11}]));
+    let stamp = list["stamp"].clone();
+    let page: Value = get("/configuration/kv.md").await.unwrap().json().await.unwrap();
+    assert_eq!(page, json!({"path": "configuration/kv.md", "content": "# KV\n\nint8\n"}));
+    for no in ["/..%2Fsecret.md", "/%2e%2e/secret.md", "/schema.json", "/missing.md", "/community/x.md"] {
+        assert!(get(no).await.unwrap().status().is_client_error(), "{no}");
+    }
+    // an edited page changes the stamp
+    std::fs::write(eng.join("docs/configuration/kv.md"), "# KV\n\nint8, fp8\n").unwrap();
+    let again: Value = get("").await.unwrap().json().await.unwrap();
+    assert_ne!(again["stamp"], stamp);
+    // a page over the cap fails the listing instead of being cut
+    std::fs::write(eng.join("docs/big.md"), vec![b'x'; basalt_common::docs::MAX_FILE as usize + 1]).unwrap();
+    assert_eq!(get("").await.unwrap().status(), 500);
+    assert!(get("/big.md").await.unwrap().status().is_client_error());
+    // docs need the same token as every other read
+    let r = c.get(format!("{url}/m/v1/engine/docs")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn a_paired_device_reads_and_replaces_the_api_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, owner, device) = serve_for_test(dir.path()).await;
+    let c = basalt_common::fetch::client();
+    let get = |token: &str| c.get(format!("{url}/m/v1/share")).bearer_auth(token.to_string()).send();
+
+    let from_owner: Value = get(&owner).await.unwrap().json().await.unwrap();
+    let from_device: Value = get(&device).await.unwrap().json().await.unwrap();
+    let key = from_device["key"].as_str().unwrap().to_string();
+    assert!(!key.is_empty());
+    assert_eq!(from_owner["key"], from_device["key"]);
+
+    let r = c.post(format!("{url}/m/v1/share/key")).bearer_auth(&device).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let new: Value = r.json().await.unwrap();
+    assert_ne!(new["key"].as_str().unwrap(), key);
+    let again: Value = get(&device).await.unwrap().json().await.unwrap();
+    assert_eq!(again["key"], new["key"]);
+
+    assert_eq!(get("not-a-token").await.unwrap().status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn pairing_directly_stays_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, owner, device) = serve_for_test(dir.path()).await;
+    let c = basalt_common::fetch::client();
+    let direct = |token: &str| {
+        c.post(format!("{url}/m/v1/pair/direct")).bearer_auth(token.to_string()).json(&json!({"name": "x"})).send()
+    };
+    assert_eq!(direct(&device).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(direct(&owner).await.unwrap().status(), StatusCode::OK);
+}

@@ -21,6 +21,7 @@ mod settings;
 mod setup;
 mod share;
 mod storage;
+mod upgrade;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -51,6 +52,9 @@ struct Cli {
 enum Cmd {
     /// Run the Manager.
     Serve,
+    /// Install this staged binary over the managed service, only if it is safe to stop.
+    #[command(hide = true)]
+    Upgrade { from: String },
     /// Pair a device: print a short code to type in the app, or with --direct a device token for this machine.
     Pair {
         /// Make the device token here and print it as JSON (used over SSH and in local mode).
@@ -77,6 +81,7 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let result = rt.block_on(async move {
         match cli.cmd {
+            Cmd::Upgrade { from } => upgrade::run(paths, from).await,
             Cmd::Serve => serve(paths, cli.port).await,
             Cmd::Pair { direct, name } => pair(paths, cli.port, direct, &name, false).await,
             Cmd::Code => pair(paths, cli.port, false, "", true).await,
@@ -149,6 +154,7 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         sup: sup.clone(),
         downloads: Arc::new(models::Downloads::new(paths.downloaded())),
         http: basalt_common::fetch::client(),
+        maintenance: Default::default(),
         switching: Default::default(),
         releases: Default::default(),
         setup: Default::default(),
