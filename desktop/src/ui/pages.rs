@@ -1,6 +1,9 @@
 use super::{shell::*, *};
 
 const RAISED: u32 = 0x1e1f23;
+/// The corner radius of `card()`. `overflow_hidden` clips to the rectangle, not the rounded corners, so a child
+/// that paints its own background at the card's edge takes this radius on the corners it shares with the card.
+const CARD_RADIUS: f32 = 10.;
 
 pub(super) fn line_card() -> Div {
     row().w_full().gap(px(12.)).min_h(px(68.)).py(px(12.)).border_b_1().border_color(rgba(0xffffff10)).flex_none()
@@ -9,11 +12,11 @@ pub(super) fn line_card() -> Div {
 /// A solid rounded card for one block that belongs together: About's version card, a status summary, a group of
 /// settings. Rows inside keep their faint separators, except the last one.
 pub(super) fn card() -> Div {
-    col().w_full().flex_none().rounded(px(10.)).bg(rgb(CARD)).overflow_hidden()
+    col().w_full().flex_none().rounded(px(CARD_RADIUS)).bg(rgb(CARD)).overflow_hidden()
 }
-/// A card's raised footer strip, such as the version card's Auto-download row.
+/// A card's raised footer strip, such as the version card's Auto-download row. It is always the card's last child.
 pub(super) fn card_foot() -> Div {
-    row().w_full().flex_none().gap(px(12.)).px(px(20.)).py(px(12.)).bg(rgb(RAISED))
+    row().w_full().flex_none().gap(px(12.)).px(px(20.)).py(px(12.)).bg(rgb(RAISED)).rounded_b(px(CARD_RADIUS))
 }
 /// A list of rows inside a card: side padding, and no separator under the last row.
 pub(super) fn card_rows(rows: Vec<Div>) -> Div {
