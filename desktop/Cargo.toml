@@ -23,7 +23,7 @@ semver = "1"
 unicode-segmentation = "1"
 unicode-linebreak = "0.1"
 pulldown-cmark = { version = "0.13", default-features = false }
-lol_html = "2"
+lol_html = "3"
 regex = "1"
 
 tokio = { version = "1", features = ["full"] }
