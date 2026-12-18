@@ -183,12 +183,12 @@ impl Desktop {
             "attach" => "Pick files to attach",
             _ => "Pick a folder to work in",
         };
-        let location = if pack || server {
-            "On server"
-        } else if cfg!(target_os = "macos") {
-            "On this Mac"
-        } else {
-            "On this PC"
+        // this computer is "this Mac" or "this PC", never its network name; a remote machine is called by its name
+        let this = if cfg!(target_os = "macos") { "This Mac" } else { "This PC" };
+        let there = if (pack || server) && s.machine["kind"] != "local" { Some(s.name().to_owned()) } else { None };
+        let location = match &there {
+            Some(name) => format!("On {name}"),
+            None => format!("On {}", this.to_lowercase()),
         };
         let cancel = |s: &mut State| {
             s.modal = None;
@@ -205,7 +205,7 @@ impl Desktop {
             .child(div().flex_1())
             .child(icon_button(cx, "close-modal", "x", "Close", cancel));
         let crumbs = list(&listing["crumbs"]);
-        let root = if server || pack { "server" } else { places["name"].as_str().unwrap_or("this computer") };
+        let root = there.clone().unwrap_or_else(|| this.to_owned());
         let bar = row()
             .flex_none()
             .h(px(52.))
@@ -225,7 +225,7 @@ impl Desktop {
                     crumbs.iter().enumerate().filter(|(i, _)| *i == 0 || *i + 3 >= crumbs.len()).map(|(i, v)| {
                         let dest = text(&v["path"]).to_owned();
                         let name = if i == 0 && (dest == "/" || text(&v["name"]).is_empty()) {
-                            root
+                            root.as_str()
                         } else {
                             text(&v["name"])
                         };

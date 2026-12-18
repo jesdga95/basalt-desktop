@@ -306,7 +306,9 @@ impl Desktop {
                     .gap(px(8.))
                     .child(icon("hand"))
                     .child(label(title(p), 14., FG).font_family("BasaltSemibold"))
-                    .when(pending.len() > 1, |d| d.child(label(format!("1 of {}", pending.len()), 13., SOFT))),
+                    .when(pending.len() > 1, |d| d.child(label(format!("1 of {}", pending.len()), 13., SOFT)))
+                    .child(div().flex_1())
+                    .child(label("Waiting for you", 13., 0xd9a35a).debug_selector(|| "approval-waiting".into())),
             )
             .when(edit, |d| {
                 d.child(

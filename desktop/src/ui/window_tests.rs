@@ -140,6 +140,8 @@ fn deny_only_submits_after_the_optional_reason(cx: &mut TestAppContext) {
             ui.sync(w, cx);
         })
     });
+    // the card at the composer says the turn waits for the person
+    assert!(cx.debug_bounds("approval-waiting").is_some());
     cx.simulate_keystrokes("n o enter");
     cx.update(|_, app| {
         let s = &view.read(app).s;

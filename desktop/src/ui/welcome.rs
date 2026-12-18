@@ -26,7 +26,7 @@ fn keychain() -> &'static str {
     }
 }
 fn machine_name(m: &V) -> String {
-    if m["kind"] == "local" { "This PC".into() } else { format!("“{}”", text(&m["name"])) }
+    if m["kind"] == "local" { "this PC".into() } else { format!("“{}”", text(&m["name"])) }
 }
 fn primary(cx: &Cx, s: impl Into<SharedString>, a: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(cx, "primary", primary_face(s).hover(|d| d.bg(rgb(0xff8a52))), a)
@@ -207,7 +207,7 @@ impl Desktop {
                 let m = s.machine.clone();
                 let id = text(&m["id"]).to_owned();
                 let lead = format!(
-                    "Its pairing key is no longer in {}, so Basalt can't connect to it. Pair it again, or remove it from your machines.",
+                    "The pairing key is no longer in {}, so Basalt can't connect. Pair again, or remove this machine from your list.",
                     keychain()
                 );
                 l.intro(format!("Pair {} again.", machine_name(&m)), lead).child(
@@ -230,7 +230,9 @@ impl Desktop {
                     "Unlock your keyring."
                 };
                 let lead = if s.data("pairing-here") == true {
-                    format!("Basalt needs {} to save the pairing key for this PC.", keychain())
+                    format!("Basalt needs {} to save the pairing key.", keychain())
+                } else if s.machine["kind"] == "local" {
+                    format!("Basalt keeps the pairing key in {}.", keychain())
                 } else {
                     format!("Basalt keeps the pairing key for {} in {}.", machine_name(&s.machine), keychain())
                 };

@@ -239,7 +239,7 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
     let word = match color {
         _ if plan["reduced"].is_object() && title.starts_with("Fits at ") => title.as_str(),
         GREEN if title.starts_with("Fits across ") => "Across GPUs",
-        RED if single => "Too large on one",
+        RED if single => "Too large for 1 GPU",
         GREEN => "Fits on GPU",
         WARN if restart_warning(plan).is_none() => "Experts in RAM",
         RED => "Too large",

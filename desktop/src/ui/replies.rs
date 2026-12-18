@@ -158,6 +158,15 @@ fn toggle(cx: &Cx, key: String, body: Div, open: bool) -> Stateful<Div> {
         s.cache.insert(key.clone(), json!(!open));
     })
 }
+const ASKING: u32 = 0xd9a35a;
+/// The turn is held for the person's decision: it must not look idle, so it says who it waits for.
+fn waiting_label() -> Div {
+    row()
+        .gap(px(8.))
+        .items_center()
+        .child(steps::pulsing_hexagon(ASKING, 10., 11.))
+        .child(label("Waiting for you", 14., ASKING).line_height(px(21.7)))
+}
 fn arrow(open: bool) -> Svg {
     icon("chev")
         .size(px(14.))
@@ -487,8 +496,14 @@ impl Desktop {
                     }
                     _ => None,
                 });
+                let asking = live && !reply.waiting.is_empty();
                 let mut line = row().group("activity").gap(px(8.)).min_w_0().py(px(2.)).measure("activity-header", cx);
-                if active {
+                if asking {
+                    line = line
+                        .child(waiting_label())
+                        .child(label(count(steps, "step"), 13., 0x74777e).flex_none())
+                        .child(arrow(open));
+                } else if active {
                     if running.is_some() {
                         line = line.flex_1();
                     }
@@ -498,9 +513,12 @@ impl Desktop {
                         .child(if let Some(step) = running {
                             title_line(step.verb, step.target, 14.).flex_1()
                         } else {
-                            label(if reply.thinking { "Thinking" } else { "Working" }, 14., SOFT).line_height(px(21.7))
+                            label(if reply.thinking { "Thinking" } else { "Working" }, 14., SOFT)
+                                .line_height(px(21.7))
+                                .group_hover("activity", |d| d.text_color(rgb(0xe9eaec)))
                         })
-                        .when(!only, |d| d.child(label(count(steps, "step"), 13., 0x74777e).flex_none()));
+                        .when(!only, |d| d.child(label(count(steps, "step"), 13., 0x74777e).flex_none()))
+                        .child(arrow(open));
                 } else {
                     let title = if reply.fold.iter().any(|x| matches!(x, Item::Step(..))) {
                         let took =
@@ -547,6 +565,9 @@ impl Desktop {
                         .child(header)
                         .when(open, |d| d.child(self.activity_list(&activity, cx))),
                 );
+            }
+            if live && !reply.waiting.is_empty() && reply.fold.is_empty() {
+                d = d.child(waiting_label());
             }
             for (i, item) in reply.waiting.iter().enumerate() {
                 if let Item::Step(call, r) = item {
