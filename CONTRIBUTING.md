@@ -7,7 +7,7 @@ Basalt Desktop is the app (Rust, GPUI) and Basalt Manager (Rust) that install, c
 
 The workspace contains the GPUI desktop in `desktop/`, the local Agent in `agent/`, the Manager
 in `manager/` and shared Rust code in `common/`. Build and packaging commands live in `xtask/`.
-Use [the build guide](docs/building.md) to stage helper binaries before checking the desktop.
+Use [the build guide](docs/building.md) for the tools `cargo xtask stage` needs (it builds the helper binaries, including the Linux Manager, before the desktop).
 
 - **The engine does the inference, the Manager manages it.** Anything about inference stays in `basalt serve`. The Manager
   installs, fetches, writes the config, supervises and pairs; the app shows and asks.

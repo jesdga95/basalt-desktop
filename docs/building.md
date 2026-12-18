@@ -8,9 +8,14 @@ engine in `tools/fake-engine/` runs only during tests.
 ## Prerequisites
 
 - Rust stable through rustup (`cargo`, `rustfmt`, `clippy`).
-- For the static Linux Manager: the `x86_64-unknown-linux-musl` target (`rustup target add x86_64-unknown-linux-musl`)
-  and a C compiler for it. `musl-tools` (package, needs root) provides `musl-gcc`. Without it, any gcc works:
-  set `CC_x86_64_unknown_linux_musl=gcc`.
+- `cargo xtask stage` (so also `build`, `run` and `dist`) builds every Manager the bundle needs from the current tree
+  and fails early, naming the install commands, if a tool is missing. The static Linux x64 Manager is built on every
+  host. On Linux x64, install the target (`rustup target add x86_64-unknown-linux-musl`); the C dependencies compile
+  with `musl-gcc` (`musl-tools`, needs root) or else plain `gcc`, which `xtask` picks (override with
+  `CC_x86_64_unknown_linux_musl`). On every other host it is cross built with zig:
+  `cargo install cargo-zigbuild`, zig (`brew install zig cmake` on a Mac, `pip install ziglang` elsewhere) and the target.
+- On a Mac, one-time setup for all three Managers:
+  `brew install zig cmake && cargo install cargo-zigbuild && rustup target add x86_64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin`
 - Windows requires Visual Studio Build Tools with MSVC, the Windows SDK, CMake and NASM.
   On x64, setting `AWS_LC_SYS_PREBUILT_NASM=1` uses the pinned dependency's prebuilt objects if NASM is absent.
 - macOS requires Xcode command line tools. Interactive HTML previews use the system WebKit
@@ -50,10 +55,10 @@ picks another); its Agent runs with that folder's `agent` and `chats`, not the A
 
 ## Desktop
 
-Stage trusted builds from the same revision under `desktop/bundle/`. For a manual build, copy
-the binaries from `target/<rust-target>/release/` into the corresponding folder below.
-For a CI build, extract the three `bin-*` artifacts together into `desktop/bundle/`,
-preserving their platform folders. Git ignores the staged binaries.
+The desktop embeds the helpers staged under `desktop/bundle/`. `cargo xtask stage` fills it from the current tree.
+For a CI build, extract the three `bin-*` artifacts (built from one revision) together into `desktop/bundle/`,
+preserving their platform folders, then run `cargo xtask manifest` and `cargo xtask dist --all`, which skips staging.
+Git ignores the staged binaries.
 
 | Folder | Manager | Agent |
 |---|---|---|
@@ -64,18 +69,21 @@ preserving their platform folders. Git ignores the staged binaries.
 
 Local builds require the Linux x64 and both Mac Managers. The Windows x64 Manager is required on
 Windows and included whenever staged on other hosts. The build embeds only the host Agent.
-Generate the manifest once after staging trusted files. The native build rejects mismatched
-digests and binary formats.
+The native build rejects mismatched digests and binary formats.
 
 ```sh
-cargo xtask manifest
 cargo xtask run
 ```
 
-Run commands from the workspace root. `cargo xtask stage` rebuilds the host Agent and Manager
-and updates their entries, preserving digests of cross builds. `cargo xtask build` stages
-the host helpers and builds the debug desktop. `cargo xtask run` also launches it.
+Run commands from the workspace root. `cargo xtask stage` rebuilds the host Agent, the static Linux x64 Manager
+(on every host) and, on a Mac, both Mac Managers, then rewrites the manifest from the files. A Manager that
+needs another platform (the Mac Managers on Linux, the Windows one elsewhere) is kept as staged. `cargo xtask build`
+stages and builds the debug desktop. `cargo xtask run` also launches it.
 The executable is in `target/debug/` with a `Basalt.app` bundle on macOS.
+
+Staging records which sources each Manager was built from (`desktop/bundle/sources.json`). `build`, `run` and `dist`
+refuse a Manager this host builds when the sources changed since, and report the other platforms' stale ones as
+warnings. The SSH install uploads the staged Linux Manager, so this keeps it as new as the app.
 
 The desktop uses the OS data directory under `Basalt Desktop`. It extracts the selected
 helper into a private checksum-specific cache. Pairing uses Keychain on macOS, Credential

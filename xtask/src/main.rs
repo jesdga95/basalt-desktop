@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 const BUNDLE: &str = "desktop/bundle";
@@ -74,28 +74,7 @@ fn manifest(root: &Path) -> Result<()> {
     write_manifest(root, &sums)
 }
 
-// Refresh only the host entries. Never bless changes to staged cross builds.
-fn stage(target: &Path, root: &Path) -> Result<()> {
-    let mut sums = read_manifest(root)?;
-    run(cargo("build").args(["--release", "-p", "basalt-agent", "-p", "basalt-manager"]))?;
-    let platform = host()?;
-    fs::create_dir_all(root.join(&platform))?;
-    for kind in ["agent", "manager"] {
-        let name = format!("basalt-{kind}{EXE}");
-        let source = target.join("release").join(&name);
-        let key = format!("{platform}/{name}");
-        let dest = root.join(&key);
-        let hash = digest(&fs::read(&source)?);
-        if !dest.is_file() || sums.get(&key) != Some(&hash) {
-            let tmp = dest.with_extension("new");
-            fs::copy(&source, &tmp)?;
-            fs::rename(tmp, dest)?;
-            sums.insert(key, hash);
-        }
-    }
-    write_manifest(root, &sums)
-}
-
+mod helpers;
 mod integration;
 mod package;
 
@@ -116,10 +95,10 @@ fn main() -> Result<()> {
     let root = Path::new(BUNDLE);
     let args: Vec<_> = env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["manifest"] => manifest(root),
-        ["stage"] => stage(target, root),
+        ["manifest"] => helpers::stamp_all(root),
+        ["stage"] => helpers::stage(target, root),
         [action @ ("build" | "run")] => {
-            stage(target, root)?;
+            helpers::stage(target, root)?;
             let exe = package::build(target, false)?;
             if *action == "run" {
                 run(&mut Command::new(exe))?;
@@ -129,7 +108,7 @@ fn main() -> Result<()> {
         ["dist"] | ["dist", "--all"] => {
             let all = args.len() == 2;
             if !all {
-                stage(target, root)?;
+                helpers::stage(target, root)?;
             }
             package::build(target, true)?;
             package::verify(target, root, all, false)

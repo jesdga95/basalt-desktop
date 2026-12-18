@@ -3,6 +3,7 @@ use memchr::memmem;
 use std::process::Stdio;
 
 pub fn build(target: &Path, dist: bool) -> Result<PathBuf> {
+    helpers::check_fresh(Path::new(BUNDLE))?;
     let mut command = cargo("build");
     command.args(["-p", DESKTOP]);
     if dist {
