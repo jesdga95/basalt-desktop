@@ -15,8 +15,16 @@ impl Desktop {
         if saving {
             return body.child(actions.child(dialog_disabled("Saving…")));
         }
+        let ask = control("hex", "Ask Salty").measure("config-ask", cx);
         let mut actions = actions
-            .child(action(cx, "config-ask", control("hex", "Ask Salty").measure("config-ask", cx), State::ask_config))
+            .child(if s.model().is_empty() {
+                ask.id("config-ask")
+                    .opacity(0.34)
+                    .tooltip(|_, cx| cx.new(|_| Tip("Start a model to ask Salty".into())).into())
+                    .into_any_element()
+            } else {
+                action(cx, "config-ask", ask, State::ask_config).into_any_element()
+            })
             .child(div().flex_1());
         if review {
             actions = actions.child(action(
@@ -98,7 +106,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn salty_errors_use_the_shared_toast_without_moving_the_editor_or_diff(cx: &mut TestAppContext) {
+    fn ask_salty_waits_for_a_model_without_moving_the_editor_or_diff(cx: &mut TestAppContext) {
         let (view, win) = window(cx, Page::Engine);
         win.simulate_resize(size(px(1000.), px(680.)));
         win.update(|w, app| {
@@ -117,13 +125,12 @@ mod tests {
             click(win, "config-ask");
             assert_eq!(win.debug_bounds(selector), Some(before));
             assert_eq!(win.debug_bounds("config-footer"), Some(footer));
-            win.update(|_, app| assert_eq!(view.read(app).s.error, "Start a model before asking Salty."));
-            click(win, "toast");
             win.update(|_, app| {
                 let s = &view.read(app).s;
                 assert_eq!(s.modal.as_deref(), Some(mode));
                 assert_eq!(s.field("config"), "{}");
                 assert!(s.error.is_empty(), "{mode}: {}", s.error);
+                assert!(s.salty.queued.is_none());
             });
         }
     }

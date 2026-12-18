@@ -244,6 +244,8 @@ impl Desktop {
                             ui.s.code(i, &value)
                         } else if key == "host" {
                             ui.s.edit_host(value)
+                        } else if key == "user" {
+                            ui.s.edit_user(value)
                         } else {
                             ui.s.fields.insert(key, value);
                             if settings_view::is_number(key) {

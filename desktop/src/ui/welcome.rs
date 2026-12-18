@@ -140,7 +140,7 @@ impl Desktop {
             col().gap(px(6.)).mb(px(14.)).max_w(px(440.)).child(label(title, 14., SECOND)).child(self.field(k))
         };
         let ssh = || {
-            l.intro("Set up Basalt on a PC over SSH.",format!("Basalt signs in with your SSH keys, installs itself on the PC and pairs with this {}. No code needed.",client()))
+            l.intro("Set up Basalt on a PC over SSH.",format!("Basalt signs in with your SSH keys, installs itself on the PC and pairs with this {}. No pairing code needed.",client()))
         };
         match s.page {
             Machines => self.machines(l, cx),
