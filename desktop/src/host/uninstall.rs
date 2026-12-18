@@ -384,8 +384,47 @@ mod tests {
     }
 
     async fn pair_here(host: &Host) -> V {
-        let m = host.pair_local().await.unwrap();
-        host.store.lock().await.add(m).unwrap()
+        host.pair_local().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_local_pairing_does_not_leave_a_device() {
+        struct Locked(bool);
+        impl Vault for Locked {
+            fn prepare(&self) -> Result<()> {
+                ensure!(self.0, Keychain::Locked);
+                Ok(())
+            }
+            fn put(&self, _: &str, _: &str) -> Result<()> {
+                Err(Keychain::Locked.into())
+            }
+            fn get(&self, _: &str) -> Result<String> {
+                unreachable!()
+            }
+            fn remove(&self, _: &str) -> Result<()> {
+                unreachable!()
+            }
+        }
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (manager, data) = own_manager(t.path());
+        let (host, _events) = host_with(&p, manager);
+        let file = data.join("devices.json");
+        for unlocked in [false, true] {
+            *host.store.lock().await = vault::Store::new(&p, Box::new(Locked(unlocked))).unwrap();
+            let error = host.call("pair:local", &json!([])).await.unwrap_err();
+            assert_eq!(error.to_string(), KEYRING_LOCKED);
+            assert!(host.store.lock().await.current().is_null());
+            if unlocked {
+                assert_eq!(serde_json::from_slice::<V>(&fs::read(&file).unwrap()).unwrap(), json!([]));
+            } else {
+                assert!(!file.exists());
+            }
+        }
+        *host.store.lock().await = vault::Store::new(&p, Box::<Memory>::default()).unwrap();
+        host.call("pair:local", &json!([])).await.unwrap();
+        assert_eq!(list(&serde_json::from_slice::<V>(&fs::read(&file).unwrap()).unwrap()).len(), 1);
+        host.stop_children().await;
     }
 
     fn left_in(data: &Path) -> Vec<String> {

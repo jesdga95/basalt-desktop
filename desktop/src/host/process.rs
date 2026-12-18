@@ -175,6 +175,7 @@ impl Host {
         }
     }
     pub async fn pair_local(&self) -> Result<V> {
+        self.store.lock().await.prepare()?;
         let output = command(self.local().await?)
             .args(&self.local_manager.options)
             .args(["pair", "--direct", "--name", &self.name])
@@ -184,12 +185,26 @@ impl Host {
         let mut m = pair_reply(&output.stdout)?;
         m["host"] = json!("127.0.0.1");
         m["kind"] = json!("local");
-        Ok(m)
+        let saved = self.store.lock().await.add(m.clone());
+        if let Err(e) = saved {
+            // The keyring can still refuse a write after unlock. Revoke only the new device.
+            let device = text(&m["device"]);
+            ensure!(!device.is_empty(), "{e} Could not identify the new pairing to remove it.");
+            let path = format!("/m/v1/devices/{device}");
+            Remote::new(m)?
+                .call("DELETE", &path, &V::Null)
+                .await
+                .with_context(|| format!("{e} Could not undo the new pairing."))?;
+            return Err(e);
+        }
+        saved
     }
 }
 pub fn pair_reply(bytes: &[u8]) -> Result<V> {
     let reply: V = serde_json::from_str(std::str::from_utf8(bytes)?.trim().lines().last().unwrap_or_default())
         .context("The Manager returned an invalid pairing reply.")?;
     port(&reply["port"])?;
-    Ok(json!({"name":reply["name"],"port":reply["port"],"fingerprint":reply["fingerprint"],"token":reply["token"]}))
+    Ok(
+        json!({"name":reply["name"],"device":reply["device"],"port":reply["port"],"fingerprint":reply["fingerprint"],"token":reply["token"]}),
+    )
 }

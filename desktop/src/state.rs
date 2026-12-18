@@ -296,12 +296,14 @@ impl State {
             return;
         }
         self.page = Page::Checking;
+        self.error.clear();
+        self.cache.insert("pairing-here".into(), json!(true));
         self.request("pair:local", json!([]), |s, r| match r {
-            Ok(m) => s.connect(m),
-            Err(e) => {
-                s.discover();
-                s.error = e;
+            Ok(m) => {
+                s.cache.remove("pairing-here");
+                s.connect(m)
             }
+            Err(e) => s.error = e,
         });
     }
     pub fn select(&mut self, m: V) {
@@ -476,6 +478,7 @@ impl State {
             Ok(_) => match s.page {
                 Page::Install => s.install(),
                 Page::Pair => s.pair(),
+                Page::Checking if s.data("pairing-here") == true => s.local(),
                 Page::Machines if s.gpu_here => s.local(),
                 _ if !s.machine.is_null() => s.connect(s.machine.clone()),
                 _ => {}
@@ -497,6 +500,7 @@ impl State {
         }
     }
     pub fn go(&mut self, page: Page) {
+        self.cache.remove("pairing-here");
         self.close_benchmark();
         if self.page == Page::Settings {
             self.reset_share_view();
@@ -553,6 +557,21 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_pairing_stays_here_after_cancel_and_retries_only_on_request() {
+        let mut s = State { gpu_here: true, ..Default::default() };
+        s.local();
+        let id = s.outbox.pop().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":false,"error":crate::host::KEYRING_LOCKED}}));
+        assert!(s.outbox.is_empty());
+        assert_eq!(s.page, Page::Checking);
+        assert!(s.keyring_locked());
+        s.retry_keyring();
+        let retry = s.outbox.pop().unwrap();
+        assert_eq!(retry["channel"], "keyring:retry");
+        s.receive(json!({"id":retry["id"],"reply":{"ok":true,"value":null}}));
+        assert_eq!(s.outbox.last().unwrap()["channel"], "pair:local");
+    }
     #[test]
     fn try_again_reopens_the_keyring_prompt_then_repeats_the_connection() {
         let locked = crate::host::KEYRING_LOCKED.to_owned();

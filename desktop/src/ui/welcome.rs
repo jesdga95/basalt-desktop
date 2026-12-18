@@ -71,7 +71,7 @@ impl Layout {
             )
             .child(label(detail, (self.h * 0.022).clamp(16., 18.), 0xaab3ba))
     }
-    fn loading(&self, note: String, elapsed: f32) -> Div {
+    fn loading(&self, note: String, detail: &'static str, elapsed: f32) -> Div {
         let size = (self.w * 0.026).clamp(22., 30.);
         let block = |w, h| div().w(px(w)).max_w_full().h(px(h)).rounded(px(4.)).bg(rgb(LINE));
         let skeleton = card()
@@ -89,10 +89,7 @@ impl Layout {
                     .child(steps::loading(elapsed))
                     .child(label(note, size, FG).font_family("BasaltDisplay").line_height(px(size * 1.06))),
             )
-            .child(
-                label("Nothing is downloaded or changed yet.", (self.h * 0.022).clamp(16., 18.), 0xaab3ba)
-                    .mb(px((self.h * 0.036).clamp(16., 32.))),
-            )
+            .child(label(detail, (self.h * 0.022).clamp(16., 18.), 0xaab3ba).mb(px((self.h * 0.036).clamp(16., 32.))))
             .child(skeleton)
             .child(self.actions().child(primary_face("Get started").opacity(0.45)))
     }
@@ -234,7 +231,11 @@ impl Desktop {
                 } else {
                     "Unlock your keyring."
                 };
-                let lead = format!("Basalt keeps the pairing key for {} in {}.", machine_name(&s.machine), keychain());
+                let lead = if s.data("pairing-here") == true {
+                    format!("Basalt needs {} to save the pairing key for this PC.", keychain())
+                } else {
+                    format!("Basalt keeps the pairing key for {} in {}.", machine_name(&s.machine), keychain())
+                };
                 l.intro(title, lead).child(
                     l.actions()
                         .child(primary(cx, "Try again", State::retry_keyring))
@@ -263,7 +264,8 @@ impl Desktop {
                         .waiting(title, detail, self.started.elapsed().as_secs_f32())
                         .child(l.actions().child(back));
                 }
-                let note = if s.machine.is_null() && s.gpu_here {
+                let local = s.data("pairing-here") == true;
+                let note = if local || s.machine.is_null() && s.gpu_here {
                     "Setting up this PC.".into()
                 } else if t.machine.is_null() {
                     "Reading the machine.".into()
@@ -271,14 +273,19 @@ impl Desktop {
                     format!("Finding the fastest model for your {}.", t.card())
                 };
                 if !s.error.is_empty() {
-                    let retry = again(s, State::inspect_machine);
+                    let retry = again(s, if local { State::local } else { State::inspect_machine });
                     return l.intro(note, "").child(l.actions().child(link(cx, "Try again", retry)).child(link(
                         cx,
                         "Back",
                         |s| s.go(Machines),
                     )));
                 }
-                l.loading(note, self.started.elapsed().as_secs_f32())
+                let detail = if local && cfg!(target_os = "linux") {
+                    "Your keyring may ask to unlock so Basalt can save this PC’s pairing key."
+                } else {
+                    "Checking the hardware and installed models."
+                };
+                l.loading(note, detail, self.started.elapsed().as_secs_f32())
             }
             Welcome | Choose => self.recommendation(l, cx),
             Progress => self.progress(l, cx),
