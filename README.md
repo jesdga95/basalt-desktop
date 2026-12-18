@@ -60,9 +60,15 @@ warns once on the first launch. Basalt never turns off a system security check f
 
 Every release also carries `release.json` and `release.json.minisig`. The manifest lists the name, size and SHA-256 of
 each installer and update package, and the signature is a Minisign signature made with the Basalt Desktop release key
-(Ed25519, key ID `7FE0EBE5A2085B34`, public half in [`keys/release.pub`](keys/release.pub)). To check a download,
-verify the manifest against that key and compare the file's SHA-256 with its entry in the manifest. The command is in
-the [Updates](docs/updates.md#maintainer-checklist) maintainer checklist.
+(Ed25519, key ID `7FE0EBE5A2085B34`, public half in [`keys/release.pub`](keys/release.pub)). To check a download, install
+[minisign](https://jedisct1.github.io/minisign/), download both files, and run:
+
+```sh
+minisign -Vm release.json -P RWQ0Wwii5evgf1N3THGd7DT5vPSBKIazEBx94y0SuP51yM8cDV6PFURI
+```
+
+It prints `Signature and comment signature verified`. Then compare the SHA-256 of the installer with its line in
+`release.json`. [More detail](docs/updates.md#verify-a-download).
 
 ## Updates
 

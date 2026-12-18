@@ -76,6 +76,33 @@ repairs only a missing service or a binary that is missing or does not report it
 never replaced there: an older one updates through the checks above. Do not delete the pairing to fix a version
 mismatch.
 
+## Verify a download
+
+Releases are not code signed for the operating system, so the manifest signature is the way to check a download.
+
+1. Install the stock Minisign CLI: `brew install minisign` on macOS, `scoop install minisign` on Windows, the
+   `minisign` package of the distribution on Linux, or a binary from the
+   [Minisign releases](https://github.com/jedisct1/minisign/releases).
+2. Download `release.json` and `release.json.minisig` from the release page into one folder and run:
+
+   ```sh
+   minisign -Vm release.json -P RWQ0Wwii5evgf1N3THGd7DT5vPSBKIazEBx94y0SuP51yM8cDV6PFURI
+   ```
+
+   The key is the one in [`keys/release.pub`](../keys/release.pub), and `-p keys/release.pub` works too. A good file
+   prints `Signature and comment signature verified`. Any other output, such as `Signature verification failed` or a
+   different key ID, means the manifest is not genuine: discard it.
+3. Find the installer's entry in `release.json` and compare its `sha256` with the one computed on the downloaded file:
+
+   ```sh
+   sha256sum Basalt-linux-x64.AppImage          # Linux
+   shasum -a 256 Basalt-macos-arm64.dmg         # macOS
+   Get-FileHash Basalt-windows-x64-Setup.exe    # Windows PowerShell
+   ```
+
+   The two values must be identical. `basalt-sign verify` from the repository does the same signature check for
+   maintainers.
+
 ## Maintainer checklist
 
 1. Keep the Desktop, Agent and Manager workspace versions together. A protocol bump is allowed: Desktop updates
