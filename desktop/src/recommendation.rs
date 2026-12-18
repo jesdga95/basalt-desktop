@@ -40,11 +40,35 @@ impl State {
             .filter(|n| *n > 0.)
             .map(|n| format!(" at up to {n} tok/s"))
             .unwrap_or_default();
-        let headline = format!("Your {card} can run {short}{speed}.");
+        let gpus = list(&self.setup.machine["gpus"]);
+        let multi = gpus.len() > 1;
+        let selected = text(&choice["entry"]["gpu"]).split(',').count();
+        let together = selected > 1;
+        let headline = if multi {
+            let same = gpus.iter().all(|g| g["name"] == gpus[0]["name"]);
+            let hardware = if same { format!("{card} cards") } else { "GPUs".to_owned() };
+            let subject = if selected == gpus.len() {
+                "Your".to_owned()
+            } else if together {
+                format!("{selected} of your")
+            } else {
+                "One of your".to_owned()
+            };
+            format!("{subject} {} {hardware} can run {short}{speed}.", gpus.len())
+        } else {
+            format!("Your {card} can run {short}{speed}.")
+        };
         let lead = if self.local_pack(id).is_some() {
             format!(
                 "{short} is already downloaded, so one click gets the engine and NVIDIA's libraries, each file checked."
             )
+        } else if multi {
+            if together {
+                let mode = text(&choice["entry"]["gpu-mode"]);
+                format!("This setup uses {mode} mode. You can check other GPU layouts in Models after setup.")
+            } else {
+                format!("This setup uses one {card}. You can check which models fit across GPUs in Models after setup.")
+            }
         } else {
             let subject =
                 if self.setup.pick == 0 { "The fastest model that fits".to_owned() } else { format!("{short} fits") };
@@ -148,6 +172,17 @@ mod tests {
         assert!(r.installed);
         assert!(s.outbox.is_empty());
     }
+    #[test]
+    fn welcome_counts_the_cards_and_names_the_ones_a_setup_uses() {
+        let mut s = State::default();
+        s.setup.machine = json!({"gpus":[{"index":0,"name":"NVIDIA GeForce RTX 5060 Ti"},{"index":1,"name":"NVIDIA GeForce RTX 5060 Ti"}]});
+        s.setup.choices = json!({"setups":[{"model":"demo","entry":{"gpu":"0"}}]});
+        assert_eq!(s.recommendation().headline, "One of your 2 RTX 5060 Ti cards can run demo.");
+        s.setup.choices["setups"][0]["entry"] = json!({"gpu":"0,1","gpu-mode":"peer"});
+        s.setup.machine["gpus"][1]["name"] = json!("RTX 5090");
+        assert_eq!(s.recommendation().headline, "Your 2 GPUs can run demo.");
+    }
+
     #[test]
     fn recheck_is_single_flight_and_does_not_steal_navigation() {
         let mut s = State::default();

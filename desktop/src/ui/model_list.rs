@@ -164,7 +164,12 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
         };
         return ("No fit preview".into(), title, ICON);
     }
+    let count = list(&memory["cards"]).len();
+    let mode = text(&plan["entry"]["gpu-mode"]);
+    let across = count > 1 && matches!(mode, "split" | "peer");
     let (color, title) = match text(&memory["verdict"]) {
+        "fits" if across => (GREEN, format!("Fits across {count} GPUs in {mode} mode")),
+        "ram" if across => (WARN, format!("Fits across {count} GPUs in {mode} mode with some experts in RAM")),
         "no" => return ("Doesn't fit".into(), "Doesn't fit".into(), RED),
         "ram" => (WARN, "Fits, some experts in RAM".into()),
         "fits" => {
@@ -220,10 +225,15 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
             .tooltip(|_, cx| cx.new(|_| Tip("Measuring on your hardware".into())).into())
             .into_any_element();
     };
-    let (word, title, color) = fit_description(plan);
+    let (word, mut title, color) = fit_description(plan);
+    let single = list(&s.hardware["gpus"]).len() > 1 && list(&plan["memory"]["cards"]).len() == 1;
+    if color == RED && single {
+        title = "Doesn’t fit this single-GPU plan. Check other card layouts in Model settings.".into();
+    }
     let can = plan["memory"].is_object();
     let word = match color {
-        GREEN if title == "Fits across the cards" => "Across GPUs",
+        GREEN if title.starts_with("Fits across ") => "Across GPUs",
+        RED if single => "Too large on one",
         GREEN => "Fits on GPU",
         WARN if restart_warning(plan).is_none() => "Experts in RAM",
         RED => "Too large",
@@ -693,6 +703,8 @@ mod tests {
     fn compact_verdict_keeps_planning_details_in_the_tooltip() {
         let fits = json!({"memory":{"verdict":"fits","context":262144,"cards":[{"role":"main","visible":0}]},"cards":[{"visible":0,"name":"NVIDIA GeForce RTX 5090"}]});
         assert_eq!(fit_description(&fits), ("Fits · 256K context".into(), "Fits on the RTX 5090".into(), GREEN));
+        let split = json!({"entry":{"gpu":"0,1","gpu-mode":"split"},"memory":{"verdict":"fits","cards":[{"role":"main"},{"role":"split"}]}});
+        assert_eq!(fit_description(&split).1, "Fits across 2 GPUs in split mode");
         let ram = json!({"memory":{"verdict":"ram","context":1048576}});
         assert_eq!(
             fit_description(&ram),

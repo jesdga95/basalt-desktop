@@ -695,19 +695,72 @@ fn configured(mut entry: Value) -> Value {
     entry
 }
 
+/// Plan a row, trying multiple cards only after the single-card setup was rejected.
+/// Configured entries and explicit previews have no alternate cards.
+async fn choose_plan<Fut>(entry: Value, devices: &[String], measure: impl Fn(Value) -> Fut) -> Result<Value, String>
+where
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let measure = &measure;
+    let candidate = |mut e: Value| async move {
+        let mut result = measure(e.clone()).await?;
+        if let Some(mut longer) = at_longest(&e, &result) {
+            // A combined memory estimate can exceed the model limit or overload one card.
+            // Only replace a working plan with another verified plan.
+            let ceiling = result["max_context"].as_u64().filter(|&n| n > 0).unwrap_or(262144).min(262144);
+            let proposed = longer["max-context"].as_u64().unwrap().min(ceiling);
+            longer["max-context"] = json!(proposed);
+            if result["memory"]["context"] != proposed {
+                let checked = measure(longer.clone()).await?;
+                if matches!(checked["memory"]["verdict"].as_str(), Some("fits" | "ram")) {
+                    e = longer;
+                    result = checked;
+                }
+            }
+        }
+        result["entry"] = e;
+        Ok::<_, String>(result)
+    };
+    let single = candidate(entry.clone()).await?;
+    if single["memory"]["verdict"] != "no" || devices.len() < 2 || !entry["gpu-mode"].is_null() {
+        return Ok(single);
+    }
+    for mode in ["split", "peer"] {
+        let mut multi = entry.clone();
+        multi["gpu"] = json!(devices.join(","));
+        multi["gpu-mode"] = json!(mode);
+        let result = candidate(multi).await?;
+        if matches!(result["memory"]["verdict"].as_str(), Some("fits" | "ram"))
+            && result["memory"]["cards"].as_array().is_some_and(|cards| cards.len() >= 2)
+            && result["error"].as_str().unwrap_or_default().is_empty()
+        {
+            return Ok(result);
+        }
+    }
+    Ok(single)
+}
+
 /// `POST /m/v1/models/fit`: the engine's plan of the model with the entry, on this server's cards.
 pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Json<Value>, ApiError> {
     let fail = |e: String| ApiError(StatusCode::BAD_GATEWAY, e);
     let (_, dir) =
         install::active(&app.paths).ok_or(ApiError(StatusCode::BAD_REQUEST, "no engine installed yet".into()))?;
-    // the entry asked, else the recommended setup's, else none: planned at the longest context that starts
-    let (entry, setup) = match b.entry {
-        Some(e) => (configured(e), false),
+    // Only catalog rows can choose a layout. An explicit entry always keeps the requested devices.
+    let (entry, setup, devices) = match b.entry {
+        Some(e) => (configured(e), false, Vec::new()),
         None => {
-            let setups = crate::api::recommend_for(&app, &crate::api::probe().await).await;
-            match setups.into_iter().find(|s| s.model == b.model) {
-                Some(s) => (s.entry, true),
-                None => (json!({}), false),
+            let machine = crate::api::probe().await;
+            let devices = crate::recommend::compatible(&machine).map(|g| g.index.to_string()).collect::<Vec<_>>();
+            let setups = crate::api::recommend_for(&app, &machine).await;
+            match setups.into_iter().find(|s| s.model == b.model && s.fit != "no") {
+                Some(s) => (s.entry, true, devices),
+                None => {
+                    let mut entry = json!({});
+                    if let Some(main) = devices.first() {
+                        entry["gpu"] = json!(main);
+                    }
+                    (entry, false, devices)
+                }
             }
         }
     };
@@ -717,15 +770,14 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     let urgency = if b.background { Urgency::Background } else { Urgency::Now };
     let cards = cards_now(&app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
-    let mut entry = entry;
-    let mut v = plan(&bin, libs.as_deref(), &pack, &entry, &cards, urgency, fresh).await.map_err(fail)?;
-    if let Some(longer) = at_longest(&entry, &v) {
-        entry = longer;
-        v = plan(&bin, libs.as_deref(), &pack, &entry, &cards, urgency, fresh).await.map_err(fail)?;
-    }
+    let mut v = choose_plan(entry.clone(), &devices, |e| {
+        let (bin, libs, pack, cards) = (&bin, libs.as_deref(), &pack, &cards);
+        async move { plan(bin, libs, pack, &e, cards, urgency, fresh).await }
+    })
+    .await
+    .map_err(fail)?;
     cards.check_session(&cards_now(&app)).map_err(fail)?;
-    v["entry"] = entry;
-    v["setup"] = json!(setup);
+    v["setup"] = json!(setup && entry == v["entry"]);
     v["from"] = json!(from);
     Ok(Json(v))
 }
