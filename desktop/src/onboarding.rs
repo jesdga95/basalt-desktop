@@ -162,14 +162,13 @@ impl State {
         if self.setup.busy {
             return;
         }
-        let host = self.field("host").trim();
-        if host.is_empty() {
-            self.error = "Type the PC's host, such as server.local.".into();
-            self.focus = Some("host");
+        let target = self.field("target").trim().to_owned();
+        if target.is_empty() || target.ends_with('@') || target.starts_with('@') || target.contains(char::is_whitespace)
+        {
+            self.error = "Type the PC as host or user@host, such as server.local.".into();
+            self.focus = Some("target");
             return;
         }
-        let user = self.field("user").trim();
-        let target = if user.is_empty() { host.to_owned() } else { format!("{user}@{host}") };
         let args = self.field("options").split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         self.go(Install);
         self.setup.busy = true;

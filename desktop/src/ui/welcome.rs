@@ -149,10 +149,8 @@ impl Desktop {
                 form(d.child(field("address", "Address")), "Continue", Machines)
             }
             Ssh => {
-                let d = ssh()
-                    .child(field("user", "User"))
-                    .child(field("host", "Host"))
-                    .child(field("options", "SSH options, if you need any"));
+                let d =
+                    ssh().child(field("target", "SSH target")).child(field("options", "SSH options, if you need any"));
                 form(d, "Install and connect", Machines)
             }
             Pair => {
@@ -195,9 +193,9 @@ impl Desktop {
                     .when(t.busy, |d| d.child(steps::installing(elapsed)))
                     .when(done, |d| d.child(primary(cx, "Continue", State::advance)))
                     .when(!t.busy && !done, |d| {
-                        d.child(primary(cx, "Try again", retry)).child(link(cx, "Change the address", |s| {
+                        d.child(primary(cx, "Try again", retry)).child(link(cx, "Change the SSH target", |s| {
                             s.go(Ssh);
-                            s.focus = Some("host")
+                            s.focus = Some("target")
                         }))
                     })
                     .when(!done, |d| d.child(link(cx, "Back", |s| s.go(Machines))));

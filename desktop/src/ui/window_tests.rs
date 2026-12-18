@@ -16,18 +16,18 @@ pub(super) fn window(cx: &mut TestAppContext, page: Page) -> (Entity<Desktop>, &
 #[gpui::test]
 fn ssh_focus_order_and_clipboard(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Ssh);
-    cx.simulate_keystrokes("a b c tab b o x");
+    cx.simulate_keystrokes("a b c tab - p");
     cx.update(|_, app| {
         let s = &view.read(app).s;
-        assert_eq!(s.field("user"), "abc");
-        assert_eq!(s.field("host"), "box");
+        assert_eq!(s.field("target"), "abc");
+        assert_eq!(s.field("options"), "-p");
     });
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-a cmd-c shift-tab cmd-a cmd-v"
     } else {
         "ctrl-a ctrl-c shift-tab ctrl-a ctrl-v"
     });
-    cx.update(|_, app| assert_eq!(view.read(app).s.field("user"), "box"));
+    cx.update(|_, app| assert_eq!(view.read(app).s.field("target"), "-p"));
     cx.simulate_keystrokes("escape");
     cx.update(|_, app| assert_eq!(view.read(app).s.page, Page::Machines));
 }

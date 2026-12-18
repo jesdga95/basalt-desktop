@@ -76,25 +76,6 @@ impl State {
             _ => Offline,
         }
     }
-    pub fn edit_host(&mut self, value: String) {
-        if let Some((user, host)) = value.rsplit_once('@')
-            && !user.is_empty()
-        {
-            self.fields.insert("user", user.into());
-            self.fields.insert("host", host.into());
-        } else {
-            self.fields.insert("host", value);
-        }
-    }
-    /// `user@host` typed into the User field fills both fields and moves on to the host.
-    pub fn edit_user(&mut self, value: String) {
-        if value.rsplit_once('@').is_some_and(|(user, host)| !user.is_empty() && !host.is_empty()) {
-            self.edit_host(value);
-            self.focus = Some("host");
-        } else {
-            self.fields.insert("user", value);
-        }
-    }
     pub fn leave_machines(&mut self) {
         if let Some(page) = self.setup.return_page.take() {
             self.go(page)
@@ -160,21 +141,25 @@ mod tests {
         }
     }
     #[test]
-    fn user_at_host_in_either_ssh_field_fills_both() {
+    fn ssh_target_is_one_field_with_or_without_a_user() {
         let mut s = State::default();
-        s.edit_user("admin@studio.local".into());
-        assert_eq!((s.field("user"), s.field("host")), ("admin", "studio.local"));
-        s.edit_host("me@box".into());
-        assert_eq!((s.field("user"), s.field("host")), ("me", "box"));
-        s.edit_user("me@".into());
-        assert_eq!((s.field("user"), s.field("host")), ("me@", "box"));
+        s.go(Page::Ssh);
+        for bad in ["", "  ", "me@", "@box", "me @box"] {
+            s.fields.insert("target", bad.into());
+            s.install();
+            assert_eq!(s.page, Page::Ssh, "{bad:?}");
+            assert!(s.outbox.is_empty());
+        }
+        s.fields.insert("target", " studio.local ".into());
+        s.install();
+        assert_eq!(s.outbox[0]["args"], json!(["studio.local", [], 1]));
     }
     #[test]
     fn ssh_target_and_step_reports_belong_to_one_attempt() {
         let mut s = State::default();
         s.go(Page::Ssh);
         s.fields.insert("options", "-p  2022".into());
-        s.edit_host("admin@studio.local".into());
+        s.fields.insert("target", "admin@studio.local".into());
         s.install();
         assert_eq!(s.outbox[0]["args"], json!(["admin@studio.local", ["-p", "2022"], 1]));
         let step = |id| json!({"progressId":id,"step":"Detect the system","output":"Linux","done":false,"plan":["Detect the system","Find the bundled Manager","Create folders"]});

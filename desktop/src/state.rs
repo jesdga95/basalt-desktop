@@ -461,7 +461,7 @@ impl State {
         self.error.clear();
         match text(&m["kind"]) {
             "ssh" => {
-                self.edit_host(text(&m["sshTarget"]).to_owned());
+                self.fields.insert("target", text(&m["sshTarget"]).to_owned());
                 self.fields.insert("options", list(&m["sshArgs"]).iter().map(text).collect::<Vec<_>>().join(" "));
                 self.go(Page::Ssh);
             }
@@ -541,7 +541,7 @@ impl State {
                 }
                 self.focus = Some("address")
             }
-            Page::Ssh => self.focus = Some("user"),
+            Page::Ssh => self.focus = Some("target"),
             Page::Pair => {
                 self.setup.paired = V::Null;
                 for key in ["code0", "code1", "code2"] {
@@ -627,7 +627,7 @@ mod tests {
         // over SSH: the SSH form, filled in
         s.repair(&s.machine.clone());
         assert_eq!(s.page, Page::Ssh);
-        assert_eq!((s.field("user"), s.field("host"), s.field("options")), ("me", "box", "-p 2022"));
+        assert_eq!((s.field("target"), s.field("options")), ("me@box", "-p 2022"));
         // a late stream error while pairing does not pull the page back
         s.receive(json!({"event":"stream:status","data":{"state":"reconnecting","error":gone}}));
         assert_eq!(s.page, Page::Ssh);

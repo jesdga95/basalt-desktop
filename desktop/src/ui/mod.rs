@@ -79,8 +79,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("engine-keep", "0 to 50"),
     ("model-context", ""),
     ("address", "192.168.1.40 or server.local"),
-    ("host", "server.local"),
-    ("user", "admin"),
+    ("target", "admin@server.local"),
     ("options", "-p 2222 -i ~/.ssh/server"),
     ("code0", ""),
     ("code1", ""),
@@ -172,8 +171,7 @@ impl Desktop {
                         "branch-name"
                             | "prefix"
                             | "salty-prefix"
-                            | "user"
-                            | "host"
+                            | "target"
                             | "address"
                             | "config"
                             | "path"
@@ -242,10 +240,6 @@ impl Desktop {
                         let value = field.read(cx).text().to_owned();
                         if let Some(i) = CODES.iter().position(|k| *k == key) {
                             ui.s.code(i, &value)
-                        } else if key == "host" {
-                            ui.s.edit_host(value)
-                        } else if key == "user" {
-                            ui.s.edit_user(value)
                         } else {
                             ui.s.fields.insert(key, value);
                             if settings_view::is_number(key) {
@@ -323,11 +317,11 @@ impl Desktop {
                     InputEvent::Tab(reverse) if key == "rename" => ui.dialog_tab(*reverse, w, cx),
                     InputEvent::Tab(reverse) => {
                         let keys = match key {
-                            "user" | "host" | "options" => &["user", "host", "options"],
-                            _ => &CODES,
+                            "target" | "options" => &["target", "options"][..],
+                            _ => &CODES[..],
                         };
                         if let Some(i) = keys.iter().position(|k| *k == key) {
-                            ui.s.focus = Some(keys[(i + if *reverse { 2 } else { 1 }) % 3])
+                            ui.s.focus = Some(keys[(i + if *reverse { keys.len() - 1 } else { 1 }) % keys.len()])
                         }
                     }
                 }
