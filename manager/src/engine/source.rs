@@ -379,12 +379,7 @@ fn doctor_args(json: bool, config: Option<&Path>, binding: &crate::share::Bindin
     if json {
         args.push("--json".into());
     }
-    args.extend([
-        "--host".into(),
-        binding.host.clone().into(),
-        "--port".into(),
-        binding.port.to_string().into(),
-    ]);
+    args.extend(["--host".into(), binding.host.clone().into(), "--port".into(), binding.port.to_string().into()]);
     if let Some(c) = config {
         args.push("--config".into());
         args.push(c.as_os_str().to_owned());
@@ -763,13 +758,7 @@ mod tests {
         let share_binding = test_binding("0.0.0.0", 8080, "share_port");
         assert_eq!(
             doctor_args(false, None, &share_binding),
-            vec![
-                std::ffi::OsString::from("doctor"),
-                "--host".into(),
-                "0.0.0.0".into(),
-                "--port".into(),
-                "8080".into(),
-            ]
+            vec![std::ffi::OsString::from("doctor"), "--host".into(), "0.0.0.0".into(), "--port".into(), "8080".into(),]
         );
     }
 
