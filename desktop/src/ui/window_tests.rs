@@ -434,7 +434,8 @@ fn model_context_validation_and_cancel(cx: &mut TestAppContext) {
         ui.s.open_model("tiny");
         ui.sync(w,cx)
     }));
-    cx.simulate_keystrokes("9 9 enter");
+    cx.update(|_, app| assert_eq!(view.read(app).s.field("model-context"), "8192"));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a 9 9 enter" } else { "ctrl-a 9 9 enter" });
     cx.update(|_, app| {
         let s = &view.read(app).s;
         assert!(s.error.contains("1,024"));

@@ -69,6 +69,32 @@ fn fields(s: &State, gap: Pixels, cx: &Cx) -> Div {
         }
         out = out.child(select(s, cx, "kv", "ms-kv", "KV cache", items));
     }
+    let vision = &e.draft["vision"];
+    if list(&s.catalog(&e.id)["input"]).iter().any(|v| v == "image" || v == "video") || !vision.is_null() {
+        let enabled = !vision.is_null() && vision != "off";
+        let hint = match vision.as_str() {
+            Some("cpu") => "On CPU".to_owned(),
+            Some("dynamic") => "On demand".to_owned(),
+            _ if enabled => format!("On GPU {vision}"),
+            _ => "Text only".to_owned(),
+        };
+        out = out.child(action(
+            cx,
+            "ms-vision",
+            row()
+                .w_full()
+                .justify_between()
+                .flex_none()
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .child(word("Vision", 15., FG).font_family("BasaltMedium"))
+                        .child(word(hint, 12.5, DIM)),
+                )
+                .child(toggle_switch(enabled, false)),
+            move |s| s.choose_setting("vision", if enabled { "off" } else { "dynamic" }),
+        ));
+    }
     if e.pool {
         let full = e.draft["kv-pool"] == "full";
         out = out.child(action(

@@ -535,3 +535,15 @@ fn only_background_checks_tolerate_ram_noise_away_from_a_limit() {
     assert!(!old.reusable(&now, &answer(4020), Urgency::Background));
     assert!(!old.reusable(&Cards { pid: Some(5), ..now }, &answer(3500), Urgency::Background));
 }
+
+#[test]
+fn settings_without_a_context_plan_the_engine_default() {
+    for entry in [json!({"model":"demo"}), json!({"max-context":null})] {
+        let entry = configured(entry);
+        assert_eq!(flags(&entry), ["--max-context", "8192"]);
+        assert!(
+            at_longest(&entry, &json!({"memory":{"kv":"int8","largest_context":{"int8":{"fits":524288}}}})).is_none()
+        );
+    }
+    assert_eq!(configured(json!({"max-context":65536}))["max-context"], 65536);
+}

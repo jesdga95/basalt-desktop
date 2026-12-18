@@ -58,7 +58,13 @@ impl State {
             .or_else(|| text(ctx).parse().ok())
             .filter(|n| *n > 0.)
             .unwrap_or_else(|| number(&catalog["maxContext"]));
-        let mut facts = vec![inputs(&catalog["input"])];
+        let vision = &choice["entry"]["vision"];
+        let media = list(&catalog["input"]).iter().any(|v| v == "image" || v == "video");
+        let mut facts = vec![if media && (vision.is_null() || vision == "off") {
+            "Text (Vision optional)".to_owned()
+        } else {
+            inputs(&catalog["input"])
+        }];
         if context > 0. {
             facts.push(format!("{}K context", (context / 1024.).round()))
         }
@@ -136,7 +142,9 @@ mod tests {
         let r = s.recommendation();
         assert_eq!(r.headline, "Your RTX 5090 can run Qwen4 at up to 123 tok/s.");
         assert_eq!(r.title, "Qwen4 35B");
-        assert_eq!(r.facts, "Text, images and video · 64K context · experts in RAM");
+        assert_eq!(r.facts, "Text (Vision optional) · 64K context · experts in RAM");
+        s.setup.choices["setups"][0]["entry"]["vision"] = json!("dynamic");
+        assert_eq!(s.recommendation().facts, "Text, images and video · 64K context · experts in RAM");
         assert!(r.installed);
         assert!(s.outbox.is_empty());
     }

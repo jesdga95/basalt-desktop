@@ -1,5 +1,5 @@
 use crate::{
-    entry::{apply_entry, config, pack_draft},
+    entry::{apply_entry, config},
     state::*,
 };
 use serde_json::{Value as V, json};
@@ -250,7 +250,7 @@ impl State {
         }
         let original = match existing {
             Some(e) => e.clone(),
-            None => match pack_draft(source, p).and_then(|s| config(&s)) {
+            None => match self.new_pack_draft(source, p).and_then(|s| config(&s)) {
                 Ok(c) => c["models"][list(&cfg["models"]).len()].clone(),
                 Err(e) => {
                     self.error = e;
@@ -348,6 +348,7 @@ impl State {
             "kv-pool" if value.is_empty() && self.editor.original[key] != "full" => {
                 self.editor.draft[key] = self.editor.original[key].clone()
             }
+            "vision" if matches!(value, "off" | "dynamic") => self.editor.draft[key] = json!(value),
             "kv" | "gpu-mode" | "ple-io" | "kv-pool" => {
                 self.editor.draft[key] = if value.is_empty() { V::Null } else { json!(value) }
             }
@@ -487,6 +488,32 @@ mod tests {
     fn reply(s: &mut State, value: V) {
         let id = s.outbox.last().unwrap()["id"].clone();
         s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}))
+    }
+    #[test]
+    fn fresh_entries_use_a_measured_plan_and_vision_is_editable() {
+        let mut s = State::default();
+        let pack = json!({"path":"/demo","model":"demo"});
+        s.models =
+            json!({"local":[pack],"catalog":{"models":[{"id":"demo","input":["text","image"],"maxContext":1048576}]}});
+        s.config = json!({"text":"{}"});
+        s.plans.answers.insert(
+            "demo".into(),
+            json!({"memory":{"verdict":"ram","context":524288},"entry":{"kv":"int8","max-context":524288}}),
+        );
+        s.open_model("demo");
+        assert_eq!(s.editor.draft["max-context"], 262144);
+        assert_eq!(s.editor.draft["kv"], "int8");
+        s.choose_setting("vision", "dynamic");
+        assert_eq!(s.editor.draft["vision"], "dynamic");
+        s.choose_setting("vision", "off");
+        assert_eq!(s.editor.draft["vision"], "off");
+
+        let other = json!({"model":"demo","path":"/other"});
+        let added = config(&s.new_pack_draft("", &other).unwrap()).unwrap();
+        assert_eq!(added["models"][0]["max-context"], 8192);
+        assert!(added["models"][0]["kv"].is_null());
+        let saved = json!({"models":[{"alias":"old","model":"/demo","max-context":4096,"vision":1}]});
+        assert_eq!(config(&s.new_pack_draft(&saved.to_string(), &pack).unwrap()).unwrap(), saved);
     }
     #[test]
     fn shared_file_cannot_silently_edit_the_first_alias() {
