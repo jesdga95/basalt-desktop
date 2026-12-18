@@ -25,7 +25,8 @@ computer or on a GPU box elsewhere.
   machine's engine version). The app is only its screen.
 - **The Manager** (`manager/`, Rust) is one small binary on each GPU machine, for Linux and Windows. It reads the
   hardware, downloads engine releases and model packs, writes `basalt_config.json` (with a diff and rollback), runs the
-  engine and relays its live state. It answers only paired devices, over HTTPS with a pinned certificate.
+  engine and relays its live state. It answers only paired devices, over HTTPS with a pinned certificate. It checks
+  each engine release from 0.8.0 on against that release's signed manifest before extracting it.
 
 Ways to reach a machine:
 
@@ -41,9 +42,10 @@ Ways to reach a machine:
 ## Install
 
 Download the file for your computer from [GitHub Releases](https://github.com/jesdga95/basalt-desktop/releases).
-The 0.1.0 builds are not code signed (no Apple notarization, no Windows publisher certificate), so each system warns
-once on the first launch. Basalt never turns off a system security check for you. Each release lists the SHA-256 of
-every file in the signed `release.json` if you want to check your download.
+
+The builds are not code signed for the operating system. The Mac app carries only an ad-hoc signature and has no Apple
+notarization. The Windows installer has no publisher certificate. The Linux AppImage has no signature. Each system
+warns once on the first launch. Basalt never turns off a system security check for you.
 
 - **Windows:** run `Basalt-windows-x64-Setup.exe`. Microsoft Defender SmartScreen shows "Windows protected your PC"
   and "Microsoft Defender SmartScreen prevented an unrecognized app from starting". Select **More info**, then
@@ -53,17 +55,22 @@ every file in the signed `release.json` if you want to check your download.
   open System Settings, Privacy & Security, scroll to Security, select **Open Anyway** next to Basalt and confirm
   with your password. On macOS 14 and earlier, Control-click Basalt and choose **Open** instead. This is needed once per download.
 - **Linux (x86_64):** make `Basalt-linux-x64.AppImage` executable (`chmod +x`) and run it from a folder you can
-  write to, so it can update itself.
+  write to, so it can update itself. The AppImage is built on Ubuntu 24.04, so the system needs a glibc at least as
+  new as that release's.
 
-Basalt then checks for updates in the background and installs them when you quit. See
-[Updates](docs/updates.md) for busy machines and manual installs.
+Every release also carries `release.json` and `release.json.minisig`. The manifest lists the name, size and SHA-256 of
+each installer and update package, and the signature is a Minisign signature made with the Basalt Desktop release key
+(Ed25519, key ID `7FE0EBE5A2085B34`, public half in [`keys/release.pub`](keys/release.pub)). To check a download,
+verify the manifest against that key and compare the file's SHA-256 with its entry in the manifest. The command is in
+the [Updates](docs/updates.md#maintainer-checklist) maintainer checklist.
 
 ## Updates
 
-Packaged releases download verified updates in the background and install them on quit.
-Settings → About also offers a manual check and restart. A local launch uses the bundled helpers.
-When you connect over SSH, Desktop updates an older Manager once the machine is idle, keeping your pairing.
-[Update and recovery instructions](docs/updates.md) cover first launch, busy machines and manual installs.
+A packaged install checks for a newer release 8 seconds after launch and every six hours, downloads it in the
+background and installs it when you quit. The app accepts an update only when the manifest signature verifies against
+the pinned key and the package matches its manifest size and SHA-256. Otherwise nothing is installed and Settings,
+About shows "Check failed" with the reason. About also has a manual check, a restart button and an Auto-download
+switch. [Update and recovery instructions](docs/updates.md) cover busy machines, SSH Managers and manual installs.
 
 ## Build and run
 

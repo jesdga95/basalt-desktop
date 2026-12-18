@@ -5,10 +5,36 @@ Copy Basalt.app out of the DMG into a writable Applications folder, run Setup on
 executable and keep it in a writable folder with AppImage support. Source builds and standalone development
 packages do not check for releases.
 
-On macOS the application is ad-hoc signed and has no Apple notarization. The Windows installer has no publisher
-certificate. Either system may ask for confirmation or block the first launch. Check the source and signature of the
-download and follow your organization's policy. See [Apple's guidance](https://support.apple.com/en-us/102445).
+The builds are not code signed for the operating system. On macOS the application is ad-hoc signed and has no Apple
+notarization. The Windows installer has no publisher certificate. The Linux AppImage has no signature. Either system
+may ask for confirmation or block the first launch. The first-launch steps are in the
+[README](../README.md#install), and [Apple's guidance](https://support.apple.com/en-us/102445) covers the Mac prompt.
 Basalt never disables operating system security checks.
+
+## What authenticates a release
+
+Each release has `release.json` and `release.json.minisig` next to the installers. The manifest names the product,
+the version and, for every installer and update package, its size, SHA-256 and download URL. The signature is a
+Minisign Ed25519 signature made with the Basalt Desktop release key. Desktop embeds only the public half, and the
+Manager does not fetch Desktop updates.
+
+Desktop reads the feed from the latest published release. It accepts an update only when:
+
+- the signature verifies against the embedded key;
+- the product is `basalt-desktop` and the version is stable and newer than the running build;
+- exactly one package matches this computer's exact name, kind, OS and architecture, with a valid digest and a size
+  of at most 1 GiB;
+- the downloaded package has the signed byte count and SHA-256, checked again just before it is applied.
+
+Any other result discards the manifest or package. Nothing is installed, About shows "Check failed" with the
+reason, such as "The Desktop update signature is invalid." or "Damaged Desktop update. Check again.", and the
+installed version keeps running. Desktop tries again at the next check or when you select **Try again**. A feed with
+no published release reads as up to date.
+
+The Managers that Desktop uploads over SSH are not downloaded separately. They ship inside the app, which the
+signed update covers, and Desktop checks each against its SHA-256 digest before upload. The machine checks the
+uploaded file again before installation. The Manager checks engine releases separately against the engine's own
+signed manifest.
 
 ## What changes on restart
 
@@ -56,14 +82,17 @@ mismatch.
    older Managers in place. Keep the update contract in docs/protocol.md stable across protocols, and keep data
    changes readable by the previous Manager for rollback.
 2. `keys/release.pub` is the Basalt Desktop release key (Minisign key ID 7FE0EBE5A2085B34). Its private half lives
-   only in the `release` environment secret `BASALT_DESKTOP_SIGN_KEY` and an offline backup. Changing the public key after
-   release requires a bridge signed with the previous key.
+   only in the `release` environment secret `BASALT_DESKTOP_SIGN_KEY` and an offline backup. An installed Desktop
+   trusts only the key it shipped with, so changing the key needs a release signed with the old key that carries the
+   new one.
 3. Protect main, version tags and the GitHub `release` environment. Limit deployments to release tags, require
    review and store the complete unencrypted private key as the environment secret `BASALT_DESKTOP_SIGN_KEY`. Never put
    this key in a build job, fork or artifact. Enable both workflows and check all three platforms on main first.
-4. Push a stable tag such as `v0.1.0` matching the workspace version on main. The release workflow checks the six
-   assets, signs `release.json` and verifies `release.json.minisig` against the embedded public key. A missing or
-   mismatched secret fails the job. The release stays a draft until reviewed.
+4. Push a stable tag such as `v0.1.0` that points at a commit on main and matches the version of all three workspace
+   packages. The release workflow runs the CI builds, then checks that the three installers and three full update
+   packages are present and nothing else. It builds `release.json`, signs it and verifies `release.json.minisig`
+   against `keys/release.pub`. A missing or mismatched secret fails the job. The release is created as a draft with
+   the six files, `release.json` and `release.json.minisig`.
 5. Test clean installation and an upgrade on each OS, including a Windows SSH scheduled task. Confirm pairing,
    busy deferral, a failed restart and recovery. Verify the draft manifest locally with
    `cargo run --locked -p basalt-sign -- verify release.json --public keys/release.pub` and compare installer hashes.
@@ -71,6 +100,4 @@ mismatch.
    public assets; while the feed has no published release, About reads up to date. If an update is faulty, ship a
    higher patch version with the fix.
 
-Desktop authenticates the manifest with Minisign, then checks the platform, exact package name, byte count and
-SHA-256 before handing off to Velopack. Only stable versions newer than the running build are eligible. Forks
-distributing their own builds must change both the feed and public key before packaging.
+Forks distributing their own builds must change both the feed and public key before packaging.
