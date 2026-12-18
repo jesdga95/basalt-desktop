@@ -1,5 +1,5 @@
 use super::*;
-use basalt_desktop::entry::{config, short_alias};
+use basalt_desktop::entry::config;
 use std::sync::LazyLock;
 
 struct Model {
@@ -8,23 +8,52 @@ struct Model {
     status: &'static str,
 }
 
-/// The name a model shows in the app: the catalog's name, else the file or alias without its pack suffix.
-pub(in super::super) fn display_name(s: &State, id: &str, file: &str) -> String {
-    let catalog = list(&s.models["catalog"]["models"]);
-    if let Some(name) = catalog
-        .iter()
-        .find(|m| {
-            let key = text(&m["id"]);
-            !key.is_empty() && (key.eq_ignore_ascii_case(id) || file.to_lowercase().contains(&key.to_lowercase()))
+/// The pack file behind a model: the path the caller knows, else the one the engine launched under that alias, else
+/// the one the config gives it.
+fn pack_file(s: &State, id: &str, file: &str) -> String {
+    if !file.is_empty() {
+        return file.to_owned();
+    }
+    if let Some(path) = s.server["launched_packs"][id.to_ascii_lowercase()].as_str() {
+        return path.to_owned();
+    }
+    config(text(&s.config["text"]))
+        .ok()
+        .and_then(|cfg| {
+            list(&cfg["models"])
+                .iter()
+                .find(|m| text(&m["alias"]).eq_ignore_ascii_case(id))
+                .map(|m| text(&m["model"]).to_owned())
         })
-        .or_else(|| catalog.iter().find(|m| short_alias(text(&m["id"])).eq_ignore_ascii_case(id)))
-        .and_then(|m| m["name"].as_str())
-    {
-        return name.into();
+        .unwrap_or_default()
+}
+
+/// The name a model shows in the app, the one the Models page shows: the catalog's name for the pack, else the name
+/// in the pack's own header, else its file name without the pack suffix. It follows the pack, never the alias.
+pub(in super::super) fn display_name(s: &State, id: &str, file: &str) -> String {
+    let file = pack_file(s, id, file);
+    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
+    let catalog =
+        |id: &str| list(&s.models["catalog"]["models"]).iter().find(|m| m["id"] == id).and_then(|m| m["name"].as_str());
+    let mut same = list(&s.models["local"]).iter().filter(|p| !name.is_empty() && p["file"] == name);
+    let pack = list(&s.models["local"]).iter().find(|p| !file.is_empty() && p["path"] == file.as_str()).or_else(|| {
+        let first = same.next();
+        first.filter(|_| same.next().is_none())
+    });
+    if let Some(p) = pack {
+        if let Some(n) = p["model"].as_str().and_then(catalog) {
+            return n.into();
+        }
+        if let Some(n) = p["name"].as_str().filter(|n| !n.is_empty()) {
+            return n.into();
+        }
+    }
+    if let Some(n) = s.pack_model(name).and_then(|m| m["name"].as_str()) {
+        return n.into();
     }
     static PACK: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)[-_.](nvfp4|mxfp\d|fp\d+|bf16|f16|i?q\d\w*)([-_.].*)?$").unwrap());
-    let base = if file.is_empty() { id } else { file }.rsplit(['/', '\\']).next().unwrap_or_default();
+    let base = if name.is_empty() { id } else { name };
     let base = base.strip_suffix(".basalt").unwrap_or(base);
     PACK.replace(base, "").split(['-', '_']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
@@ -259,7 +288,7 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Power, State, json, models_caption, row_actions, rows_for};
+    use super::{Power, State, display_name, json, models_caption, row_actions, rows_for};
 
     #[test]
     fn caption_counts_models() {
@@ -276,6 +305,31 @@ mod tests {
         assert!(row_actions("Loading").is_empty());
     }
 
+    #[test]
+    fn names_follow_the_pack_not_the_alias_or_a_family_prefix() {
+        let mut s = State::default();
+        s.models = json!({"catalog":{"models":[
+            {"id":"Qwen3.8-Flash-Next","name":"Qwen3.8 Flash-Next"},
+            {"id":"Qwen3.8-27B","name":"Qwen3.8 27B"},
+            {"id":"Gemma-4-26B-A4B","name":"Gemma 4 26B A4B"},
+            {"id":"Gemma-4-12B","name":"Gemma 4 12B"}]},
+            "local":[
+            {"path":"/m/Qwen3.8-27B-QUASAR-NVFP4.basalt","file":"Qwen3.8-27B-QUASAR-NVFP4.basalt","model":"Qwen3.8-27B"},
+            {"path":"/m/Gemma-4-12B-it-F8.basalt","file":"Gemma-4-12B-it-F8.basalt","model":"Gemma-4-12B"},
+            {"path":"/m/Mine.basalt","file":"Mine.basalt","name":"My Tune"}]});
+        s.config = json!({"text":r#"{"models":[
+            {"alias":"qwen3","model":"/m/Qwen3.8-27B-QUASAR-NVFP4.basalt"},
+            {"alias":"gemma","model":"/m/Gemma-4-12B-it-F8.basalt"},
+            {"alias":"mine","model":"/m/Mine.basalt"},
+            {"alias":"other","model":"/m/Other-Tune-NVFP4.basalt"}]}"#});
+        assert_eq!(display_name(&s, "qwen3", ""), "Qwen3.8 27B");
+        assert_eq!(display_name(&s, "gemma", ""), "Gemma 4 12B");
+        assert_eq!(display_name(&s, "mine", ""), "My Tune");
+        assert_eq!(display_name(&s, "other", ""), "Other Tune");
+        s.server = json!({"launched_packs":{"gemma":"/m/Mine.basalt"}});
+        assert_eq!(display_name(&s, "gemma", ""), "My Tune");
+        assert_eq!(display_name(&s, "unknown-alias", ""), "unknown alias");
+    }
     #[test]
     fn configured_models_and_live_models_are_separate_from_the_heading() {
         let mut s = State::default();
