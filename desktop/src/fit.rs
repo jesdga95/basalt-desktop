@@ -113,6 +113,7 @@ pub fn grouped(n: f64) -> String {
     s
 }
 
+pub const DEFAULT_CONTEXT: u64 = 8192;
 pub fn context(n: f64) -> String {
     if n >= 1048576. { format!("{}M", (n / 1048576. * 10.).round() / 10.) } else { format!("{:.0}K", n / 1024.) }
 }

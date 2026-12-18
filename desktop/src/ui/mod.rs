@@ -77,7 +77,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("share-port", "Port"),
     ("cache-limit", "MiB"),
     ("engine-keep", "0 to 50"),
-    ("model-context", "Default (8K)"),
+    ("model-context", ""),
     ("address", "192.168.1.40 or server.local"),
     ("host", "server.local"),
     ("user", "admin"),
@@ -216,7 +216,17 @@ impl Desktop {
                     input.set_font_size(14.);
                     input.set_row_limits(1, 4, 20.)
                 }
-                input.placeholder(hint, cx);
+                if key == "model-context" {
+                    input.placeholder(
+                        format!(
+                            "Default ({})",
+                            basalt_desktop::fit::context(basalt_desktop::fit::DEFAULT_CONTEXT as f64)
+                        ),
+                        cx,
+                    );
+                } else {
+                    input.placeholder(hint, cx);
+                }
                 input
             });
             cx.subscribe_in(&field, window, move |ui, field, ev: &InputEvent, w, cx| {
