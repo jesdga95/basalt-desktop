@@ -374,22 +374,67 @@ pub struct Doctor {
     pub raw: String,
 }
 
-/// `basalt doctor` of the engine in `dir`; an engine without the command gets the Manager's checks instead, labelled.
-pub async fn doctor(dir: &Path, config: Option<&Path>, m: &Machine, libs: Option<&Path>) -> Result<Doctor, String> {
+fn doctor_args(json: bool, config: Option<&Path>, binding: &crate::share::Binding) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec!["doctor".into()];
+    if json {
+        args.push("--json".into());
+    }
+    args.extend([
+        "--host".into(),
+        binding.host.clone().into(),
+        "--port".into(),
+        binding.port.to_string().into(),
+    ]);
+    if let Some(c) = config {
+        args.push("--config".into());
+        args.push(c.as_os_str().to_owned());
+    }
+    args
+}
+
+/// Replace `basalt doctor`'s CLI `--port N` advice when the engine's port is busy with the Manager setting that owns it.
+fn adapt_port_lines(lines: &mut [DoctorLine], binding: &crate::share::Binding) {
+    let prefix = format!("port {} ", binding.port);
+    for l in lines {
+        if l.level != "error"
+            || !l.what.starts_with(&prefix)
+            || !l.what.contains("is not free")
+            || l.what.contains("--web-port")
+            || l.fix.contains("--web-port")
+        {
+            continue;
+        }
+        if binding.setting == "share_port" {
+            if l.detail.is_empty() {
+                l.detail = l.what.clone();
+            }
+            l.what = format!("Sharing needs port {} (in use on {})", binding.port, binding.host);
+            l.label = format!("Sharing needs port {}", binding.port);
+            l.value = "In use".into();
+            l.fix = "Stop what holds it, or change the port in Settings > API".into();
+        } else {
+            l.fix = format!("Stop what holds it, or change {} in manager.json", binding.setting);
+        }
+    }
+}
+
+/// `basalt doctor` of the engine in `dir`, on the host and port the engine will serve (`binding`); an engine without
+/// the command gets the Manager's checks instead, labelled.
+pub async fn doctor(
+    dir: &Path,
+    config: Option<&Path>,
+    m: &Machine,
+    libs: Option<&Path>,
+    binding: &crate::share::Binding,
+) -> Result<Doctor, String> {
     let bin = engine_binary(dir);
     // `--json` first; an engine whose doctor predates it says "unknown argument: --json" and is asked again for its text
     let ask = |json: bool| {
         let mut cmd = crate::engine::command(&bin);
-        cmd.arg("doctor").current_dir(dir);
-        if json {
-            cmd.arg("--json");
-        }
+        cmd.args(doctor_args(json, config, binding)).current_dir(dir);
         if let Some(l) = libs {
             let (var, value) = crate::engine::cuda::env(l);
             cmd.env(var, value);
-        }
-        if let Some(c) = config {
-            cmd.arg("--config").arg(c);
         }
         let shown = bin.display().to_string();
         async move { cmd.output().await.map_err(|e| format!("{shown}: {e}")) }
@@ -407,10 +452,12 @@ pub async fn doctor(dir: &Path, config: Option<&Path>, m: &Machine, libs: Option
     }
     // an engine whose doctor has --json answers with the report; one without it answers with its lines of text
     if let Some(report) = serde_json::from_slice::<Value>(&out.stdout).ok().filter(|v| v["schema"].is_number()) {
-        let lines = parse_doctor_json(&report);
+        let mut lines = parse_doctor_json(&report);
+        adapt_port_lines(&mut lines, binding);
         return Ok(Doctor { source: "engine".into(), ok: report["ok"] == true, lines, raw });
     }
     let mut lines = parse_doctor(&raw);
+    adapt_port_lines(&mut lines, binding);
     // a doctor that ends badly without a line of its own format (a crash): one error line with its last words
     if !out.status.success() && !lines.iter().any(|l| l.level == "error") {
         let last = raw.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_string();
@@ -691,5 +738,149 @@ mod tests {
         assert_eq!(note_line(body), "A patch release for Qwen4: a peer card holds copies.");
         assert_eq!(note_line(""), "");
         assert!(note_line(&format!("{}. x", "word ".repeat(80))).ends_with("..."));
+    }
+
+    fn test_binding(host: &str, port: u16, setting: &'static str) -> crate::share::Binding {
+        crate::share::Binding { host: host.into(), port, setting, key_file: None }
+    }
+
+    #[test]
+    fn doctor_args_follow_the_engine_binding() {
+        let engine_binding = test_binding("127.0.0.1", 18080, "engine_port");
+        assert_eq!(
+            doctor_args(true, Some(Path::new("/d/basalt_config.json")), &engine_binding),
+            vec![
+                std::ffi::OsString::from("doctor"),
+                "--json".into(),
+                "--host".into(),
+                "127.0.0.1".into(),
+                "--port".into(),
+                "18080".into(),
+                "--config".into(),
+                "/d/basalt_config.json".into(),
+            ]
+        );
+        let share_binding = test_binding("0.0.0.0", 8080, "share_port");
+        assert_eq!(
+            doctor_args(false, None, &share_binding),
+            vec![
+                std::ffi::OsString::from("doctor"),
+                "--host".into(),
+                "0.0.0.0".into(),
+                "--port".into(),
+                "8080".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn busy_port_message_points_at_sharing_or_manager_setting() {
+        let share_binding = test_binding("0.0.0.0", 8080, "share_port");
+        let share_json = serde_json::json!({
+            "schema": 1,
+            "ok": false,
+            "checks": [
+                {"id": "port", "status": "fail", "message": "port 8080 on 0.0.0.0 is not free (Address already in use): stop what holds it, or give another with --port N"},
+                {"id": "web_port", "status": "fail", "message": "port 8080 is in use (--web-port N)"}
+            ]
+        });
+        let mut lines = parse_doctor_json(&share_json);
+        adapt_port_lines(&mut lines, &share_binding);
+        assert_eq!(lines[0].label, "Sharing needs port 8080");
+        assert_eq!(lines[0].value, "In use");
+        assert!(lines[0].fix.contains("Settings > API"), "{}", lines[0].fix);
+        assert!(!lines[0].fix.contains("--port"), "{}", lines[0].fix);
+        assert!(lines[0].detail.contains("Address already in use"), "{}", lines[0].detail);
+        assert_eq!(lines[1].what, "port 8080 is in use (--web-port N)");
+
+        let mut text_lines = parse_doctor(
+            "basalt doctor: error: port 8080 on 0.0.0.0 is not free (Address already in use): stop what holds it, or give another with --port N\n",
+        );
+        adapt_port_lines(&mut text_lines, &share_binding);
+        assert_eq!(text_lines[0].label, "Sharing needs port 8080");
+        assert_eq!(text_lines[0].value, "In use");
+        assert!(text_lines[0].fix.contains("Settings > API"), "{}", text_lines[0].fix);
+
+        let engine_binding = test_binding("127.0.0.1", 18080, "engine_port");
+        let engine_json = serde_json::json!({
+            "schema": 1,
+            "ok": false,
+            "checks": [
+                {"id": "port", "status": "fail", "message": "port 18080 on 127.0.0.1 is not free (Address already in use): stop what holds it, or give another with --port N"}
+            ]
+        });
+        let mut engine_lines = parse_doctor_json(&engine_json);
+        adapt_port_lines(&mut engine_lines, &engine_binding);
+        assert!(engine_lines[0].label.contains("18080"), "{}", engine_lines[0].label);
+        assert!(engine_lines[0].label.contains("Address already in use"), "{}", engine_lines[0].label);
+        assert!(engine_lines[0].fix.contains("engine_port"), "{}", engine_lines[0].fix);
+        assert!(engine_lines[0].fix.contains("manager.json"), "{}", engine_lines[0].fix);
+        assert!(!engine_lines[0].fix.contains("--port"), "{}", engine_lines[0].fix);
+
+        let ok_json = serde_json::json!({
+            "schema": 1,
+            "ok": true,
+            "checks": [
+                {"id": "port", "status": "ok", "message": "port 8080 on 0.0.0.0: this server"}
+            ]
+        });
+        let before = parse_doctor_json(&ok_json);
+        let mut after = before.clone();
+        adapt_port_lines(&mut after, &share_binding);
+        assert_eq!(after, before);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn doctor_passes_binding_and_adapts_busy_share_port() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let args_log = dir.path().join("args.txt");
+        let cfg = dir.path().join("basalt_config.json");
+        std::fs::write(&cfg, "{}").unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" > "{}"
+port=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--port" ]; then
+    port="$a"
+  fi
+  prev="$a"
+done
+if [ "$port" = "8080" ]; then
+  printf '%s\n' '{{"schema":1,"ok":false,"checks":[{{"id":"port","status":"fail","message":"port 8080 on 0.0.0.0 is not free (Address already in use): stop what holds it, or give another with --port N"}}]}}'
+  exit 1
+fi
+printf '%s\n' '{{"schema":1,"ok":true,"checks":[{{"id":"port","status":"ok","message":"port 18080 on 127.0.0.1 is free"}}]}}'
+"#,
+            args_log.display()
+        );
+        let bin = engine_binary(dir.path());
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let m = machine();
+        let share_binding = test_binding("0.0.0.0", 8080, "share_port");
+        let d = doctor(dir.path(), Some(&cfg), &m, None, &share_binding).await.unwrap();
+        let recorded: Vec<String> = std::fs::read_to_string(&args_log).unwrap().lines().map(str::to_owned).collect();
+        assert_eq!(
+            recorded,
+            vec!["doctor", "--json", "--host", "0.0.0.0", "--port", "8080", "--config", &cfg.display().to_string()]
+        );
+        assert!(!d.ok);
+        assert_eq!(d.lines[0].label, "Sharing needs port 8080");
+        assert!(d.lines[0].fix.contains("Settings > API"), "{}", d.lines[0].fix);
+
+        let engine_binding = test_binding("127.0.0.1", 18080, "engine_port");
+        let d = doctor(dir.path(), None, &m, None, &engine_binding).await.unwrap();
+        let recorded: Vec<String> = std::fs::read_to_string(&args_log).unwrap().lines().map(str::to_owned).collect();
+        assert_eq!(recorded, vec!["doctor", "--json", "--host", "127.0.0.1", "--port", "18080"]);
+        assert!(d.ok);
+        assert_eq!(d.lines[0].label, "Port 18080 on 127.0.0.1 is free");
     }
 }
