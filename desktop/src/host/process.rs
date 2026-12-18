@@ -43,6 +43,7 @@ impl Host {
         ensure!(!self.removing(), "Basalt is being removed.");
         let request = {
             let mut slot = self.agent.lock().await;
+            ensure!(!self.removing(), "Basalt is closing.");
             if let Some(agent) = slot.as_mut()
                 && agent.child.try_wait()?.is_some()
             {
@@ -147,7 +148,10 @@ impl Host {
     /// End the Agent and wait until it has exited.
     pub async fn stop_agent(&self) {
         if let Some(mut a) = self.agent.lock().await.take() {
-            let _ = a.child.kill().await;
+            drop(a.child.stdin.take());
+            if tokio::time::timeout(Duration::from_secs(8), a.child.wait()).await.is_err() {
+                let _ = a.child.kill().await;
+            }
         }
     }
     /// End the Agent and the local Manager this app started, and wait until they have exited. The connections to this

@@ -171,6 +171,7 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
     // what the step shows besides its note: an edit's diff, a command and its output as it comes
     if name == "run" {
         turns.edit(t, |x| x["command"] = args["command"].clone());
+        turns.checkpoint(&ctx.app)?;
     }
     let out = |piece: &str| {
         turns.edit(t, |x| {
@@ -212,6 +213,10 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             // the held edit or command stays on the turn, so its card still shows what was applied or skipped
             turns.edit(t, |x| x["decided"] = json!(if d.yes { "approved" } else { "denied" }));
             turns.flush();
+            if let Err(e) = turns.checkpoint(&ctx.app) {
+                let _ = ctx.app.work.decide(&folder.id, &id, false, &ctx.settings.limits(), &ctx.cancel, &out).await;
+                return Err(format!("Could not save the decision. Nothing was run. {e}"));
+            }
             let r = ctx.app.work.decide(&folder.id, &id, d.yes, &ctx.settings.limits(), &ctx.cancel, &out).await?;
             if !d.yes {
                 let what = if name == "run" { "command" } else { "edit" };

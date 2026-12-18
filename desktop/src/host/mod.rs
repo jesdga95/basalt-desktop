@@ -390,6 +390,8 @@ impl Host {
             }
             self.reply(id, Ok(V::Null)).await;
         }
+        self.removing.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.stop_agent().await;
     }
 }
 pub struct Session {

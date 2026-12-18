@@ -64,10 +64,16 @@ async fn serve(cli: Cli) -> Result<(), String> {
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     // the one line the app waits for: where to connect, and where the token is
     println!("{}", serde_json::json!({"agent_port": port, "token_file": paths.token()}));
-    let server = axum::serve(listener, api::router(app));
+    let server = axum::serve(listener, api::router(app.clone()));
     let stdin_closed = async move {
         if cli.stop_with_stdin {
-            let _ = tokio::task::spawn_blocking(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink())).await;
+            // A blocking runtime task would hold up exit on SIGTERM while the parent still has the pipe.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
         } else {
             std::future::pending::<()>().await;
         }
@@ -81,9 +87,11 @@ async fn serve(cli: Cli) -> Result<(), String> {
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
     };
-    tokio::select! {
+    let result = tokio::select! {
         r = server => r.map_err(|e| e.to_string()),
         _ = signal => Ok(()),
         _ = stdin_closed => Ok(()),
-    }
+    };
+    app.shutdown().await;
+    result
 }
