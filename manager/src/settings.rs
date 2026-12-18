@@ -169,17 +169,28 @@ fn root_for(os: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathB
     }
 }
 
-/// Read manager.json, or write the defaults when there is none. An unreadable file is an error, not a reset.
-pub fn load(paths: &Paths) -> Result<Settings, String> {
+/// Read without changing the data folder, even on the first start.
+pub fn read(paths: &Paths) -> Result<Option<Settings>, String> {
     let p = paths.settings();
-    let mut s = match std::fs::read_to_string(&p) {
-        Ok(text) => serde_json::from_str::<Settings>(&text).map_err(|e| format!("{}: {e}", p.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    match std::fs::read_to_string(&p) {
+        Ok(text) => serde_json::from_str::<Settings>(&text).map(Some).map_err(|e| format!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+pub fn load(paths: &Paths) -> Result<Settings, String> {
+    initialize(paths, read(paths)?)
+}
+
+pub fn initialize(paths: &Paths, saved: Option<Settings>) -> Result<Settings, String> {
+    let mut s = match saved {
+        Some(s) => s,
+        None => {
             let s = Settings::default();
             save(paths, &s)?;
             s
         }
-        Err(e) => return Err(format!("{}: {e}", p.display())),
     };
     if s.model_dirs.is_empty() {
         // the default folder is the Manager's own: it is there whether or not a model was downloaded

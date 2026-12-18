@@ -211,7 +211,8 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
     let sha = crate::bundle::find("manager", &target)?.sha;
     report(FIND, true, "", &[]).await?;
     let mut dir = String::new();
-    let staged = format!("install-{:032x}.new", rand::random::<u128>());
+    let suffix = if win { "exe" } else { "new" };
+    let staged = format!("install-{:032x}.{suffix}", rand::random::<u128>());
     for &step in &plan[2..] {
         report(step, false, "", &[]).await?;
         let output = match step {
@@ -254,6 +255,15 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
                         let _ = t.run(&format!("rm -f ~/{DIR}/{staged}"), false).await;
                     }
                     bail!("The uploaded Manager failed the checksum check.");
+                }
+                // Ask the verified upload to check the configured listeners before installing a service.
+                if win {
+                    let check = r#"$p = Join-Path $env:LOCALAPPDATA 'Basalt\Manager\@STAGED@'
+& $p check-port
+if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $p; exit 1 }"#;
+                    t.run(&check.replace("@STAGED@", &staged), true).await?;
+                } else {
+                    t.run(&format!("cd ~/{DIR} && chmod 700 {staged} && (./{staged} check-port || {{ rm -f {staged}; exit 1; }})"),false).await?;
                 }
                 "checksum matches".into()
             }

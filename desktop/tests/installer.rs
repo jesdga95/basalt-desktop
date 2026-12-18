@@ -19,6 +19,7 @@ case "$*" in
 *mkdir*) echo '/fixture/bin';;
 *sha256sum*) if [ -x /usr/bin/sha256sum ]; then /usr/bin/sha256sum "$FIXTURE/upload"; else /usr/bin/shasum -a 256 "$FIXTURE/upload"; fi;;
 *"pair --direct"*) echo '{"name":"fixture","port":7443,"token":"fixture-secret","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}';;
+*check-port*) if [ -n "$BASALT_TEST_BUSY" ]; then echo "A Basalt Manager is already running here." >&2; exit 1; fi;;
 *chmod*|*systemctl*|*loginctl*) exit 0;;
 *) exit 9;;
 esac
@@ -56,6 +57,9 @@ if [ -n "$BASALT_TEST_BAD_UPLOAD" ]; then echo damaged >>"$FIXTURE/upload"; fi
     assert!(run.env("BASALT_TEST_BAD_UPLOAD", "1").status().unwrap().success());
     assert_eq!(saved, fs::read_to_string(dir.path().join("paired-machines.json")).unwrap());
     run.env_remove("BASALT_TEST_BAD_UPLOAD");
+    assert!(run.env("BASALT_TEST_BUSY", "1").status().unwrap().success());
+    assert_eq!(saved, fs::read_to_string(dir.path().join("paired-machines.json")).unwrap());
+    run.env_remove("BASALT_TEST_BUSY");
     // A complete install is kept: nothing is uploaded, the service is started and the machine pairs.
     fs::remove_file(dir.path().join("upload")).unwrap();
     assert!(run.env("BASALT_TEST_INSTALLED", "1").status().unwrap().success());
@@ -80,6 +84,12 @@ fn installer_child() {
             if dns {
                 assert!(complete.is_empty());
                 assert_eq!(event["reply"]["error"], "Couldn’t find “adsa”. Check the hostname or try its IP address.");
+                return;
+            }
+            if std::env::var_os("BASALT_TEST_BUSY").is_some() {
+                assert_eq!(event["reply"]["ok"], false);
+                assert!(text(&event["reply"]["error"]).contains("already running"));
+                assert_eq!(complete.last().unwrap(), "Upload the Manager");
                 return;
             }
             if std::env::var_os("BASALT_TEST_BAD_UPLOAD").is_some() {

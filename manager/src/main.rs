@@ -52,6 +52,9 @@ struct Cli {
 enum Cmd {
     /// Run the Manager.
     Serve,
+    /// Check the service can listen before the SSH installer changes any service files.
+    #[command(hide = true)]
+    CheckPort,
     /// Install this staged binary over the managed service, only if it is safe to stop.
     #[command(hide = true)]
     Upgrade { from: String },
@@ -83,6 +86,10 @@ fn main() {
         match cli.cmd {
             Cmd::Upgrade { from } => upgrade::run(paths, from).await,
             Cmd::Serve => serve(paths, cli.port).await,
+            Cmd::CheckPort => {
+                let s = settings::read(&paths)?.unwrap_or_default();
+                listen(&paths, &bind_addrs(cli.port.unwrap_or(s.port), s.lan)).await.map(drop)
+            }
             Cmd::Pair { direct, name } => pair(paths, cli.port, direct, &name, false).await,
             Cmd::Code => pair(paths, cli.port, false, "", true).await,
             Cmd::Machine => {
@@ -127,8 +134,54 @@ fn load_settings(paths: &settings::Paths, port: Option<u16>) -> Result<settings:
     Ok(s)
 }
 
+fn local_client(paths: &settings::Paths) -> Result<reqwest::Client, String> {
+    let cert = std::fs::read(paths.cert()).map_err(|e| format!("{}: {e}", paths.cert().display()))?;
+    reqwest::Client::builder()
+        .tls_certs_only([reqwest::Certificate::from_der(&cert).map_err(|e| e.to_string())?])
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+async fn running_here(paths: &settings::Paths, port: u16) -> bool {
+    let Ok(http) = local_client(paths) else { return false };
+    let url = format!("https://localhost:{port}/m/v1/hello");
+    let Ok(response) = http.get(url).timeout(std::time::Duration::from_secs(2)).send().await else { return false };
+    response.json::<Value>().await.is_ok_and(|v| v["product"] == "basalt-manager")
+}
+
+async fn listen(paths: &settings::Paths, addrs: &[SocketAddr]) -> Result<Vec<std::net::TcpListener>, String> {
+    let mut listeners = Vec::new();
+    for addr in addrs {
+        match std::net::TcpListener::bind(addr) {
+            Ok(listener) => listeners.push(listener),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                if addr.ip().is_loopback() && running_here(paths, addr.port()).await {
+                    return Err(
+                        "A Basalt Manager is already running here. Pair with a code or stop the local Manager first."
+                            .into(),
+                    );
+                }
+                return Err(format!(
+                    "{addr} is already in use. Stop the service using this port before starting Basalt Manager."
+                ));
+            }
+            Err(e) => return Err(format!("{addr}: {e}")),
+        }
+    }
+    Ok(listeners)
+}
+
 async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> {
-    let s = load_settings(&paths, port)?;
+    let saved = settings::read(&paths)?;
+    let config = saved.clone().unwrap_or_default();
+    let addrs = bind_addrs(port.unwrap_or(config.port), config.lan);
+    let listeners = listen(&paths, &addrs).await?;
+    let mut s = settings::initialize(&paths, saved)?;
+    if let Some(port) = port {
+        s.port = port;
+    }
+
     let id = auth::identity(&paths)?;
     let owner = auth::new_owner_token(&paths)?;
     let devices = auth::Devices::load(&paths, owner)?;
@@ -142,7 +195,6 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         hub.log("manager", &line);
     }
     let sup = server::Supervisor::new(share::binding(&paths, &s).port, hub.clone());
-    let addrs = bind_addrs(s.port, s.lan);
     let (name, port, lan) = (s.name.clone(), s.port, s.lan);
     let app = Arc::new(api::App {
         paths: paths.clone(),
@@ -178,10 +230,11 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
     let router = api::router(app);
     let handle = axum_server::Handle::new();
     let mut tasks = Vec::new();
-    for addr in &addrs {
-        let (tls, router, handle, addr) = (tls.clone(), router.clone(), handle.clone(), *addr);
+    for (addr, listener) in addrs.iter().copied().zip(listeners) {
+        let server = axum_server::from_tcp_rustls(listener, tls.clone()).map_err(|e| format!("{addr}: {e}"))?;
+        let (router, handle) = (router.clone(), handle.clone());
         tasks.push(tokio::spawn(async move {
-            axum_server::bind_rustls(addr, tls)
+            server
                 .handle(handle)
                 .serve(router.into_make_service_with_connect_info::<SocketAddr>())
                 .await
@@ -231,12 +284,7 @@ async fn pair(
     let owner = std::fs::read_to_string(paths.owner_token()).map_err(|e| {
         format!("{}: {e} (is the Manager running with this data folder?)", paths.owner_token().display())
     })?;
-    let cert = std::fs::read(paths.cert()).map_err(|e| format!("{}: {e}", paths.cert().display()))?;
-    let http = reqwest::Client::builder()
-        .tls_certs_only([reqwest::Certificate::from_der(&cert).map_err(|e| e.to_string())?])
-        .no_proxy()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let http = local_client(&paths)?;
     let (path, body) = if direct { ("pair/direct", json!({"name": name})) } else { ("pair/code", json!({})) };
     let url = format!("https://localhost:{}/m/v1/{path}", s.port);
     let req = if current { http.get(&url) } else { http.post(&url).json(&body) };
