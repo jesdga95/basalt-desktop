@@ -183,9 +183,9 @@ impl Host {
             }
             "machines:discover" => pair::discover().await,
             "pair:gpu" => Ok(json!(process::gpu().await)),
-            "pair:local" | "pair:lan" | "pair:ssh" => {
+            "pair:local" => self.pair_local().await,
+            "pair:lan" | "pair:ssh" => {
                 let m = match ch {
-                    "pair:local" => self.pair_local().await?,
                     "pair:lan" => pair::lan(args, &self.name).await?,
                     _ => ssh::install(self, args).await?,
                 };

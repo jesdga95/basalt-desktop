@@ -1,6 +1,10 @@
 use super::*;
 use std::{fs, path::Path};
 pub trait Vault: Send + Sync {
+    /// Let the user unlock or create their keyring before the Manager issues a credential.
+    fn prepare(&self) -> Result<()> {
+        Ok(())
+    }
     fn put(&self, id: &str, token: &str) -> Result<()>;
     fn get(&self, id: &str) -> Result<String>;
     fn remove(&self, id: &str) -> Result<()>;
@@ -204,6 +208,15 @@ pub(super) mod linux {
         Ok(())
     }
     impl Vault for System {
+        fn prepare(&self) -> Result<()> {
+            keyring(async {
+                if available().await {
+                    let collection = collection(true).await?.ok_or(Keychain::Unavailable)?;
+                    unlock(&collection).await?;
+                }
+                Ok(())
+            })
+        }
         fn put(&self, id: &str, token: &str) -> Result<()> {
             keyring(async {
                 if !available().await {
@@ -371,6 +384,9 @@ impl Store {
             }
         }
         Err(e)
+    }
+    pub fn prepare(&self) -> Result<()> {
+        self.vault.prepare().map_err(Keychain::plain)
     }
     pub fn add(&mut self, mut m: V) -> Result<V> {
         let secret = m.as_object_mut().context("Invalid machine.")?.remove("token").context("No device token.")?;
