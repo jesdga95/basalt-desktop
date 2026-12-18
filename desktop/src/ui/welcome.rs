@@ -540,11 +540,20 @@ impl Desktop {
                 }
             };
         }
+        let multiple = list(&t.machine["gpus"]).len() > 1;
         if choices.is_empty() || (s.page == Welcome && t.choice()["fit"] == "no") {
             return l
                 .intro(
-                    format!("No measured model fits “{}” yet.", s.name()),
-                    "Another PC with a bigger card can run a model for this one.",
+                    if multiple {
+                        "No single-card setup fits yet.".to_string()
+                    } else {
+                        format!("No measured model fits “{}” yet.", s.name())
+                    },
+                    if multiple {
+                        "Set up without a model, then check multi-GPU plans in Models."
+                    } else {
+                        "Another PC with a bigger card can run a model for this one."
+                    },
                 )
                 .child(
                     l.actions()
@@ -574,7 +583,8 @@ impl Desktop {
                     .children(pair.iter().map(|&(i, v)| {
                         let mut detail = vec![];
                         if v["fit"] == "no" {
-                            detail.push(format!("Does not fit: {}", text(&v["fit_note"])))
+                            let scope = if multiple { "Too large for one GPU" } else { "Does not fit" };
+                            detail.push(format!("{scope}. {}", text(&v["fit_note"])))
                         } else {
                             if let Some(n) = v["speed_tps"].as_f64() {
                                 detail.push(format!("up to {n} tok/s"))
@@ -599,7 +609,11 @@ impl Desktop {
                     }))
                     .when(pair.len() < columns, |d| d.child(div().flex_1().min_w_0()))
             });
-            let lead = "Fastest first, the ones that do not fit at the end. Pick one to start. You can download more models any time later.";
+            let lead = if multiple {
+                "These estimates use one GPU unless a second card is listed. After setup, Models checks whether larger models fit across GPUs."
+            } else {
+                "Fastest first, the ones that do not fit at the end. Pick one to start. You can download more models any time later."
+            };
             return l
                 .intro("Choose a model.", lead)
                 .child(col().gap(px(8.)).children(rows))

@@ -547,3 +547,76 @@ fn settings_without_a_context_plan_the_engine_default() {
     }
     assert_eq!(configured(json!({"max-context":65536}))["max-context"], 65536);
 }
+
+#[tokio::test]
+async fn only_an_engine_confirmed_multi_gpu_plan_replaces_a_rejection() {
+    let devices = ["0".to_owned(), "2".to_owned()];
+    let entry = json!({"gpu":"0","kv":"int8"});
+    let no = json!({"memory":{"verdict":"no"}});
+    let split = choose_plan(entry.clone(), &devices, async |e| {
+        if e["gpu-mode"].is_null() {
+            return Ok(no.clone());
+        }
+        assert_eq!(e["gpu-mode"], "split");
+        assert_eq!(e["gpu"], "0,2");
+        assert_eq!(e["kv"], "int8");
+        Ok(json!({"memory":{"verdict":"fits","cards":[{"role":"main"},{"role":"split"}],
+            "context":e["max-context"],"kv":"int8","largest_context":{"int8":{"fits":65536}}}}))
+    })
+    .await
+    .unwrap();
+    assert_eq!(split["entry"], json!({"gpu":"0,2","gpu-mode":"split","kv":"int8","max-context":65536}));
+    assert_eq!(split["memory"]["context"], 65536);
+
+    let peer = choose_plan(entry.clone(), &devices, async |e| {
+        Ok(match e["gpu-mode"].as_str() {
+            Some("split") => json!({"error":"split is unsupported"}),
+            Some("peer") => json!({"memory":{"verdict":"ram","cards":[{},{}]}}),
+            _ => no.clone(),
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(peer["entry"]["gpu-mode"], "peer");
+    for cards in [&devices[..], &devices[..1], &[]] {
+        let result = choose_plan(entry.clone(), cards, async |e| {
+            if !e["gpu-mode"].is_null() {
+                assert_eq!(cards.len(), 2);
+                return Ok(json!({"error":"mode unsupported"}));
+            }
+            Ok(no.clone())
+        })
+        .await
+        .unwrap();
+        assert_eq!(result["entry"], entry);
+        assert_eq!(result["memory"]["verdict"], "no");
+    }
+    choose_plan(entry, &devices, async |e| {
+        assert_eq!(e["gpu"], "0");
+        Ok(json!({"memory":{"verdict":"fits"}}))
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_context_increase_keeps_the_working_split() {
+    for limit in [131072, 1048576] {
+        let result = choose_plan(json!({}), &["0".into(), "1".into()], async |e| {
+            if e["gpu-mode"].is_null() {
+                return Ok(json!({"memory":{"verdict":"no"}}));
+            }
+            assert_eq!(e["gpu-mode"], "split");
+            if !e["max-context"].is_null() {
+                assert_eq!(e["max-context"], limit.min(262144));
+                return Ok(json!({"memory":{"verdict":"no"}}));
+            }
+            Ok(json!({"max_context":limit,"memory":{"cards":[{},{}],"verdict":"fits","context":8192,
+                "kv":"fp16","largest_context":{"fp16":{"fits":573440}}}}))
+        })
+        .await
+        .unwrap();
+        assert_eq!(result["memory"]["context"], 8192);
+        assert_eq!(result["entry"]["gpu-mode"], "split");
+    }
+}

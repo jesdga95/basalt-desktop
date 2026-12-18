@@ -490,6 +490,27 @@ mod tests {
         s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}))
     }
     #[test]
+    fn opening_an_unconfigured_pack_keeps_the_confirmed_split() {
+        let mut s = State::default();
+        let pack = json!({"model":"demo","path":"/demo"});
+        s.models = json!({"local":[pack],"catalog":{"models":[{"id":"demo","type":"dense"}]}});
+        s.config = json!({"text":"{}"});
+        s.hardware = json!({"gpus":[{"index":0},{"index":2}]});
+        s.setup.choices = json!({"setups":[{"model":"demo","fit":"no","entry":{}}]});
+        s.plans.answers.insert(
+            "demo".into(),
+            json!({
+                "memory":{"verdict":"fits","context":65536},
+                "entry":{"gpu":"0,2","gpu-mode":"split","max-context":65536}
+            }),
+        );
+        s.open_model("demo");
+        assert_eq!(s.selected_cards(), ["0", "2"]);
+        assert_eq!(s.editor.draft["gpu-mode"], "split");
+        assert_eq!(s.editor.draft["max-context"], 65536);
+        assert_eq!(s.outbox.last().unwrap()["args"][2]["entry"]["gpu"], "0,2");
+    }
+    #[test]
     fn fresh_entries_use_a_measured_plan_and_vision_is_editable() {
         let mut s = State::default();
         let pack = json!({"path":"/demo","model":"demo"});

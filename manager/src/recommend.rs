@@ -185,11 +185,15 @@ pub fn model_ids() -> Vec<&'static str> {
     CANDS.iter().map(|c| c.id).collect()
 }
 
+pub fn compatible(m: &Machine) -> impl Iterator<Item = &crate::hw::Gpu> {
+    m.gpus.iter().filter(|g| matches!(g.sm.as_str(), "12.0" | "12.1"))
+}
+
 /// Every setup this machine's main card could run, the recommended one first, then the rest with those that fit before
 /// those that do not. The recommendation is the fastest measured setup that fits; with nothing measured it is Qwen4
 /// when the card and the free RAM take it, else a model that sits on the card, else one with its experts in RAM.
 pub fn setups(m: &Machine, speeds: &[Speed]) -> Vec<Setup> {
-    let blackwell: Vec<_> = m.gpus.iter().filter(|g| g.sm == "12.0" || g.sm == "12.1").collect();
+    let blackwell: Vec<_> = compatible(m).collect();
     let Some(main) = blackwell.first() else { return Vec::new() };
     let second = blackwell.get(1);
     let vram = main.vram_mib as f64 / 1024.0;
@@ -403,6 +407,12 @@ mod tests {
 
     fn machine(gpus: &[(u64, &str)]) -> Machine {
         machine_ram(gpus, 100)
+    }
+
+    #[test]
+    fn planning_uses_only_compatible_device_numbers() {
+        let m = machine(&[(16384, "12.0"), (24576, "8.9"), (16384, "12.1")]);
+        assert_eq!(compatible(&m).map(|g| g.index).collect::<Vec<_>>(), [0, 2]);
     }
 
     #[test]

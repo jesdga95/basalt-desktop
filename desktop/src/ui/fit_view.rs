@@ -571,10 +571,8 @@ impl Desktop {
             "its entry in the config".into()
         } else if a["setup"] == true {
             "the recommended setup".into()
-        } else if m["largest_context"][text(&m["kv"])]["fits"] == m["context"] {
-            "the longest context that keeps the model on the cards".into()
         } else {
-            "the longest context that starts".into()
+            "the proposed settings".into()
         }];
         if let Some(kv) = a["entry"]["kv"].as_str() {
             how.push(format!("{kv} KV"));
