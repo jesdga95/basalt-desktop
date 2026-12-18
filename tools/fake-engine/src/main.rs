@@ -75,6 +75,13 @@ impl Drop for Tracked {
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    if args.first().is_some_and(|a| a == "doctor") {
+        // Report the binding the Manager asked about and leave the port for serve.
+        let message = format!("port {} on {}", arg("--port"), arg("--host"));
+        let check = json!({"id": "port", "status": "ok", "message": message});
+        println!("{}", json!({"schema": 1, "ok": true, "checks": [check]}));
+        return;
+    }
     if args.iter().any(|a| a == "--gpu-plan") {
         // BASALT_FAKE_PLAN_MS: the plan takes this long, as the real one does while it opens a context on each card
         if let Some(ms) = std::env::var("BASALT_FAKE_PLAN_MS").ok().and_then(|v| v.parse().ok()) {

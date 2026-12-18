@@ -80,6 +80,10 @@ fn local_machine_to_approval() {
     });
     wait(&mut s, "private API sharing defaults", |s| s.sharing()["share_api"].is_boolean());
     assert_eq!(s.sharing()["share_api"], false);
+    s.refresh_doctor();
+    wait(&mut s, "engine port check", |s| s.data("doctor-busy") != true);
+    let port = s.data("/m/v1/settings")["engine_port"].as_u64().unwrap();
+    assert_eq!(s.data("/m/v1/engine/doctor")["lines"][0]["what"], format!("port {port} on 127.0.0.1"));
     assert!(s.sharing()["share_port"].is_number());
     assert!(s.data("share-visible").is_null());
     s.open_tab(basalt_desktop::state::ServerTab::Versions);

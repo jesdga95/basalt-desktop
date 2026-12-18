@@ -609,7 +609,13 @@ async fn doctor(State(app): S) -> R {
     let cfg = store(&app).path;
     let m = probe().await;
     let libs = cuda::ready(&app.paths);
-    let d = source::doctor(&dir, cfg.exists().then_some(cfg.as_path()), &m, libs.as_deref()).await.map_err(fail)?;
+    let binding = {
+        let s = app.settings.read().unwrap();
+        crate::share::binding(&app.paths, &s)
+    };
+    let d = source::doctor(&dir, cfg.exists().then_some(cfg.as_path()), &m, libs.as_deref(), &binding)
+        .await
+        .map_err(fail)?;
     Ok(Json(json!(d)))
 }
 
