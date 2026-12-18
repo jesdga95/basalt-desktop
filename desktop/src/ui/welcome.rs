@@ -610,7 +610,7 @@ impl Desktop {
                     .when(pair.len() < columns, |d| d.child(div().flex_1().min_w_0()))
             });
             let lead = if multiple {
-                "These estimates use one GPU unless a second card is listed. After setup, Models checks whether larger models fit across GPUs."
+                "Estimates are for one GPU. Check multi-GPU fits in Models after setup."
             } else {
                 "Fastest first, the ones that do not fit at the end. Pick one to start. You can download more models any time later."
             };

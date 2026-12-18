@@ -72,12 +72,7 @@ fn fields(s: &State, gap: Pixels, cx: &Cx) -> Div {
     let vision = &e.draft["vision"];
     if list(&s.catalog(&e.id)["input"]).iter().any(|v| v == "image" || v == "video") || !vision.is_null() {
         let enabled = !vision.is_null() && vision != "off";
-        let hint = match vision.as_str() {
-            Some("cpu") => "On CPU".to_owned(),
-            Some("dynamic") => "On demand".to_owned(),
-            _ if enabled => format!("On GPU {vision}"),
-            _ => "Text only".to_owned(),
-        };
+        let hint = if enabled { "On" } else { "Off" };
         out = out.child(action(
             cx,
             "ms-vision",

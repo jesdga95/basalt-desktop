@@ -64,8 +64,7 @@ impl State {
             )
         } else if multi {
             if together {
-                let mode = text(&choice["entry"]["gpu-mode"]);
-                format!("This setup uses {mode} mode. You can check other GPU layouts in Models after setup.")
+                "This setup uses your GPUs together. You can check other GPU layouts in Models after setup.".to_owned()
             } else {
                 format!("This setup uses one {card}. You can check which models fit across GPUs in Models after setup.")
             }

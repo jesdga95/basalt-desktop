@@ -167,7 +167,7 @@ impl State {
             .and_then(Value::as_u64)
             .or_else(|| measured.and_then(|p| p["memory"]["context"].as_u64()))
             .filter(|&n| n >= 1024)
-            .unwrap_or(8192);
+            .unwrap_or(crate::fit::DEFAULT_CONTEXT);
         let max = model["maxContext"].as_u64().filter(|&n| n >= 1024).unwrap_or(262144);
         entry.insert("max-context".into(), json!(context.min(max).min(262144)));
         if let Some(explicit) = file["entry"].as_object() {
@@ -208,9 +208,6 @@ impl State {
         let context = crate::fit::context(crate::state::number(&added["max-context"]));
         self.call("manager:request", json!(["PUT","/m/v1/config",{"text":draft}]), move |s, _| {
             s.notice = format!("Added {name} as {alias} with {context} context.");
-            if added["max-context"].as_u64().is_some_and(|n| n < 65536) {
-                s.notice.push_str(" For longer chats, check the context in Model settings.");
-            }
             s.config_written(draft);
             s.refresh_config();
             s.inventory();

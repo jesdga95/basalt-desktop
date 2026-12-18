@@ -168,8 +168,8 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     let mode = text(&plan["entry"]["gpu-mode"]);
     let across = count > 1 && matches!(mode, "split" | "peer");
     let (color, title) = match text(&memory["verdict"]) {
-        "fits" if across => (GREEN, format!("Fits across {count} GPUs in {mode} mode")),
-        "ram" if across => (WARN, format!("Fits across {count} GPUs in {mode} mode with some experts in RAM")),
+        "fits" if across => (GREEN, format!("Fits across {count} GPUs")),
+        "ram" if across => (WARN, format!("Fits across {count} GPUs")),
         "no" => return ("Doesn't fit".into(), "Doesn't fit".into(), RED),
         "ram" => (WARN, "Fits, some experts in RAM".into()),
         "fits" => {
@@ -704,7 +704,7 @@ mod tests {
         let fits = json!({"memory":{"verdict":"fits","context":262144,"cards":[{"role":"main","visible":0}]},"cards":[{"visible":0,"name":"NVIDIA GeForce RTX 5090"}]});
         assert_eq!(fit_description(&fits), ("Fits · 256K context".into(), "Fits on the RTX 5090".into(), GREEN));
         let split = json!({"entry":{"gpu":"0,1","gpu-mode":"split"},"memory":{"verdict":"fits","cards":[{"role":"main"},{"role":"split"}]}});
-        assert_eq!(fit_description(&split).1, "Fits across 2 GPUs in split mode");
+        assert_eq!(fit_description(&split).1, "Fits across 2 GPUs");
         let ram = json!({"memory":{"verdict":"ram","context":1048576}});
         assert_eq!(
             fit_description(&ram),
