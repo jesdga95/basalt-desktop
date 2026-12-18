@@ -669,3 +669,43 @@ async fn a_recommended_setup_that_misses_is_planned_at_the_context_that_fits() {
     assert_eq!(squeezed["entry"]["kv"], "fp8");
     assert_eq!(squeezed["reduced"]["kv"], true);
 }
+
+#[tokio::test]
+async fn an_expert_model_on_two_cards_is_planned_peer_and_kept_when_it_holds_more_experts() {
+    let devices = ["0".to_owned(), "1".to_owned()];
+    let entry = json!({"gpu":"0","kv":"int8","max-context":262144});
+    let single = json!({"memory":{"verdict":"ram","cards":[{}],"experts":{"total":10240},"host":{"experts":4000}}});
+    let peer = |in_ram: u64| json!({"memory":{"verdict":"ram","cards":[{},{}],"experts":{"total":10240},"host":{"experts":in_ram}}});
+    let kept = choose_plan(entry.clone(), &devices, true, async |e| {
+        Ok(if e["gpu-mode"] == "peer" {
+            assert_eq!(e["gpu"], "0,1");
+            assert_eq!(e["max-context"], 262144, "the layouts are compared at one context");
+            peer(1000)
+        } else {
+            single.clone()
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(kept["entry"]["gpu-mode"], "peer");
+    // peer that keeps no more experts on the cards does not replace the single card
+    let same = choose_plan(entry.clone(), &devices, true, async |e| {
+        Ok(if e["gpu-mode"] == "peer" { peer(4000) } else { single.clone() })
+    })
+    .await
+    .unwrap();
+    assert!(same["entry"]["gpu-mode"].is_null());
+    // a dense model, and a model that fits one card whole, are not planned across the cards
+    for one in [
+        json!({"memory":{"verdict":"ram","cards":[{}],"experts":{"total":0},"host":{}}}),
+        json!({"memory":{"verdict":"fits","cards":[{}],"experts":{"total":10240}}}),
+    ] {
+        let result = choose_plan(entry.clone(), &devices, true, async |e| {
+            assert!(e["gpu-mode"].is_null());
+            Ok(one.clone())
+        })
+        .await
+        .unwrap();
+        assert!(result["entry"]["gpu-mode"].is_null());
+    }
+}

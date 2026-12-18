@@ -577,6 +577,9 @@ impl Desktop {
         if let Some(kv) = a["entry"]["kv"].as_str() {
             how.push(format!("{kv} KV"));
         }
+        if let Some(layout) = layout(s, a) {
+            how.push(layout);
+        }
         let size = context(number(&m["context"]));
         how.push(if own || a["setup"] == true {
             format!("{size} context")
@@ -607,6 +610,18 @@ impl Desktop {
             )));
         dialog_layer(card.child(content))
     }
+}
+/// Which cards the plan uses and how, in words: "one card", "split across 2 cards", "peer across 2 cards". Said only
+/// on a machine with more than one card, where the choice exists.
+fn layout(s: &State, a: &V) -> Option<String> {
+    if list(&s.hardware["gpus"]).len() < 2 {
+        return None;
+    }
+    let cards = list(&a["memory"]["cards"]).len();
+    Some(match text(&a["entry"]["gpu-mode"]) {
+        mode @ ("split" | "peer") if cards > 1 => format!("{mode} across {cards} cards"),
+        _ => "one card".into(),
+    })
 }
 fn why_line(a: &V) -> String {
     if let Some(reason) = a["memory"]["why"].as_str().filter(|v| !v.is_empty()) {
@@ -648,7 +663,18 @@ fn why_line(a: &V) -> String {
 }
 #[cfg(test)]
 mod tests {
-    use super::{GIB, V, json, live_devices, live_summary};
+    use super::{GIB, State, V, json, layout, live_devices, live_summary};
+    #[test]
+    fn the_plan_detail_names_the_layout_on_a_machine_with_several_cards() {
+        let mut s = State::default();
+        let plan =
+            |mode: &str, cards: usize| json!({"entry":{"gpu-mode":mode},"memory":{"cards":vec![json!({}); cards]}});
+        assert_eq!(layout(&s, &plan("peer", 2)), None, "one card or none: nothing to choose");
+        s.hardware = json!({"gpus":[{"index":0},{"index":1}]});
+        assert_eq!(layout(&s, &plan("peer", 2)).as_deref(), Some("peer across 2 cards"));
+        assert_eq!(layout(&s, &plan("split", 2)).as_deref(), Some("split across 2 cards"));
+        assert_eq!(layout(&s, &plan("", 1)).as_deref(), Some("one card"));
+    }
     #[test]
     fn active_numbers_come_from_live_memory_and_not_the_startup_plan() {
         let frame = json!({"engine":{"kv":"int8","context":262144},

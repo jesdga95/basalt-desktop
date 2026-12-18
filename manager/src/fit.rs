@@ -771,9 +771,16 @@ where
     }))
 }
 
-/// Plan a row. A recommended setup that misses or sits on the edge is shortened to what fits with a margin. Multiple
-/// cards are tried only after the single-card setup was rejected. Configured entries and explicit previews have no
-/// alternate cards.
+/// More experts on the cards: how many of a mixture-of-experts model's experts a plan leaves in RAM.
+fn experts_in_ram(plan: &Value) -> Option<u64> {
+    (plan["memory"]["experts"]["total"].as_u64()? > 0).then(|| plan["memory"]["host"]["experts"].as_u64().unwrap_or(0))
+}
+
+/// Plan a row. A recommended setup that misses or sits on the edge is shortened to what fits with a margin. When the
+/// single-card setup was rejected, split and peer across the cards are tried. When a mixture-of-experts model fits one
+/// card only with experts in RAM, peer across the cards is planned too and kept when it holds more experts on the
+/// cards (Jay, 2026-12-18: measured 207 against 121 tok/s on two 5060 Ti); a dense model, or a model that fits one card
+/// whole, keeps the single-card plan. Configured entries and explicit previews have no alternate cards.
 async fn choose_plan<Fut>(
     entry: Value,
     devices: &[String],
@@ -812,15 +819,22 @@ where
     if devices.len() < 2 || !entry["gpu-mode"].is_null() {
         return Ok(single);
     }
-    if single["memory"]["verdict"] != "no" {
+    let modes: &[&str] = if single["memory"]["verdict"] == "no" {
+        &["split", "peer"]
+    } else if single["memory"]["verdict"] == "ram" && experts_in_ram(&single).is_some_and(|n| n > 0) {
+        &["peer"]
+    } else {
         return Ok(single);
-    }
-    for mode in ["split", "peer"] {
-        let mut multi = entry.clone();
+    };
+    let rejected = single["memory"]["verdict"] == "no";
+    for mode in modes {
+        // a layout comparison keeps the context and KV the single card was planned at
+        let mut multi = if rejected { entry.clone() } else { single["entry"].clone() };
         multi["gpu"] = json!(devices.join(","));
         multi["gpu-mode"] = json!(mode);
         let result = candidate(multi).await?;
-        if starts(&result) && result["memory"]["cards"].as_array().is_some_and(|cards| cards.len() >= 2) {
+        let across = result["memory"]["cards"].as_array().is_some_and(|cards| cards.len() >= 2);
+        if starts(&result) && across && (rejected || experts_in_ram(&result) < experts_in_ram(&single)) {
             return Ok(result);
         }
     }
