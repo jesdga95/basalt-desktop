@@ -387,6 +387,37 @@ mod tests {
         host.pair_local().await.unwrap()
     }
 
+    async fn answers(host: &Host) -> bool {
+        let probe = Remote::new(json!({"host":"127.0.0.1","port":host.local_manager.port})).unwrap();
+        probe.call("GET", "/m/v1/hello", &V::Null).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn quitting_ends_the_manager_this_run_started() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (manager, _data) = own_manager(t.path());
+        let (host, _events) = host_with(&p, manager);
+        pair_here(&host).await;
+        assert!(host.local.lock().await.is_some() && answers(&host).await);
+        host.stop_local().await;
+        assert!(host.local.lock().await.is_none() && !answers(&host).await);
+    }
+
+    #[tokio::test]
+    async fn quitting_ends_a_manager_that_was_already_running() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (manager, _data) = own_manager(t.path());
+        let (host, _events) = host_with(&p, manager);
+        pair_here(&host).await;
+        // the next launch finds it running and does not own it
+        std::mem::forget(host.local.lock().await.take().unwrap());
+        assert!(answers(&host).await);
+        host.stop_local().await;
+        assert!(!answers(&host).await);
+    }
+
     #[tokio::test]
     async fn cancelling_a_local_pairing_does_not_leave_a_device() {
         struct Locked(bool);

@@ -28,6 +28,7 @@ requests while blocked. A failed update keeps the machine blocked.
 |---|---|---|
 | GET /m/v1/hello | | `{product, version, protocol, name, fingerprint, os, arch}` |
 | POST /m/v1/upgrade/reserve | Owner token only | `{version}` reserves an idle Manager for replacement. Conflicting work returns 409. New mutations wait for restart or fail with 409 until the 60-second reservation expires. |
+| POST /m/v1/shutdown | Any paired device, from this computer only | `{stopped}`: stops the engine, then the Manager exits. The desktop app sends it when it closes. |
 | POST /m/v1/pair/start | `{X, name}` | `{session, Y, confirm}` (see [pairing](pairing.md)) |
 | POST /m/v1/pair/finish | `{session, confirm}` | `{token, device}` |
 | GET /m/v1/devices, DELETE /m/v1/devices/{id} | | paired devices; revoke one |
