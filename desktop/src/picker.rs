@@ -254,6 +254,8 @@ mod tests {
     #[test]
     fn server_pack_is_single_select_and_uses_fresh_config() {
         let mut s = State::default();
+        s.models = json!({"catalog":{"models":[{"id":"b","maxContext":1048576}]}});
+        s.setup.choices = json!({"setups":[{"model":"b","entry":{"max-context":262144,"kv":"int8","gpu":"0"}}]});
         s.picker("server-pack");
         assert_eq!(s.outbox[0]["channel"], "manager:request");
         s.receive(json!({"id":1,"reply":{"ok":true,"value":{"models":"/packs"}}}));
@@ -271,6 +273,8 @@ mod tests {
         let cfg: V = serde_json::from_str(text(&s.outbox[3]["args"][2]["text"])).unwrap();
         assert_eq!(cfg["engine"]["port"], 9123);
         assert_eq!(cfg["models"][0]["model"], "/packs/b.BASALT");
+        assert_eq!(cfg["models"][0]["max-context"], 262144);
+        assert_eq!(cfg["models"][0]["kv"], "int8");
     }
     #[test]
     fn closing_picker_while_config_loads_prevents_the_write() {

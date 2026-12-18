@@ -686,6 +686,15 @@ pub struct Ask {
     background: bool,
 }
 
+/// A configured entry or editor preview uses the engine default when the context is unset.
+/// Only an unconfigured catalog row searches for the longest context.
+fn configured(mut entry: Value) -> Value {
+    if entry.is_object() && entry["max-context"].is_null() {
+        entry["max-context"] = json!(8192);
+    }
+    entry
+}
+
 /// `POST /m/v1/models/fit`: the engine's plan of the model with the entry, on this server's cards.
 pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Json<Value>, ApiError> {
     let fail = |e: String| ApiError(StatusCode::BAD_GATEWAY, e);
@@ -693,7 +702,7 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
         install::active(&app.paths).ok_or(ApiError(StatusCode::BAD_REQUEST, "no engine installed yet".into()))?;
     // the entry asked, else the recommended setup's, else none: planned at the longest context that starts
     let (entry, setup) = match b.entry {
-        Some(e) => (e, false),
+        Some(e) => (configured(e), false),
         None => {
             let setups = crate::api::recommend_for(&app, &crate::api::probe().await).await;
             match setups.into_iter().find(|s| s.model == b.model) {

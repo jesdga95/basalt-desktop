@@ -77,7 +77,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("share-port", "Port"),
     ("cache-limit", "MiB"),
     ("engine-keep", "0 to 50"),
-    ("model-context", "Default"),
+    ("model-context", "Default (8K)"),
     ("address", "192.168.1.40 or server.local"),
     ("host", "server.local"),
     ("user", "admin"),

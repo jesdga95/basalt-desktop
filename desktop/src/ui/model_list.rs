@@ -461,7 +461,7 @@ impl Desktop {
         rate
     }
 
-    fn model_actions(&self, i: usize, r: &Model, setup: Option<&V>, cx: &Cx) -> Div {
+    fn model_actions(&self, i: usize, r: &Model, cx: &Cx) -> Div {
         let s = &self.s;
         let id = r.id();
         let mut acts =
@@ -492,10 +492,7 @@ impl Desktop {
                     State::open_benchmark,
                 ));
             } else if r.catalog.is_some() {
-                let mut pack = p.clone();
-                if let Some(v) = setup {
-                    pack["entry"] = v["entry"].clone()
-                }
+                let pack = p.clone();
                 acts = acts.child(row_button(cx, i, "use", "use", "Use this model", move |s| {
                     s.open_tab(ServerTab::Config);
                     s.add_pack(&pack)
@@ -539,13 +536,12 @@ impl Desktop {
     fn model_row(&self, i: usize, r: &Model, width: f32, cx: &Cx) -> AnyElement {
         let s = &self.s;
         let id = r.id();
-        let setup = list(&s.setup.choices["setups"]).iter().find(|v| v["model"] == id);
         let size = r.bytes(s);
         let wide = width >= WIDE;
         let detail = if let Some(m) = r.catalog
             && wide
         {
-            format!("{} · {}", inputs(&m["input"]).replace(" and ", " & "), context(number(&m["maxContext"])))
+            format!("{} · up to {}", inputs(&m["input"]).replace(" and ", " & "), context(number(&m["maxContext"])))
         } else {
             r.details(s.name(), size)
         };
@@ -578,7 +574,7 @@ impl Desktop {
             .when(wide, |d| {
                 d.child(label(if size > 0. { file_size(size) } else { "—".into() }, 14., SOFT).w(px(78.)).truncate())
             });
-        let controls = self.model_actions(i, r, setup, cx);
+        let controls = self.model_actions(i, r, cx);
         let main = row().w_full().gap(px(12.)).child(info);
         let mut body = col()
             .w_full()

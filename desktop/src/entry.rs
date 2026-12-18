@@ -143,12 +143,46 @@ pub(crate) fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
     Ok(format!("{cfg:#}\n"))
 }
 impl State {
+    /// New entries use the same setup as the measured row. A plan for another file can
+    /// contain that file's custom settings, so only reuse an inventory plan for its own path.
+    pub(crate) fn new_pack_draft(&self, source: &str, file: &Value) -> Result<String, String> {
+        let mut pack = file.clone();
+        let id = text(&file["model"]);
+        let model = self.catalog(id);
+        let plan =
+            self.plans.answers.get(id).filter(|p| {
+                p["from"] == "stub" || self.local_pack(id).is_some_and(|local| local["path"] == file["path"])
+            });
+        let measured = plan.filter(|p| matches!(p["memory"]["verdict"].as_str(), Some("fits" | "ram")));
+        let setup = crate::state::list(&self.setup.choices["setups"])
+            .iter()
+            .find(|v| v["model"] == id && v["fit"] != "no" && v["entry"].is_object());
+        let mut entry = measured
+            .and_then(|p| p["entry"].as_object())
+            .or_else(|| setup.filter(|_| !plan.is_some_and(crate::fit::rejected))?.get("entry")?.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let context = entry
+            .get("max-context")
+            .and_then(Value::as_u64)
+            .or_else(|| measured.and_then(|p| p["memory"]["context"].as_u64()))
+            .filter(|&n| n >= 1024)
+            .unwrap_or(8192);
+        let max = model["maxContext"].as_u64().filter(|&n| n >= 1024).unwrap_or(262144);
+        entry.insert("max-context".into(), json!(context.min(max).min(262144)));
+        if let Some(explicit) = file["entry"].as_object() {
+            entry.extend(explicit.clone());
+        }
+        pack["entry"] = Value::Object(entry);
+        pack_draft(source, &pack)
+    }
+
     pub(crate) fn register_pack(&mut self, cfg: &Value, file: &Value) {
         let Some(source) = cfg["text"].as_str() else {
             self.error = "Could not read the current config. Open Settings to check it.".into();
             return;
         };
-        let draft = match pack_draft(source, file) {
+        let draft = match self.new_pack_draft(source, file) {
             Ok(v) => v,
             Err(e) => {
                 self.error = e;
@@ -171,15 +205,19 @@ impl State {
             return;
         };
         let alias = text(&added["alias"]).to_owned();
+        let context = crate::fit::context(crate::state::number(&added["max-context"]));
         self.call("manager:request", json!(["PUT","/m/v1/config",{"text":draft}]), move |s, _| {
-            s.notice = format!("Added {name} as {alias}.");
+            s.notice = format!("Added {name} as {alias} with {context} context.");
+            if added["max-context"].as_u64().is_some_and(|n| n < 65536) {
+                s.notice.push_str(" For longer chats, check the context in Model settings.");
+            }
             s.config_written(draft);
             s.refresh_config();
             s.inventory();
         });
     }
     pub fn add_pack(&mut self, file: &Value) {
-        match pack_draft(text(&self.config["text"]), file) {
+        match self.new_pack_draft(text(&self.config["text"]), file) {
             Ok(draft) => self.edit_config(draft),
             Err(e) => self.error = e,
         }
