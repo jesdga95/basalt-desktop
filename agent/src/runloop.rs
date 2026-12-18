@@ -331,6 +331,18 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
                     return Outcome::Stopped;
                 }
             };
+            if res.finish == "length" {
+                turns.edit(m, |t| {
+                    let used = used_tokens(std::slice::from_ref(t));
+                    let limit = ctx.model.max_context;
+                    t["error"] = if limit > 0 && used >= limit - limit / 100 {
+                        json!("This chat ran out of room. Start a new chat or raise the context in Model settings.")
+                    } else {
+                        json!("The reply reached its length limit. Ask for a shorter answer or split the request into smaller steps.")
+                    };
+                });
+                return Outcome::Capped;
+            }
             let calls = if agent.is_some() && res.finish == "tool_calls" { res.calls } else { vec![] };
             let Some(agent) = agent.filter(|_| !calls.is_empty()) else { return Outcome::Done };
             if last {

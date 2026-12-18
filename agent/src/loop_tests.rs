@@ -912,3 +912,33 @@ async fn removing_active_chat_stays_removed() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(app.chats.get(&id).is_err(), "Chat reappeared after DELETE");
 }
+
+#[tokio::test]
+async fn length_never_turns_into_a_silent_success_or_a_partial_action() {
+    let reasoning = frame(json!({"choices":[{"delta":{"reasoning_content":"Working"}}]}))
+        + &frame(json!({"choices":[{"delta":{},"finish_reason":"length"}]}))
+        + &frame(json!({"choices":[],"usage":{"prompt_tokens":810,"completion_tokens":189}}))
+        + "data: [DONE]\n\n";
+    let r = rig(vec![&reasoning]).await;
+    assert_eq!(run(&r.ctx, &r.turns, None, true).await, Outcome::Capped);
+    let t = &r.turns.snapshot()[1];
+    assert_eq!(t["reasoning"], "Working");
+    assert!(t["error"].as_str().unwrap().contains("new chat"));
+    assert_eq!(t["usage"]["completion"], 189);
+
+    let partial = text_reply("first part").replace(r#""stop""#, r#""length""#);
+    let r = rig(vec![&partial]).await;
+    assert_eq!(run(&r.ctx, &r.turns, None, true).await, Outcome::Capped);
+    let t = &r.turns.snapshot()[1];
+    assert_eq!(t["content"], "first part");
+    assert!(t["error"].as_str().unwrap().contains("shorter"));
+
+    let call = call_reply(&[("c", "read", r#"{"path":"a.txt"}"#)])
+        .replace(r#""finish_reason":"tool_calls""#, r#""finish_reason":"length""#);
+    let r = rig(vec![&call]).await;
+    assert_eq!(run(&r.ctx, &r.turns, Some(&work_agent(&r)), true).await, Outcome::Capped);
+    let turns = r.turns.snapshot();
+    assert_eq!(turns.len(), 2);
+    assert!(turns[1]["tool_calls"].is_null());
+    assert!(turns[1]["error"].is_string());
+}

@@ -481,6 +481,13 @@ impl Desktop {
                         .pr(px(10.))
                         .pb(px(8.))
                         .measure("chat-composer", cx)
+                        .when(!c.streaming && s.context_usage(false).is_some_and(|u| u.nearly_full()), |d| {
+                            d.child(label(
+                                "Little room left for a reply. Start a new chat or raise the model’s context.",
+                                13.,
+                                0xd9a35a,
+                            ))
+                        })
                         .when(c.reading_files > 0, |d| {
                             d.child(label(format!("Reading {} remaining…", c.reading_files), 13., SOFT))
                         })

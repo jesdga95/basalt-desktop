@@ -20,6 +20,10 @@ fn token_count(n: u64) -> String {
 }
 
 impl Usage {
+    pub fn nearly_full(self) -> bool {
+        self.counted && self.used >= self.context - self.context / 10
+    }
+
     pub fn fraction(self) -> f64 {
         (self.used as f64 / (self.context as f64 * self.compact_at)).min(1.)
     }
@@ -73,6 +77,9 @@ mod tests {
     fn compact_tooltip_preserves_the_exact_ring_fraction() {
         let usage = Usage { used: 6_222, counted: true, context: 1_048_576, compact_at: 0.7 };
         assert_eq!(usage.description(), "6.2k of 1.05M tokens");
+        assert!(!usage.nearly_full());
+        assert!(Usage { used: 8184, context: 8192, ..usage }.nearly_full());
+        assert!(!Usage { used: 8184, context: 8192, counted: false, ..usage }.nearly_full());
         assert!(usage.detail().starts_with("Past 734k tokens (70%),"));
         assert_eq!(usage.fraction(), 6_222. / (1_048_576. * 0.7));
         assert_eq!(Usage { counted: false, ..usage }.description(), "About 6.2k of 1.05M tokens");
