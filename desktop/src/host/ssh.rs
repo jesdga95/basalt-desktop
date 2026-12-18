@@ -196,6 +196,13 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
     let report = |step: &str, done: bool, output: &str, plan: &[&str]| {
         push(&host.out, "pair:progress", json!({"progressId":a[2],"step":step,"done":done,"output":output,"plan":plan}))
     };
+    let finish = |step: &str, output: &str, warn: bool| {
+        push(
+            &host.out,
+            "pair:progress",
+            json!({"progressId":a[2],"step":step,"done":true,"warn":warn,"output":output,"plan":[]}),
+        )
+    };
     report(DETECT, false, "", &[]).await?;
     let (os, arch) = t.detect().await?;
     let win = os == "windows";
@@ -214,6 +221,7 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
     let suffix = if win { "exe" } else { "new" };
     let staged = format!("install-{:032x}.{suffix}", rand::random::<u128>());
     for &step in &plan[2..] {
+        let mut warn = false;
         report(step, false, "", &[]).await?;
         let output = match step {
             "Start the service" if existing.is_some() => {
@@ -272,7 +280,10 @@ if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $p; exit 1 }"#;
             "Start the service" => t.run(&SERVICE.replace("@USER_SYSTEMD@", USER_SYSTEMD), false).await?,
             "Keep it running after logout" => match t.run("loginctl enable-linger \"$USER\"", false).await {
                 Ok(_) => "enabled".into(),
-                Err(e) => format!("Not enabled ({e}). The Manager stops when you log out."),
+                Err(e) => {
+                    warn = true;
+                    format!("Not enabled ({e}). The Manager stops when you log out.")
+                }
             },
             "Start the task" => t.run(&START_TASK.replace("@PRINCIPAL@", WINDOWS_PRINCIPAL), true).await?,
             "Pair" => {
@@ -302,7 +313,7 @@ if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $p; exit 1 }"#;
             }
             _ => bail!("Unknown installation step."),
         };
-        report(step, true, &output, &[]).await?;
+        finish(step, &output, warn).await?;
     }
     bail!("The installation did not pair.")
 }

@@ -122,7 +122,9 @@ impl Desktop {
             }
         };
         let updates = host.updates.clone();
+        let quit = host.quit();
         App::on_app_quit(cx, move |_| {
+            quit.stop_local();
             if let Err(e) = updates.apply(false) {
                 eprintln!("Could not install Desktop update: {e:#}");
             }
@@ -242,6 +244,8 @@ impl Desktop {
                             ui.s.code(i, &value)
                         } else if key == "host" {
                             ui.s.edit_host(value)
+                        } else if key == "user" {
+                            ui.s.edit_user(value)
                         } else {
                             ui.s.fields.insert(key, value);
                             if settings_view::is_number(key) {

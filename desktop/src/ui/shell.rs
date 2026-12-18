@@ -6,6 +6,7 @@ pub const HOVER: u32 = 0x26272c;
 pub const SOFT: u32 = 0x9c9fa6;
 pub const GREEN: u32 = 0x7fbf8e;
 pub const RED: u32 = 0xe0786c;
+pub const WARN: u32 = 0xd9a35a;
 pub fn icon(name: &'static str) -> Svg {
     svg().path(name).size(px(17.)).flex_none().text_color(rgb(0x676a71))
 }

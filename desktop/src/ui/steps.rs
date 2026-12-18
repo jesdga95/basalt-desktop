@@ -1,3 +1,4 @@
+use super::shell::WARN;
 use super::*;
 use lyon_tessellation::{LineCap, LineJoin};
 
@@ -7,6 +8,7 @@ const HEX: [(f32, f32); 6] = [(5., 0.3), (9.5, 2.9), (9.5, 8.1), (5., 10.7), (0.
 enum Mark {
     Pending,
     Failed,
+    Warn,
     Running(f32),
     Done,
 }
@@ -35,6 +37,13 @@ fn mark(state: Mark, size: f32) -> impl IntoElement {
                     let offset = point(px(3.5), px(3.5 * sign));
                     stroke(window, &[center - offset, center + offset], 1.35, rgb(0xe0786c), false);
                 }
+                return;
+            }
+            if state == Mark::Warn {
+                let top = center - point(px(0.), px(4.5));
+                stroke(window, &[top, center + point(px(0.), px(1.5))], 1.6, rgb(WARN), false);
+                let low = center + point(px(0.), px(5.));
+                stroke(window, &[low, low + point(px(0.), px(0.1))], 1.9, rgb(WARN), false);
                 return;
             }
             if state == Mark::Done {
@@ -83,7 +92,9 @@ pub fn installing(elapsed: f32) -> Div {
 }
 pub fn checklist(steps: &[V], elapsed: f32) -> Div {
     col().mt(px(4.)).gap(px(7.)).children(steps.iter().map(|step| {
-        let state = if step["done"] == true {
+        let state = if step["done"] == true && step["warn"] == true {
+            Mark::Warn
+        } else if step["done"] == true {
             Mark::Done
         } else if step["failed"] == true {
             Mark::Failed
@@ -110,7 +121,12 @@ pub fn checklist(steps: &[V], elapsed: f32) -> Div {
                 )
                 .flex_none(),
             )
-            .child(label(text(&step["output"]).to_owned(), 13., MUTED).font_family("Geist Mono").min_w_0().truncate())
+            .child(
+                label(text(&step["output"]).to_owned(), 13., if state == Mark::Warn { WARN } else { MUTED })
+                    .font_family("Geist Mono")
+                    .min_w_0()
+                    .truncate(),
+            )
     }))
 }
 

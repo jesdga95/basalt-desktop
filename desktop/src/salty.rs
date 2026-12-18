@@ -112,7 +112,6 @@ impl State {
             return;
         }
         if self.model().is_empty() {
-            self.error = "Start a model before asking Salty.".into();
             return;
         }
         if self.salty.queued.is_some()

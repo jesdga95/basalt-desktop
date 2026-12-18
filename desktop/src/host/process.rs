@@ -174,6 +174,57 @@ impl Host {
             connections.remove(&id);
         }
     }
+    /// Leave nothing of this computer's Basalt running: end the Agent, then ask the local Manager (started by this
+    /// run or found already running) to stop its engine and exit, and wait until it has. Other machines are left alone.
+    pub async fn stop_local(&self) {
+        self.stop_agent().await;
+        let ids: Vec<(String, V)> = {
+            let mut store = self.store.lock().await;
+            let local: Vec<V> = list(&store.doc["machines"]).iter().filter(|m| m["kind"] == "local").cloned().collect();
+            local
+                .into_iter()
+                .filter_map(|m| {
+                    let token = store.token(text(&m["id"])).ok()?;
+                    Some((
+                        text(&m["id"]).to_owned(),
+                        json!({"host":m["host"],"port":m["port"],"fingerprint":m["fingerprint"],"token":token}),
+                    ))
+                })
+                .collect()
+        };
+        for (_, ep) in &ids {
+            let asked = async {
+                let remote = Remote::new(ep.clone())?;
+                tokio::time::timeout(Duration::from_secs(40), remote.call("POST", "/m/v1/shutdown", &V::Null))
+                    .await
+                    .context("The local Manager did not stop its engine in time.")?
+            };
+            if let Err(e) = asked.await {
+                eprintln!("Could not stop the local Manager: {e:#}");
+            }
+        }
+        let child = self.local.lock().await.take();
+        if let Some(mut c) = child {
+            if tokio::time::timeout(Duration::from_secs(10), c.wait()).await.is_err() {
+                let _ = c.kill().await;
+            }
+        } else if let Some((_, ep)) = ids.first() {
+            // a Manager this run did not start: wait until its port stops answering
+            let probe = Remote::new(json!({"host":ep["host"],"port":ep["port"]}));
+            for _ in 0..50 {
+                match &probe {
+                    Ok(p) if p.call("GET", "/m/v1/hello", &V::Null).await.is_ok() => {
+                        sleep(Duration::from_millis(200)).await
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let mut connections = self.connections.lock().await;
+        for (id, _) in ids {
+            connections.remove(&id);
+        }
+    }
     pub async fn pair_local(&self) -> Result<V> {
         self.store.lock().await.prepare()?;
         let output = command(self.local().await?)

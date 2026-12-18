@@ -86,6 +86,15 @@ impl State {
             self.fields.insert("host", value);
         }
     }
+    /// `user@host` typed into the User field fills both fields and moves on to the host.
+    pub fn edit_user(&mut self, value: String) {
+        if value.rsplit_once('@').is_some_and(|(user, host)| !user.is_empty() && !host.is_empty()) {
+            self.edit_host(value);
+            self.focus = Some("host");
+        } else {
+            self.fields.insert("user", value);
+        }
+    }
     pub fn leave_machines(&mut self) {
         if let Some(page) = self.setup.return_page.take() {
             self.go(page)
@@ -149,6 +158,16 @@ mod tests {
             s.leave_machines();
             assert_eq!(s.page, dest);
         }
+    }
+    #[test]
+    fn user_at_host_in_either_ssh_field_fills_both() {
+        let mut s = State::default();
+        s.edit_user("admin@studio.local".into());
+        assert_eq!((s.field("user"), s.field("host")), ("admin", "studio.local"));
+        s.edit_host("me@box".into());
+        assert_eq!((s.field("user"), s.field("host")), ("me", "box"));
+        s.edit_user("me@".into());
+        assert_eq!((s.field("user"), s.field("host")), ("me@", "box"));
     }
     #[test]
     fn ssh_target_and_step_reports_belong_to_one_attempt() {

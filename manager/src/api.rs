@@ -173,6 +173,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/server", get(server_status))
         .route("/m/v1/server/start", post(server_start))
         .route("/m/v1/server/stop", post(server_stop))
+        .route("/m/v1/shutdown", post(shutdown))
         .route("/m/v1/server/{op}", post(server_control))
         .route("/m/v1/logs", get(logs))
         .route("/m/v1/state", get(state))
@@ -765,6 +766,22 @@ pub(crate) async fn start_engine(app: &App) -> Result<(), String> {
 async fn server_stop(State(app): S) -> R {
     app.sup.stop().await.map_err(bad)?;
     Ok(Json(json!(app.sup.status())))
+}
+
+/// End the Manager and its engine for the desktop app on this computer. The reply comes once the engine has stopped;
+/// the process exits just after it.
+async fn shutdown(State(app): S, ConnectInfo(peer): ConnectInfo<SocketAddr>) -> R {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError(StatusCode::FORBIDDEN, "only this computer may end the Manager".into()));
+    }
+    if app.sup.status().pid.is_some() {
+        app.sup.stop().await.map_err(bad)?;
+    }
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        std::process::exit(0);
+    });
+    Ok(Json(json!({"stopped": true})))
 }
 
 async fn server_control(

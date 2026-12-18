@@ -398,6 +398,8 @@ pub struct Session {
     pub requests: async_channel::Sender<V>,
     pub events: async_channel::Receiver<V>,
     pub updates: Updates,
+    host: Arc<Host>,
+    handle: tokio::runtime::Handle,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Session {
@@ -425,11 +427,29 @@ impl Session {
             removing: Default::default(),
         });
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build()?;
+        let (handle, services) = (rt.handle().clone(), host.clone());
         let thread = std::thread::Builder::new().name("desktop-services".into()).spawn(move || {
             rt.block_on(host.dispatch(rx));
             rt.shutdown_timeout(Duration::from_secs(3));
         })?;
-        Ok(Self { requests, events, updates, thread: Some(thread) })
+        Ok(Self { requests, events, updates, host: services, handle, thread: Some(thread) })
+    }
+}
+/// Ends this computer's Manager and engine when the app quits.
+#[derive(Clone)]
+pub struct Quit {
+    host: Arc<Host>,
+    handle: tokio::runtime::Handle,
+}
+impl Quit {
+    /// Block until the Agent, the local Manager and its engine have exited, or the wait ran out.
+    pub fn stop_local(&self) {
+        self.handle.block_on(self.host.stop_local());
+    }
+}
+impl Session {
+    pub fn quit(&self) -> Quit {
+        Quit { host: self.host.clone(), handle: self.handle.clone() }
     }
 }
 impl Drop for Session {
