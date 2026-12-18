@@ -167,7 +167,12 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     let count = list(&memory["cards"]).len();
     let mode = text(&plan["entry"]["gpu-mode"]);
     let across = count > 1 && matches!(mode, "split" | "peer");
+    // a recommended setup shortened to what fits: the words say the context it fits at
+    let reduced = plan["reduced"].is_object() && matches!(text(&memory["verdict"]), "fits" | "ram");
+    let at = format!("Fits at {}", context(number(&memory["context"])));
     let (color, title) = match text(&memory["verdict"]) {
+        "fits" if reduced && !across => (GREEN, at),
+        "ram" if reduced && !across => (WARN, at),
         "fits" if across => (GREEN, format!("Fits across {count} GPUs")),
         "ram" if across => (WARN, format!("Fits across {count} GPUs")),
         "no" => return ("Doesn't fit".into(), "Doesn't fit".into(), RED),
@@ -232,6 +237,7 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
     }
     let can = plan["memory"].is_object();
     let word = match color {
+        _ if plan["reduced"].is_object() && title.starts_with("Fits at ") => title.as_str(),
         GREEN if title.starts_with("Fits across ") => "Across GPUs",
         RED if single => "Too large on one",
         GREEN => "Fits on GPU",
@@ -717,6 +723,22 @@ mod tests {
         );
         assert_eq!(paused_word(159., 1000.), "Paused at 15%");
         assert_eq!(paused_word(1500000., 0.), "Paused, 1.5 MB here");
+    }
+
+    #[test]
+    fn a_shortened_recommended_setup_says_the_context_it_fits_at() {
+        let plan = json!({"entry":{"gpu":"0"},"reduced":{"from":65536},
+            "memory":{"verdict":"fits","context":53248,"cards":[{"visible":0}]}});
+        let (_, title, color) = fit_description(&plan);
+        assert_eq!((title.as_str(), color), ("Fits at 52K", GREEN));
+        let mut ram = plan.clone();
+        ram["memory"]["verdict"] = json!("ram");
+        assert_eq!(fit_description(&ram).1, "Fits at 52K");
+        assert_eq!(fit_description(&ram).2, WARN);
+        // a plan that was not shortened keeps its words
+        let mut whole = plan.clone();
+        whole["reduced"] = json!(null);
+        assert_ne!(fit_description(&whole).1, "Fits at 52K");
     }
 
     #[test]

@@ -583,6 +583,9 @@ impl Desktop {
         } else {
             format!("{size} with {} KV", text(&m["kv"]))
         });
+        if a["reduced"].is_object() {
+            how.push(format!("shortened from {} to fit with a margin", context(number(&a["reduced"]["from"]))));
+        }
         if a["from"] == "stub" {
             how.push("planned from the pack's header before it is downloaded".into())
         }

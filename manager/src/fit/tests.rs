@@ -553,7 +553,7 @@ async fn only_an_engine_confirmed_multi_gpu_plan_replaces_a_rejection() {
     let devices = ["0".to_owned(), "2".to_owned()];
     let entry = json!({"gpu":"0","kv":"int8"});
     let no = json!({"memory":{"verdict":"no"}});
-    let split = choose_plan(entry.clone(), &devices, async |e| {
+    let split = choose_plan(entry.clone(), &devices, false, async |e| {
         if e["gpu-mode"].is_null() {
             return Ok(no.clone());
         }
@@ -568,7 +568,7 @@ async fn only_an_engine_confirmed_multi_gpu_plan_replaces_a_rejection() {
     assert_eq!(split["entry"], json!({"gpu":"0,2","gpu-mode":"split","kv":"int8","max-context":65536}));
     assert_eq!(split["memory"]["context"], 65536);
 
-    let peer = choose_plan(entry.clone(), &devices, async |e| {
+    let peer = choose_plan(entry.clone(), &devices, false, async |e| {
         Ok(match e["gpu-mode"].as_str() {
             Some("split") => json!({"error":"split is unsupported"}),
             Some("peer") => json!({"memory":{"verdict":"ram","cards":[{},{}]}}),
@@ -579,7 +579,7 @@ async fn only_an_engine_confirmed_multi_gpu_plan_replaces_a_rejection() {
     .unwrap();
     assert_eq!(peer["entry"]["gpu-mode"], "peer");
     for cards in [&devices[..], &devices[..1], &[]] {
-        let result = choose_plan(entry.clone(), cards, async |e| {
+        let result = choose_plan(entry.clone(), cards, false, async |e| {
             if !e["gpu-mode"].is_null() {
                 assert_eq!(cards.len(), 2);
                 return Ok(json!({"error":"mode unsupported"}));
@@ -591,7 +591,7 @@ async fn only_an_engine_confirmed_multi_gpu_plan_replaces_a_rejection() {
         assert_eq!(result["entry"], entry);
         assert_eq!(result["memory"]["verdict"], "no");
     }
-    choose_plan(entry, &devices, async |e| {
+    choose_plan(entry, &devices, false, async |e| {
         assert_eq!(e["gpu"], "0");
         Ok(json!({"memory":{"verdict":"fits"}}))
     })
@@ -602,7 +602,7 @@ async fn only_an_engine_confirmed_multi_gpu_plan_replaces_a_rejection() {
 #[tokio::test]
 async fn a_failed_context_increase_keeps_the_working_split() {
     for limit in [131072, 1048576] {
-        let result = choose_plan(json!({}), &["0".into(), "1".into()], async |e| {
+        let result = choose_plan(json!({}), &["0".into(), "1".into()], false, async |e| {
             if e["gpu-mode"].is_null() {
                 return Ok(json!({"memory":{"verdict":"no"}}));
             }
@@ -619,4 +619,53 @@ async fn a_failed_context_increase_keeps_the_working_split() {
         assert_eq!(result["memory"]["context"], 8192);
         assert_eq!(result["entry"]["gpu-mode"], "split");
     }
+}
+
+fn card(free: u64, used: u64, reserve: u64) -> Value {
+    json!({"role":"main","free":free * 1048576,"used":used * 1048576,"reserve":reserve * 1048576})
+}
+
+#[tokio::test]
+async fn a_recommended_setup_that_misses_is_planned_at_the_context_that_fits() {
+    let entry = json!({"gpu":"0","kv":"fp16","max-context":65536});
+    let devices = ["0".to_owned()];
+    // the engine's numbers: fp16 fits 52K once the margin is kept, fp8 fits more
+    let plan = |e: Value| {
+        let context = e["max-context"].as_u64().unwrap();
+        let reserve = e["vram-reserve-mib"].as_u64().unwrap_or(0);
+        let kv = e["kv"].as_str().unwrap().to_owned();
+        let needs = if kv == "fp16" { context / 16 } else { context / 40 };
+        let verdict = if 8000 + needs + reserve + 1024 <= 12288 { "fits" } else { "no" };
+        json!({"memory":{"verdict":verdict,"kv":kv,"context":context,"cards":[card(12288, 8000 + needs, reserve + 1024)],
+            "largest_context":{"fp16":{"fits":(12288 - 9024 - reserve) * 16},"fp8":{"fits":(12288 - 9024 - reserve) * 40}}}})
+    };
+    let result = choose_plan(entry.clone(), &devices, true, async |e| Ok(plan(e))).await.unwrap();
+    assert_eq!(result["memory"]["verdict"], "fits");
+    assert!(result["entry"]["max-context"].as_u64().unwrap() < 65536);
+    assert_eq!(result["entry"]["kv"], "fp16", "the same KV format first");
+    assert_eq!(result["entry"]["vram-reserve-mib"], 1024 + MARGIN_MIB, "the engine's reserve and the margin");
+    assert_eq!(result["reduced"]["from"], 65536);
+    // not recommended: the verdict stays what the engine said
+    let plain = choose_plan(entry.clone(), &devices, false, async |e| Ok(plan(e))).await.unwrap();
+    assert_eq!(plain["memory"]["verdict"], "no");
+    assert!(plain["reduced"].is_null());
+    // a setup with room is left as it is
+    let roomy = choose_plan(json!({"gpu":"0","kv":"fp16","max-context":8192}), &devices, true, async |e| Ok(plan(e)))
+        .await
+        .unwrap();
+    assert!(roomy["reduced"].is_null());
+    assert!(roomy["entry"]["vram-reserve-mib"].is_null());
+    // the same KV format has no room worth offering: the smaller format takes over
+    let squeezed = choose_plan(entry, &devices, true, async |e| {
+        let mut p = plan(e);
+        p["memory"]["largest_context"]["fp16"]["fits"] = json!(2048);
+        if p["memory"]["kv"] == "fp16" {
+            p["memory"]["verdict"] = json!("no");
+        }
+        Ok(p)
+    })
+    .await
+    .unwrap();
+    assert_eq!(squeezed["entry"]["kv"], "fp8");
+    assert_eq!(squeezed["reduced"]["kv"], true);
 }

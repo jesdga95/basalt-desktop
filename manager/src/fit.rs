@@ -695,9 +695,91 @@ fn configured(mut entry: Value) -> Value {
     entry
 }
 
-/// Plan a row, trying multiple cards only after the single-card setup was rejected.
-/// Configured entries and explicit previews have no alternate cards.
-async fn choose_plan<Fut>(entry: Value, devices: &[String], measure: impl Fn(Value) -> Fut) -> Result<Value, String>
+/// How much of a card a recommended setup leaves free beyond the engine's own reserve, so a desktop session or another
+/// program holding a few hundred MiB does not tip a setup that fits on the edge into "does not fit".
+const MARGIN_MIB: u64 = 384;
+/// The shortest context worth offering in place of a recommended one that misses.
+const FLOOR_CONTEXT: u64 = 8192;
+
+/// The plan says the model starts: it fits the cards, or fits with its experts in RAM, and the engine found no error.
+fn starts(plan: &Value) -> bool {
+    matches!(plan["memory"]["verdict"].as_str(), Some("fits" | "ram"))
+        && plan["error"].as_str().unwrap_or("").is_empty()
+}
+
+/// The room the tightest card has left, in MiB, beyond the engine's reserve, when the plan names it.
+fn slack_mib(plan: &Value) -> Option<f64> {
+    let cards = plan["memory"]["cards"].as_array()?;
+    let room = |c: &Value| {
+        let n = |k: &str| c[k].as_f64();
+        Some((n("free")? - n("used")? - n("reserve").unwrap_or(0.)) / 1048576.)
+    };
+    cards.iter().filter_map(room).reduce(f64::min)
+}
+
+/// A recommended setup that misses the cards, or fits within a few hundred MiB of their edge, is planned again with
+/// the margin and the longest context that fits it (or the smaller KV format when the same one has no room), and
+/// carries `reduced` with the context it was recommended at. None when nothing shorter than the floor fits.
+async fn within_margin<Fut>(
+    entry: &Value,
+    first: &Value,
+    candidate: &impl Fn(Value) -> Fut,
+) -> Result<Option<Value>, String>
+where
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let tight = starts(first) && slack_mib(first).is_some_and(|m| m < MARGIN_MIB as f64);
+    if (starts(first) && !tight) || !first["memory"].is_object() {
+        return Ok(None);
+    }
+    let reserve = first["memory"]["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["reserve"].as_f64())
+        .fold(0., f64::max);
+    let reserve = entry["vram-reserve-mib"].as_f64().unwrap_or((reserve / 1048576.).ceil()) as u64 + MARGIN_MIB;
+    let mut kept = entry.clone();
+    kept["vram-reserve-mib"] = json!(reserve);
+    let at = candidate(kept.clone()).await?;
+    if starts(&at) {
+        return Ok(Some(at));
+    }
+    let asked = entry["max-context"].as_u64().or(first["memory"]["context"].as_u64()).unwrap_or(0);
+    let kv = at["memory"]["kv"].as_str().or(entry["kv"].as_str()).unwrap_or_default();
+    let fits = |kv: &str| at["memory"]["largest_context"][kv]["fits"].as_u64().unwrap_or(0).min(asked);
+    let pick = if fits(kv) >= FLOOR_CONTEXT {
+        Some((kv.to_owned(), fits(kv)))
+    } else {
+        at["memory"]["largest_context"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| (k.clone(), fits(k)))
+            .filter(|(_, n)| *n >= FLOOR_CONTEXT)
+            .max_by_key(|(_, n)| *n)
+    };
+    let Some((kv, context)) = pick else { return Ok(None) };
+    let mut shorter = kept;
+    shorter["max-context"] = json!(context);
+    shorter["kv"] = json!(kv);
+    let result = candidate(shorter).await?;
+    Ok(starts(&result).then(|| {
+        let mut r = result;
+        r["reduced"] = json!({"from": asked, "kv": kv != entry["kv"].as_str().unwrap_or(&kv)});
+        r
+    }))
+}
+
+/// Plan a row. A recommended setup that misses or sits on the edge is shortened to what fits with a margin. Multiple
+/// cards are tried only after the single-card setup was rejected. Configured entries and explicit previews have no
+/// alternate cards.
+async fn choose_plan<Fut>(
+    entry: Value,
+    devices: &[String],
+    recommended: bool,
+    measure: impl Fn(Value) -> Fut,
+) -> Result<Value, String>
 where
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
@@ -721,8 +803,16 @@ where
         result["entry"] = e;
         Ok::<_, String>(result)
     };
-    let single = candidate(entry.clone()).await?;
-    if single["memory"]["verdict"] != "no" || devices.len() < 2 || !entry["gpu-mode"].is_null() {
+    let mut single = candidate(entry.clone()).await?;
+    if recommended {
+        if let Some(shorter) = within_margin(&entry, &single, &candidate).await? {
+            single = shorter;
+        }
+    }
+    if devices.len() < 2 || !entry["gpu-mode"].is_null() {
+        return Ok(single);
+    }
+    if single["memory"]["verdict"] != "no" {
         return Ok(single);
     }
     for mode in ["split", "peer"] {
@@ -730,10 +820,7 @@ where
         multi["gpu"] = json!(devices.join(","));
         multi["gpu-mode"] = json!(mode);
         let result = candidate(multi).await?;
-        if matches!(result["memory"]["verdict"].as_str(), Some("fits" | "ram"))
-            && result["memory"]["cards"].as_array().is_some_and(|cards| cards.len() >= 2)
-            && result["error"].as_str().unwrap_or_default().is_empty()
-        {
+        if starts(&result) && result["memory"]["cards"].as_array().is_some_and(|cards| cards.len() >= 2) {
             return Ok(result);
         }
     }
@@ -770,14 +857,14 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     let urgency = if b.background { Urgency::Background } else { Urgency::Now };
     let cards = cards_now(&app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
-    let mut v = choose_plan(entry.clone(), &devices, |e| {
+    let mut v = choose_plan(entry.clone(), &devices, setup, |e| {
         let (bin, libs, pack, cards) = (&bin, libs.as_deref(), &pack, &cards);
         async move { plan(bin, libs, pack, &e, cards, urgency, fresh).await }
     })
     .await
     .map_err(fail)?;
     cards.check_session(&cards_now(&app)).map_err(fail)?;
-    v["setup"] = json!(setup && entry == v["entry"]);
+    v["setup"] = json!(setup && (entry == v["entry"] || v["reduced"].is_object()));
     v["from"] = json!(from);
     Ok(Json(v))
 }
