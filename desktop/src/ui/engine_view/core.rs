@@ -1,6 +1,6 @@
 use super::*;
 
-const SIZE: f32 = 66.;
+const SIZE: f32 = 44.;
 const OFF: u32 = 0x676a70;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -53,6 +53,21 @@ impl Power {
         }
     }
 
+    /// The words under the mark: the engine's state, or its model count while running.
+    pub(super) fn caption_word(self) -> &'static str {
+        match self {
+            Self::Running => "Running",
+            Self::Starting => "Starting",
+            Self::Stopping => "Stopping",
+            Self::Unknown => "Checking",
+            Self::Stopped | Self::Failed => "Start",
+        }
+    }
+
+    pub(super) fn caption(self, s: &State, cx: &Cx) -> Div {
+        if self == Self::Running { models::controls(s, cx) } else { caption(self.caption_word()) }
+    }
+
     pub(super) fn button(self, s: &State, cx: &Cx) -> Stateful<Div> {
         let (tip, op) = self.action(s);
         let face = div()
@@ -90,6 +105,16 @@ impl Power {
             _ => 0.,
         }
     }
+}
+
+/// Uppercase caption with the mockup's .09em tracking, made of hair spaces since text has no letter spacing.
+pub(super) fn caption_text(word: &str) -> Div {
+    let spaced: Vec<String> = word.to_uppercase().chars().map(String::from).collect();
+    label(spaced.join("\u{200a}"), 11., DIM).line_height(px(14.)).font_family("BasaltMedium")
+}
+
+pub(super) fn caption(word: &str) -> Div {
+    row().flex_none().pt(px(3.)).h(px(17.)).child(caption_text(word))
 }
 
 struct Motion {
@@ -173,6 +198,14 @@ fn mark(power: Power) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::{Instant, Motion, Power, light};
+    #[test]
+    fn captions_follow_the_engine_state() {
+        assert_eq!(Power::Stopped.caption_word(), "Start");
+        assert_eq!(Power::Failed.caption_word(), "Start");
+        assert_eq!(Power::Starting.caption_word(), "Starting");
+        assert_eq!(Power::Stopping.caption_word(), "Stopping");
+        assert_eq!(Power::Unknown.caption_word(), "Checking");
+    }
     #[test]
     fn cells_fill_from_the_center_and_empty_in_reverse() {
         for i in 0..7 {

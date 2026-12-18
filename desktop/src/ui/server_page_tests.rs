@@ -374,7 +374,7 @@ fn engine_core_stays_in_the_header_and_drives_the_same_tab(cx: &mut TestAppConte
             });
             win.run_until_parked();
             let core = win.debug_bounds("engine-core").unwrap();
-            assert_eq!(core.size, size(px(66.), px(66.)));
+            assert_eq!(core.size, size(px(44.), px(44.)));
             assert!(core.left() >= win.debug_bounds("page-title").unwrap().right());
             assert!(core.bottom() < win.debug_bounds("tab-Overview").unwrap().top());
             win.simulate_click(core.center(), Default::default());

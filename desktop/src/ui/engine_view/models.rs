@@ -185,23 +185,38 @@ fn operation(cx: &Cx, index: usize, id: &str, op: &'static str, title: &'static 
     })
 }
 
+/// Caption words for a running engine: how many models it holds.
+pub(super) fn models_caption(count: usize) -> String {
+    match count {
+        0 => "No models".into(),
+        1 => "1 model".into(),
+        n => format!("{n} models"),
+    }
+}
+
+/// The action keys a model row offers, by its status.
+pub(super) fn row_actions(status: &str) -> &'static [&'static str] {
+    match status {
+        "Loaded" => &["sleep", "unload"],
+        "Sleeping" => &["wake", "unload"],
+        "Unloaded" | "Failed" => &["load"],
+        _ => &[],
+    }
+}
+
+/// The caption under the running mark: "N MODELS" with a dropdown listing every model and its actions.
 pub(super) fn controls(s: &State, cx: &Cx) -> Div {
-    let count = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).count();
     let open = s.modal.as_deref() == Some("engine-model-menu");
     if !open && !s.frame.is_object() {
-        return row();
+        return super::core::caption("Running");
     }
-    if !open && count == 0 && s.model().is_empty() {
-        return row().child(operation(cx, 0, "", "load", "Load model"));
-    }
-    let word = if count <= 1 { "1 model".to_owned() } else { format!("{count} models") };
+    let count = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).count();
+    let count = if count == 0 && !s.model().is_empty() { 1 } else { count };
     let trigger = row()
-        .gap(px(8.))
-        .px(px(8.))
-        .h(px(34.))
-        .rounded(px(6.))
-        .hover(|d| d.bg(rgb(HOVER)))
-        .child(label(word, 13., 0xc7c9ce))
+        .gap(px(5.))
+        .pt(px(3.))
+        .h(px(17.))
+        .child(super::core::caption_text(&models_caption(count)))
         .child(fields_view::chevron());
     let trigger = overlays::menu_trigger(cx, "engine-model-toggle", trigger, open, |s| {
         s.modal = Some("engine-model-menu".into())
@@ -222,23 +237,44 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
             let op = |key, title| operation(cx, i, &m.id, key, title);
             let name = if m.id.is_empty() { m.name } else { m.id.clone() };
             let line = row().flex_none().py(px(5.)).pl(px(4.)).gap(px(4.)).child(copy_name(cx, i, name));
-            match m.status {
-                "Loaded" | "Sleeping" => line
-                    .child(if m.status == "Sleeping" { op("wake", "Wake") } else { op("sleep", "Sleep") })
-                    .child(op("unload", "Unload")),
-                "Unloaded" | "Failed" => line.child(op("load", "Load")),
-                _ => line.child(label(m.status, 13., SOFT).mr(px(8.))),
+            let actions = row_actions(m.status);
+            if actions.is_empty() {
+                return line.child(label(m.status, 13., SOFT).mr(px(8.)));
             }
+            actions.iter().fold(line, |line, key| {
+                let title = match *key {
+                    "sleep" => "Sleep",
+                    "wake" => "Wake",
+                    "unload" => "Unload",
+                    _ => "Load",
+                };
+                line.child(op(key, title))
+            })
         }));
     let menu = overlays::popover(div().child(items), cx).w(px(344.)).measure("engine-model-menu", cx);
-    root.child(div().absolute().top(px(40.)).right_0().child(deferred(
+    root.child(div().absolute().top(px(31.)).right_0().child(deferred(
         anchored().anchor(Corner::TopRight).snap_to_window_with_margin(Edges::all(px(8.))).child(menu),
     )))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Power, State, json, rows_for};
+    use super::{Power, State, json, models_caption, row_actions, rows_for};
+
+    #[test]
+    fn caption_counts_models() {
+        assert_eq!(models_caption(0), "No models");
+        assert_eq!(models_caption(1), "1 model");
+        assert_eq!(models_caption(2), "2 models");
+    }
+    #[test]
+    fn menu_rows_offer_actions_by_model_state() {
+        assert_eq!(row_actions("Loaded"), ["sleep", "unload"]);
+        assert_eq!(row_actions("Sleeping"), ["wake", "unload"]);
+        assert_eq!(row_actions("Unloaded"), ["load"]);
+        assert_eq!(row_actions("Failed"), ["load"]);
+        assert!(row_actions("Loading").is_empty());
+    }
 
     #[test]
     fn configured_models_and_live_models_are_separate_from_the_heading() {

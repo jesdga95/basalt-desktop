@@ -123,7 +123,7 @@ fn page_action(cx: &Cx, id: impl Into<SharedString>, face: Div, f: impl Fn(&mut 
     action(cx, id.clone(), div().flex_none().child(face).measure(id, cx), f)
 }
 
-pub(super) fn header(s: &State, width: f32, cx: &Cx) -> (String, Div, Div) {
+pub(super) fn header(s: &State, _width: f32, cx: &Cx) -> (String, Div, Div) {
     let power = Power::read(s);
     let (status, color) = power.status();
     let version = text(&s.engine["active"]);
@@ -138,18 +138,14 @@ pub(super) fn header(s: &State, width: f32, cx: &Cx) -> (String, Div, Div) {
             ))
         },
     );
-    let compact = width < 420.;
-    let meta = if compact && power == Power::Running {
-        col().child(meta).child(row().child(models::controls(s, cx)))
-    } else {
-        meta
-    };
-    let tools = row()
+    let tools = col()
         .flex_none()
-        .gap(px(18.))
+        .w(px(84.))
+        .items_center()
+        .gap(px(5.))
         .measure("engine-actions", cx)
-        .when(!compact && power == Power::Running, |d| d.child(models::controls(s, cx)))
-        .child(power.button(s, cx));
+        .child(power.button(s, cx))
+        .child(power.caption(s, cx));
     ("Basalt Engine".into(), meta, tools)
 }
 
