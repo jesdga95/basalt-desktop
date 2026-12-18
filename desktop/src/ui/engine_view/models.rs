@@ -88,7 +88,11 @@ fn rows_for(s: &State, power: Power) -> Vec<Model> {
             if id.is_empty() {
                 continue;
             }
-            rows.push(Model { id: id.into(), name: display_name(s, id, ""), status: model_status(m) });
+            let status = match model_status(m) {
+                "Unloaded" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
+                status => status,
+            };
+            rows.push(Model { id: id.into(), name: display_name(s, id, ""), status });
         }
         if rows.is_empty() && !s.model().is_empty() {
             rows.push(Model {
@@ -157,13 +161,12 @@ pub(in super::super) struct ModelCopied {
 }
 impl Global for ModelCopied {}
 
-fn copy_name(cx: &Cx, index: usize, name: String) -> Stateful<Div> {
-    let copied = cx.try_global::<ModelCopied>().is_some_and(|c| c.id.as_deref() == Some(name.as_str()));
+fn copy_name(cx: &Cx, index: usize, name: String, value: String) -> Stateful<Div> {
+    let copied = cx.try_global::<ModelCopied>().is_some_and(|c| c.id.as_deref() == Some(value.as_str()));
     let badge = icon(if copied { "check" } else { "copy" })
         .size(px(13.))
         .text_color(rgb(if copied { GREEN } else { DIM }))
         .when(!copied, |d| d.opacity(0.).group_hover("engine-model-copy", |d| d.opacity(1.)));
-    let value = name.clone();
     row()
         .group("engine-model-copy")
         .flex_1()
@@ -185,7 +188,7 @@ fn copy_name(cx: &Cx, index: usize, name: String) -> Stateful<Div> {
         .measure(format!("engine-copy-{index}"), cx)
         .id(("engine-copy", index))
         .cursor_pointer()
-        .tooltip(|_, cx| cx.new(|_| Tip("Copy model name".into())).into())
+        .tooltip(|_, cx| cx.new(|_| Tip("Copy the name the API uses".into())).into())
         .on_click(cx.listener(move |_, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
             let delay = cx.background_executor().timer(std::time::Duration::from_millis(1500));
@@ -208,9 +211,12 @@ fn operation(cx: &Cx, index: usize, id: &str, op: &'static str, title: &'static 
     let key = if index == 0 { format!("engine-{op}") } else { format!("engine-{op}-{index}") };
     let target = (!id.is_empty()).then(|| id.to_owned());
     let face = label(title, 13., INK).px(px(9.)).line_height(px(32.)).rounded(px(6.)).hover(|d| d.bg(rgb(0x303135)));
-    page_action(cx, key, face, move |s| {
-        s.modal = None;
-        s.ask_engine_for(op, target.as_deref());
+    page_action(cx, key, face, move |s| match (op, target.as_deref()) {
+        ("load", Some(id)) => s.load_model(id),
+        _ => {
+            s.modal = None;
+            s.ask_engine_for(op, target.as_deref());
+        }
     })
 }
 
@@ -241,12 +247,11 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
     }
     let count = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).count();
     let count = if count == 0 && !s.model().is_empty() { 1 } else { count };
-    let trigger = row()
-        .gap(px(5.))
-        .pt(px(3.))
-        .h(px(17.))
-        .child(super::core::caption_text(&models_caption(count)))
-        .child(fields_view::chevron());
+    let loading =
+        list(&s.frame["models"]).iter().any(|m| model_status(m) == "Loading") || !s.loading_model().is_empty();
+    let word = if loading { "Loading".to_owned() } else { models_caption(count) };
+    let trigger =
+        row().gap(px(5.)).pt(px(3.)).h(px(17.)).child(super::core::caption_text(&word)).child(fields_view::chevron());
     let trigger = overlays::menu_trigger(cx, "engine-model-toggle", trigger, open, |s| {
         s.modal = Some("engine-model-menu".into())
     })
@@ -264,11 +269,23 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
         .when(models.is_empty(), |d| d.child(fact("No model loaded", SOFT).p(px(10.))))
         .children(models.into_iter().enumerate().map(|(i, m)| {
             let op = |key, title| operation(cx, i, &m.id, key, title);
-            let name = if m.id.is_empty() { m.name } else { m.id.clone() };
-            let line = row().flex_none().py(px(5.)).pl(px(4.)).gap(px(4.)).child(copy_name(cx, i, name));
+            let value = if m.id.is_empty() { m.name.clone() } else { m.id.clone() };
+            let color = status_color(m.status);
+            let hex = div().flex_none().ml(px(6.)).child(if m.status == "Loading" {
+                steps::pulsing_hexagon(color, 10., 11.)
+            } else {
+                steps::status_hexagon(color).into_any_element()
+            });
+            let line = row().flex_none().py(px(5.)).pl(px(4.)).gap(px(4.)).items_center().child(hex).child(copy_name(
+                cx,
+                i,
+                m.name.clone(),
+                value,
+            ));
             let actions = row_actions(m.status);
             if actions.is_empty() {
-                return line.child(label(m.status, 13., SOFT).mr(px(8.)));
+                let word = if m.status == "Loading" { "Loading…" } else { m.status };
+                return line.child(label(word, 13., color).mr(px(8.)));
             }
             actions.iter().fold(line, |line, key| {
                 let title = match *key {

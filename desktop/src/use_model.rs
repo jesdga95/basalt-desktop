@@ -1,0 +1,254 @@
+//! "Use this model": make a pack the model that runs. It is added to the config when it is not there, then the engine
+//! starts with it (or loads it, when the engine runs), and the app moves to a new chat with it.
+use crate::state::*;
+use serde_json::{Value as V, json};
+
+const WANT: &str = "want-model";
+const CHOSEN: &str = "chosen-model";
+const LOADING: &str = "loading-model";
+
+/// The alias of the model a list of models holds, whatever its case.
+fn find<'a>(models: &'a [V], alias: &str) -> Option<&'a V> {
+    models.iter().find(|m| text(&m["id"]).eq_ignore_ascii_case(alias))
+}
+
+impl State {
+    /// The config entry that holds the pack at `path`: its alias.
+    pub fn alias_for_pack(&self, path: &str) -> Option<String> {
+        let cfg = crate::entry::config(text(&self.config["text"])).ok()?;
+        list(&cfg["models"])
+            .iter()
+            .find(|m| {
+                let at = text(&m["model"]);
+                !at.is_empty() && (at == path || (!at.starts_with('/') && path.ends_with(at.trim_start_matches("./"))))
+            })
+            .map(|m| text(&m["alias"]).to_owned())
+            .filter(|a| !a.is_empty())
+    }
+    /// The model the person last chose: "Use this model", a load from the models list, or the chat's own choice.
+    pub fn chosen_model(&self) -> Option<&str> {
+        self.cache.get(CHOSEN).and_then(V::as_str).filter(|a| self.in_config(a))
+    }
+    fn in_config(&self, alias: &str) -> bool {
+        crate::entry::config(text(&self.config["text"]))
+            .is_ok_and(|cfg| list(&cfg["models"]).iter().any(|m| text(&m["alias"]).eq_ignore_ascii_case(alias)))
+    }
+    pub fn choose_model(&mut self, alias: &str) {
+        self.cache.insert(CHOSEN.into(), json!(alias));
+    }
+    /// The model the models list shows as loading: asked for, and not yet reported by the engine.
+    pub fn loading_model(&self) -> &str {
+        text(self.data(LOADING))
+    }
+    /// A load asked from the models list: the row says "Loading" at once, not when the engine's next report comes.
+    pub fn load_model(&mut self, alias: &str) {
+        self.choose_model(alias);
+        if self.model_action_available("load", alias) {
+            self.cache.insert(LOADING.into(), json!(alias));
+        }
+        self.ask_engine_for("load", Some(alias));
+    }
+    /// Use the pack: add it to the config if needed, then start it.
+    pub fn use_pack(&mut self, pack: &V) {
+        let path = text(&pack["path"]).to_owned();
+        if let Some(alias) = self.alias_for_pack(&path) {
+            self.start_model(&alias, text(&pack["name"]));
+            return;
+        }
+        let source = text(&self.config["text"]).to_owned();
+        if source.is_empty() {
+            self.error = "Could not read the current config. Open Settings to check it.".into();
+            return;
+        }
+        let draft = match self.new_pack_draft(&source, pack) {
+            Ok(d) => d,
+            Err(e) => {
+                self.error = e;
+                return;
+            }
+        };
+        let Some(alias) = crate::entry::config(&draft).ok().and_then(|cfg| {
+            list(&cfg["models"]).iter().find(|m| m["model"] == path).map(|m| text(&m["alias"]).to_owned())
+        }) else {
+            self.error = "The pack could not be added.".into();
+            return;
+        };
+        let name = text(&pack["name"]).to_owned();
+        self.call("manager:request", json!(["PUT","/m/v1/config",{"text":draft}]), move |s, _| {
+            s.config_written(draft);
+            s.refresh_config();
+            s.inventory();
+            s.start_model(&alias, &name);
+        });
+    }
+    /// Make `alias` the model that runs: start the engine with it, or load it into the running engine, or restart
+    /// the engine when it was started before this model was in its config.
+    pub fn start_model(&mut self, alias: &str, name: &str) {
+        if self.switching() {
+            return;
+        }
+        self.choose_model(alias);
+        self.cache.insert(WANT.into(), json!(alias));
+        self.cache.remove("want-sent");
+        self.cache.remove("want-started");
+        if self.server["state"] == "running"
+            && let Some(models) = self.frame["models"].as_array()
+            && !models.is_empty()
+            && find(models, alias).is_none()
+        {
+            let name = if name.is_empty() { alias } else { name };
+            self.cache.insert(
+                "engine-confirm".into(),
+                json!({"op":"restart","name":name,"model":self.model(),"target":null,"state":self.server["state"]}),
+            );
+            self.modal = Some("engine-confirm".into());
+            return;
+        }
+        self.drive_model();
+    }
+    /// What the engine confirmation does for a restart: stop it, and start again with the chosen model.
+    pub(crate) fn restart_for_model(&mut self) {
+        self.cache.insert("want-started".into(), json!(false));
+        self.server_op_for("stop", None);
+    }
+    /// Move the chosen model along, one step per engine report: start the engine, load the model, then open a chat.
+    pub fn drive_model(&mut self) {
+        let loading = self.loading_model().to_owned();
+        if !loading.is_empty()
+            && find(list(&self.frame["models"]), &loading)
+                .is_none_or(|m| matches!(text(&m["status"]["value"]), "loaded" | "failed"))
+            && self.frame.is_object()
+        {
+            self.cache.remove(LOADING);
+        }
+        let Some(alias) = self.cache.get(WANT).and_then(V::as_str).map(str::to_owned) else { return };
+        if self.data("engine-busy") == true || self.switching() {
+            return;
+        }
+        match text(&self.server["state"]) {
+            "failed" => {
+                self.cache.remove(WANT);
+            }
+            "stopped" => match self.data("want-started").as_bool() {
+                // the engine ended after it was asked to start: the person sees why on the Engine page
+                Some(true) => {
+                    self.cache.remove(WANT);
+                }
+                _ => {
+                    self.cache.insert("want-started".into(), json!(true));
+                    self.server_op_for("start", None);
+                }
+            },
+            "running" if self.frame.is_object() => {
+                let models = list(&self.frame["models"]);
+                let Some(m) = find(models, &alias) else { return };
+                let id = text(&m["id"]).to_owned();
+                match text(&m["status"]["value"]) {
+                    "loaded" if m["asleep"] == true => self.ask_engine_for("wake", Some(&id)),
+                    "loaded" => {
+                        self.cache.remove(WANT);
+                        self.open_chat(String::new());
+                        self.chat.picked = id;
+                    }
+                    "unloaded" | "failed" if self.data("want-sent") != true => {
+                        self.cache.insert("want-sent".into(), json!(true));
+                        self.cache.insert(LOADING.into(), json!(id));
+                        self.ask_engine_for("load", Some(&id));
+                    }
+                    "failed" => {
+                        self.cache.remove(WANT);
+                        self.error = format!("{id} did not load. The engine log says why.");
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(models: V) -> State {
+        let mut s = State::default();
+        s.config = json!({"text":r#"{"models":[
+            {"alias":"qwen4","model":"/m/Qwen4.basalt"},
+            {"alias":"qwen3","model":"/m/Qwen3.basalt"}]}"#});
+        s.server = json!({"state":"running"});
+        s.frame = json!({"models":models});
+        s
+    }
+    fn posts(s: &State) -> Vec<V> {
+        s.outbox.iter().map(|q| q["args"].clone()).collect()
+    }
+
+    #[test]
+    fn a_pack_in_the_config_is_loaded_into_the_running_engine_and_opens_a_chat() {
+        let mut s = state(json!([
+            {"id":"qwen4","status":{"value":"loaded"}},
+            {"id":"qwen3","status":{"value":"unloaded"}}]));
+        s.use_pack(&json!({"path":"/m/Qwen3.basalt","name":"Qwen3.8 27B"}));
+        assert_eq!(posts(&s), [json!(["POST", "/v1/load", {"model":"qwen3"}])]);
+        assert_eq!(s.loading_model(), "qwen3");
+        // the engine says it is loading, then loaded
+        s.frame = json!({"models":[
+            {"id":"qwen4","status":{"value":"unloaded"}},
+            {"id":"qwen3","status":{"value":"loading"}}]});
+        s.cache.remove("engine-busy");
+        s.drive_model();
+        assert_eq!(s.loading_model(), "qwen3");
+        assert_eq!(s.outbox.len(), 1);
+        s.frame = json!({"models":[
+            {"id":"qwen4","status":{"value":"unloaded"}},
+            {"id":"qwen3","status":{"value":"loaded"}}]});
+        s.drive_model();
+        assert_eq!(s.loading_model(), "");
+        assert_eq!(s.chat.picked, "qwen3");
+        assert_eq!(s.chosen_model(), Some("qwen3"));
+        assert!(s.data("want-model").is_null());
+    }
+    #[test]
+    fn a_stopped_engine_starts_and_then_loads_the_chosen_model_not_the_first_entry() {
+        let mut s = state(json!([]));
+        s.server = json!({"state":"stopped"});
+        s.frame = V::Null;
+        s.use_pack(&json!({"path":"/m/Qwen3.basalt"}));
+        assert_eq!(posts(&s), [json!(["POST", "/m/v1/server/start"])]);
+        // the start mark does the same for the model that was chosen
+        let mut s = state(json!([]));
+        s.server = json!({"state":"stopped"});
+        s.frame = V::Null;
+        s.choose_model("qwen3");
+        s.ask_engine("start");
+        assert_eq!(s.data("want-model"), "qwen3");
+        assert_eq!(posts(&s), [json!(["POST", "/m/v1/server/start"])]);
+        s.cache.remove("engine-busy");
+        s.server = json!({"state":"running"});
+        s.frame = json!({"models":[
+            {"id":"qwen4","status":{"value":"loaded"}},
+            {"id":"qwen3","status":{"value":"unloaded"}}]});
+        s.drive_model();
+        assert_eq!(posts(&s)[1], json!(["POST", "/v1/load", {"model":"qwen3"}]));
+        // without a choice the start mark just starts
+        let mut s = state(json!([]));
+        s.server = json!({"state":"stopped"});
+        s.ask_engine("start");
+        assert!(s.data("want-model").is_null());
+    }
+    #[test]
+    fn a_model_the_running_engine_does_not_know_asks_for_a_restart() {
+        let mut s = state(json!([{"id":"qwen4","status":{"value":"loaded"}}]));
+        s.use_pack(&json!({"path":"/m/Qwen3.basalt","name":"Qwen3.8 27B"}));
+        assert!(s.outbox.is_empty());
+        assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
+        assert_eq!(s.data("engine-confirm")["op"], "restart");
+        s.confirm_engine();
+        assert_eq!(posts(&s), [json!(["POST", "/m/v1/server/stop"])]);
+        s.cache.remove("engine-busy");
+        s.server = json!({"state":"stopped"});
+        s.drive_model();
+        assert_eq!(posts(&s)[1], json!(["POST", "/m/v1/server/start"]));
+    }
+}

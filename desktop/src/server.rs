@@ -108,11 +108,18 @@ impl State {
                 return;
             }
         };
-        self.modal = None;
+        // a load started from the models list keeps its menu open to show the load
+        if op != "load" {
+            self.modal = None;
+        }
         self.cache.insert("engine-busy".into(), json!(true));
         self.request("manager:request", args, |s, r| {
             s.cache.remove("engine-busy");
             let power = s.cache.remove("engine-power");
+            if r.is_err() {
+                s.cache.remove("want-model");
+                s.cache.remove("loading-model");
+            }
             match r {
                 Ok(v) if power.is_some() && v["state"].is_string() => {
                     // A stream event can already have advanced beyond the start reply.
@@ -123,7 +130,11 @@ impl State {
                 Err(e) => s.error = e,
                 _ => {}
             }
-            s.get("/m/v1/server", |s, v| s.server = v);
+            s.drive_model();
+            s.get("/m/v1/server", |s, v| {
+                s.server = v;
+                s.drive_model();
+            });
         });
     }
     pub fn switch_version(&mut self, tag: &str) {

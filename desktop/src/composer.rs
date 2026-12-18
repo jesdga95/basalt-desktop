@@ -66,6 +66,7 @@ impl State {
     pub fn pick_model(&mut self, id: &str) {
         if !id.is_empty() && list(&self.frame["models"]).iter().any(|m| m["id"] == id) {
             self.chat.picked = id.into();
+            self.choose_model(id);
             self.modal = None;
             self.focus = Some("message");
             self.send_queued();

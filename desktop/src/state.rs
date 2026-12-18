@@ -229,6 +229,7 @@ impl State {
                     self.invalidate_fit(true);
                 }
                 self.history.record(&self.frame, chrono::Local::now().timestamp());
+                self.drive_model();
             }
             "hardware" => self.fit_hardware(v["data"].clone()),
             "server" => {
@@ -246,6 +247,7 @@ impl State {
                     self.invalidate_fit(!self.plans.waiting_frame);
                 }
                 self.send_queued();
+                self.drive_model();
             }
             "setup" => self.setup_update(v.clone()),
             "config" => {

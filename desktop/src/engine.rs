@@ -130,6 +130,10 @@ pub fn job_label(job: &V) -> String {
     .into()
 }
 impl State {
+    /// The Start buttons: the engine starts with the model that was chosen, when one was.
+    pub fn start_engine(&mut self) {
+        self.ask_engine("start")
+    }
     pub fn ask_engine(&mut self, op: &str) {
         self.ask_engine_for(op, None)
     }
@@ -141,6 +145,14 @@ impl State {
             && !self.model_action_available(op, id)
         {
             self.notice = "The model changed. Check its current state before continuing.".into();
+            return;
+        }
+        if op == "start"
+            && id.is_none()
+            && self.data("want-model").is_null()
+            && let Some(alias) = self.chosen_model().map(str::to_owned)
+        {
+            self.start_model(&alias, "");
             return;
         }
         if matches!(op, "stop" | "sleep" | "unload") {
@@ -155,7 +167,7 @@ impl State {
             self.server_op_for(op, id)
         }
     }
-    fn model_action_available(&self, op: &str, id: &str) -> bool {
+    pub(crate) fn model_action_available(&self, op: &str, id: &str) -> bool {
         self.server["state"] == "running"
             && !id.is_empty()
             && list(&self.frame["models"]).iter().any(|m| {
@@ -180,13 +192,17 @@ impl State {
         let id = target["target"].as_str();
         let valid = match id {
             Some(id) => self.model_action_available(op, id),
-            None => op == "stop" || target["model"] == self.model(),
+            None => matches!(op, "stop" | "restart") || target["model"] == self.model(),
         };
         if self.switching() || target["state"] != self.server["state"] || !valid {
             self.notice = "The engine changed. Check its current state before continuing.".into();
             return;
         }
-        self.server_op_for(op, id);
+        if op == "restart" {
+            self.restart_for_model();
+        } else {
+            self.server_op_for(op, id);
+        }
     }
     pub fn switching(&self) -> bool {
         self.engine["switching"] == true

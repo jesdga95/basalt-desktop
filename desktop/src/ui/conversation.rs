@@ -153,7 +153,8 @@ impl Desktop {
     }
     fn empty_chat(&self, cx: &Cx) -> Div {
         let s = &self.s;
-        let who = s.chat_model().split([' ', '_', '-']).next().filter(|v| !v.is_empty()).unwrap_or("the model");
+        let name = (!s.chat_model().is_empty()).then(|| engine_view::display_name(s, s.chat_model(), ""));
+        let who = name.as_deref().unwrap_or("the model");
         let start = s.configured() && s.server["state"] != "running" && s.server["state"] != "starting";
         col()
             .max_w(px(520.)).flex_none()
@@ -172,7 +173,7 @@ impl Desktop {
                     14.,
                     MUTED,
                 ).text_center().mt(px(22.)).mb(px(12.)))
-                .when(start, |d| d.child(row().justify_center().child(primary_button(cx, "Start the engine", |s| s.server_op("start")))))
+                .when(start, |d| d.child(row().justify_center().child(primary_button(cx, "Start the engine", State::start_engine))))
                 .when(!start && !s.model_coming(), |d| {
                     d.child(row().justify_center().child(primary_button(cx, "Open Models", |s| s.go(Page::Models))))
                 })
@@ -790,7 +791,7 @@ impl Desktop {
                 && !matches!(text(&s.server["state"]), "running" | "starting")
                 && s.data("engine-busy") != true
             {
-                body = body.child(button(cx, "Start the engine", |s| s.server_op("start")));
+                body = body.child(button(cx, "Start the engine", State::start_engine));
             }
             return body;
         }

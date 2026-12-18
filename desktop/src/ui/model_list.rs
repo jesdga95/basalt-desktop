@@ -503,10 +503,7 @@ impl Desktop {
                 ));
             } else if r.catalog.is_some() {
                 let pack = p.clone();
-                acts = acts.child(row_button(cx, i, "use", "use", "Use this model", move |s| {
-                    s.open_tab(ServerTab::Config);
-                    s.add_pack(&pack)
-                }));
+                acts = acts.child(row_button(cx, i, "use", "use", "Use this model", move |s| s.use_pack(&pack)));
             }
             if !id.is_empty() {
                 let model = id.to_owned();
