@@ -93,6 +93,18 @@ impl Turns {
         })
     }
 
+    /// A subagent's steps are already mirrored on the parent chat.
+    pub fn checkpoint(&self, app: &crate::app::App) -> Result<(), String> {
+        if let Some((parent, _)) = &self.follow {
+            return parent.checkpoint(app);
+        }
+        if let Some((_, id)) = &self.emit {
+            let session = app.session(id).ok_or("This chat was deleted.")?;
+            return app.save(&session);
+        }
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> Vec<Value> {
         self.v.lock().unwrap().clone()
     }

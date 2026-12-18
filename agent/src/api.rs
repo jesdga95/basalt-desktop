@@ -207,6 +207,7 @@ async fn change(State(app): S, Path(id): Path<String>, Json(b): Json<Change>) ->
 }
 
 async fn remove(State(app): S, Path(id): Path<String>) -> R {
+    let _registration = app.replies.lock().unwrap();
     let _guard = app.chat_io.lock().unwrap();
     if let Some(s) = app.sessions.lock().unwrap().remove(&id) {
         if let Some(c) = s.running.lock().unwrap().as_ref() {
@@ -283,6 +284,10 @@ async fn answer_now(State(app): S, Path(id): Path<String>) -> R {
 }
 
 async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
+    let mut registration = app.replies.lock().unwrap();
+    let replies =
+        registration.as_mut().ok_or_else(|| Bad(StatusCode::SERVICE_UNAVAILABLE, "Agent is closing".into()))?;
+    while replies.try_join_next().is_some() {}
     let s = session(&app, &id)?;
     if s.running.lock().unwrap().is_some() {
         return Err(Bad(StatusCode::CONFLICT, "a reply is already running in this chat".into()));
@@ -325,7 +330,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     *s.running.lock().unwrap() = Some(ctx.clone());
     status(&app, &s, true, false);
     let (a, s2) = (app.clone(), s.clone());
-    tokio::spawn(async move {
+    replies.spawn(async move {
         let started = std::time::Instant::now();
         let out = run(&ctx, &s2.turns, agent.as_ref(), true).await;
         // how long the question took, tool rounds included, on its last turn ("Worked for 9 s")
@@ -337,7 +342,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
         let _ = a.save(&s2);
         status(&a, &s2, false, out == Outcome::Stopped && ctx.cancel.is_cancelled());
         if out == Outcome::Done || out == Outcome::Capped {
-            name_chat(&a, &s2, &ep, &b.model).await;
+            tokio::spawn(async move { name_chat(&a, &s2, &ep, &b.model).await });
         }
     });
     Ok(Json(view_head(&app, &s)))

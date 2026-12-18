@@ -361,6 +361,10 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
                     turns.flush();
                 }))
                 .await;
+                if let Err(e) = turns.checkpoint(&ctx.app) {
+                    turns.edit(m, |t| t["error"] = json!(format!("Could not save this chat. {e}")));
+                    return Outcome::Stopped;
+                }
                 i = j;
             }
         }
@@ -376,6 +380,9 @@ async fn stream(
     agent: Option<&Agent>,
     sent: Vec<Value>,
 ) -> Result<Round, Fail> {
+    if ctx.cancel.is_cancelled() {
+        return Err(Fail::Aborted);
+    }
     let model = &ctx.model;
     let mut body = json!({
         "model": model.name, "messages": sent, "stream": true, "stream_options": {"include_usage": true},

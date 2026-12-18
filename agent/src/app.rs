@@ -38,6 +38,8 @@ pub struct App {
     pub chat_io: Mutex<()>,
     pub clients: Clients,
     pub events: broadcast::Sender<Value>,
+    /// Taken at shutdown so no more replies can start while commands are stopping.
+    pub replies: Mutex<Option<tokio::task::JoinSet<()>>>,
     pub sessions: Mutex<HashMap<String, Arc<Sess>>>,
     /// This computer's name, as the workspace prompt tells the model.
     pub name: String,
@@ -58,11 +60,26 @@ impl App {
             paths,
             clients: Clients::default(),
             events: broadcast::channel(4096).0,
+            replies: Mutex::new(Some(tokio::task::JoinSet::new())),
             sessions: Mutex::new(HashMap::new()),
             name,
             token,
             docs: tokio::sync::Mutex::new(()),
         }))
+    }
+
+    pub async fn shutdown(&self) {
+        let Some(mut replies) = self.replies.lock().unwrap().take() else { return };
+        for session in self.sessions.lock().unwrap().values() {
+            if let Some(ctx) = session.running.lock().unwrap().as_ref() {
+                ctx.stop();
+            }
+        }
+        // Allow the process groups their two-second grace period and the replies their final save.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            while replies.join_next().await.is_some() {}
+        })
+        .await;
     }
 
     pub fn session(&self, id: &str) -> Option<Arc<Sess>> {
@@ -160,6 +177,7 @@ impl App {
         if s.ephemeral {
             return Ok(());
         }
+        let _guard = self.chat_io.lock().unwrap();
         let turns = s.turns.snapshot();
         let named = *s.named.lock().unwrap();
         let mut title = s.title.lock().unwrap();
@@ -175,7 +193,6 @@ impl App {
             updated: 0,
         };
         drop(title);
-        let _guard = self.chat_io.lock().unwrap();
         // A cancelled reply or a pending title may finish after DELETE.
         if !self.session(&s.id).is_some_and(|active| std::ptr::eq(active.as_ref(), s)) {
             return Ok(());
