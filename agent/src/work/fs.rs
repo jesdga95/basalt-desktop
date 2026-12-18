@@ -290,14 +290,42 @@ pub fn plan_edit(root: &Path, rel_path: &str, old: Option<&str>, new: &str) -> R
 
 /// Write a planned edit, if the file is still as it was when planned.
 pub fn apply_edit(e: &Edit) -> Result<(), String> {
-    let now = std::fs::read_to_string(&e.path).ok();
+    let now = match std::fs::read_to_string(&e.path) {
+        Ok(text) => Some(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(format!("{}: {err}", e.rel)),
+    };
     if now != e.before {
         return Err(format!("{} changed since the edit was proposed: ask again", e.rel));
     }
     if let Some(dir) = e.path.parent() {
         std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", e.rel))?;
     }
-    basalt_common::util::write_atomic(&e.path, e.after.as_bytes())
+    write_project_file(e).map_err(|err| format!("{}: {err}", e.rel))
+}
+
+/// New files follow the workspace's normal creation policy. Replacements keep ordinary
+/// permissions even when the current umask is stricter than the original author's.
+fn write_project_file(e: &Edit) -> std::io::Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".basalt-");
+    #[cfg(unix)]
+    if e.before.is_none() {
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut tmp = builder.tempfile_in(e.path.parent().unwrap_or(Path::new(".")))?;
+    tmp.write_all(e.after.as_bytes())?;
+    #[cfg(unix)]
+    if e.before.is_some() {
+        let mode = e.path.metadata()?.permissions().mode() & 0o777;
+        tmp.as_file().set_permissions(std::fs::Permissions::from_mode(mode))?;
+    }
+    tmp.persist(&e.path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -400,6 +428,29 @@ mod tests {
         apply_edit(&e).unwrap();
         assert!(std::fs::read_to_string(d.path().join(f)).unwrap().contains("legend: bottom"));
         assert!(apply_edit(&e).unwrap_err().contains("changed since"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn project_writes_follow_umask_and_preserve_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = folder();
+        let path = d.path().join("tool");
+        let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o7777;
+        let regular = d.path().join("regular");
+        std::fs::write(&regular, "control").unwrap();
+        apply_edit(&plan_edit(d.path(), "tool", None, "initial").unwrap()).unwrap();
+        assert_eq!(mode(&path), mode(&regular));
+        for mask in [0o755, 0o664, 0o600] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mask)).unwrap();
+            apply_edit(&plan_edit(d.path(), "tool", None, "old").unwrap()).unwrap();
+            assert_eq!(mode(&path), mask);
+            apply_edit(&plan_edit(d.path(), "tool", Some("old"), "new").unwrap()).unwrap();
+            assert_eq!(mode(&path), mask);
+        }
+        let token = d.path().join("token");
+        basalt_common::util::write_private(&token, b"secret").unwrap();
+        assert_eq!(mode(&token), 0o600);
     }
 
     #[test]
