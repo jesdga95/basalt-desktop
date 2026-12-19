@@ -272,8 +272,10 @@ fn json_row(report: &Value, check: &Value) -> Option<(String, String, String)> {
         }
         "disk" if ok => {
             let d = &report["disk"];
-            let gib = d["free_bytes"].as_u64()? as f64 / (1u64 << 30) as f64;
-            Some(("Disk".into(), format!("{gib:.1} GiB free"), d["path"].as_str().unwrap_or("").into()))
+            // decimal GB, as the Models page and the footer count the same folder's space
+            let gb = d["free_bytes"].as_u64()? as f64 / 1e9;
+            let free = if gb >= 100. { format!("{gb:.0} GB free") } else { format!("{gb:.1} GB free") };
+            Some(("Disk for models".into(), free, d["path"].as_str().unwrap_or("").into()))
         }
         _ => None,
     }
@@ -712,7 +714,8 @@ mod tests {
         let l = parse_doctor_json(&report());
         assert_eq!(l.len(), 6, "one row per check, no verdict row");
         let disk = l.iter().find(|x| x.what.starts_with("disk")).unwrap();
-        assert_eq!((disk.level.as_str(), disk.value.as_str()), ("warn", "35.0 GiB free"));
+        assert_eq!((disk.level.as_str(), disk.value.as_str()), ("warn", "37.6 GB free"));
+        assert_eq!(disk.label, "Disk for models");
         assert_eq!(disk.fix, "A model pack is tens of GiB, so free space or choose another folder");
         assert_eq!(l.last().unwrap().level, "error");
         assert_eq!(l.last().unwrap().fix, "");

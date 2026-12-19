@@ -334,7 +334,7 @@ async fn stopping_ends_a_running_command_and_the_step_shows_it_stopped() {
     assert_eq!(task.await.unwrap(), Outcome::Stopped);
     assert!(t0.elapsed() < Duration::from_secs(5));
     let t = r.turns.snapshot();
-    assert_eq!(t[2]["note"], "stopped by you");
+    assert_eq!(t[2]["note"], "stopped");
     assert!(t[2]["output"].as_str().unwrap().contains("started"));
     assert!(t[2]["content"].as_str().unwrap().starts_with("stopped by the user"));
 }

@@ -175,7 +175,7 @@ pub fn summary(output: &str, exit: Option<i64>, timed_out: bool, stopped: bool) 
         (_, Some(f), _) => format!("{f} failed"),
         (Some(p), None, Some(0)) => format!("{p} passed"),
         (_, _, Some(c)) => format!("exit {c}"),
-        _ if stopped => "stopped by you".into(),
+        _ if stopped => "stopped".into(),
         _ if timed_out => "stopped at the time limit".into(),
         _ => "ended by a signal".into(),
     }
@@ -341,6 +341,6 @@ mod tests {
         assert_eq!(summary("all good", Some(0), false, false), "exit 0");
         assert_eq!(summary("nothing passed here", Some(3), false, false), "exit 3");
         assert_eq!(summary("", None, true, false), "stopped at the time limit");
-        assert_eq!(summary("", None, false, true), "stopped by you");
+        assert_eq!(summary("", None, false, true), "stopped");
     }
 }
