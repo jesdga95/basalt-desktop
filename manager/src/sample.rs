@@ -140,11 +140,19 @@ impl Sampler {
     /// Read the hardware now. The engine's processes are the ones started from `engines` (the Manager's engines
     /// folder), and the children of `engine_pid`. Blocking: nvidia-smi runs here.
     pub fn sample(&self, engines: &Path, engine_pid: Option<u32>, models: Option<&Path>) -> Hardware {
+        self.sample_with(engines, engine_pid, models, &nvidia_smi)
+    }
+
+    /// `sample` with the nvidia-smi runner given.
+    fn sample_with(
+        &self,
+        engines: &Path,
+        engine_pid: Option<u32>,
+        models: Option<&Path>,
+        smi: &dyn Fn(&[&str]) -> Option<String>,
+    ) -> Hardware {
         let mut problems = Vec::new();
-        let (gpus_csv, apps_csv) = (
-            nvidia_smi(&[GPU_QUERY, "--format=csv,noheader,nounits"]),
-            nvidia_smi(&["--query-compute-apps=pid,gpu_uuid,used_memory", "--format=csv,noheader,nounits"]),
-        );
+        let gpus_csv = smi(&[GPU_QUERY, "--format=csv,noheader,nounits"]);
         if gpus_csv.is_none() {
             problems.push("nvidia-smi did not run: no NVIDIA driver, or no NVIDIA GPU".into());
         }
@@ -161,12 +169,16 @@ impl Sampler {
         );
         let pids = engine_pids(&sys, engines, engine_pid);
         let engine_ram = resident_mib(&sys, &pids);
+        // With no engine process there is no VRAM to attribute, so the per-process query is not run.
+        let apps_csv = (!pids.is_empty())
+            .then(|| smi(&["--query-compute-apps=pid,gpu_uuid,used_memory", "--format=csv,noheader,nounits"]))
+            .flatten();
         let mut gpus = mark_engine(
             gpus_csv.as_deref().map(parse_gpus).unwrap_or_default(),
             &apps_csv.as_deref().map(parse_apps).unwrap_or_default(),
             &pids,
         );
-        if apps_csv.is_none() && engine_pid.is_some() {
+        if apps_csv.is_none() && !pids.is_empty() {
             for g in &mut gpus {
                 g.engine_usage_unknown = true;
             }
@@ -293,6 +305,29 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         threads.into_iter().for_each(|t| t.join().unwrap());
         drop(block);
+    }
+
+    /// With no engine process there is nothing to attribute, so only the card query runs; a running engine adds the
+    /// per-process one.
+    #[test]
+    fn the_process_query_runs_only_while_an_engine_process_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let queries = Mutex::new(Vec::new());
+        let smi = |args: &[&str]| {
+            queries.lock().unwrap().push(args[0].to_string());
+            Some(if args[0] == GPU_QUERY {
+                GPUS.to_string()
+            } else {
+                format!("{}, GPU-aaa, 100\n", std::process::id())
+            })
+        };
+        let sampler = Sampler::default();
+        let hw = sampler.sample_with(dir.path(), None, None, &smi);
+        assert_eq!(*queries.lock().unwrap(), [GPU_QUERY]);
+        assert!(hw.gpus.iter().all(|g| g.engine_mib.is_none() && !g.engine_usage_unknown));
+        queries.lock().unwrap().clear();
+        sampler.sample_with(dir.path(), Some(std::process::id()), None, &smi);
+        assert_eq!(queries.lock().unwrap().len(), 2);
     }
 
     #[test]
