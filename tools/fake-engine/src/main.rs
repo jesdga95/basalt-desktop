@@ -1,8 +1,8 @@
 //! A stand-in for the Basalt engine, for the end-to-end tests that run without a GPU: `basalt serve --config C
 //! --api-key-file K --host H --port P`. It reports one loaded model and answers chat completions by the markers in the
-//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [code], [mix], [fast], [think], [docs]; anything else gets a
+//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [sweep], [task], [code], [mix], [fast], [think], [docs]; anything else gets a
 //! short greeting. `GET /v1/fake/log` lists every chat request as `{id, started_ms, ended_ms, end}` where `end` is "done" or
-//! "cancelled" (its client went away before the reply was whole), null while it runs. `POST /v1/answer_now` ends a running reply's thinking, by its `x-client-request-id`. A request without streaming that asks for a commit message gets one.
+//! "cancelled" (its client went away before the reply was whole), null while it runs. `POST /v1/answer_now` ends a running reply's thinking, by its `x-client-request-id`. A request without streaming that asks for a commit message gets one, and one that asks to compress a long conversation gets a short summary.
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -505,6 +505,16 @@ fn decide(b: &Value) -> Step {
             Step::Call(vec![("view_image", json!({"path": "logo.svg"}).to_string())])
         };
     }
+    if tools > 0 && q.contains("[sweep]") {
+        // one question that reads big.txt eight times, a round each; after a summary replaced its first rounds it
+        // answers at once instead of starting over
+        let done = msgs.iter().rev().take_while(|m| m["role"] != "user").filter(|m| m["role"] == "tool").count();
+        return if done >= 8 || msgs.iter().any(|m| text_of(m).contains("replaced by this summary")) {
+            say("Swept big.txt, and the summary kept me from reading it again.")
+        } else {
+            Step::Call(vec![("read", json!({"path": "big.txt"}).to_string())])
+        };
+    }
     if last["role"] == "tool" {
         return say("All done.");
     }
@@ -589,7 +599,17 @@ async fn chat(headers: axum::http::HeaderMap, Json(b): Json<Value>) -> Response 
     let rid = headers.get("x-client-request-id").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     if b["stream"] != true {
         let commit = b["messages"][0]["content"].as_str().is_some_and(|s| s.contains("commit message"));
-        let text = if commit { "Say Hi instead of Hello in greet.txt" } else { "Fake engine greeting" };
+        // the agent's summary of a long chat, from its instructions to the model
+        let summary = b["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("You compress the start of a long conversation"));
+        let text = if commit {
+            "Say Hi instead of Hello in greet.txt"
+        } else if summary {
+            "Goal: keep talking. The fake engine summarized the earlier turns."
+        } else {
+            "Fake engine greeting"
+        };
         // the server's figures, as the benchmark reads them: fixed numbers, a short prompt read at 10.4K tok/s
         let prompt_n = b["messages"].as_array().map_or(0, |m| m.iter().map(|x| text_of(x).len()).sum::<usize>()) / 2;
         let n = b["max_tokens"].as_u64().unwrap_or(64).min(600);

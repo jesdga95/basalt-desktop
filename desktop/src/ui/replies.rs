@@ -25,10 +25,11 @@ fn groups(turns: &[V]) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
         let start = at;
-        let question = turns.get(at)?["role"] == "user";
+        // a question or a summary of earlier messages stands alone; the reply is what follows a question
+        let alone = matches!(turns.get(at)?["role"].as_str(), Some("user" | "summary"));
         at += 1;
-        if !question {
-            while at < turns.len() && turns[at]["role"] != "user" {
+        if !alone {
+            while at < turns.len() && !matches!(turns[at]["role"].as_str(), Some("user" | "summary")) {
                 at += 1;
             }
         }
@@ -165,7 +166,7 @@ fn waiting_label() -> Div {
         .gap(px(8.))
         .items_center()
         .child(steps::pulsing_hexagon(ASKING, 10., 11.))
-        .child(label("Waiting for you", 14., ASKING).line_height(px(21.7)))
+        .child(label("Waiting for you", 13., ASKING).line_height(px(20.15)))
 }
 fn arrow(open: bool) -> Svg {
     icon("chev")
@@ -450,12 +451,31 @@ impl Desktop {
         }
         body
     }
+    /// Where the model's view of the chat starts from a summary: the messages above it are still here to read.
+    fn summary_marker(&self, salty: bool, at: usize, summary: &str, cx: &Cx) -> Div {
+        let key = format!("summary/{salty}/{}/{at}", self.s.conv(salty).id);
+        let open = self.s.data(&key) == true;
+        let line = row().group("summary").gap(px(8.)).py(px(2.)).child(arrow(open)).child(
+            label("Earlier messages summarized", 13., SOFT)
+                .line_height(px(20.15))
+                .group_hover("summary", |d| d.text_color(rgb(0xe9eaec))),
+        );
+        col()
+            .w_full()
+            .flex_none()
+            .child(row().child(toggle(cx, key, line, open)))
+            .when(open, |d| d.child(label(summary.to_owned(), 13., SOFT).line_height(px(20.)).pl(px(26.)).pt(px(4.))))
+    }
     pub fn transcript(&self, salty: bool, cx: &Cx) -> Vec<Div> {
         let c = self.s.conv(salty);
         let mut rows = vec![];
         for range in groups(&c.turns) {
             let first = range.start;
             let group = &c.turns[range.clone()];
+            if group[0]["role"] == "summary" {
+                rows.push(self.summary_marker(salty, first, text(&group[0]["content"]), cx));
+                continue;
+            }
             if group[0]["role"] == "user" {
                 rows.push(self.turn(salty, first, range.end, cx));
                 if c.streaming && range.end == c.turns.len() {
@@ -463,7 +483,7 @@ impl Desktop {
                         row()
                             .gap(px(8.))
                             .child(steps::spinner(self.started.elapsed().as_secs_f32()))
-                            .child(label("Working", 14., SOFT)),
+                            .child(label("Working", 13., SOFT)),
                     );
                 }
                 continue;
@@ -511,10 +531,10 @@ impl Desktop {
                     line = line
                         .child(steps::spinner(self.started.elapsed().as_secs_f32()))
                         .child(if let Some(step) = running {
-                            title_line(step.verb, step.target, 14.).flex_1()
+                            title_line(step.verb, step.target, 13.).flex_1()
                         } else {
-                            label(if reply.thinking { "Thinking" } else { "Working" }, 14., SOFT)
-                                .line_height(px(21.7))
+                            label(if reply.thinking { "Thinking" } else { "Working" }, 13., SOFT)
+                                .line_height(px(20.15))
                                 .group_hover("activity", |d| d.text_color(rgb(0xe9eaec)))
                         })
                         .when(!only, |d| d.child(label(count(steps, "step"), 13., 0x74777e).flex_none()))
@@ -538,8 +558,8 @@ impl Desktop {
                         format!("Thought{}", duration(seconds))
                     };
                     line = line.child(arrow(open)).child(
-                        label(title, 14., SOFT)
-                            .line_height(px(21.7))
+                        label(title, 13., SOFT)
+                            .line_height(px(20.15))
                             .truncate()
                             .group_hover("activity", |d| d.text_color(rgb(0xe9eaec))),
                     );
@@ -612,7 +632,7 @@ impl Desktop {
                     .when(salty && first == 1, |d| d.measure("salty-answer", cx));
                 d = d.child(answer);
             } else if live && reply.fold.is_empty() && reply.waiting.is_empty() {
-                d = d.child(label("Working", 14., SOFT));
+                d = d.child(label("Working", 13., SOFT));
             }
             rows.push(d);
         }
@@ -633,6 +653,9 @@ mod tests {
             json!({"role":"user"}),
         ];
         assert_eq!(groups(&turns).collect::<Vec<_>>(), [0..1, 1..5, 5..6]);
+        let mut turns = turns;
+        turns.insert(5, json!({"role":"summary","content":"s"}));
+        assert_eq!(groups(&turns).collect::<Vec<_>>(), [0..1, 1..5, 5..6, 6..7]);
         let reply = plan(&turns[1..5], false);
         assert_eq!(reply.answer, Some(3));
         assert_eq!(reply.fold.len(), 3);

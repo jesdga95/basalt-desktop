@@ -751,7 +751,7 @@ fn context_indicators_use_each_conversations_token_count(cx: &mut TestAppContext
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.frame = json!({"engine":{"max_context":1000}});
-            ui.s.cache.insert("/a/v1/hello".into(), json!({"compact_at":0.8}));
+            ui.s.cache.insert("/a/v1/hello".into(), json!({"summarize_at":0.8}));
             ui.s.chat.turns =
                 vec![json!({"role":"assistant","content":"reply","usage":{"prompt":700,"completion":100}})];
             ui.s.salty.turns = vec![json!({"role":"assistant","content":"hi"})];

@@ -40,7 +40,7 @@ pub fn sentence_case(title: &str) -> String {
         .join(" ")
 }
 
-fn without_think(s: &str) -> String {
+pub(crate) fn without_think(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(a) = rest.find("<think>") {
