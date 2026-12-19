@@ -62,7 +62,6 @@ mod job {
         .as_ref()
     }
     pub fn bind(child: &tokio::process::Child) {
-        use std::os::windows::io::AsRawHandle;
         let (Some(job), Some(process)) = (job(), child.raw_handle()) else { return };
         // A failure leaves the child unbound; it still ends with the app on a normal quit.
         unsafe { AssignProcessToJobObject(job.0, process as HANDLE) };
@@ -332,5 +331,50 @@ mod tests {
         let printed = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
         assert_eq!(printed.canonicalize().unwrap(), dir.path().canonicalize().unwrap());
         assert_ne!(printed.canonicalize().unwrap(), std::env::current_dir().unwrap().canonicalize().unwrap());
+    }
+
+    /// A crash or Task Manager kill must not leave a Manager behind: the OS ends it with the app. The test runs itself
+    /// as the "app", which starts a long-lived service, and kills that app.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_service_ends_when_its_app_is_killed() {
+        const MARK: &str = "BASALT_TEST_JOB_APP";
+        let test = "host::process::tests::a_service_ends_when_its_app_is_killed";
+        if std::env::var_os(MARK).is_some() {
+            let dir = tempfile::tempdir().unwrap();
+            let child = service("ping", dir.path()).args(["-n", "300", "127.0.0.1"]).spawn().unwrap();
+            bind(&child);
+            println!("service {}", child.id().unwrap());
+            std::thread::sleep(Duration::from_secs(300));
+            return;
+        }
+        let mut app = command(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env(MARK, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(app.stdout.take().unwrap()).lines();
+        let pid = loop {
+            let line = lines.next_line().await.unwrap().expect("the app ended before it started the service");
+            // the harness may have printed the test's name on the same line
+            if let Some((_, pid)) = line.rsplit_once("service ") {
+                break pid.trim().parse::<u32>().unwrap();
+            }
+        };
+        let alive = || {
+            let mut system = sysinfo::System::new().unwrap();
+            system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            system.process(sysinfo::Pid::from_u32(pid)).is_some()
+        };
+        assert!(alive());
+        app.kill().await.unwrap();
+        for _ in 0..50 {
+            if !alive() {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the service outlived its app");
     }
 }
