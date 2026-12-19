@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::json;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::hw::nvidia_smi;
+use crate::hw::{nvidia_smi, temperature};
 
 /// How often the hardware is read.
 pub const EVERY: Duration = Duration::from_secs(2);
@@ -80,7 +80,7 @@ pub fn parse_gpus(csv: &str) -> Vec<(GpuNow, String)> {
                     used_mib: num(f[4]).unwrap_or(0),
                     util: num(f[5]),
                     power_w: num(f[6]),
-                    temp_c: num(f[7]),
+                    temp_c: temperature(f[7]),
                     engine_mib: None,
                     engine_usage_unknown: false,
                 },
@@ -269,7 +269,7 @@ pub fn spawn(app: Arc<crate::api::App>) {
 mod tests {
     use super::*;
 
-    const GPUS: &str = "0, GPU-aaa, NVIDIA GeForce RTX 5090, 32607, 27648, 41, 92.30, 41\n1, GPU-bbb, NVIDIA GeForce RTX 5060 Ti, 16311, 2, 0, [N/A], 33\n";
+    const GPUS: &str = "0, GPU-aaa, NVIDIA GeForce RTX 5090, 32607, 27648, 41, 92.30, 41\n1, GPU-bbb, NVIDIA GeForce RTX 5060 Ti, 16311, 2, 0, [N/A], 33.75\n";
 
     /// A process with many threads holds its memory once: the threads Linux lists as processes of their own are not summed.
     #[cfg(target_os = "linux")]
@@ -348,6 +348,7 @@ mod tests {
                 engine_usage_unknown: false,
             }
         );
+        assert_eq!(g[1].temp_c, Some(34));
         assert_eq!((g[1].name.as_str(), g[1].engine_mib, g[1].power_w), ("RTX 5060 Ti", None, None));
     }
 
