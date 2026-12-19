@@ -58,9 +58,9 @@ jobs:
             --base-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" --out release/release.json
       - name: Sign and verify against the key embedded in Desktop
         env:
-          BASALT_DESKTOP_SIGN_KEY: ${{ secrets.BASALT_DESKTOP_SIGN_KEY }}
+          BASALT_DESKTOP_SIGN_KEY: ${{ secrets.BASALT_SIGN_KEY }}
         run: |
-          test -n "$BASALT_DESKTOP_SIGN_KEY" || { echo "::error::Configure BASALT_DESKTOP_SIGN_KEY in the release environment"; exit 1; }
+          test -n "$BASALT_DESKTOP_SIGN_KEY" || { echo "::error::Configure the BASALT_SIGN_KEY secret"; exit 1; }
           target/debug/basalt-sign sign release/release.json
           target/debug/basalt-sign verify release/release.json --public keys/release.pub
       - name: Draft release for final review

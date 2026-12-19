@@ -109,11 +109,12 @@ Releases are not code signed for the operating system, so the manifest signature
    older Managers in place. Keep the update contract in docs/protocol.md stable across protocols, and keep data
    changes readable by the previous Manager for rollback.
 2. `keys/release.pub` is the Basalt Desktop release key (Minisign key ID 7FE0EBE5A2085B34). Its private half lives
-   only in the `release` environment secret `BASALT_DESKTOP_SIGN_KEY` and an offline backup. An installed Desktop
+   only in the repository secret `BASALT_SIGN_KEY`, which the release job passes to `basalt-sign` as
+   `BASALT_DESKTOP_SIGN_KEY`, and an offline backup. An installed Desktop
    trusts only the key it shipped with, so changing the key needs a release signed with the old key that carries the
    new one.
 3. Protect main, version tags and the GitHub `release` environment. Limit deployments to release tags, require
-   review and store the complete unencrypted private key as the environment secret `BASALT_DESKTOP_SIGN_KEY`. Never put
+   review, and store the complete unencrypted private key as the secret `BASALT_SIGN_KEY`. Never put
    this key in a build job, fork or artifact. Enable both workflows and check all three platforms on main first.
 4. Push a stable tag such as `v0.1.0` that points at a commit on main and matches the version of all three workspace
    packages. The release workflow runs the CI builds, then checks that the three installers and three full update
