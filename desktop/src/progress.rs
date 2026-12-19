@@ -107,7 +107,7 @@ impl State {
             };
             return (
                 format!("The engine is ready on {location}."),
-                format!("{installed} Add a folder with your packs or download a model on the Models page."),
+                format!("{installed} Add a model file or download one on the Models page."),
             );
         }
         (

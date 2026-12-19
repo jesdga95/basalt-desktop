@@ -83,11 +83,11 @@ fn devices(a: &V, edit: bool) -> Vec<Device> {
     let free = number(&h["available"]);
     if n > 0. {
         let used = if edit && many {
-            format!("{:.1} / {} GB", n / GIB, (free / GIB).round())
+            format!("{:.1} GB needed", n / GIB)
         } else if edit {
-            format!("{:.1} GB of {} GB free", n / GIB, (free / GIB).round())
+            format!("needs {:.1} GB · {} GB free", n / GIB, (free / GIB).round())
         } else {
-            format!("{} of {} free", memory_size(n), memory_size(free))
+            format!("needs {} · {} free", memory_size(n), memory_size(free))
         };
         devices.push(Device {
             name: "System RAM".into(),
@@ -205,6 +205,17 @@ fn compact_rows(devices: &[Device], cx: &Cx) -> Div {
             .tooltip(move |_, cx| cx.new(|_| Tip(detail.clone())).into())
     }))
 }
+/// How much of the experts the cards hold, said as the bars show it (at the start), and when the whole context is in
+/// use if that is less: the engine counts `host.experts` for that later moment, so it is not the figure of the bars.
+fn experts_in_vram(m: &V) -> String {
+    let total = number(&m["experts"]["total"]).max(1.);
+    let share = |key: &str| {
+        let held = list(&m["cards"]).iter().map(|c| number(&c["experts"][key])).sum::<f64>();
+        (100. * held / total).min(100.).round()
+    };
+    let (now, full) = (share("count"), share("full"));
+    if full < now { format!("{now}% in VRAM · {full}% when the context is full") } else { format!("{now}% in VRAM") }
+}
 fn preview_verdict(m: &V) -> (&'static str, u32, String) {
     let cards = list(&m["cards"]);
     match text(&m["verdict"]) {
@@ -217,12 +228,7 @@ fn preview_verdict(m: &V) -> (&'static str, u32, String) {
                 if short > 0. { short } else { number(&m["host"]["total"]) - number(&m["host"]["available"]) };
             ("Doesn't fit", RED, if shortage > 0. { format!("Short {}", memory_size(shortage)) } else { String::new() })
         }
-        "ram" => {
-            let grows =
-                cards.iter().map(|c| number(&c["experts"]["count"]) - number(&c["experts"]["full"])).sum::<f64>() > 0.;
-            let pct = (100. * (1. - number(&m["host"]["experts"]) / number(&m["experts"]["total"]).max(1.))).round();
-            ("Experts in RAM", WARN, format!("{pct}% in VRAM{}", if grows { " when full" } else { "" }))
-        }
+        "ram" => ("Experts in RAM", WARN, experts_in_vram(m)),
         _ => ("Fits on the cards", GREEN, "All VRAM".into()),
     }
 }
@@ -401,28 +407,49 @@ fn uncertain_restart(a: &V, reason: &str, cx: &Cx) -> Div {
         .child(word(reason.to_owned(), 13., SOFT))
 }
 
-fn kv_table(m: &V) -> Div {
-    let line = |values: [String; 3], color, head| {
-        row().flex_none().children(values.into_iter().enumerate().map(|(i, s)| {
-            word(s, 13., color).w(px([83., 124.5, 121.][i])).when(head, |d| d.pb(px(6.))).when(!head, |d| d.py(px(3.)))
-        }))
+/// The KV table's rows: the KV format, the longest context that starts, and the longest that keeps every expert on the
+/// cards. The last column is left out when no format can: a column of "None" says nothing the verdict has not said.
+fn kv_rows(m: &V) -> Vec<Vec<String>> {
+    let Some(rows) = m["largest_context"].as_object() else {
+        return vec![];
     };
-    let mut d = col().flex_none().w(px(328.5)).child(line(
-        ["KV cache".into(), "Longest context".into(), "All on the cards".into()],
-        DIM,
-        true,
-    ));
-    if let Some(rows) = m["largest_context"].as_object() {
-        for (kv, limits) in rows {
-            let len = |k: &str, fallback: &str| {
-                if number(&limits[k]) > 0. { context(number(&limits[k])) } else { fallback.into() }
-            };
-            d = d.child(line(
-                [kv.clone(), len("starts", "Does not start"), len("fits", "None")],
-                if m["kv"] == *kv { FG } else { SOFT },
-                false,
-            ));
+    let len = |limits: &V, k: &str, fallback: &str| {
+        if number(&limits[k]) > 0. { context(number(&limits[k])) } else { fallback.into() }
+    };
+    let all_on_cards = rows.values().any(|limits| number(&limits["fits"]) > 0.);
+    let mut table = vec![{
+        let mut head = vec!["KV cache".to_owned(), "Longest context".into()];
+        if all_on_cards {
+            head.push("All on the cards".into())
         }
+        head
+    }];
+    for (kv, limits) in rows {
+        let mut line = vec![kv.clone(), len(limits, "starts", "Does not start")];
+        if all_on_cards {
+            line.push(len(limits, "fits", "None"))
+        }
+        table.push(line)
+    }
+    table
+}
+fn kv_table(m: &V) -> Div {
+    let table = kv_rows(m);
+    let wide = table.first().is_some_and(|head| head.len() > 2);
+    let widths = if wide { vec![83., 124.5, 121.] } else { vec![83., 245.5] };
+    let mut d = col().flex_none().w(px(328.5));
+    for (n, line) in table.into_iter().enumerate() {
+        let current = n > 0 && m["kv"] == *line[0];
+        let color = if n == 0 {
+            DIM
+        } else if current {
+            FG
+        } else {
+            SOFT
+        };
+        d = d.child(row().flex_none().children(line.into_iter().enumerate().map(|(i, s)| {
+            word(s, 13., color).w(px(widths[i])).when(n == 0, |d| d.pb(px(6.))).when(n > 0, |d| d.py(px(3.)))
+        })));
     }
     d
 }
@@ -568,7 +595,7 @@ impl Desktop {
                 .is_ok_and(|cfg| list(&cfg["models"]).iter().any(|entry| s.inventory_path(entry) == p["path"].as_str()))
         });
         let mut how = vec![if own {
-            "its entry in the config".into()
+            "this model's settings".into()
         } else if a["setup"] == true {
             "the recommended setup".into()
         } else {
@@ -604,10 +631,7 @@ impl Desktop {
             .when(m["verdict"] == "no", |v| v.child(note(why_line(a))))
             .child(split)
             .child(kv_table(m).measure("fit-kv", cx))
-            .child(note(format!(
-                "The engine's own plan of this start ({}): the placement it does at load, with nothing allocated.",
-                how.join(", ")
-            )));
+            .child(note(format!("Planned before a start, from {}. Nothing is loaded.", how.join(", "))));
         dialog_layer(card.child(content))
     }
 }
@@ -663,7 +687,7 @@ fn why_line(a: &V) -> String {
 }
 #[cfg(test)]
 mod tests {
-    use super::{GIB, State, V, json, layout, live_devices, live_summary};
+    use super::{GIB, State, V, devices, experts_in_vram, json, kv_rows, layout, live_devices, live_summary};
     #[test]
     fn the_plan_detail_names_the_layout_on_a_machine_with_several_cards() {
         let mut s = State::default();
@@ -692,5 +716,32 @@ mod tests {
         }
         assert!(live_devices(&V::Null).is_empty());
         assert_eq!(live_summary(&V::Null), "Running");
+    }
+    #[test]
+    fn the_kv_table_has_no_column_that_is_none_all_the_way_down() {
+        let m = json!({"kv":"int8","largest_context":{"fp16":{"starts":131072,"fits":0},"int8":{"starts":262144,"fits":0}}});
+        let table = kv_rows(&m);
+        assert!(table.iter().all(|r| r.len() == 2), "{table:?}");
+        assert_eq!(table[1], ["fp16", "128K"]);
+        let m = json!({"kv":"int8","largest_context":{"fp16":{"starts":131072,"fits":0},"int8":{"starts":262144,"fits":65536}}});
+        let table = kv_rows(&m);
+        assert_eq!(table[0], ["KV cache", "Longest context", "All on the cards"]);
+        assert_eq!(table[1], ["fp16", "128K", "None"]);
+        assert_eq!(table[2], ["int8", "256K", "64K"]);
+    }
+    #[test]
+    fn the_experts_line_counts_what_the_bars_show_and_says_what_changes_when_full() {
+        let m =
+            json!({"experts":{"total":10000},"cards":[{"experts":{"count":6800,"full":300}}],"host":{"experts":9700}});
+        assert_eq!(experts_in_vram(&m), "68% in VRAM · 3% when the context is full");
+        let steady = json!({"experts":{"total":100},"cards":[{"experts":{"count":40,"full":40}},{"experts":{"count":20,"full":20}}]});
+        assert_eq!(experts_in_vram(&steady), "60% in VRAM");
+    }
+    #[test]
+    fn the_ram_row_says_it_needs_the_experts_and_how_much_is_free() {
+        let a =
+            json!({"memory":{"cards":[],"host":{"total":19327352832u64,"available":114890375168u64,"expert_bytes":0}}});
+        assert_eq!(devices(&a, false).last().unwrap().used, "needs 18 GB · 107 GB free");
+        assert_eq!(devices(&a, true).last().unwrap().used, "needs 18.0 GB · 107 GB free");
     }
 }

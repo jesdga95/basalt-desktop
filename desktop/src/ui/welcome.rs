@@ -140,12 +140,13 @@ impl Desktop {
             col().gap(px(6.)).mb(px(14.)).max_w(px(440.)).child(label(title, 14., SECOND)).child(self.field(k))
         };
         let ssh = || {
-            l.intro("Set up Basalt on a PC over SSH.",format!("Basalt signs in with your SSH keys, installs itself on the PC and pairs with this {}. No pairing code needed.",client()))
+            l.intro("Set up Basalt on a computer over SSH.",format!("Basalt signs in with your SSH keys, installs itself on that computer and pairs with this {}. No pairing code needed.",client()))
         };
         match s.page {
             Machines => self.machines(l, cx),
             Address => {
-                let d = l.intro("Connect by address.", "For a PC that isn't on this network, or doesn't show up.");
+                let d =
+                    l.intro("Connect by address.", "For a computer that isn't on this network, or doesn't show up.");
                 form(d.child(field("address", "Address")), "Continue", Machines)
             }
             Ssh => {
@@ -155,7 +156,7 @@ impl Desktop {
             }
             Pair => {
                 let d=l.intro(format!("Enter the code from {name}."),
-                    "On that PC, run basalt-manager pair and type the code it prints. Or pair over SSH, which needs no code.");
+                    "On that computer, run basalt-manager pair and type the code it prints. Or pair over SSH, which needs no code.");
                 let codes = row().gap(px(10.)).children(CODES.iter().enumerate().map(|(i, k)| {
                     row()
                         .gap(px(10.))
@@ -171,7 +172,7 @@ impl Desktop {
             Paired => {
                 let title = format!("Paired with “{name}”.");
                 let lead = format!(
-                    "This {} and “{name}” trust each other now. Next, Basalt checks what that PC can run.",
+                    "This {} and “{name}” trust each other now. Next, Basalt checks what that computer can run.",
                     client()
                 );
                 l.intro(title, lead).child(l.actions().child(primary(cx, "Continue", State::advance)))
@@ -227,7 +228,7 @@ impl Desktop {
                 } else if cfg!(windows) {
                     "Credential Manager can't be read."
                 } else {
-                    "Unlock your keyring."
+                    "Unlock or set up your keyring."
                 };
                 let lead = if s.data("pairing-here") == true {
                     format!("Basalt needs {} to save the pairing key.", keychain())
@@ -281,7 +282,7 @@ impl Desktop {
                     )));
                 }
                 let detail = if local && cfg!(target_os = "linux") {
-                    "Your keyring may ask to unlock so Basalt can save this PC’s pairing key."
+                    "Your keyring may ask you to unlock or set it up so Basalt can save this PC’s pairing key."
                 } else {
                     "Checking the hardware and installed models."
                 };
@@ -455,14 +456,14 @@ impl Desktop {
             cards = cards.child(l.option(cx, count, text(&m["name"]).to_owned(), detail, false, move |s| s.found(&v)));
         }
         l.intro(
-            "Connect to the PC with your NVIDIA GPU.",
+            "Connect to the computer with your NVIDIA GPU.",
             format!("Basalt runs on NVIDIA GPUs, so this {} drives one on your network. Pick it below.", client()),
         )
         .child(label("On your network", 14., SECOND).mb(px(10.)))
         .child(cards.child(l.option(
             cx,
             0,
-            "A PC without Basalt yet",
+            "A computer without Basalt yet",
             "Set it up over SSH with your keys",
             false,
             |s| s.go(Ssh),
@@ -471,9 +472,9 @@ impl Desktop {
             d.child(
                 label(
                     if t.searching {
-                        "Looking for PCs on your network."
+                        "Looking for computers on your network."
                     } else {
-                        "No PC with Basalt found on your network yet."
+                        "No computer with Basalt found on your network yet."
                     },
                     14.,
                     MUTED,
@@ -503,13 +504,13 @@ impl Desktop {
             && let Some(block) = s.blocker()
         {
             let again = link(cx, "Check again", State::inspect_machine);
-            let change = primary(cx, "Connect to another PC", |s| s.go(Machines));
+            let change = primary(cx, "Connect to another computer", |s| s.go(Machines));
             let name = if s.machine["kind"] == "local" { "This PC".into() } else { format!("“{}”", s.name()) };
             return match block {
                 Blocker::NoGpu => l
                     .intro(
                         format!("{name} has no NVIDIA GPU."),
-                        "Basalt runs on NVIDIA GPUs. Connect to a PC that has one.",
+                        "Basalt runs on NVIDIA GPUs. Connect to a computer that has one.",
                     )
                     .child(l.actions().child(change)),
                 Blocker::Machine(message) => {
@@ -552,14 +553,14 @@ impl Desktop {
                     if multiple {
                         "Set up without a model, then check multi-GPU plans in Models."
                     } else {
-                        "Another PC with a bigger card can run a model for this one."
+                        "Another computer with a bigger card can run a model for this one."
                     },
                 )
                 .child(
                     l.actions()
                         .when(!choices.is_empty(), |d| d.child(primary(cx, "See the models", |s| s.go(Choose))))
                         .child(other)
-                        .child(link(cx, "Connect to another PC", |s| s.go(Machines))),
+                        .child(link(cx, "Connect to another computer", |s| s.go(Machines))),
                 );
         }
         let model = |v: &V| {
@@ -628,7 +629,8 @@ impl Desktop {
         let size = col()
             .items_end()
             .child(label(model.size, 30., FG).font_family("BasaltDisplay"))
-            .when(!model.installed, |d| d.child(label("to download", 14., SECOND)));
+            .when(!model.installed, |d| d.child(label("to download", 14., SECOND)))
+            .when(!model.parts.is_empty(), |d| d.child(label(model.parts.clone(), 13., MUTED).mt(px(2.))));
         let title = if t.busy { "Starting".into() } else { format!("Get {} and start", model.short) };
         let actions = l
             .actions()

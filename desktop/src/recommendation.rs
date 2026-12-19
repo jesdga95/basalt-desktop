@@ -24,6 +24,8 @@ pub struct Recommendation {
     pub lead: String,
     pub facts: String,
     pub size: String,
+    /// What the size is made of, when it is more than the model: "34.4 GB model, 0.9 GB engine and libraries".
+    pub parts: String,
     pub installed: bool,
 }
 impl State {
@@ -89,12 +91,21 @@ impl State {
             inputs(&catalog["input"])
         }];
         if context > 0. {
-            facts.push(format!("{}K context", (context / 1024.).round()))
+            facts.push(format!("{} context", crate::fit::context(context)))
         }
         if choice["fit"] == "ram" {
             facts.push("experts in RAM".into())
         }
-        let bytes = self.download_bytes();
+        let (model_bytes, engine_bytes, library_bytes) = self.download_parts();
+        let bytes = model_bytes + engine_bytes + library_bytes;
+        let rest = engine_bytes + library_bytes;
+        let parts = if !self.setup.ready || rest <= 0. {
+            String::new()
+        } else if model_bytes > 0. {
+            format!("{} model, {} engine and libraries", crate::state::bytes(model_bytes), crate::state::bytes(rest))
+        } else {
+            "engine and libraries".into()
+        };
         let installed = self.setup.ready && bytes == 0.;
         let size = if !self.setup.ready {
             "...".into()
@@ -110,6 +121,7 @@ impl State {
             lead,
             facts: facts.into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(" · "),
             size,
+            parts,
             installed,
         }
     }
@@ -170,6 +182,26 @@ mod tests {
         assert_eq!(s.recommendation().facts, "Text, images and video · 64K context · experts in RAM");
         assert!(r.installed);
         assert!(s.outbox.is_empty());
+    }
+    #[test]
+    fn the_download_figure_says_what_it_adds_up() {
+        let mut s = State::default();
+        s.setup.machine = json!({"os":"linux","arch":"x64","gpus":[{"index":0,"name":"NVIDIA GeForce RTX 5090"}]});
+        s.models = json!({"catalog":{"models":[{"id":"q","name":"Q","maxContext":1048576}]}});
+        s.setup.choices = json!({"setups":[{"model":"q","entry":{"max-context":262144}}]});
+        s.setup.release = json!({"pick":{"size":100_000_000u64}});
+        s.setup.files = json!([{"file":"v/q-NVFP4.basalt","size":34_400_000_000u64}]);
+        s.setup.ready = true;
+        let (model, engine, libraries) = s.download_parts();
+        assert_eq!((model, engine, libraries), (34_400_000_000., 100_000_000., s.setup.cuda_bytes()));
+        let r = s.recommendation();
+        assert_eq!(r.size, crate::state::bytes(model + engine + libraries));
+        assert_eq!(r.parts, format!("34.4 GB model, {} engine and libraries", crate::state::bytes(engine + libraries)));
+        assert_eq!(r.facts, "256K context", "the context of the setup, not the model's maximum");
+        s.engine = json!({"cuda":true});
+        s.setup.release = json!({"pick":{"size":0}});
+        s.setup.files = json!([]);
+        assert_eq!(s.recommendation().parts, "", "only the model: nothing to add up");
     }
     #[test]
     fn welcome_counts_the_cards_and_names_the_ones_a_setup_uses() {

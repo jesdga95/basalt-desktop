@@ -16,14 +16,19 @@ fn message_action(name: &'static str) -> Div {
         )
 }
 fn project_path(path: &str) -> String {
-    let home = path
-        .strip_prefix("/Users/")
-        .or_else(|| path.strip_prefix("/home/"))
-        .or_else(|| path.get(1..).and_then(|p| p.strip_prefix(":\\Users\\")));
-    if let Some(rest) = home.filter(|s| !s.is_empty()) {
-        return format!("~{}", rest.find(['/', '\\']).map(|start| &rest[start..]).unwrap_or_default());
+    shorten_home(path, dirs::home_dir().as_deref().and_then(|h| h.to_str()))
+}
+/// A path under this user's own home folder written with `~`; any other path, such as `/Users/Shared/work` on a Mac
+/// where home is `/Users/geoff`, is shown in full.
+fn shorten_home(path: &str, home: Option<&str>) -> String {
+    let Some(home) = home.map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| !h.is_empty()) else {
+        return path.into();
+    };
+    match path.strip_prefix(home) {
+        Some("") => "~".into(),
+        Some(rest) if rest.starts_with(['/', '\\']) => format!("~{rest}"),
+        _ => path.into(),
     }
-    path.into()
 }
 fn folder_row(symbol: &'static str, title: &str, selected: bool) -> Div {
     let other = symbol == "plus";
@@ -946,5 +951,18 @@ mod effort_tests {
             assert_eq!(title, name);
             assert!(!hint.is_empty() && descriptions.insert(hint));
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::shorten_home;
+    #[test]
+    fn only_the_users_own_home_becomes_a_tilde() {
+        assert_eq!(shorten_home("/Users/geoff/work/app", Some("/Users/geoff")), "~/work/app");
+        assert_eq!(shorten_home("/Users/geoff", Some("/Users/geoff/")), "~");
+        assert_eq!(shorten_home("/Users/Shared/duckwerks", Some("/Users/geoff")), "/Users/Shared/duckwerks");
+        assert_eq!(shorten_home("/Users/geoffrey/x", Some("/Users/geoff")), "/Users/geoffrey/x");
+        assert_eq!(shorten_home("C:\\Users\\jo\\code", Some("C:\\Users\\jo")), "~\\code");
+        assert_eq!(shorten_home("/srv/app", None), "/srv/app");
     }
 }

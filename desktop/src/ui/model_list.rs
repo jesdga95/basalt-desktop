@@ -60,7 +60,7 @@ impl Model<'_> {
             } else {
                 String::new()
             };
-            return [inputs(&m["input"]), format!("{} context", context(number(&m["maxContext"]))), location]
+            return [inputs(&m["input"]), format!("up to {} context", context(number(&m["maxContext"]))), location]
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
@@ -653,8 +653,8 @@ mod tests {
         assert_eq!(rows[1].speed(&s), None);
         assert_eq!(rows[2].speed(&s), Some((80., false)));
         assert_eq!(rows[3].speed(&s), None);
-        assert_eq!(rows[1].details("Lab", 3e9), "Text and images · 64K context · on Lab");
-        assert_eq!(rows[2].details("Lab", 3e9), "Text · 1M context · 3.0 GB");
+        assert_eq!(rows[1].details("Lab", 3e9), "Text and images · up to 64K context · on Lab");
+        assert_eq!(rows[2].details("Lab", 3e9), "Text · up to 1M context · 3.0 GB");
     }
 
     #[test]
