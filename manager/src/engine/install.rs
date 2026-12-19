@@ -298,6 +298,84 @@ pub(super) async fn unpack_engine(
 mod tests {
     use super::*;
 
+    fn zip_with(path: &Path, entries: &[(&str, Option<&str>)]) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, link) in entries {
+            let opts = zip::write::SimpleFileOptions::default();
+            match link {
+                Some(target) => z.add_symlink(*name, *target, opts).unwrap(),
+                None => {
+                    z.start_file(*name, opts).unwrap();
+                    z.write_all(b"pwned").unwrap();
+                }
+            }
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn zip_with_a_parent_path_is_refused_and_writes_nothing_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("evil.zip");
+        zip_with(&archive, &[("../escaped.txt", None)]);
+        let into = dir.path().join("out");
+        assert!(unpack(&archive, &into).is_err());
+        assert!(!dir.path().join("escaped.txt").exists());
+    }
+
+    #[test]
+    fn zip_with_an_absolute_path_stays_inside_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let abs = outside.join("abs.txt");
+        let archive = dir.path().join("evil.zip");
+        zip_with(&archive, &[(abs.to_str().unwrap(), None)]);
+        let _ = unpack(&archive, &dir.path().join("out"));
+        assert!(!abs.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zip_symlink_entries_never_become_links_that_a_later_entry_writes_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let archive = dir.path().join("evil.zip");
+        zip_with(&archive, &[("link", Some(outside.to_str().unwrap())), ("link/pwned.txt", None)]);
+        let into = dir.path().join("out");
+        let _ = unpack(&archive, &into);
+        assert!(!outside.join("pwned.txt").exists());
+        assert!(!std::fs::symlink_metadata(into.join("link")).map(|m| m.file_type().is_symlink()).unwrap_or(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tar_symlink_entry_cannot_redirect_a_later_entry_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let archive = dir.path().join("evil.tar.gz");
+        {
+            let f = std::fs::File::create(&archive).unwrap();
+            let mut b = tar::Builder::new(flate2::write::GzEncoder::new(f, flate2::Compression::fast()));
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Symlink);
+            h.set_size(0);
+            h.set_cksum();
+            b.append_link(&mut h, "link", &outside).unwrap();
+            let mut h = tar::Header::new_gnu();
+            h.set_size(5);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, "link/pwned.txt", &b"pwned"[..]).unwrap();
+            b.into_inner().unwrap().finish().unwrap();
+        }
+        let _ = unpack(&archive, &dir.path().join("out"));
+        assert!(!outside.join("pwned.txt").exists());
+    }
+
     #[test]
     fn unpacks_a_release_shaped_archive_and_finds_its_root() {
         let dir = tempfile::tempdir().unwrap();
