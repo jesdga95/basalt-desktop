@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in Basalt Desktop or the Manager does not work
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got. A screenshot helps.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Basalt Desktop version
+      description: Settings, About.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Where the app runs
+      options:
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How it reaches the engine
+      options:
+        - This PC
+        - LAN
+        - SSH
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: The GPU machine
+      description: Its OS, GPU, Manager version and engine version, if the problem involves it.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error text
+      description: Remove anything private, such as tokens, addresses and file names.
+      render: text
