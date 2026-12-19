@@ -626,11 +626,11 @@ impl Desktop {
             .flex_1()
             .child(label(model.title, 22., FG).font_weight(FontWeight::SEMIBOLD))
             .child(label(model.facts, 14., SECOND));
-        let size = col()
-            .items_end()
-            .child(label(model.size, 30., FG).font_family("BasaltDisplay"))
-            .when(!model.installed, |d| d.child(label("to download", 14., SECOND)))
-            .when(!model.parts.is_empty(), |d| d.child(label(model.parts.clone(), 13., MUTED).mt(px(2.))));
+        let size = col().items_end().child(label(model.size, 30., FG).font_family("BasaltDisplay")).child(label(
+            if model.parts.is_empty() && !model.installed { "to download".into() } else { model.parts.clone() },
+            14.,
+            SECOND,
+        ));
         let title = if t.busy { "Starting".into() } else { format!("Get {} and start", model.short) };
         let actions = l
             .actions()

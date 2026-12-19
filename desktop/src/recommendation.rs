@@ -102,9 +102,9 @@ impl State {
         let parts = if !self.setup.ready || rest <= 0. {
             String::new()
         } else if model_bytes > 0. {
-            format!("{} model, {} engine and libraries", crate::state::bytes(model_bytes), crate::state::bytes(rest))
+            format!("{} model + {} engine", crate::state::bytes(model_bytes), crate::state::bytes(rest))
         } else {
-            "engine and libraries".into()
+            "engine".into()
         };
         let installed = self.setup.ready && bytes == 0.;
         let size = if !self.setup.ready {
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!((model, engine, libraries), (34_400_000_000., 100_000_000., s.setup.cuda_bytes()));
         let r = s.recommendation();
         assert_eq!(r.size, crate::state::bytes(model + engine + libraries));
-        assert_eq!(r.parts, format!("34.4 GB model, {} engine and libraries", crate::state::bytes(engine + libraries)));
+        assert_eq!(r.parts, format!("34.4 GB model + {} engine", crate::state::bytes(engine + libraries)));
         assert_eq!(r.facts, "256K context", "the context of the setup, not the model's maximum");
         s.engine = json!({"cuda":true});
         s.setup.release = json!({"pick":{"size":0}});
