@@ -428,7 +428,7 @@ impl Cards {
             .then(|| self.reclaim.iter().map(|(i, m)| format!("{i}:{m}")).collect::<Vec<_>>().join(","))
     }
 
-    // Catalog checks can survive normal host RAM fluctuations across desktop launches.
+    // Catalog checks survive any change of available RAM that leaves the RAM the plan needs on the same side of it.
     // Keep exact measurements for the editor and when a change could flip the verdict.
     fn reusable(&self, now: &Self, answer: &Value, urgency: Urgency) -> bool {
         if self == now {
@@ -446,13 +446,13 @@ impl Cards {
             return false;
         }
         let host = &answer["memory"]["host"];
-        let (Some(old), Some(new), Some(total), Some(available)) =
-            (self.available_ram_mib, now.available_ram_mib, host["total"].as_u64(), host["available"].as_u64())
+        let (Some(old), Some(new), Some(needed)) =
+            (self.available_ram_mib, now.available_ram_mib, host["total"].as_u64())
         else {
             return false;
         };
-        let delta = old.abs_diff(new);
-        delta < 1024 && available.abs_diff(total) > delta * 1048576
+        let fits = |mib: u64| mib.saturating_mul(1 << 20) >= needed;
+        fits(old) == fits(new)
     }
 
     fn check_session(&self, other: &Cards) -> Result<(), String> {

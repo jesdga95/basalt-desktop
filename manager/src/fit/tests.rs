@@ -536,6 +536,18 @@ fn only_background_checks_tolerate_ram_noise_away_from_a_limit() {
     assert!(!old.reusable(&Cards { pid: Some(5), ..now }, &answer(3500), Urgency::Background));
 }
 
+/// A change of 1.5 GiB (a program started and stopped) re-plans nothing while the plan's RAM need stays on one side.
+#[test]
+fn a_large_ram_change_that_cannot_flip_the_fit_keeps_the_plan() {
+    let ram = |mib| Cards { available_ram_mib: Some(mib), ..Default::default() };
+    let answer = |needed: u64| json!({"memory":{"host":{"total":needed<<20,"available":8192u64<<20}}});
+    let (old, now) = (ram(8192), ram(6656));
+    assert!(old.reusable(&now, &answer(3500), Urgency::Background), "fits before and after");
+    assert!(ram(3000).reusable(&ram(1500), &answer(3500), Urgency::Background), "does not fit before or after");
+    assert!(!old.reusable(&now, &answer(7000), Urgency::Background), "the change crosses the need");
+    assert!(!old.reusable(&now, &answer(3500), Urgency::Now));
+}
+
 #[test]
 fn settings_without_a_context_plan_the_engine_default() {
     for entry in [json!({"model":"demo"}), json!({"max-context":null})] {
