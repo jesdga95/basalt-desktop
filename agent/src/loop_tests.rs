@@ -27,7 +27,8 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
         // error, one that holds EMPTY-SUMMARY comes back empty
         if b["stream"] != true {
             let asked = b["messages"].to_string();
-            let summary = asked.contains("You compress the start of a long conversation");
+            let summary = asked.contains("You compress the start of a long conversation")
+                || asked.contains("write a summary of this conversation so far");
             g.1.push(b);
             if summary && asked.contains("FAIL-SUMMARY") {
                 return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "out of memory"})))

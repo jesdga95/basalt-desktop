@@ -509,7 +509,7 @@ fn decide(b: &Value) -> Step {
         // one question that reads big.txt eight times, a round each; after a summary replaced its first rounds it
         // answers at once instead of starting over
         let done = msgs.iter().rev().take_while(|m| m["role"] != "user").filter(|m| m["role"] == "tool").count();
-        return if done >= 8 || system.contains("replaced by this summary") {
+        return if done >= 8 || msgs.iter().any(|m| text_of(m).contains("replaced by this summary")) {
             say("Swept big.txt, and the summary kept me from reading it again.")
         } else {
             Step::Call(vec![("read", json!({"path": "big.txt"}).to_string())])

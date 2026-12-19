@@ -173,11 +173,14 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
         None => after,
     };
     let mut out = Vec::new();
-    match (agent, note) {
-        (Some(a), Some(n)) => out.push(json!({"role": "system", "content": format!("{}\n\n{n}", a.prompt)})),
-        (Some(a), None) => out.push(json!({"role": "system", "content": a.prompt})),
-        (None, Some(n)) => out.push(json!({"role": "system", "content": n})),
-        (None, None) => {}
+    // the system prompt stays as it is, so the engine's cache holds from there; the summary follows it as the
+    // conversation's first exchange
+    if let Some(a) = agent {
+        out.push(json!({"role": "system", "content": a.prompt}));
+    }
+    if let Some(n) = note {
+        out.push(json!({"role": "user", "content": n}));
+        out.push(json!({"role": "assistant", "content": crate::compact::ACKNOWLEDGED}));
     }
     let mut allowed: Option<HashSet<String>> = None;
     // a tool message cannot carry a picture: the ones looked at go in one user message after the batch's results
@@ -226,6 +229,15 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
         out.push(json!({"role": "user", "content": seen}));
     }
     out
+}
+
+/// What the next request carries: the conversation, and for Salty the live state after his system prompt.
+pub fn outgoing(turns: &[Value], agent: Option<&Agent>, state: Option<&str>) -> Vec<Value> {
+    let mut sent = messages(turns, agent);
+    if let (Some(st), Some(sys)) = (state, sent.first_mut()) {
+        sys["content"] = json!(format!("{}\n\n{st}", s(sys, "content")));
+    }
+    sent
 }
 
 /// Streamed tool calls arrive in pieces keyed by index: the id and name once, the arguments in fragments.
@@ -333,16 +345,13 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
                     // the shortened results show in the next round's count, which decides on a summary
                     turns.flush();
                 } else {
-                    crate::compact::summarize_if_needed(ctx, turns, agent).await;
+                    crate::compact::summarize_if_needed(ctx, turns, agent, state.map(String::as_str)).await;
                 }
             }
             let m = turns.push(json!({"role": "assistant", "content": "", "reasoning": ""}));
             turns.flush();
             let last = agent.is_some_and(|a| a.max_rounds > 0 && round >= a.max_rounds);
-            let mut sent = turns.read(|t| messages(&t[..m], agent));
-            if let (Some(st), Some(sys)) = (state, sent.first_mut()) {
-                sys["content"] = json!(format!("{}\n\n{st}", s(sys, "content")));
-            }
+            let mut sent = turns.read(|t| outgoing(&t[..m], agent, state.map(String::as_str)));
             if let (Some(a), true) = (agent, last) {
                 sent.push(json!({"role": "system", "content": a.last_round}));
             }
