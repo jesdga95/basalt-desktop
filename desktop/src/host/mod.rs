@@ -210,7 +210,7 @@ impl Host {
             }
             "update:restart" => {
                 ensure!(!self.removing(), "Basalt is being removed.");
-                self.updates.apply(true)?;
+                self.updates.request_restart()?;
                 Ok(V::Null)
             }
             "remove:plan" => self.removal_plan().await,

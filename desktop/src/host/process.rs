@@ -10,6 +10,64 @@ pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
     c.creation_flags(0x08000000);
     c
 }
+/// A background process of this app (the Agent, the local Manager). It starts in the app's data folder, never in the
+/// folder it inherits: Windows cannot rename a folder that is some process's working directory, and Velopack
+/// replaces the whole installation folder (`current`, where the app is launched from) to update. A Manager or Agent
+/// left behind by a crash would otherwise block every later update. Where the OS supports it, it also ends when this
+/// app does, however the app ends.
+pub fn service(path: impl AsRef<std::ffi::OsStr>, profile: &Path) -> Command {
+    let mut c = command(path);
+    c.current_dir(profile);
+    c
+}
+/// Tie `child` to this app's lifetime: the OS ends it when the app exits, also when the app is killed or crashes.
+/// A graceful quit still asks the Manager to stop its engine first (`Host::stop_local`).
+pub fn bind(child: &Child) {
+    #[cfg(windows)]
+    job::bind(child);
+    #[cfg(not(windows))]
+    let _ = child;
+}
+#[cfg(windows)]
+mod job {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        },
+    };
+    struct Job(HANDLE);
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+    /// One job for the app's life. Its handle is never closed: the OS closes it when the app exits.
+    fn job() -> Option<&'static Job> {
+        static JOB: OnceLock<Option<Job>> = OnceLock::new();
+        JOB.get_or_init(|| unsafe {
+            let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if handle.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            );
+            (set != 0).then_some(Job(handle))
+        })
+        .as_ref()
+    }
+    pub fn bind(child: &tokio::process::Child) {
+        use std::os::windows::io::AsRawHandle;
+        let (Some(job), Some(process)) = (job(), child.raw_handle()) else { return };
+        // A failure leaves the child unbound; it still ends with the app on a normal quit.
+        unsafe { AssignProcessToJobObject(job.0, process as HANDLE) };
+    }
+}
 pub async fn gpu() -> bool {
     if cfg!(target_os = "macos") {
         return false;
@@ -32,7 +90,7 @@ impl Default for LocalManager {
     }
 }
 pub struct Agent {
-    child: Child,
+    pub(super) child: Child,
     port: u16,
     token: String,
     client: reqwest::Client,
@@ -51,7 +109,7 @@ impl Host {
             }
             if slot.is_none() {
                 let bin = asset(&self.profile, "agent", LOCAL).await?;
-                let mut child = command(bin)
+                let mut child = service(bin, &self.profile)
                     .arg("--data-dir")
                     .arg(self.profile.join("agent"))
                     .arg("--chats-dir")
@@ -60,6 +118,7 @@ impl Host {
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .spawn()?;
+                bind(&child);
                 let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
                 let hello: V = tokio::time::timeout(Duration::from_secs(20), async {
                     loop {
@@ -128,7 +187,9 @@ impl Host {
                 *slot = None;
             }
             if slot.is_none() {
-                *slot = Some(command(&bin).args(&self.local_manager.options).arg("serve").spawn()?);
+                let child = service(&bin, &self.profile).args(&self.local_manager.options).arg("serve").spawn()?;
+                bind(&child);
+                *slot = Some(child);
             }
             for _ in 0..100 {
                 if let Some(status) = slot.as_mut().unwrap().try_wait()? {
@@ -227,7 +288,7 @@ impl Host {
     }
     pub async fn pair_local(&self) -> Result<V> {
         self.store.lock().await.prepare()?;
-        let output = command(self.local().await?)
+        let output = service(self.local().await?, &self.profile)
             .args(&self.local_manager.options)
             .args(["pair", "--direct", "--name", &self.name])
             .output()
@@ -258,4 +319,18 @@ pub fn pair_reply(bytes: &[u8]) -> Result<V> {
     Ok(
         json!({"name":reply["name"],"device":reply["device"],"port":reply["port"],"fingerprint":reply["fingerprint"],"token":reply["token"]}),
     )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_service_starts_in_the_data_folder_not_where_the_app_was_launched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (program, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/c", "cd"]) } else { ("pwd", &[]) };
+        let out = service(program, dir.path()).args(args).output().await.unwrap();
+        let printed = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
+        assert_eq!(printed.canonicalize().unwrap(), dir.path().canonicalize().unwrap());
+        assert_ne!(printed.canonicalize().unwrap(), std::env::current_dir().unwrap().canonicalize().unwrap());
+    }
 }
