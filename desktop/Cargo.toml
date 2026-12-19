@@ -63,7 +63,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAcce
 wry = { version = "0.53", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Foundation", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_JobObjects", "Win32_Security"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6"

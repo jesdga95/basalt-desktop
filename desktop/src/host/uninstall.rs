@@ -404,6 +404,27 @@ mod tests {
         assert!(host.local.lock().await.is_none() && !answers(&host).await);
     }
 
+    /// Velopack renames the installation folder to update. On Windows a process whose working directory is inside it
+    /// blocks that, so neither the Manager nor the Agent may inherit the app's directory.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_manager_and_agent_run_in_the_data_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (manager, _data) = own_manager(t.path());
+        let (host, _events) = host_with(&p, manager);
+        pair_here(&host).await;
+        host.agent_request(&json!(["GET", "/a/v1/hello", null, false])).await.unwrap();
+        let cwd = |pid: u32| fs::read_link(format!("/proc/{pid}/cwd")).unwrap();
+        let (m, a) = (
+            host.local.lock().await.as_ref().unwrap().id().unwrap(),
+            host.agent.lock().await.as_ref().unwrap().child.id().unwrap(),
+        );
+        assert_eq!(cwd(m).canonicalize().unwrap(), p.canonicalize().unwrap());
+        assert_eq!(cwd(a).canonicalize().unwrap(), p.canonicalize().unwrap());
+        host.stop_local().await;
+    }
+
     #[tokio::test]
     async fn quitting_ends_a_manager_that_was_already_running() {
         let t = tempfile::tempdir().unwrap();

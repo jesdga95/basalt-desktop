@@ -210,7 +210,7 @@ impl Host {
             }
             "update:restart" => {
                 ensure!(!self.removing(), "Basalt is being removed.");
-                self.updates.apply(true)?;
+                self.updates.request_restart()?;
                 Ok(V::Null)
             }
             "remove:plan" => self.removal_plan().await,
@@ -401,6 +401,7 @@ pub struct Session {
     host: Arc<Host>,
     handle: tokio::runtime::Handle,
     thread: Option<std::thread::JoinHandle<()>>,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Session {
     pub fn start(profile: PathBuf, vault: Box<dyn Vault>) -> Result<Self> {
@@ -432,7 +433,15 @@ impl Session {
             rt.block_on(host.dispatch(rx));
             rt.shutdown_timeout(Duration::from_secs(3));
         })?;
-        Ok(Self { requests, events, updates, host: services, handle, thread: Some(thread) })
+        Ok(Self {
+            requests,
+            events,
+            updates,
+            host: services,
+            handle,
+            thread: Some(thread),
+            stopped: Default::default(),
+        })
     }
 }
 /// Ends this computer's Manager and engine when the app quits.
@@ -440,20 +449,28 @@ impl Session {
 pub struct Quit {
     host: Arc<Host>,
     handle: tokio::runtime::Handle,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Quit {
-    /// Block until the Agent, the local Manager and its engine have exited, or the wait ran out.
+    /// Block until the Agent, the local Manager and its engine have exited, or the wait ran out. Once is enough:
+    /// closing the last window drops the [`Session`], which has already done it, and ended the runtime.
     pub fn stop_local(&self) {
-        self.handle.block_on(self.host.stop_local());
+        if !self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.handle.block_on(self.host.stop_local());
+        }
     }
 }
 impl Session {
     pub fn quit(&self) -> Quit {
-        Quit { host: self.host.clone(), handle: self.handle.clone() }
+        Quit { host: self.host.clone(), handle: self.handle.clone(), stopped: self.stopped.clone() }
     }
 }
 impl Drop for Session {
     fn drop(&mut self) {
+        // The window closing drops the session before the app's quit handler runs, and the runtime ends with it.
+        if !self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.handle.block_on(self.host.stop_local());
+        }
         self.requests.close();
         self.events.close();
         if let Some(thread) = self.thread.take() {

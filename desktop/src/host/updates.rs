@@ -166,7 +166,7 @@ impl Pending {
 
 /// Shared with the application's quit handler, which may run after the last window closes.
 #[derive(Default, Clone)]
-pub struct Updates(Arc<SyncMutex<Option<Pending>>>);
+pub struct Updates(Arc<SyncMutex<Option<Pending>>>, Arc<std::sync::atomic::AtomicBool>);
 impl Updates {
     pub fn startup() {
         // Handle installer hooks before launching GPUI. A cached package always needs signed metadata.
@@ -186,13 +186,23 @@ impl Updates {
         std::env::current_exe()
     }
 
-    pub fn apply(&self, restart: bool) -> Result<()> {
+    /// The user chose "Restart to update": the update installs and Basalt starts again when the app quits, after
+    /// `Host::stop_local` has ended the Agent and the local Manager. Velopack replaces the whole `current` folder
+    /// and fails while anything of this installation still runs, so it starts only once those have exited.
+    pub fn request_restart(&self) -> Result<()> {
+        let slot = self.0.lock().unwrap();
+        let update = slot.as_ref().context("No verified Desktop update is ready.")?;
+        verify(&update.file, &update.asset)?;
+        self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    /// Hand the staged update to Velopack, which installs it once this process exits. Called at quit after the
+    /// Agent and the local Manager have exited; Basalt starts again only after `request_restart`.
+    pub fn apply(&self) -> Result<()> {
         let mut slot = self.0.lock().unwrap();
         if let Some(update) = slot.as_ref() {
-            update.apply(restart)?;
+            update.apply(self.1.load(std::sync::atomic::Ordering::SeqCst))?;
             *slot = None;
-        } else {
-            ensure!(!restart, "No verified Desktop update is ready.");
         }
         Ok(())
     }
@@ -306,6 +316,14 @@ mod tests {
         assert!(!unpublished(&status(503)));
         assert!(!unpublished(&anyhow::anyhow!("The Desktop update signature is invalid.")));
         assert_eq!(friendly(&status(503)), "The update server answered 503. Basalt tries again later.");
+    }
+
+    #[test]
+    fn restarting_needs_a_staged_update_and_quitting_without_one_installs_nothing() {
+        let updates = Updates::default();
+        assert_eq!(updates.request_restart().unwrap_err().to_string(), "No verified Desktop update is ready.");
+        updates.apply().unwrap();
+        assert!(!updates.1.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]

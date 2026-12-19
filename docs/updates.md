@@ -43,7 +43,10 @@ to check manually, disable future automatic downloads or restart early. Otherwis
 An offline computer can keep running its installed version. If installation repeatedly fails, check that there's
 space and write access or reinstall from a verified release. Keep the existing data folders.
 
-The Agent and local Manager launched by Desktop come from the same build. Engine versions and models stay in place.
+The Agent and local Manager launched by Desktop come from the same build. Both start in Desktop's data folder, never
+in the installation folder, and on Windows they end with Desktop even when it is killed or crashes, so nothing of the old
+version holds the installation folder when the update replaces it. "Restart to update" stops them first, then installs.
+Engine versions and models stay in place.
 Use Engine → Versions to change the engine separately.
 
 An SSH Manager is a persistent service. Closing Desktop can leave it and its engine running. When connecting to the
