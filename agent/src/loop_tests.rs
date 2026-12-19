@@ -33,6 +33,13 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
                 return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "out of memory"})))
                     .into_response();
             }
+            // a summary that runs past its limit unless it is asked for at most 100 words
+            if summary && asked.contains("LONG-SUMMARY") && !asked.contains("at most 100 words") {
+                return Json(
+                    json!({"choices": [{"message": {"content": "Goal: cut off"}, "finish_reason": "length"}]}),
+                )
+                .into_response();
+            }
             let text = match (summary, asked.contains("EMPTY-SUMMARY")) {
                 (true, true) => "",
                 (true, false) => "Goal: fix the parser. Files: src/parse.rs read.",

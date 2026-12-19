@@ -13,7 +13,12 @@ const CONTEXT: u64 = 2000;
 
 #[tokio::test]
 async fn a_chat_that_fills_the_context_is_summarized_and_goes_on() {
-    timeout(Duration::from_secs(90), long_chat()).await.unwrap();
+    timeout(Duration::from_secs(90), long_chat(false)).await.unwrap();
+}
+
+#[tokio::test]
+async fn one_question_with_many_tool_rounds_is_summarized_between_rounds_and_finishes() {
+    timeout(Duration::from_secs(90), long_chat(true)).await.unwrap();
 }
 
 fn build_fake_engine() -> std::path::PathBuf {
@@ -28,11 +33,14 @@ fn build_fake_engine() -> std::path::PathBuf {
     target.join("basalt")
 }
 
-async fn long_chat() {
+async fn long_chat(sweep: bool) {
     basalt_common::fetch::install_tls_provider();
     let data = tempfile::tempdir().unwrap();
     let config = data.path().join("config.json");
     std::fs::write(&config, json!({"models": [{"alias": "fake", "model": "/m/fake.basalt"}]}).to_string()).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let line = format!("{}\n", "lorem ipsum dolor sit amet ".repeat(4));
+    std::fs::write(folder.path().join("big.txt"), line.repeat(9)).unwrap();
     let port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
@@ -70,7 +78,7 @@ async fn long_chat() {
     let chat: Value = client
         .post(&chats)
         .bearer_auth(&token)
-        .json(&json!({"title": "long"}))
+        .json(&json!({"title": "long", "folder": {"path": folder.path()}}))
         .send()
         .await
         .unwrap()
@@ -103,6 +111,9 @@ async fn long_chat() {
             }
         }
     };
+    if sweep {
+        return sweep_once(&client, &token, &url, &id, port, data.path()).await;
+    }
     let prompt = |turns: &[Value]| turns.last().unwrap()["usage"]["prompt"].as_u64().unwrap();
     let mut grew = vec![];
     let mut turns = vec![];
@@ -127,4 +138,39 @@ async fn long_chat() {
         serde_json::from_slice(&std::fs::read(data.path().join(format!("agent/chats/{id}.json"))).unwrap()).unwrap();
     assert_eq!(saved["turns"].as_array().unwrap(), &turns);
     println!("prompt tokens: {grew:?} then {after} after the summary");
+}
+
+/// One question, eight rounds of reads: the context fills inside it, and the summary goes between two rounds.
+async fn sweep_once(client: &reqwest::Client, token: &str, url: &str, id: &str, port: u16, data: &std::path::Path) {
+    let send = json!({"agent": "work", "text": "Read big.txt over and over [sweep]", "model": "fake", "max_context": CONTEXT,
+        "endpoint": {"host": "127.0.0.1", "port": port, "token": "test"}});
+    client.post(format!("{url}/send")).bearer_auth(token).json(&send).send().await.unwrap().error_for_status().unwrap();
+    let turns = loop {
+        sleep(Duration::from_millis(100)).await;
+        let v: Value = client.get(url).bearer_auth(token).send().await.unwrap().json().await.unwrap();
+        if v["streaming"] == false {
+            break v["turns"].as_array().unwrap().clone();
+        }
+    };
+    let roles: Vec<&str> = turns.iter().map(|t| t["role"].as_str().unwrap()).collect();
+    let prompts0: Vec<u64> = turns.iter().filter_map(|t| t["usage"]["prompt"].as_u64()).collect();
+    let marker = roles
+        .iter()
+        .position(|r| *r == "summary")
+        .unwrap_or_else(|| panic!("a summary: {roles:?} {prompts0:?} {}", turns[3]["content"]));
+    assert_eq!(turns[marker]["mid"], true);
+    assert_eq!(roles[marker - 1], "tool", "between rounds, never between a call and its result: {roles:?}");
+    assert_eq!(roles[marker + 1], "assistant");
+    assert!(marker > 3 && roles.iter().filter(|r| **r == "user").count() == 1, "{roles:?}");
+    // the question and every round are still in the chat, and the question ends with a plain answer
+    assert!(turns[0]["content"].as_str().unwrap().contains("[sweep]"));
+    let last = turns.last().unwrap();
+    assert_eq!(last["content"], "Swept big.txt, and the summary kept me from reading it again.");
+    let prompts: Vec<u64> = turns.iter().filter_map(|t| t["usage"]["prompt"].as_u64()).collect();
+    let peak = *prompts.iter().max().unwrap();
+    assert!(*prompts.last().unwrap() * 10 < peak * 6, "{prompts:?}");
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(data.join(format!("agent/chats/{id}.json"))).unwrap()).unwrap();
+    assert_eq!(saved["turns"].as_array().unwrap(), &turns);
+    println!("prompt tokens per round: {prompts:?}");
 }

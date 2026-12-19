@@ -1,6 +1,6 @@
 //! A stand-in for the Basalt engine, for the end-to-end tests that run without a GPU: `basalt serve --config C
 //! --api-key-file K --host H --port P`. It reports one loaded model and answers chat completions by the markers in the
-//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [task], [code], [mix], [fast], [think], [docs]; anything else gets a
+//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [sweep], [task], [code], [mix], [fast], [think], [docs]; anything else gets a
 //! short greeting. `GET /v1/fake/log` lists every chat request as `{id, started_ms, ended_ms, end}` where `end` is "done" or
 //! "cancelled" (its client went away before the reply was whole), null while it runs. `POST /v1/answer_now` ends a running reply's thinking, by its `x-client-request-id`. A request without streaming that asks for a commit message gets one, and one that asks to compress a long conversation gets a short summary.
 use std::convert::Infallible;
@@ -503,6 +503,16 @@ fn decide(b: &Value) -> Step {
             say("I can see the image: an orange hexagon.")
         } else {
             Step::Call(vec![("view_image", json!({"path": "logo.svg"}).to_string())])
+        };
+    }
+    if tools > 0 && q.contains("[sweep]") {
+        // one question that reads big.txt eight times, a round each; after a summary replaced its first rounds it
+        // answers at once instead of starting over
+        let done = msgs.iter().rev().take_while(|m| m["role"] != "user").filter(|m| m["role"] == "tool").count();
+        return if done >= 8 || system.contains("replaced by this summary") {
+            say("Swept big.txt, and the summary kept me from reading it again.")
+        } else {
+            Step::Call(vec![("read", json!({"path": "big.txt"}).to_string())])
         };
     }
     if last["role"] == "tool" {

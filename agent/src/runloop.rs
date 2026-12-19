@@ -162,7 +162,16 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
     // the latest summary stands for every turn before it: they stay in the chat, and only the summary is sent
     let summary = crate::compact::last_marker(turns);
     let note = summary.map(|i| crate::compact::carried(s(&turns[i], "content")));
-    let turns = &turns[summary.map_or(0, |i| i + 1)..];
+    let asked = summary.and_then(|i| crate::compact::kept_question(turns, i)).map(|q| turns[q].clone());
+    let after = &turns[summary.map_or(0, |i| i + 1)..];
+    let joined: Vec<Value>;
+    let turns = match asked {
+        Some(q) => {
+            joined = std::iter::once(q).chain(after.iter().cloned()).collect();
+            &joined[..]
+        }
+        None => after,
+    };
     let mut out = Vec::new();
     match (agent, note) {
         (Some(a), Some(n)) => out.push(json!({"role": "system", "content": format!("{}\n\n{n}", a.prompt)})),
