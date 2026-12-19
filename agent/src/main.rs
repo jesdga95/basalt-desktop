@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod browse;
 mod chats;
+mod compact;
 mod docs;
 mod folders;
 #[cfg(test)]

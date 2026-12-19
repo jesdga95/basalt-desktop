@@ -23,10 +23,22 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
     let script: Script = Arc::new(Mutex::new((replies.into_iter().rev().map(String::from).collect(), vec![])));
     async fn chat(State(s): State<Script>, Json(b): Json<Value>) -> axum::response::Response {
         let mut g = s.lock().unwrap();
-        // a title is asked for without streaming
+        // a title or a summary is asked for without streaming; the summary of a chat that holds FAIL-SUMMARY is an
+        // error, one that holds EMPTY-SUMMARY comes back empty
         if b["stream"] != true {
+            let asked = b["messages"].to_string();
+            let summary = asked.contains("You compress the start of a long conversation");
             g.1.push(b);
-            return Json(json!({"choices": [{"message": {"content": "\"Greeting test.\""}}]})).into_response();
+            if summary && asked.contains("FAIL-SUMMARY") {
+                return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "out of memory"})))
+                    .into_response();
+            }
+            let text = match (summary, asked.contains("EMPTY-SUMMARY")) {
+                (true, true) => "",
+                (true, false) => "Goal: fix the parser. Files: src/parse.rs read.",
+                _ => "\"Greeting test.\"",
+            };
+            return Json(json!({"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})).into_response();
         }
         g.1.push(b);
         let body = g.0.pop().unwrap_or_else(|| "data: [DONE]\n\n".into());

@@ -136,6 +136,16 @@ impl Turns {
         self.touch(i);
     }
 
+    /// Put a turn at `at`, before the one now there (the summary that stands for the turns before it).
+    pub fn insert(self: &Arc<Self>, at: usize, t: Value) {
+        {
+            let mut v = self.v.lock().unwrap();
+            let at = at.min(v.len());
+            v.insert(at, t);
+        }
+        self.touch(at);
+    }
+
     /// Drop every turn from `len` on.
     pub fn truncate(self: &Arc<Self>, len: usize) {
         self.v.lock().unwrap().truncate(len);

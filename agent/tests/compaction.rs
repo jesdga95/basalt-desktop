@@ -1,0 +1,130 @@
+//! A long chat against the fake engine: the agent summarizes the older turns when the context is nearly full, the
+//! chat file keeps every message, and the next request is smaller.
+#![cfg(unix)]
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::time::{sleep, timeout};
+
+const CONTEXT: u64 = 2000;
+
+#[tokio::test]
+async fn a_chat_that_fills_the_context_is_summarized_and_goes_on() {
+    timeout(Duration::from_secs(90), long_chat()).await.unwrap();
+}
+
+fn build_fake_engine() -> std::path::PathBuf {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let target = std::path::Path::new(env!("CARGO_BIN_EXE_basalt-agent")).parent().unwrap().to_path_buf();
+    let status = std::process::Command::new(cargo)
+        .args(["build", "-q", "-p", "basalt-fake-engine"])
+        .env("CARGO_TARGET_DIR", target.parent().unwrap())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    target.join("basalt")
+}
+
+async fn long_chat() {
+    basalt_common::fetch::install_tls_provider();
+    let data = tempfile::tempdir().unwrap();
+    let config = data.path().join("config.json");
+    std::fs::write(&config, json!({"models": [{"alias": "fake", "model": "/m/fake.basalt"}]}).to_string()).unwrap();
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let engine = tokio::process::Command::new(build_fake_engine())
+        .args(["serve", "--config"])
+        .arg(&config)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _engine = engine;
+    let mut agent = tokio::process::Command::new(env!("CARGO_BIN_EXE_basalt-agent"))
+        .arg("--stop-with-stdin")
+        .arg("--data-dir")
+        .arg(data.path().join("agent"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _input = agent.stdin.take();
+    let hello = BufReader::new(agent.stdout.take().unwrap()).lines().next_line().await.unwrap().unwrap();
+    let info: Value = serde_json::from_str(&hello).unwrap();
+    let token = std::fs::read_to_string(info["token_file"].as_str().unwrap()).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for _ in 0..100 {
+        if client.get(format!("http://127.0.0.1:{port}/health")).send().await.is_ok() {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    let chats = format!("http://127.0.0.1:{}/a/v1/chats", info["agent_port"]);
+    let chat: Value = client
+        .post(&chats)
+        .bearer_auth(&token)
+        .json(&json!({"title": "long"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = chat["id"].as_str().unwrap().to_string();
+    let url = format!("{chats}/{id}");
+    let ask = |n: usize| {
+        let (client, token, url) = (client.clone(), token.clone(), url.clone());
+        async move {
+            let text = format!("Question {n}: {}", "lorem ipsum dolor sit amet ".repeat(55));
+            let send = json!({"agent": "none", "text": text, "model": "fake", "max_context": CONTEXT,
+                "endpoint": {"host": "127.0.0.1", "port": port, "token": "test"}});
+            client
+                .post(format!("{url}/send"))
+                .bearer_auth(&token)
+                .json(&send)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            loop {
+                sleep(Duration::from_millis(100)).await;
+                let v: Value = client.get(&url).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+                if v["streaming"] == false {
+                    return v["turns"].as_array().unwrap().clone();
+                }
+            }
+        }
+    };
+    let prompt = |turns: &[Value]| turns.last().unwrap()["usage"]["prompt"].as_u64().unwrap();
+    let mut grew = vec![];
+    let mut turns = vec![];
+    for n in 1..=4 {
+        turns = ask(n).await;
+        assert!(turns.iter().all(|t| t["role"] != "summary"), "no summary at question {n}");
+        grew.push(prompt(&turns));
+    }
+    assert!(grew.windows(2).all(|w| w[1] > w[0] + 300), "{grew:?}");
+    // the fifth question finds the last round at over 85% with its own text on top: the older turns are summarized
+    turns = ask(5).await;
+    let marker = turns.iter().position(|t| t["role"] == "summary").expect("a summary");
+    assert_eq!(turns[marker]["content"], "Goal: keep talking. The fake engine summarized the earlier turns.");
+    let after = prompt(&turns);
+    assert!(after * 2 < grew[3] + 400, "the request shrank from about {} to {after}", grew[3] + 400);
+    assert_eq!(turns.iter().filter(|t| t["role"] == "user").count(), 5, "every question stays in the chat");
+    assert!(turns[0]["content"].as_str().unwrap().starts_with("Question 1"));
+    // it goes on, and the file on disk holds the same chat
+    turns = ask(6).await;
+    assert_eq!(turns.last().unwrap()["content"], "Hello from the fake engine.");
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(data.path().join(format!("agent/chats/{id}.json"))).unwrap()).unwrap();
+    assert_eq!(saved["turns"].as_array().unwrap(), &turns);
+    println!("prompt tokens: {grew:?} then {after} after the summary");
+}

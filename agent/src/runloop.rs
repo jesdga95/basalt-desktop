@@ -83,6 +83,8 @@ pub struct Ctx {
     pub waiting: std::sync::Mutex<std::collections::HashMap<String, oneshot::Sender<Decision>>>,
     /// The engine request streaming now, by the `x-client-request-id` it was sent with: what Answer now names.
     pub request: std::sync::Mutex<Option<String>>,
+    /// A summary of the older turns failed during this question: the rounds after it do not ask again.
+    pub summary_failed: std::sync::atomic::AtomicBool,
 }
 
 impl Ctx {
@@ -94,6 +96,7 @@ impl Ctx {
             cancel: CancellationToken::new(),
             waiting: Default::default(),
             request: Default::default(),
+            summary_failed: Default::default(),
         })
     }
 
@@ -156,9 +159,16 @@ pub fn user_content(t: &Value) -> Value {
 
 /// The conversation as sent: the system prompt, then every turn; a call without all its results goes as plain text.
 pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
+    // the latest summary stands for every turn before it: they stay in the chat, and only the summary is sent
+    let summary = crate::compact::last_marker(turns);
+    let note = summary.map(|i| crate::compact::carried(s(&turns[i], "content")));
+    let turns = &turns[summary.map_or(0, |i| i + 1)..];
     let mut out = Vec::new();
-    if let Some(a) = agent {
-        out.push(json!({"role": "system", "content": a.prompt}));
+    match (agent, note) {
+        (Some(a), Some(n)) => out.push(json!({"role": "system", "content": format!("{}\n\n{n}", a.prompt)})),
+        (Some(a), None) => out.push(json!({"role": "system", "content": a.prompt})),
+        (None, Some(n)) => out.push(json!({"role": "system", "content": n})),
+        (None, None) => {}
     }
     let mut allowed: Option<HashSet<String>> = None;
     // a tool message cannot carry a picture: the ones looked at go in one user message after the batch's results
@@ -254,13 +264,15 @@ pub fn used_tokens(turns: &[Value]) -> u64 {
 /// Shorten long tool results from before the latest question, once, when the last round used more than COMPACT_AT of
 /// the context. Everything after the cut point is sent as before, so the server's cache holds from the next round on.
 pub fn compact(turns: &Arc<Turns>, max_context: u64) -> usize {
-    if max_context == 0 || (turns.read(used_tokens) as f64) < COMPACT_AT * max_context as f64 {
+    // turns before a summary are not sent, and the count from before it no longer holds
+    let from = turns.read(|t| crate::compact::last_marker(t).map_or(0, |i| i + 1));
+    if max_context == 0 || (turns.read(|t| used_tokens(&t[from..])) as f64) < COMPACT_AT * max_context as f64 {
         return 0;
     }
     let last_user = turns.read(|t| t.iter().rposition(|x| x["role"] == "user")).unwrap_or(0);
     let n = std::sync::atomic::AtomicUsize::new(0);
     turns.each(|i, t| {
-        if i >= last_user || t["role"] != "tool" || t["compacted"] == true {
+        if i < from || i >= last_user || t["role"] != "tool" || t["compacted"] == true {
             return false;
         }
         let text = s(t, "content").to_string();
@@ -307,8 +319,13 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
             None => (None, agent),
         };
         for round in 0.. {
-            if main && compact(turns, ctx.model.max_context) > 0 {
-                turns.flush();
+            if main {
+                if compact(turns, ctx.model.max_context) > 0 {
+                    // the shortened results show in the next round's count, which decides on a summary
+                    turns.flush();
+                } else {
+                    crate::compact::summarize_if_needed(ctx, turns, agent).await;
+                }
             }
             let m = turns.push(json!({"role": "assistant", "content": "", "reasoning": ""}));
             turns.flush();
