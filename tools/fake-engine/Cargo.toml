@@ -3,6 +3,8 @@ name = "basalt-fake-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "A stand-in for the Basalt engine in the end-to-end tests"
 publish = false
 
 # Stands in for the C++ engine in the end-to-end tests: it answers like `basalt serve` and its replies follow the

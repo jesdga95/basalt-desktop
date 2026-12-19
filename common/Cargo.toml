@@ -3,6 +3,9 @@ name = "basalt-common"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Code shared by the Basalt Desktop, Agent and Manager"
+publish = false
 
 [dependencies]
 tempfile = "3.27.0"

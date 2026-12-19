@@ -6,6 +6,8 @@ members = ["desktop", "common", "manager", "agent", "xtask", "tools/sign", "tool
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/jesdga95/basalt-desktop"
+homepage = "https://basaltllm.com"
 
 [profile.release]
 opt-level = "z"
