@@ -100,7 +100,7 @@ impl State {
     pub fn address(&mut self) {
         let addr = self.field("address").trim();
         if addr.is_empty() {
-            self.error = "Type the PC's address.".into();
+            self.error = "Type the computer's address.".into();
             return;
         }
         let (host, port) = addr
@@ -165,7 +165,7 @@ impl State {
         let target = self.field("target").trim().to_owned();
         if target.is_empty() || target.ends_with('@') || target.starts_with('@') || target.contains(char::is_whitespace)
         {
-            self.error = "Type the PC as host or user@host, such as server.local.".into();
+            self.error = "Type the computer as host or user@host, such as server.local.".into();
             self.focus = Some("target");
             return;
         }
@@ -286,21 +286,26 @@ impl State {
             }
         });
     }
-    pub fn download_bytes(&self) -> f64 {
+    /// What the chosen setup still has to download, in bytes: the model's pack, the engine, and NVIDIA's libraries. The
+    /// recommendation page adds them up and says which is which, so its figure agrees with the model list's pack size.
+    pub fn download_parts(&self) -> (f64, f64, f64) {
         let id = text(&self.setup.choice()["model"]);
-        let mut n = number(&self.setup.release["pick"]["size"]);
-        if self.engine["cuda"] != true {
-            n += self.setup.cuda_bytes()
-        }
+        let engine = number(&self.setup.release["pick"]["size"]);
+        let libraries = if self.engine["cuda"] != true { self.setup.cuda_bytes() } else { 0. };
+        let mut model = 0.;
         if self.local_pack(id).is_none()
             && let Some(f) = pick_file(&self.setup.files, id)
             && let Some(name) = packs::local_name(text(&f["file"]))
         {
             let done =
                 list(&self.models["paused"]).iter().find(|p| p["file"] == name).map_or(0., |p| number(&p["done"]));
-            n += (number(&f["size"]) - done).max(0.);
+            model = (number(&f["size"]) - done).max(0.);
         }
-        n
+        (model, engine, libraries)
+    }
+    pub fn download_bytes(&self) -> f64 {
+        let (model, engine, libraries) = self.download_parts();
+        model + engine + libraries
     }
     pub fn start_setup(&mut self, engine_only: bool) {
         if self.setup.busy {

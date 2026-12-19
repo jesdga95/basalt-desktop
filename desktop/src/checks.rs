@@ -42,7 +42,7 @@ impl State {
             .filter(|disk| dir.starts_with(text(&disk["mount"])))
             .max_by_key(|disk| text(&disk["mount"]).len())?;
         let free = number(&mount["free_mib"]) * 1048576.;
-        let need = self.download_bytes() + self.setup.cuda_bytes() + 1073741824.;
+        let need = self.download_bytes() + 1073741824.;
         (need > free).then(|| Blocker::Storage { dir: dir.into(), available: bytes(free), required: bytes(need) })
     }
 }
