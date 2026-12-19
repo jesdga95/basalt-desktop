@@ -3,6 +3,8 @@ name = "basalt-desktop"
 version.workspace = true
 edition = "2024"
 license.workspace = true
+repository.workspace = true
+description = "Basalt Desktop: the GPUI app for installing, configuring and chatting with the Basalt engine"
 publish = false
 
 [dependencies]

@@ -3,6 +3,9 @@ name = "basalt-agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Basalt Agent: the local agent loop, workspace tools and chats behind Basalt Desktop"
+publish = false
 
 [dependencies]
 axum = "0.8.9"

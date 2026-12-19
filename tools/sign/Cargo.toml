@@ -3,6 +3,9 @@ name = "basalt-sign"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Signs and verifies Basalt Desktop release manifests"
+publish = false
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

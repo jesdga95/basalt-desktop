@@ -3,6 +3,8 @@ name = "xtask"
 version.workspace = true
 edition = "2024"
 license.workspace = true
+repository.workspace = true
+description = "Build, staging and packaging tasks for Basalt Desktop"
 publish = false
 
 [dependencies]
