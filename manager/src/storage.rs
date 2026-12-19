@@ -51,7 +51,7 @@ pub fn parse_live(csv: &str) -> Vec<LiveGpu> {
                 vram_mib: f[2].parse().unwrap_or(0),
                 used_mib: f[3].parse().unwrap_or(0),
                 util_pct: f[4].parse().ok(),
-                temp_c: f[5].parse().ok(),
+                temp_c: crate::hw::temperature(f[5]),
             })
         })
         .collect()
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn live_gpu_rows_parse_with_missing_figures() {
         let rows = parse_live(
-            "0, NVIDIA GeForce RTX 5090, 32607, 1200, 37, 41\n1, NVIDIA GeForce RTX 5060 Ti, 16311, 3, [N/A], [N/A]\n",
+            "0, NVIDIA GeForce RTX 5090, 32607, 1200, 37, 41.25\n1, NVIDIA GeForce RTX 5060 Ti, 16311, 3, [N/A], [N/A]\n",
         );
         assert_eq!(
             rows[0],

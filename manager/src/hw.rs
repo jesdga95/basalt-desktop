@@ -72,6 +72,12 @@ pub(crate) fn nvidia_smi(args: &[&str]) -> Option<String> {
     run("nvidia-smi", args)
 }
 
+/// Some drivers report fractional degrees. Both hardware views return whole degrees.
+pub(crate) fn temperature(s: &str) -> Option<u32> {
+    let c = s.parse::<f64>().ok()?;
+    (0.0..=u32::MAX as f64).contains(&c).then(|| c.round() as u32)
+}
+
 /// Rows of `nvidia-smi --query-gpu=index,name,compute_cap,memory.total,memory.used,driver_version`.
 pub fn parse_gpus(csv: &str) -> (Vec<Gpu>, Option<String>) {
     let mut driver = None;
@@ -168,6 +174,13 @@ mod tests {
         let output = run("cmd.exe", &["/d", "/c", "echo gpu"]).unwrap();
         assert_eq!(output.trim(), "gpu");
         assert_eq!(run("cmd.exe", &["/d", "/c", "echo failed & exit /b 1"]), None);
+    }
+
+    #[test]
+    fn invalid_temperatures_are_unavailable() {
+        for s in ["-1", "NaN", "inf"] {
+            assert_eq!(temperature(s), None);
+        }
     }
 
     #[test]
