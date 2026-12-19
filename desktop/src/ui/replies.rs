@@ -166,7 +166,7 @@ fn waiting_label() -> Div {
         .gap(px(8.))
         .items_center()
         .child(steps::pulsing_hexagon(ASKING, 10., 11.))
-        .child(label("Waiting for you", 14., ASKING).line_height(px(21.7)))
+        .child(label("Waiting for you", 13., ASKING).line_height(px(20.15)))
 }
 fn arrow(open: bool) -> Svg {
     icon("chev")
@@ -456,7 +456,9 @@ impl Desktop {
         let key = format!("summary/{salty}/{}/{at}", self.s.conv(salty).id);
         let open = self.s.data(&key) == true;
         let line = row().group("summary").gap(px(8.)).py(px(2.)).child(arrow(open)).child(
-            label("Earlier messages summarized", 13., SOFT).group_hover("summary", |d| d.text_color(rgb(0xe9eaec))),
+            label("Earlier messages summarized", 13., SOFT)
+                .line_height(px(20.15))
+                .group_hover("summary", |d| d.text_color(rgb(0xe9eaec))),
         );
         col()
             .w_full()
@@ -481,7 +483,7 @@ impl Desktop {
                         row()
                             .gap(px(8.))
                             .child(steps::spinner(self.started.elapsed().as_secs_f32()))
-                            .child(label("Working", 14., SOFT)),
+                            .child(label("Working", 13., SOFT)),
                     );
                 }
                 continue;
@@ -529,10 +531,10 @@ impl Desktop {
                     line = line
                         .child(steps::spinner(self.started.elapsed().as_secs_f32()))
                         .child(if let Some(step) = running {
-                            title_line(step.verb, step.target, 14.).flex_1()
+                            title_line(step.verb, step.target, 13.).flex_1()
                         } else {
-                            label(if reply.thinking { "Thinking" } else { "Working" }, 14., SOFT)
-                                .line_height(px(21.7))
+                            label(if reply.thinking { "Thinking" } else { "Working" }, 13., SOFT)
+                                .line_height(px(20.15))
                                 .group_hover("activity", |d| d.text_color(rgb(0xe9eaec)))
                         })
                         .when(!only, |d| d.child(label(count(steps, "step"), 13., 0x74777e).flex_none()))
@@ -556,8 +558,8 @@ impl Desktop {
                         format!("Thought{}", duration(seconds))
                     };
                     line = line.child(arrow(open)).child(
-                        label(title, 14., SOFT)
-                            .line_height(px(21.7))
+                        label(title, 13., SOFT)
+                            .line_height(px(20.15))
                             .truncate()
                             .group_hover("activity", |d| d.text_color(rgb(0xe9eaec))),
                     );
@@ -630,7 +632,7 @@ impl Desktop {
                     .when(salty && first == 1, |d| d.measure("salty-answer", cx));
                 d = d.child(answer);
             } else if live && reply.fold.is_empty() && reply.waiting.is_empty() {
-                d = d.child(label("Working", 14., SOFT));
+                d = d.child(label("Working", 13., SOFT));
             }
             rows.push(d);
         }
