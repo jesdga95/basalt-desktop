@@ -671,6 +671,34 @@ async fn pack_meta(app: &App, id: &str) -> Result<(PathBuf, String, u64), String
     Ok((path, remote.file, remote.size))
 }
 
+/// What a pack says of its routed experts: the share a token reads (`<arch>.expert_used_count` over `<arch>.expert_count`
+/// in its metadata, None when it states neither) and the bytes of its `experts` section. A stub holds both.
+pub fn experts_read(path: &Path) -> (Option<f64>, Option<u64>) {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> Option<(Option<f64>, Option<u64>)> {
+        let mut f = std::fs::File::open(path).ok()?;
+        let mut head = Vec::new();
+        f.by_ref().take(HEADER).read_to_end(&mut head).ok()?;
+        let all = sections(&head).ok()?;
+        let experts = all.iter().find(|s| s.name == "experts").map(|s| s.bytes);
+        let meta = all.into_iter().find(|s| s.name == "meta")?;
+        f.seek(SeekFrom::Start(meta.offset)).ok()?;
+        let mut bytes = Vec::new();
+        f.take(meta.bytes).read_to_end(&mut bytes).ok()?;
+        let number = |key: &[u8]| -> Option<f64> {
+            let at = bytes.windows(key.len()).position(|w| w == key)? + key.len();
+            let digits: String = bytes[at..].iter().take_while(|b| b.is_ascii_digit()).map(|&b| b as char).collect();
+            digits.parse().ok()
+        };
+        let share = number(b".expert_count\":")
+            .zip(number(b".expert_used_count\":"))
+            .filter(|(count, used)| *count > 0.0 && *used > 0.0)
+            .map(|(count, used)| (used / count).min(1.0));
+        Some((share, experts))
+    };
+    read().unwrap_or((None, None))
+}
+
 /// The size of the pack a catalog model's setup starts from, in bytes: the pack on this server, else the published one.
 pub async fn pack_size(app: &App, id: &str) -> Option<u64> {
     let cat = crate::api::catalog(app).await;
@@ -692,7 +720,8 @@ pub async fn plan_catalog(app: &Arc<App>, id: &str, entry: &Value) -> Result<cra
     let cards = cards_now(app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
     let plan = plan(&bin, libs.as_deref(), &pack, entry, &cards, Urgency::Now, fresh).await?;
-    Ok(crate::recommend::Planned { plan, file, bytes })
+    let (active, expert_section) = experts_read(&pack);
+    Ok(crate::recommend::Planned { plan, file, bytes, active, expert_section })
 }
 
 /// The file Get downloads for `id`, its listing kept for ten minutes.

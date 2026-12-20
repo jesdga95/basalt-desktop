@@ -1,11 +1,10 @@
 //! Recommended setups: the candidates are the engine's own model list (docs/models/models.json), the fit and the settings
 //! come from the engine's own plan (`basalt --gpu-plan`, see fit.rs). Each entry with a pack lists in `recommend` the KV
-//! formats to try, in order, and the context its guide's setups use. The app keeps no table of sizes: for each of the
-//! best few candidates it asks the engine for one plan on the main card, takes the first KV format whose largest starting
-//! context reaches the floor, and asks again at the context it chose when that differs from the one planned. A setup
-//! measured on this machine's card class (community runs) says so; anything else is offered as unmeasured and never
-//! preselected on speed.
-use std::collections::HashMap;
+//! formats to try, in order, and the context its guide's setups use. The app keeps no table of sizes: for each candidate
+//! the machine can hold it asks the engine for one plan on the main card, takes the first KV format whose largest starting
+//! context reaches the floor, and asks again at the context it chose when that differs from the one planned. Setups are
+//! ranked by speed alone, fastest first: the median of the community runs for this card class when there are enough,
+//! else an estimate from the plan (see `estimate_tps`).
 use std::future::Future;
 
 use futures_util::stream::{self, StreamExt};
@@ -18,13 +17,18 @@ use crate::runs::{card_key, Speed};
 /// The shortest context a model is offered at: below it the next KV format is tried, and a model none reaches it with is
 /// not offered as fitting.
 pub const FLOOR_CONTEXT: u64 = 32768;
-/// The candidates planned: the best few by preference that the machine could hold.
-const PLANNED: usize = 5;
 /// Plans asked for at a time (the engine runs them one after another; the packs' stubs come in together).
 const AT_ONCE: usize = 3;
-/// The model Basalt prefers when nothing else tells: its first candidate.
-const FIRST: &str = "Qwen4-35B-A3B";
-
+/// Positions of KV each decoded token reads in the estimate: a conversation of typical length, not the context the
+/// setup allows.
+const KV_POSITIONS: f64 = 16384.0;
+/// Bandwidth of the path the experts kept in RAM are read over, GB/s: the host's memory or the PCIe link, whichever is
+/// slower on the machines the community runs name (their `h2d_gbps` and `ram_gbps` are 25 to 60).
+const HOST_GBPS: f64 = 25.0;
+/// The one correction applied to every estimate, from the community runs (the `calibration` test prints the table): the
+/// median of the measured speed over the speed the bytes alone give is 2.05 (quartiles 1.5 and 3.0), mostly the drafter
+/// producing several tokens for each read of the weights.
+pub const ESTIMATE_FACTOR: f64 = 2.0;
 #[derive(Debug, Serialize, Clone)]
 pub struct Setup {
     pub title: String,
@@ -46,6 +50,9 @@ pub struct Setup {
     pub ram_gib: u64,
     /// Conservative tokens a second (the median prose decode) from the community runs for this card, rounded (to 10 below 1,000, to 50 above); None when there are no runs.
     pub speed_tps: Option<u32>,
+    /// Estimated tokens a second from the plan, for a model with no runs on this card class; None when measured or when
+    /// the estimate cannot be made.
+    pub estimated_tps: Option<u32>,
     pub recommended: bool,
     /// For the recommended setup: what was chosen and why.
     pub why: String,
@@ -72,6 +79,10 @@ pub struct Planned {
     pub plan: Value,
     pub file: String,
     pub bytes: u64,
+    /// The share of the routed experts each token reads (None for a dense model, or when the pack does not say).
+    pub active: Option<f64>,
+    /// The bytes of the pack's routed experts, for a plan that does not split them from the weights.
+    pub expert_section: Option<u64>,
 }
 
 /// The catalog's models that have a pack and a `recommend` block.
@@ -146,6 +157,64 @@ pub fn quant_of(file: &str) -> String {
     }
 }
 
+/// The peak memory bandwidth of a card in GB/s from its name and highest memory clock in MHz (as NVML reports it, half
+/// the data rate: GB/s is the clock times the bus width in bits over 4,000), the formula the engine uses. The bus width
+/// is the card model's: nvidia-smi does not report it, so a small table by name stands in. None for a card not in it.
+pub fn card_gbps(name: &str, clock_mhz: u32) -> Option<f64> {
+    let n = card_key(name);
+    if n.contains("laptop") || n.contains("max-q") {
+        return None;
+    }
+    let width = [
+        ("5090", 512.),
+        ("5080", 256.),
+        ("5070 ti", 256.),
+        ("5070", 192.),
+        ("5060 ti", 128.),
+        ("5060", 128.),
+        ("5050", 128.),
+        ("pro 6000", 512.),
+        ("pro 5000", 384.),
+        ("pro 4500", 256.),
+        ("pro 4000", 192.),
+    ]
+    .iter()
+    .find(|(k, _)| n.contains(k))?
+    .1;
+    Some(clock_mhz as f64 * width / 4000.)
+}
+
+/// Decode tokens a second the plan implies on a card of `gbps` GB/s: what one token reads (the dense weights on the card,
+/// the KV of a typical conversation, the share of the experts it uses that sit on the card) over the card's bandwidth,
+/// plus the share of experts in RAM over the host's, times `ESTIMATE_FACTOR`. None when the plan or the pack do not give
+/// the bytes: a model with routed experts whose used share is unknown.
+pub fn estimate_tps(plan: &Value, active: Option<f64>, expert_section: Option<u64>, gbps: f64) -> Option<f64> {
+    let m = &plan["memory"];
+    let card = &m["cards"][0];
+    let mut weights = card["weights"].as_f64()?;
+    let per_token = card["kv"]["per_token"].as_f64().unwrap_or(0.);
+    let context = m["context"].as_f64().unwrap_or(KV_POSITIONS);
+    let kv = per_token * KV_POSITIONS.min(context);
+    let mut experts = m["experts"]["bytes"].as_f64().unwrap_or(0.);
+    let mut share = (card["experts"]["bytes"].as_f64().unwrap_or(0.) / experts.max(1.)).clamp(0., 1.);
+    if experts == 0. {
+        // a plan that holds the experts among the weights: they are all on the card, and not part of the dense bytes
+        if let (Some(e), Some(_)) = (expert_section.map(|e| e as f64), active) {
+            experts = e;
+            share = 1.;
+            weights = (weights - e).max(0.);
+        }
+    }
+    let (on_card, in_ram) = if experts > 0. {
+        let used = experts * active?;
+        (used * share, used * (1. - share))
+    } else {
+        (0., 0.)
+    };
+    let seconds = (weights + kv + on_card) / (gbps * 1e9) + in_ram / (HOST_GBPS * 1e9);
+    (seconds > 0.).then(|| ESTIMATE_FACTOR / seconds)
+}
+
 fn gib(bytes: f64) -> f64 {
     bytes / 1073741824.0
 }
@@ -174,7 +243,15 @@ fn tier(plan: &Value) -> &'static str {
 }
 
 /// The setup of `c` from the plan made at its chosen settings.
-fn setup_of(c: &Candidate, main: &Gpu, kv: &str, context: u64, p: &Planned, speeds: &[Speed]) -> Setup {
+fn setup_of(
+    c: &Candidate,
+    main: &Gpu,
+    kv: &str,
+    context: u64,
+    p: &Planned,
+    speeds: &[Speed],
+    gbps: Option<f64>,
+) -> Setup {
     let m = &p.plan["memory"];
     let fit = tier(&p.plan);
     let card = short_card(&main.name);
@@ -230,49 +307,27 @@ fn setup_of(c: &Candidate, main: &Gpu, kv: &str, context: u64, p: &Planned, spee
         vram_gib: used.ceil() as u64,
         ram_gib: host.ceil() as u64,
         speed_tps: speed.map(|x| x.tps),
+        estimated_tps: if speed.is_none() && fit != "no" {
+            gbps.and_then(|g| estimate_tps(&p.plan, p.active, p.expert_section, g)).map(|t| t.round() as u32)
+        } else {
+            None
+        },
         recommended: false,
         why: String::new(),
     }
 }
 
-/// The candidates in the order they are planned: the first model, then those with a measured speed on this card
-/// (fastest first), then the engine's list order.
-fn preferred(cands: Vec<Candidate>, speeds: &[Speed], main: &Gpu) -> Vec<Candidate> {
-    let best: HashMap<String, u32> =
-        speeds.iter().filter(|s| s.card == card_key(&main.name)).fold(HashMap::new(), |mut m, s| {
-            let e = m.entry(s.model.clone()).or_default();
-            *e = (*e).max(s.tps);
-            m
-        });
-    let mut keyed: Vec<_> = cands.into_iter().enumerate().collect();
-    keyed.sort_by_key(|(i, c)| {
-        (c.id != FIRST, std::cmp::Reverse(best.get(&c.id.to_lowercase()).copied().unwrap_or(0)), *i)
-    });
-    keyed.into_iter().map(|(_, c)| c).collect()
-}
-
-/// Every setup this machine's main card could run, the recommended one first. `size` tells a candidate's pack size in
-/// bytes (None when unknown): a pack larger than the card (the card and the free RAM together for a model whose
-/// experts can wait in RAM) cannot be held and is not planned. `plan` asks the engine
-/// for the plan of a candidate with an entry. Of the best few candidates the app plans each once on the main card (up to
-/// three at a time), picks the settings from the plan, and plans again only where those differ from what it asked.
-/// Ranking: those that sit on the card, then those with experts in RAM, then measured speed, then preference.
-pub async fn setups<S, SF, P, PF>(m: &Machine, catalog: &Value, speeds: &[Speed], size: S, plan: P) -> Vec<Setup>
-where
-    S: Fn(Candidate) -> SF,
-    SF: Future<Output = Option<u64>>,
-    P: Fn(Candidate, Value) -> PF,
-    PF: Future<Output = Result<Planned, String>>,
-{
-    setups_of(m, catalog, speeds, PLANNED, size, plan).await
-}
-
-/// `setups` for the best `limit` candidates.
-pub(crate) async fn setups_of<S, SF, P, PF>(
+/// Every setup this machine's main card could run, the fastest first. `size` tells a candidate's pack size in bytes (None
+/// when unknown): a pack larger than the card (the card and the free RAM together for a model whose experts can wait in
+/// RAM) cannot be held and is not planned. `plan` asks the engine for the plan of a candidate with an entry; every
+/// candidate that passes is planned once on the main card (up to three at a time), the settings are picked from the plan,
+/// and it is planned again only where those differ from what was asked. `gbps` is the main card's memory bandwidth.
+/// Ranking: speed alone (measured, else estimated), highest first; a setup that does not start comes last.
+pub async fn setups<S, SF, P, PF>(
     m: &Machine,
     catalog: &Value,
     speeds: &[Speed],
-    limit: usize,
+    gbps: Option<f64>,
     size: S,
     plan: P,
 ) -> Vec<Setup>
@@ -285,10 +340,7 @@ where
     let Some(main) = compatible(m).next() else { return Vec::new() };
     let (card, room) = (main.vram_mib * 1048576, (main.vram_mib + m.ram_free_mib) * 1048576);
     let mut chosen = Vec::new();
-    for c in preferred(candidates(catalog), speeds, main) {
-        if chosen.len() == limit {
-            break;
-        }
+    for c in candidates(catalog) {
         // the least a pack takes: the card for a model whose weights all sit on it, else the card and the RAM together
         let holds = |bytes: u64| bytes <= if c.experts_in_ram { room } else { card };
         if size(c.clone()).await.is_none_or(holds) {
@@ -310,7 +362,7 @@ where
                 // no KV format starts the floor: not offered as fitting, with the engine's own reason
                 let mut no = first.clone();
                 no.plan["memory"]["verdict"] = json!("no");
-                return (i, Some(setup_of(&c, main, "", 0, &no, speeds)));
+                return (i, Some(setup_of(&c, main, "", 0, &no, speeds, gbps)));
             };
             let asked = ask(&c, main);
             let at = if asked["kv"] == json!(kv) && asked["max-context"] == json!(context) {
@@ -324,18 +376,14 @@ where
                     Err(_) => return (i, None),
                 }
             };
-            (i, Some(setup_of(&c, main, &kv, context, &at, speeds)))
+            (i, Some(setup_of(&c, main, &kv, context, &at, speeds, gbps)))
         })
         .buffered(AT_ONCE)
         .collect()
         .await;
     let mut out: Vec<(usize, Setup)> = planned.into_iter().filter_map(|(i, s)| s.map(|s| (i, s))).collect();
-    let rank = |s: &Setup| match s.fit.as_str() {
-        "vram" => 0,
-        "ram" => 1,
-        _ => 2,
-    };
-    out.sort_by_key(|(i, s)| (rank(s), std::cmp::Reverse(s.speed_tps.unwrap_or(0)), *i));
+    let speed = |s: &Setup| if s.fit == "no" { 0 } else { s.speed_tps.or(s.estimated_tps).unwrap_or(0) };
+    out.sort_by_key(|(i, s)| (s.fit == "no", std::cmp::Reverse(speed(s)), *i));
     let mut out: Vec<Setup> = out.into_iter().map(|(_, s)| s).collect();
     if let Some(first) = out.first_mut().filter(|s| s.fit != "no") {
         first.recommended = true;
@@ -358,20 +406,18 @@ fn why(s: &Setup, rest: &[Setup], card: &str, vram: f64, ram: f64) -> String {
     let head = format!("The {card} has {:.0} GB and this PC has {:.0} GB of free RAM.", vram.round(), ram.round());
     let ctx = s.entry["max-context"].as_u64().unwrap_or(0);
     let kv = s.entry["kv"].as_str().unwrap_or("");
-    let body = match s.fit.as_str() {
-        "vram" => format!(
-            "The engine's plan puts {} on the card with a {ctx}-token context and {kv} KV, using {} GB of it.",
-            s.model, s.vram_gib
-        ),
-        _ => format!(
-            "The engine's plan keeps what fits of {} on the card ({} GB) and its other experts in RAM ({} GB), with a {ctx}-token context and {kv} KV.",
-            s.model, s.vram_gib, s.ram_gib
-        ),
+    let speed = match (s.speed_tps, s.estimated_tps) {
+        (Some(t), _) => format!("the fastest of the models that fit: up to {t} tokens a second, measured in community runs on this card"),
+        (None, Some(t)) => format!("the fastest of the models that fit: about {t} tokens a second, estimated from the engine's plan (no community runs on this card yet)"),
+        _ => "the first of the models that fit".to_string(),
     };
-    let speed = s.speed_tps.map(|t| format!(" On this card it runs up to {t} tokens a second.")).unwrap_or_default();
+    let place = match s.fit.as_str() {
+        "vram" => format!("{} sits on the card ({} GB)", s.model, s.vram_gib),
+        _ => format!("{} keeps {} GB on the card and its other experts in RAM ({} GB)", s.model, s.vram_gib, s.ram_gib),
+    };
     let others = rest.iter().filter(|r| r.fit == "no").map(|r| r.model.as_str()).collect::<Vec<_>>();
     let skipped = if others.is_empty() { String::new() } else { format!(" Does not fit: {}.", others.join(", ")) };
-    format!("{head} {body}{speed}{skipped}")
+    format!("{head} This is {speed}. In the engine's plan {place}, with a {ctx}-token context and {kv} KV.{skipped}")
 }
 
 /// The short name a model answers to in the config: "Qwen4-35B-A3B" is "qwen4".

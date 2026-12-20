@@ -937,7 +937,17 @@ pub(crate) async fn recommend_for(app: &Arc<App>, m: &crate::hw::Machine) -> Vec
     let plan = |c: crate::recommend::Candidate, entry: Value| async move {
         crate::fit::plan_catalog(app, &c.id, &entry).await
     };
-    let out = crate::recommend::setups(m, &catalog, &speeds, size, plan).await;
+    let main = crate::recommend::compatible(m).next().map(|g| (g.index, g.name.clone()));
+    let gbps = match main {
+        Some((index, name)) => tokio::task::spawn_blocking(move || {
+            crate::hw::max_memory_clock(index).and_then(|mhz| crate::recommend::card_gbps(&name, mhz))
+        })
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
+    let out = crate::recommend::setups(m, &catalog, &speeds, gbps, size, plan).await;
     *last = Some((std::time::Instant::now(), key, out.clone()));
     out
 }
