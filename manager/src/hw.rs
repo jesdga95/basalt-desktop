@@ -72,6 +72,13 @@ pub(crate) fn nvidia_smi(args: &[&str]) -> Option<String> {
     run("nvidia-smi", args)
 }
 
+/// The card's highest memory clock in MHz (`nvidia-smi --query-gpu=clocks.max.memory`); None when the driver does not say.
+pub fn max_memory_clock(index: u32) -> Option<u32> {
+    let id = index.to_string();
+    let out = nvidia_smi(&["-i", &id, "--query-gpu=clocks.max.memory", "--format=csv,noheader,nounits"])?;
+    out.lines().next()?.trim().parse().ok()
+}
+
 /// Some drivers report fractional degrees. Both hardware views return whole degrees.
 pub(crate) fn temperature(s: &str) -> Option<u32> {
     let c = s.parse::<f64>().ok()?;

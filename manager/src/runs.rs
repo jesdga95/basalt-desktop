@@ -14,8 +14,9 @@ pub const GITHUB_API: &str = "https://api.github.com";
 pub const GITHUB_RAW: &str = "https://raw.githubusercontent.com";
 const MAX_RUN_FILE: u64 = 64 << 10;
 const MAX_FILES: usize = 800;
-/// Fewer runs than this are not a speed: one or two machines say little about a card.
-const MIN_RUNS: usize = 3;
+/// Fewer runs than this are not a speed. One run is: a measured number, even from one machine, says more about a card
+/// than an estimate does.
+const MIN_RUNS: usize = 1;
 
 /// One community run, reduced to what a speed needs.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,7 +75,7 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 /// One speed per (model, quant, main card): the median prose decode speed of its runs, rounded down. A group with fewer
-/// than three runs has no speed.
+/// than `MIN_RUNS` runs has no speed.
 pub fn aggregate(runs: &[Run]) -> Vec<Speed> {
     let mut groups: BTreeMap<(String, &str, &str), Vec<f64>> = BTreeMap::new();
     for r in runs {
@@ -237,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn the_median_of_at_least_three_runs_rounded_down() {
+    fn the_median_of_whatever_runs_exist_rounded_down() {
         let q = "Qwen4-35B-A3B";
         let mut runs = vec![
             run(q, "NVFP4", "RTX 5060 Ti", "2026-11-20", 150.0),
@@ -253,8 +254,10 @@ mod tests {
         };
         let ti = one(q, "NVFP4", "RTX 5060 Ti").unwrap();
         assert_eq!((ti.tps, ti.runs), (160, 3));
-        assert!(one(q, "NVFP4", "RTX 5090").is_none(), "two runs are not a speed");
-        assert!(one(q, "MXFP8", "RTX 5060 Ti").is_none(), "a quant is its own group");
+        let two = one(q, "NVFP4", "RTX 5090").unwrap();
+        assert_eq!((two.tps, two.runs), (455, 2), "two runs are a speed");
+        let other = one(q, "MXFP8", "RTX 5060 Ti").unwrap();
+        assert_eq!((other.tps, other.runs), (80, 1), "a quant is its own group, and one run is a speed");
         assert!(one(q, "NVFP4", "RTX 5080").is_none(), "no runs for a card: no number");
         runs.clear();
         assert!(aggregate(&runs).is_empty());
@@ -271,9 +274,9 @@ mod tests {
         let flash = on("qwen3.8-flash-next").expect("Qwen3.8-Flash-Next has runs on an RTX 5090");
         assert!(flash.runs >= 10, "multi-card runs count for their main card: {}", flash.runs);
         for m in ["qwen3.8-27b", "inkling-2-mini", "hy4-flash"] {
-            assert!(on(m).is_some_and(|x| x.runs >= 3 && x.tps > 0), "{m} on an RTX 5090: {:?}", on(m));
+            assert!(on(m).is_some_and(|x| x.runs >= 1 && x.tps > 0), "{m} on an RTX 5090: {:?}", on(m));
         }
-        assert!(on("gemma-4-12b").is_none() || on("gemma-4-12b").unwrap().runs >= 3);
+        assert!(on("gemma-4-12b").is_none() || on("gemma-4-12b").unwrap().runs >= 1);
     }
 
     #[test]

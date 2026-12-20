@@ -21,7 +21,7 @@ use crate::models::{self, RemoteFile};
 use basalt_common::fetch;
 
 /// A `.basalt` pack's header: the magic, the section count at byte 12, then a 128-byte entry per section.
-const HEADER: u64 = 65536;
+pub const HEADER: u64 = 65536;
 const MAGIC: &[u8] = b"BASALTMF";
 const ENTRY: usize = 128;
 /// The entry keys that change a plan, as the engine's flags.
@@ -656,6 +656,74 @@ async fn pack_of(app: &App, id: &str, requested: Option<&Path>) -> Result<(PathB
     Ok((stub(&app.http, &url, &remote, &app.paths.fit_cache()).await?, "stub"))
 }
 
+/// The pack a catalog model is planned from, as `pack_of` finds it, with its file name and size in bytes.
+async fn pack_meta(app: &App, id: &str) -> Result<(PathBuf, String, u64), String> {
+    let (path, from) = pack_of(app, id, None).await?;
+    if from == "here" {
+        let size = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+        let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        return Ok((path, file, size));
+    }
+    let cat = crate::api::catalog(app).await;
+    let m = cat["models"].as_array().into_iter().flatten().find(|m| m["id"] == id).ok_or(format!("no model {id}"))?;
+    let repo = m["pack"].as_str().and_then(models::repo_of).ok_or(format!("{id} has no published pack"))?;
+    let remote = remote_file(&app.http, &repo, id).await?;
+    Ok((path, remote.file, remote.size))
+}
+
+/// What a pack says of its routed experts: the share a token reads (`<arch>.expert_used_count` over `<arch>.expert_count`
+/// in its metadata, None when it states neither) and the bytes of its `experts` section. A stub holds both.
+pub fn experts_read(path: &Path) -> (Option<f64>, Option<u64>) {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> Option<(Option<f64>, Option<u64>)> {
+        let mut f = std::fs::File::open(path).ok()?;
+        let mut head = Vec::new();
+        f.by_ref().take(HEADER).read_to_end(&mut head).ok()?;
+        let all = sections(&head).ok()?;
+        let experts = all.iter().find(|s| s.name == "experts").map(|s| s.bytes);
+        let meta = all.into_iter().find(|s| s.name == "meta")?;
+        f.seek(SeekFrom::Start(meta.offset)).ok()?;
+        let mut bytes = Vec::new();
+        f.take(meta.bytes).read_to_end(&mut bytes).ok()?;
+        let number = |key: &[u8]| -> Option<f64> {
+            let at = bytes.windows(key.len()).position(|w| w == key)? + key.len();
+            let digits: String = bytes[at..].iter().take_while(|b| b.is_ascii_digit()).map(|&b| b as char).collect();
+            digits.parse().ok()
+        };
+        let share = number(b".expert_count\":")
+            .zip(number(b".expert_used_count\":"))
+            .filter(|(count, used)| *count > 0.0 && *used > 0.0)
+            .map(|(count, used)| (used / count).min(1.0));
+        Some((share, experts))
+    };
+    read().unwrap_or((None, None))
+}
+
+/// The size of the pack a catalog model's setup starts from, in bytes: the pack on this server, else the published one.
+pub async fn pack_size(app: &App, id: &str) -> Option<u64> {
+    let cat = crate::api::catalog(app).await;
+    let dirs = app.settings.read().unwrap().model_dirs.clone();
+    if let Some(p) = models::local_found(&dirs, &cat).into_iter().find(|p| p.model.as_deref() == Some(id)) {
+        return Some(p.size);
+    }
+    let m = cat["models"].as_array()?.iter().find(|m| m["id"] == id)?;
+    let repo = m["pack"].as_str().and_then(models::repo_of)?;
+    remote_file(&app.http, &repo, id).await.ok().map(|f| f.size)
+}
+
+/// The engine's plan of catalog model `id` started with `entry` on this server's cards, with the pack it is of.
+pub async fn plan_catalog(app: &Arc<App>, id: &str, entry: &Value) -> Result<crate::recommend::Planned, String> {
+    let (_, dir) = install::active(&app.paths).ok_or("no engine installed yet")?;
+    let (pack, file, bytes) = pack_meta(app, id).await?;
+    let libs = crate::engine::cuda::ready(&app.paths);
+    let bin = crate::engine::source::engine_binary(&dir);
+    let cards = cards_now(app);
+    let fresh = |refresh| cards_fresh(app.clone(), refresh);
+    let plan = plan(&bin, libs.as_deref(), &pack, entry, &cards, Urgency::Now, fresh).await?;
+    let (active, expert_section) = experts_read(&pack);
+    Ok(crate::recommend::Planned { plan, file, bytes, active, expert_section })
+}
+
 /// The file Get downloads for `id`, its listing kept for ten minutes.
 async fn remote_file(http: &reqwest::Client, repo: &str, id: &str) -> Result<RemoteFile, String> {
     static LIST: OnceLock<Kept<Vec<RemoteFile>>> = OnceLock::new();
@@ -884,4 +952,4 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
