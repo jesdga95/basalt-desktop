@@ -963,7 +963,7 @@ pub(crate) async fn recommend_catalog(app: &App) -> Value {
     source::catalog(&app.http, &repo, None).await.unwrap_or(cat)
 }
 
-/// `GET /m/v1/speeds`: the (conservative) speed of every model with at least three community runs on this machine's main
+/// `GET /m/v1/speeds`: the (conservative) speed of every model with community runs on this machine's main
 /// card: the median prose decode speed, rounded down, per model (lower-case id) and quant. A model with fewer is absent.
 async fn speeds_route(State(app): S) -> R {
     let m = probe().await;

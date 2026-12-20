@@ -3,7 +3,7 @@
 //! formats to try, in order, and the context its guide's setups use. The app keeps no table of sizes: for each candidate
 //! the machine can hold it asks the engine for one plan on the main card, takes the first KV format whose largest starting
 //! context reaches the floor, and asks again at the context it chose when that differs from the one planned. Setups are
-//! ranked by speed alone, fastest first: the median of the community runs for this card class when there are enough,
+//! ranked by speed alone, fastest first: the median of whatever community runs exist for this card class (one is enough),
 //! else an estimate from the plan (see `estimate_tps`).
 use std::future::Future;
 
@@ -48,7 +48,7 @@ pub struct Setup {
     pub pack_gib: f64,
     pub vram_gib: u64,
     pub ram_gib: u64,
-    /// Conservative tokens a second (the median prose decode) from the community runs for this card, rounded (to 10 below 1,000, to 50 above); None when there are no runs.
+    /// Tokens a second (the median prose decode) from the community runs for this card, rounded (to 10 below 1,000, to 50 above); None when there are no runs.
     pub speed_tps: Option<u32>,
     /// Estimated tokens a second from the plan, for a model with no runs on this card class; None when measured or when
     /// the estimate cannot be made.

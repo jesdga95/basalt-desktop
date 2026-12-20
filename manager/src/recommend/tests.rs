@@ -249,6 +249,12 @@ async fn the_estimate_is_used_when_there_are_no_runs_and_measured_beats_it_for_t
     assert_eq!((q.speed_tps, q.estimated_tps, q.measured), (Some(10), None, true));
     assert_ne!(s[0].model, "Qwen4-35B-A3B", "a measured 10 tok/s is behind the others' estimates");
     assert!(s[0].why.contains("estimated"), "{}", s[0].why);
+    // a single run counts as measured, and replaces the estimate of a model with no other runs
+    let one = [Speed { runs: 1, ..speed("Qwen4-35B-A3B", "NVFP4", 400) }];
+    let (s, _) = recommend(&m, &one).await;
+    let q = of(&s, "Qwen4-35B-A3B");
+    assert_eq!((q.speed_tps, q.estimated_tps, q.measured), (Some(400), None, true));
+    assert!(of(&s, "Gemma-4-12B").estimated_tps.is_some(), "models with no runs keep their estimate");
     // measured faster than every estimate: first, and the why says measured
     let quick = [speed("Qwen3.8-27B", "NVFP4", 900)];
     let (s, _) = recommend(&machine(&[(32607, "12.0")], 64), &quick).await;
@@ -593,12 +599,16 @@ async fn live_recommendation() {
     }
     for s in &out {
         println!(
-            "{} {} {} {} measured={:?} estimated={:?} | {}",
+            "{} {} {} {} measured={:?} runs={:?} estimated={:?} | {}",
             if s.recommended { "*" } else { " " },
             s.model,
             s.fit,
             s.entry,
             s.speed_tps,
+            speeds
+                .iter()
+                .find(|x| x.model == s.model.to_lowercase() && x.card == card_key(&m.gpus[0].name))
+                .map(|x| x.runs),
             s.estimated_tps,
             s.fit_note
         );
