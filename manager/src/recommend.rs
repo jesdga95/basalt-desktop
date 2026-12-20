@@ -4,7 +4,9 @@
 //! the machine can hold it asks the engine for one plan on the main card, takes the first KV format whose largest starting
 //! context reaches the floor, and asks again at the context it chose when that differs from the one planned. Setups are
 //! ranked by speed alone, fastest first: the median of whatever community runs exist for this card class (one is enough),
-//! else an estimate from the plan (see `estimate_tps`).
+//! else an estimate from the plan (see `estimate_tps`). The pick is the first of them whose model has no
+//! `successor` (following the chain) with a setup that starts here; a replaced setup stays in the list in its speed order.
+use std::collections::HashMap;
 use std::future::Future;
 
 use futures_util::stream::{self, StreamExt};
@@ -71,6 +73,8 @@ pub struct Candidate {
     pub kv: Vec<String>,
     /// The context its guide's setups use.
     pub context: u64,
+    /// The newer model that replaces this one (the catalog's `successor`).
+    pub successor: Option<String>,
 }
 
 /// What a plan was made of: the engine's answer (fit.rs `answer`), the pack's file name and its size in bytes.
@@ -102,6 +106,7 @@ pub fn candidates(catalog: &Value) -> Vec<Candidate> {
                 experts_in_ram: m["expertsInRam"].as_bool().unwrap_or(false),
                 kv: rec["kv"].as_array()?.iter().filter_map(|k| k.as_str().map(str::to_string)).collect(),
                 context: rec["context"].as_u64()?,
+                successor: m["successor"].as_str().map(str::to_string),
             })
         })
         .collect()
@@ -322,7 +327,8 @@ fn setup_of(
 /// RAM) cannot be held and is not planned. `plan` asks the engine for the plan of a candidate with an entry; every
 /// candidate that passes is planned once on the main card (up to three at a time), the settings are picked from the plan,
 /// and it is planned again only where those differ from what was asked. `gbps` is the main card's memory bandwidth.
-/// Ranking: speed alone (measured, else estimated), highest first; a setup that does not start comes last.
+/// Ranking: speed alone (measured, else estimated), highest first; a setup that does not start comes last. The pick is
+/// the first that starts and whose successor chain has no setup that starts.
 pub async fn setups<S, SF, P, PF>(
     m: &Machine,
     catalog: &Value,
@@ -340,6 +346,19 @@ where
     let Some(main) = compatible(m).next() else { return Vec::new() };
     let (card, room) = (main.vram_mib * 1048576, (main.vram_mib + m.ram_free_mib) * 1048576);
     let mut chosen = Vec::new();
+    // every model of the catalog, with or without a pack: its name and the model that replaces it
+    let info: HashMap<String, (String, Option<String>)> = catalog["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let id = e["id"].as_str()?;
+            Some((
+                id.to_string(),
+                (e["name"].as_str().unwrap_or(id).to_string(), e["successor"].as_str().map(str::to_string)),
+            ))
+        })
+        .collect();
     for c in candidates(catalog) {
         // the least a pack takes: the card for a model whose weights all sit on it, else the card and the RAM together
         let holds = |bytes: u64| bytes <= if c.experts_in_ram { room } else { card };
@@ -385,30 +404,63 @@ where
     let speed = |s: &Setup| if s.fit == "no" { 0 } else { s.speed_tps.or(s.estimated_tps).unwrap_or(0) };
     out.sort_by_key(|(i, s)| (s.fit == "no", std::cmp::Reverse(speed(s)), *i));
     let mut out: Vec<Setup> = out.into_iter().map(|(_, s)| s).collect();
-    if let Some(first) = out.first_mut().filter(|s| s.fit != "no") {
-        first.recommended = true;
-    }
-    if out.first().is_some_and(|s| s.recommended) {
-        let why = why(
-            &out[0],
-            &out[1..],
+    // a setup is not the pick when a model that replaces it (following the chain) also has a setup that starts here; it
+    // stays in the list in its speed order
+    let starts = |id: &str| out.iter().any(|s| s.model == id && s.fit != "no");
+    let replacement = |id: &str| -> Option<String> {
+        let mut at = id.to_string();
+        for _ in 0..info.len() {
+            let next = info.get(&at).and_then(|(_, n)| n.clone())?;
+            if starts(&next) {
+                return Some(next);
+            }
+            at = next;
+        }
+        None
+    };
+    let replaced: Vec<Option<String>> =
+        out.iter().map(|s| if s.fit == "no" { None } else { replacement(&s.model) }).collect();
+    let pick = out.iter().enumerate().position(|(i, s)| s.fit != "no" && replaced[i].is_none());
+    if let Some(i) = pick {
+        out[i].recommended = true;
+        let faster: Vec<String> = (0..i)
+            .filter_map(|j| {
+                let name = |id: &str| info.get(id).map_or(id.to_string(), |(n, _)| n.clone());
+                replaced[j]
+                    .as_ref()
+                    .map(|r| format!("{} is faster here, but {} replaces it.", name(&out[j].model), name(r)))
+            })
+            .collect();
+        let mut why = why(
+            &out[i],
+            &out[i + 1..],
             &short_card(&main.name),
             gib(main.vram_mib as f64 * 1048576.0),
             m.ram_free_mib as f64 / 1024.0,
+            !faster.is_empty(),
         );
-        out[0].why = why;
+        for f in faster {
+            why.push(' ');
+            why.push_str(&f);
+        }
+        out[i].why = why;
     }
     out
 }
 
 /// What was chosen and why, in plain words, from the plan's numbers.
-fn why(s: &Setup, rest: &[Setup], card: &str, vram: f64, ram: f64) -> String {
+fn why(s: &Setup, rest: &[Setup], card: &str, vram: f64, ram: f64, passed: bool) -> String {
     let head = format!("The {card} has {:.0} GB and this PC has {:.0} GB of free RAM.", vram.round(), ram.round());
     let ctx = s.entry["max-context"].as_u64().unwrap_or(0);
     let kv = s.entry["kv"].as_str().unwrap_or("");
+    let fastest = if passed {
+        "the fastest of the models that fit and are not replaced by a newer one that runs here"
+    } else {
+        "the fastest of the models that fit"
+    };
     let speed = match (s.speed_tps, s.estimated_tps) {
-        (Some(t), _) => format!("the fastest of the models that fit: up to {t} tokens a second, measured in community runs on this card"),
-        (None, Some(t)) => format!("the fastest of the models that fit: about {t} tokens a second, estimated from the engine's plan (no community runs on this card yet)"),
+        (Some(t), _) => format!("{fastest}: up to {t} tokens a second, measured in community runs on this card"),
+        (None, Some(t)) => format!("{fastest}: about {t} tokens a second, estimated from the engine's plan (no community runs on this card yet)"),
         _ => "the first of the models that fit".to_string(),
     };
     let place = match s.fit.as_str() {

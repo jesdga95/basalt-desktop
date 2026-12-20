@@ -125,7 +125,10 @@ async fn recommend(m: &Machine, speeds: &[Speed]) -> (Vec<Setup>, Run) {
 
 /// `used` false: the packs do not say which share of their experts a token reads.
 async fn recommend_with(m: &Machine, speeds: &[Speed], gbps: Option<f64>, used: bool) -> (Vec<Setup>, Run) {
-    let cat = catalog();
+    recommend_in(catalog(), m, speeds, gbps, used).await
+}
+
+async fn recommend_in(cat: Value, m: &Machine, speeds: &[Speed], gbps: Option<f64>, used: bool) -> (Vec<Setup>, Run) {
     let moe: HashMap<String, bool> = cat["models"]
         .as_array()
         .unwrap()
@@ -204,6 +207,85 @@ async fn a_16_gb_card_ranks_by_estimated_speed_alone() {
     let q = of(&s, "Qwen4-35B-A3B");
     assert!(q.fit == "no" && q.entry.as_object().unwrap().is_empty() && !q.fit_note.is_empty());
     assert_eq!(s[0].model, "Gemma-4-12B");
+}
+
+/// The catalog with `successor` set on the models named (and none elsewhere).
+fn with_successors(links: &[(&str, &str)]) -> Value {
+    let mut cat = catalog();
+    for e in cat["models"].as_array_mut().unwrap() {
+        e.as_object_mut().unwrap().remove("successor");
+        if let Some((_, to)) = links.iter().find(|(from, _)| e["id"] == *from) {
+            e["successor"] = json!(to);
+        }
+    }
+    cat
+}
+
+fn run(model: &str, tps: u32) -> Speed {
+    Speed { model: model.to_lowercase(), quant: "NVFP4".into(), card: card_key("g0"), tps, runs: 3 }
+}
+
+#[test]
+fn the_catalog_names_the_successor_of_qwen_3_6() {
+    let c = candidates(&catalog());
+    assert_eq!(c.iter().find(|c| c.id == "Qwen3.6-35B-A3B").unwrap().successor.as_deref(), Some("Qwen4-35B-A3B"));
+    assert!(c.iter().find(|c| c.id == "Qwen4-35B-A3B").unwrap().successor.is_none());
+}
+
+#[tokio::test]
+async fn a_successor_that_starts_is_picked_even_when_the_older_model_is_faster() {
+    let m = machine(&[(32607, "12.0")], 64);
+    let speeds = [run("Qwen3.6-35B-A3B", 300), run("Qwen4-35B-A3B", 100)];
+    let (s, _) = recommend(&m, &speeds).await;
+    let (old, new) = (of(&s, "Qwen3.6-35B-A3B"), of(&s, "Qwen4-35B-A3B"));
+    assert!(old.fit != "no" && new.fit != "no");
+    // the older model stays in the list in its speed order, ahead of the newer one, and is not the pick
+    let at = |id: &str| s.iter().position(|x| x.model == id).unwrap();
+    assert!(at("Qwen3.6-35B-A3B") < at("Qwen4-35B-A3B"));
+    assert!(
+        !old.recommended && new.recommended,
+        "{:?}",
+        s.iter().map(|x| (&x.model, x.recommended)).collect::<Vec<_>>()
+    );
+    assert!(new.why.contains("Qwen3.6 35B A3B is faster here, but Qwen4 35B A3B replaces it."), "{}", new.why);
+    // exactly one pick
+    assert_eq!(s.iter().filter(|x| x.recommended).count(), 1);
+}
+
+#[tokio::test]
+async fn a_successor_that_does_not_start_leaves_the_older_model_to_be_picked() {
+    // 16 GB card with 8 GB of RAM: Qwen4 does not start, Gemma 12B does
+    let m = machine(&[(16311, "12.0")], 8);
+    let cat = with_successors(&[("Gemma-4-12B", "Qwen4-35B-A3B")]);
+    let (s, _) = recommend_in(cat, &m, &[], Some(GBPS), true).await;
+    assert_eq!(of(&s, "Qwen4-35B-A3B").fit, "no");
+    let g = of(&s, "Gemma-4-12B");
+    assert!(
+        g.recommended && s[0].model == "Gemma-4-12B",
+        "{:?}",
+        s.iter().map(|x| (&x.model, &x.fit)).collect::<Vec<_>>()
+    );
+    assert!(!g.why.contains("replaces"), "{}", g.why);
+}
+
+#[tokio::test]
+async fn a_replacement_is_followed_along_the_chain() {
+    // Gemma 12B -> Qwen3.6 -> Qwen4 on a 16 GB card with 64 GB of RAM: Qwen3.6 (dense, 21 GB) does not start, Qwen4 does,
+    // so Gemma is replaced by Qwen4 through the model between them
+    let m = machine(&[(16311, "12.0")], 64);
+    let cat = with_successors(&[("Gemma-4-12B", "Qwen3.6-35B-A3B"), ("Qwen3.6-35B-A3B", "Qwen4-35B-A3B")]);
+    let speeds = [run("Gemma-4-12B", 900)];
+    let (s, _) = recommend_in(cat.clone(), &m, &speeds, Some(GBPS), true).await;
+    assert!(s.iter().all(|x| x.model != "Qwen3.6-35B-A3B"), "the pack is larger than the card: not planned");
+    assert_eq!(s[0].model, "Gemma-4-12B", "still first in speed order");
+    assert!(!s[0].recommended);
+    let pick = s.iter().find(|x| x.recommended).unwrap();
+    assert_eq!(pick.model, "Qwen4-35B-A3B");
+    assert!(pick.why.contains("Gemma 4 12B is faster here, but Qwen4 35B A3B replaces it."), "{}", pick.why);
+    // a chain with a cycle in the catalog ends
+    let cyc = with_successors(&[("Gemma-4-12B", "Qwen4-35B-A3B"), ("Qwen4-35B-A3B", "Gemma-4-12B")]);
+    let (s, _) = recommend_in(cyc, &m, &[], Some(GBPS), true).await;
+    assert!(s.iter().filter(|x| x.recommended).count() <= 1);
 }
 
 #[tokio::test]
@@ -318,6 +400,7 @@ fn settings_come_from_the_first_format_that_starts_the_floor() {
         experts_in_ram: false,
         kv: vec!["fp16".into(), "int8".into()],
         context: 262144,
+        successor: None,
     };
     let plan = |fp16: u64, int8: u64| json!({"memory": {"largest_context": {"fp16": {"starts": fp16}, "int8": {"starts": int8}}}, "kv": {"supported": ["fp16", "int8"]}});
     assert_eq!(choose(&c, &plan(300000, 900000)), Some(("fp16".into(), 262144)));
