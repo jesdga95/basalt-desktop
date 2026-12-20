@@ -871,7 +871,7 @@ pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
         .unwrap_or_default();
     if runs.is_empty() {
         // every model the catalog lists, so Models has a speed for each, not only the ones the welcome offers
-        let mut slugs: Vec<String> = crate::recommend::model_ids().iter().map(|m| m.to_lowercase()).collect();
+        let mut slugs: Vec<String> = Vec::new();
         // the catalog and the release list do not depend on each other: ask both at once
         let (cat, newest) = tokio::join!(catalog(app), async {
             match &installed {
@@ -915,8 +915,42 @@ pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
 }
 
 /// The setups for this machine, with the speeds the runs give its card.
-pub(crate) async fn recommend_for(app: &App, m: &crate::hw::Machine) -> Vec<crate::recommend::Setup> {
-    crate::recommend::setups(m, &speeds(app).await)
+pub(crate) async fn recommend_for(app: &Arc<App>, m: &crate::hw::Machine) -> Vec<crate::recommend::Setup> {
+    // the setups are planned once for a while: the Models list asks for one of them per row
+    static LAST: tokio::sync::Mutex<Option<(std::time::Instant, String, Vec<crate::recommend::Setup>)>> =
+        tokio::sync::Mutex::const_new(None);
+    let Some((tag, _)) = install::active(&app.paths) else { return Vec::new() };
+    let key = format!(
+        "{tag}|{}|{}",
+        m.gpus.iter().map(|g| format!("{}:{}:{}", g.name, g.vram_mib, g.used_mib / 512)).collect::<Vec<_>>().join(","),
+        m.ram_free_mib / 2048
+    );
+    let mut last = LAST.lock().await;
+    if let Some((t, k, v)) = last.as_ref() {
+        if *k == key && t.elapsed() < std::time::Duration::from_secs(120) {
+            return v.clone();
+        }
+    }
+    let catalog = recommend_catalog(app).await;
+    let speeds = speeds(app).await;
+    let size = |c: crate::recommend::Candidate| async move { crate::fit::pack_size(app, &c.id).await };
+    let plan = |c: crate::recommend::Candidate, entry: Value| async move {
+        crate::fit::plan_catalog(app, &c.id, &entry).await
+    };
+    let out = crate::recommend::setups(m, &catalog, &speeds, size, plan).await;
+    *last = Some((std::time::Instant::now(), key, out.clone()));
+    out
+}
+
+/// The catalog the recommendation reads: the installed engine's, or the repository's current one when the engine's has no
+/// `recommend` block (an older engine).
+pub(crate) async fn recommend_catalog(app: &App) -> Value {
+    let cat = catalog(app).await;
+    if crate::recommend::has_recommend(&cat) || active_dir(app).is_none() {
+        return cat;
+    }
+    let repo = app.settings.read().unwrap().engine_repo.clone();
+    source::catalog(&app.http, &repo, None).await.unwrap_or(cat)
 }
 
 /// `GET /m/v1/speeds`: the (conservative) speed of every model with at least three community runs on this machine's main

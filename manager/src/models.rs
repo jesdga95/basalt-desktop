@@ -70,19 +70,24 @@ pub fn local(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
     out
 }
 
+/// A pack that holds every section its header lists: the end of the last one is within the file.
+fn complete(path: &Path, size: u64) -> bool {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut head = Vec::new();
+    if file.take(crate::fit::HEADER).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    crate::fit::sections(&head).is_ok_and(|s| s.iter().all(|x| x.offset.saturating_add(x.bytes) <= size))
+}
+
 /// The packs in the Manager's folders: its own models folder, and any folder the person picked. A pack in a picked
 /// (read-only) folder counts when its size is near what the model's pack should be, so a half-copied file does not.
 /// Nothing outside these folders is looked at.
 pub fn local_found(dirs: &[ModelDir], catalog: &Value) -> Vec<LocalPack> {
     let mut out: Vec<LocalPack> = local(dirs, catalog)
         .into_iter()
-        .filter(|p| {
-            p.writable
-                || p.model
-                    .as_deref()
-                    .and_then(crate::recommend::pack_gib)
-                    .is_some_and(|gib| p.size as f64 >= gib * 1073741824.0 * 0.9)
-        })
+        .filter(|p| p.writable || p.model.is_some() && complete(&p.path, p.size))
         .collect();
     out.sort_by(|a, b| a.file.cmp(&b.file));
     out
@@ -395,12 +400,16 @@ mod tests {
         crate::fit::write_sparse(&dir.join(format!("{id}-NVFP4.basalt")), bytes, &[]).unwrap();
     }
 
+    fn whole_pack(dir: &Path, id: &str) {
+        let whole = crate::fit::tests::pack(&[("dense", 70000, 5000)], 80000);
+        std::fs::write(dir.join(format!("{id}-NVFP4.basalt")), whole).unwrap();
+    }
+
     #[test]
     fn with_no_folder_picked_nothing_outside_the_models_folder_is_looked_at() {
-        let id = crate::recommend::model_ids()[0];
-        let gib = crate::recommend::pack_gib(id).unwrap();
+        let id = "Qwen4-35B-A3B";
         let elsewhere = tempfile::tempdir().unwrap();
-        pack(elsewhere.path(), id, (gib * 1073741824.0) as u64);
+        whole_pack(elsewhere.path(), id);
         let own = tempfile::tempdir().unwrap();
         let dirs = vec![ModelDir { path: own.path().to_path_buf(), writable: true }];
         // a whole pack sits in another folder, but the Manager only knows its own
@@ -409,8 +418,7 @@ mod tests {
 
     #[test]
     fn a_picked_folder_that_holds_the_whole_model_is_used_in_place_and_a_short_one_is_not() {
-        let id = crate::recommend::model_ids()[0];
-        let gib = crate::recommend::pack_gib(id).unwrap();
+        let id = "Qwen4-35B-A3B";
         let own = tempfile::tempdir().unwrap();
         let picked = tempfile::tempdir().unwrap();
         let dirs = vec![
@@ -418,9 +426,11 @@ mod tests {
             ModelDir { path: picked.path().to_path_buf(), writable: false },
         ];
         let cat = json!({"models": [{"id": id}]});
-        pack(picked.path(), id, 1000);
+        let file = picked.path().join(format!("{id}-NVFP4.basalt"));
+        let whole = crate::fit::tests::pack(&[("dense", 70000, 5000)], 80000);
+        std::fs::write(&file, &whole[..74000]).unwrap();
         assert!(local_found(&dirs, &cat).is_empty(), "a half-copied pack is not the model");
-        pack(picked.path(), id, (gib * 1073741824.0) as u64);
+        std::fs::write(&file, &whole).unwrap();
         let found = local_found(&dirs, &cat);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].model.as_deref(), Some(id));
