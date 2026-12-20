@@ -380,7 +380,7 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
     api::start_engine(app).await?;
     snap["step"] = json!("load");
     publish(app, snap.clone());
-    app.sup.wait_healthy(LOAD_TIMEOUT).await
+    app.sup.wait_loaded(LOAD_TIMEOUT).await
 }
 
 #[cfg(test)]

@@ -106,6 +106,12 @@ fn launch_packs(config: &Path) -> Option<BTreeMap<String, PathBuf>> {
     )
 }
 
+/// Whether a /health answer says the engine can serve: status ok and no model loading, and with `loaded` the model
+/// in the card (an engine that does not say, such as a stand-in, is taken at its word).
+fn is_ready(h: &Value, loaded: bool) -> bool {
+    h["status"] == "ok" && h["loading"] != true && (!loaded || h["loaded"] != false)
+}
+
 impl Supervisor {
     pub fn new(port: u16, hub: Arc<Hub>) -> Arc<Self> {
         let http = reqwest::Client::builder().no_proxy().build().expect("http client");
@@ -310,18 +316,34 @@ impl Supervisor {
     /// Wait until the engine answers its health check with status ok and no model loading; an exit or the timeout is
     /// an error that says why.
     pub async fn wait_healthy(&self, timeout: Duration) -> Result<(), String> {
+        self.wait_for(timeout, false).await
+    }
+
+    /// `wait_healthy`, and the model is in the card: an engine that is up but has not started loading yet, or whose
+    /// load is about to fail, answers ok with nothing loading, and must not count as ready.
+    pub async fn wait_loaded(&self, timeout: Duration) -> Result<(), String> {
+        self.wait_for(timeout, true).await
+    }
+
+    async fn wait_for(&self, timeout: Duration, loaded: bool) -> Result<(), String> {
         let end = tokio::time::Instant::now() + timeout;
         loop {
             let s = self.status();
             match s.state {
-                State::Failed => return Err(s.error.unwrap_or_else(|| "the engine exited".into())),
+                State::Failed => {
+                    let why = s.error.unwrap_or_else(|| "the engine exited".into());
+                    return Err(match self.last_engine_error() {
+                        Some(line) => format!("{why}: {line}"),
+                        None => why,
+                    });
+                }
                 State::Stopped | State::Stopping => return Err("the engine stopped".into()),
                 _ => {}
             }
             // asked fresh each time: the follower's copy can be a second old
             if s.state == State::Running {
                 if let Some(h) = self.health().await {
-                    if h["status"] == "ok" && h["loading"] != true {
+                    if is_ready(&h, loaded) {
                         return Ok(());
                     }
                 }
@@ -331,6 +353,14 @@ impl Supervisor {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+    }
+
+    /// The engine's last `error:` line, which says why it ended.
+    fn last_engine_error(&self) -> Option<String> {
+        self.hub.recent_logs(40).iter().rev().find_map(|l| {
+            let text = l["text"].as_str()?;
+            (l["source"] == "engine").then(|| text.split_once("error:").map(|(_, e)| e.trim().to_owned())).flatten()
+        })
     }
 
     pub async fn stop(&self) -> Result<(), String> {
@@ -490,6 +520,32 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         false
+    }
+
+    #[test]
+    fn an_engine_that_is_up_but_has_loaded_nothing_is_not_ready_for_a_setup() {
+        let up = json!({"status":"ok","loading":false,"loaded":false});
+        assert!(is_ready(&up, false), "a version switch only needs the engine to answer");
+        assert!(!is_ready(&up, true), "a setup waits for the model: this is the answer just before a failed load");
+        assert!(!is_ready(&json!({"status":"ok","loading":true,"loaded":false}), true));
+        assert!(is_ready(&json!({"status":"ok","loading":false,"loaded":true}), true));
+        assert!(
+            is_ready(&json!({"status":"ok","loading":false}), true),
+            "a stand-in that does not say is taken at its word"
+        );
+        assert!(!is_ready(&json!({"status":"starting"}), false));
+    }
+
+    #[tokio::test]
+    async fn a_failed_engine_names_its_last_error() {
+        let hub = Arc::new(Hub::default());
+        let sup = Supervisor::new(1, hub.clone());
+        hub.log("engine", "[server] ready    http://127.0.0.1:1/v1");
+        hub.log("engine", "[server] error: gemma did not load: --max-context 65536 needs 3435 MiB, 3034 MiB available");
+        hub.log("engine", "[server] stopped");
+        sup.set(State::Failed, Some("the engine exited (exit code: 1): see the log".into()));
+        let e = sup.wait_loaded(Duration::from_secs(1)).await.unwrap_err();
+        assert!(e.starts_with("the engine exited (exit code: 1)") && e.ends_with("3034 MiB available"), "{e}");
     }
 
     #[tokio::test]
