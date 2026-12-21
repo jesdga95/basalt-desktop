@@ -51,7 +51,7 @@ pub struct Problem {
 pub fn check(text: &str, schema: Option<&Value>, config_dir: &Path) -> Vec<Problem> {
     let value: Value = match serde_json::from_str(&strip_comments(text)) {
         Ok(v) => v,
-        Err(e) => return vec![Problem { at: format!("line {}", e.line()), message: e.to_string() }],
+        Err(e) => return vec![Problem { at: format!("line {}", e.line()), message: "Invalid syntax".into() }],
     };
     let mut problems = Vec::new();
     if let Some(schema) = schema {
@@ -199,6 +199,7 @@ mod tests {
     fn check_names_syntax_schema_and_missing_files() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(check("{\n\"models\": [,]}", None, dir.path())[0].at, "line 2");
+        assert_eq!(check("{\"a\": \"x\ty\"}", None, dir.path())[0].message, "Invalid syntax");
         let p = check(r#"{"models": [], "modles": 1}"#, Some(&schema()), dir.path());
         assert_eq!(p.len(), 1);
         assert!(p[0].message.contains("modles"));

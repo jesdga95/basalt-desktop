@@ -98,10 +98,8 @@ impl State {
             .collect::<Vec<_>>()
             .join("\n");
         if let Err(e) = serde_json::from_str::<Value>(&cleaned) {
-            let reason = e.to_string();
-            let reason = reason.split(" at line ").next().unwrap_or(&reason);
             self.cache.remove("settings-checking");
-            self.cache.insert("settings-check".into(), json!({"syntax":reason,"line":e.line().max(1)}));
+            self.cache.insert("settings-check".into(), json!({"syntax":"Invalid syntax","line":e.line().max(1)}));
             return false;
         }
         true
@@ -270,6 +268,7 @@ mod tests {
         s.fields.insert("settings-draft", "{\n bad}".into());
         s.validate_settings_draft();
         assert_eq!(s.data("settings-check")["line"], 2);
+        assert_eq!(s.data("settings-check")["syntax"], "Invalid syntax");
         assert!(s.outbox.is_empty());
         for draft in ["{}", "// comment\n{\"models\":[]}"] {
             s.fields.insert("settings-draft", draft.into());
