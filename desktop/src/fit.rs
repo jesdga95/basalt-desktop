@@ -13,6 +13,11 @@ struct CardMemory {
     other: u64,
     unknown: bool,
 }
+impl CardMemory {
+    fn shape(&self) -> (u64, &str, u64, bool) {
+        (self.index, &self.name, self.total, self.unknown)
+    }
+}
 #[derive(Default, PartialEq)]
 struct Memory {
     ram: u64,
@@ -39,22 +44,15 @@ impl Memory {
             .collect();
         Self { ram, available: ram.saturating_sub(mib(&hw["ram_used_mib"])), cards }
     }
-    // Compare to the start of the sweep so small changes accumulate. Even a small
-    // drop matters if it crosses a known startup requirement.
-    fn changed(&self, other: &Self, answers: &HashMap<String, V>) -> bool {
-        if self.ram != other.ram
-            || self.available.abs_diff(other.available) >= 1024
+    /// Cards or RAM came, went or changed size: every plan may change.
+    fn moved(&self, other: &Self) -> bool {
+        self.ram != other.ram
             || self.cards.len() != other.cards.len()
-            || self.cards.iter().zip(&other.cards).any(|(a, b)| {
-                a.index != b.index
-                    || a.name != b.name
-                    || a.total != b.total
-                    || a.unknown != b.unknown
-                    || a.other.abs_diff(b.other) >= 256
-            })
-        {
-            return true;
-        }
+            || self.cards.iter().zip(&other.cards).any(|(a, b)| a.shape() != b.shape())
+    }
+    // Free memory moves all the time, and measuring moves it too. It matters only where it crosses
+    // what a plan needs. Compare to the start of the sweep so small changes accumulate.
+    fn flips(&self, other: &Self, answers: &HashMap<String, V>) -> bool {
         if self == other {
             return false;
         }
@@ -98,6 +96,8 @@ pub struct Plans {
     pub(crate) adding: HashSet<String>,
     pub ranked_out: HashSet<String>,
     memory: Option<Memory>,
+    /// The last sample taken while no plan ran.
+    idle: Option<Memory>,
     started: Option<Instant>,
     visible: Vec<String>,
     pub(crate) inventory_ready: bool,
@@ -229,10 +229,22 @@ impl State {
     pub(crate) fn fit_hardware(&mut self, hw: V) {
         let memory = Memory::read(&hw, self.server["state"] == "running");
         self.hardware = hw;
-        if self.plans.memory.as_ref().is_some_and(|old| old.changed(&memory, &self.plans.answers)) {
-            self.invalidate_fit(true);
-        } else if self.plans.memory.is_none() {
+        let Some(start) = &self.plans.memory else {
             self.plans.memory = Some(memory);
+            return;
+        };
+        // A plan runs the engine, which holds memory while it measures. Judge free memory only on
+        // samples taken while nothing measures, and only when two in a row cross a need, since a
+        // sample taken during a plan can arrive after its answer.
+        let idle = std::mem::take(&mut self.plans.idle);
+        if start.moved(&memory)
+            || (!self.plans.pending
+                && start.flips(&memory, &self.plans.answers)
+                && idle.is_some_and(|last| start.flips(&last, &self.plans.answers)))
+        {
+            self.invalidate_fit(true);
+        } else if !self.plans.pending {
+            self.plans.idle = Some(memory);
         }
     }
     pub(crate) fn enter_models(&mut self) {
@@ -246,6 +258,7 @@ impl State {
         self.plans.answers.clear();
         self.plans.started = None;
         self.plans.memory = None;
+        self.plans.idle = None;
         self.plans.ranked_out.clear();
         self.stop_plans();
         if self.modal.as_deref() == Some("model-fit") {
@@ -553,9 +566,16 @@ mod tests {
         let hardware = |used, held| json!({"ram_total_mib":64000,"ram_used_mib":16000,"gpus":[{"index":0,"vram_mib":16000,"used_mib":used,"engine_mib":held}]});
         s.fit_hardware(hardware(11000, 10000));
         populate(&mut s);
-        reply(&mut s);
+        // 600 MiB to spare on the card
+        let plan = json!({"cards":[{"visible":0,"smi":0}],"memory":{"verdict":"fits","cards":[{"visible":0,"free":15000u64<<20,"used":14400u64<<20}]}});
+        while s.plans.pending {
+            reply_with(&mut s, plan.clone());
+        }
+        s.fit_hardware(hardware(12050, 11000));
         s.fit_hardware(hardware(12050, 11000));
         assert!(s.plans.answers.contains_key("local"));
+        s.fit_hardware(hardware(13000, 11000));
+        assert!(s.plans.answers.contains_key("local"), "one sample is not enough");
         s.fit_hardware(hardware(13000, 11000));
         assert!(s.plans.answers.is_empty());
         assert_eq!(s.plans.checking.as_deref(), Some("local"));
@@ -570,7 +590,97 @@ mod tests {
         let sample = |used| Memory::read(&json!({"gpus":[{"index":2,"used_mib":used,"vram_mib":8192}]}), false);
         let plan = json!({"cards":[{"visible":0,"smi":2}],"memory":{"cards":[{"visible":0,"free":4096u64<<20,"used":4000u64<<20}]}});
         let answers = HashMap::from([("m".into(), plan)]);
-        assert!(!sample(4096).changed(&sample(4110), &answers));
-        assert!(sample(4096).changed(&sample(4200), &answers));
+        assert!(!sample(4096).flips(&sample(4110), &answers));
+        assert!(sample(4096).flips(&sample(4200), &answers));
+    }
+
+    // Each plan runs the engine, which takes VRAM and RAM for itself while it measures, and idle
+    // memory moves a little all the time: neither may wipe the answers.
+    fn sample(used: u64, ram_used: u64) -> V {
+        json!({"ram_total_mib":64000,"ram_used_mib":ram_used,"gpus":[{"index":0,"name":"RTX 5090","vram_mib":32000,"used_mib":used}]})
+    }
+    fn reply_with(s: &mut State, plan: V) {
+        let req = s.outbox.last().unwrap();
+        assert_eq!(req["args"][1], "/m/v1/models/fit");
+        s.receive(json!({"id":req["id"],"reply":{"ok":true,"value":plan}}));
+    }
+    fn tight() -> V {
+        // Fits with 200 MiB of VRAM and 1000 MiB of RAM to spare.
+        json!({"cards":[{"visible":0,"smi":0}],"memory":{"verdict":"fits","host":{"total":33000u64<<20},
+            "cards":[{"visible":0,"free":30000u64<<20,"used":29800u64<<20}]}})
+    }
+    #[test]
+    fn measuring_and_idle_drift_never_restart_a_settled_catalog() {
+        let mut s = State::default();
+        let server = json!({"type":"server","state":"running","pid":7});
+        let frame = json!({"type":"state","data":{"engine":{"model":"/a"},"live":{"state":"ready"},
+            "models":[{"id":"chat","status":{"value":"loaded"}}]}});
+        s.receive(json!({"event":"stream:message","data":server}));
+        s.receive(json!({"event":"stream:message","data":frame}));
+        s.fit_hardware(sample(2000, 30000));
+        populate(&mut s);
+        for poll in 0..60u64 {
+            s.receive(json!({"event":"stream:message","data":frame}));
+            s.receive(json!({"event":"stream:message","data":server}));
+            if s.plans.pending {
+                // the engine's own dry run, longer than a sample: a CUDA context and its RAM
+                s.fit_hardware(sample(2000 + 500, 30000 + 1500));
+                s.fit_hardware(sample(2000 + 500, 30000 + 1500));
+                reply_with(&mut s, tight());
+                // taken before the engine exited, it arrives after the answer
+                s.fit_hardware(sample(2000 + 500, 30000 + 1500));
+            } else {
+                s.fit_hardware(sample(2000 + poll % 3 * 60, 30000 + poll % 4 * 300));
+            }
+        }
+        assert_eq!(checks(&s), 3, "one round of plans");
+        assert_eq!(s.plans.answers.len(), 3);
+        assert!(!s.plans.pending);
+    }
+
+    #[test]
+    fn hardware_config_engine_and_inventory_changes_measure_again() {
+        let settle = |s: &mut State| {
+            while s.plans.pending {
+                reply_with(s, tight());
+            }
+            assert_eq!(s.plans.answers.len(), 3);
+        };
+        let mut s = State::default();
+        s.fit_hardware(sample(2000, 30000));
+        populate(&mut s);
+        settle(&mut s);
+        let mut rounds = 1;
+        let mut again = |s: &mut State, what: &str| {
+            rounds += 1;
+            if !s.plans.pending {
+                populate(s);
+            }
+            settle(s);
+            assert_eq!(checks(s), 3 * rounds, "{what}");
+        };
+        let mut two = sample(2000, 30000);
+        two["gpus"].as_array_mut().unwrap().push(json!({"index":1,"name":"RTX 5060 Ti","vram_mib":16000,"used_mib":0}));
+        s.fit_hardware(two);
+        again(&mut s, "a card added");
+        s.fit_hardware(sample(2000, 30000));
+        again(&mut s, "a card removed");
+        s.fit_hardware(json!({"ram_total_mib":128000,"ram_used_mib":30000,"gpus":sample(2000, 30000)["gpus"]}));
+        again(&mut s, "more RAM");
+        s.fit_hardware(sample(2000, 30000));
+        again(&mut s, "less RAM");
+        // another app takes 300 MiB of VRAM: more than the 200 MiB the answers leave
+        s.fit_hardware(sample(2300, 30000));
+        s.fit_hardware(sample(2300, 30000));
+        again(&mut s, "a verdict flips");
+        s.receive(json!({"event":"stream:message","data":{"type":"config"}}));
+        again(&mut s, "config");
+        s.receive(json!({"event":"stream:message","data":{"type":"job","id":"switch-v2","state":"done"}}));
+        again(&mut s, "engine switched");
+        s.inventory();
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":{"configured":{},"local":[],
+            "catalog":{"models":[{"id":"remote","repo":"a/b"},{"id":"local","repo":"a/d"},{"id":"visible","repo":"a/c"}]}}}}));
+        again(&mut s, "inventory");
     }
 }
