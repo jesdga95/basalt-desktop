@@ -921,7 +921,7 @@ fn experts_in_ram(plan: &Value) -> Option<u64> {
 /// cards (Jay, 2026-12-18: measured 207 against 121 tok/s on two 5060 Ti); a dense model, or a model that fits one card
 /// whole, keeps the single-card plan. Configured entries and explicit previews have no alternate cards. Only the first
 /// plan has to succeed: the checks after it are `optional`.
-async fn choose_plan<Fut>(
+pub(crate) async fn choose_plan<Fut>(
     entry: Value,
     devices: &[String],
     recommended: bool,
@@ -1007,7 +1007,8 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
             (setups.into_iter().find(|s| s.model == b.model && s.fit != "no"), devices)
         }
     };
-    let preferred = setup.as_ref().map(|s| s.file.as_str());
+    let recommended = setup.as_ref().map(|s| s.file.clone());
+    let preferred = recommended.as_deref();
     let Pack { path: pack, from, file, .. } =
         pack_of(&app, &b.model, b.pack.as_deref(), b.file.as_deref(), preferred).await.map_err(fail)?;
     let (entry, setup) = first_entry(b.entry, setup, &file, devices.first());
@@ -1026,6 +1027,8 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     v["setup"] = json!(setup && (entry == v["entry"] || v["reduced"].is_object()));
     v["from"] = json!(from);
     v["file"] = json!(file);
+    // the version the model's recommended setup is of, whichever this plan is of
+    v["recommended"] = json!(recommended);
     Ok(Json(v))
 }
 

@@ -171,9 +171,14 @@ impl State {
             })
             .collect()
     }
-    /// The recommended version, once every version has its plan.
+    /// The recommended version: the one the Manager's setup of the model is of, which each plan names, so the picker and
+    /// the first setup never differ. For a model with no setup here it is the shared pick, once every version has its plan.
     pub fn recommended_version(&self) -> Option<String> {
         let rows = self.version_rows();
+        let named = rows.iter().find_map(|r| r.answer?["recommended"].as_str());
+        if let Some(r) = named.and_then(|f| rows.iter().find(|r| r.file == f)) {
+            return Some(r.file.clone());
+        }
         if rows.is_empty() || rows.iter().any(|r| r.answer.is_none()) {
             return None;
         }
@@ -406,8 +411,8 @@ mod tests {
         assert_eq!(s.recommended_version(), None, "not before every version has its plan");
         answer(&mut s, plan("no", 0));
         assert_eq!(fit_asks(&s).len(), 3);
-        assert_eq!(s.recommended_version().as_deref(), Some(FN[0]));
-        assert_eq!(s.version_action(Some(1e12)), Action::Download(70e9));
+        assert_eq!(s.recommended_version().as_deref(), Some(FN[1]), "the largest that stays in RAM");
+        assert_eq!(s.version_action(Some(1e12)), Action::Download(80e9));
         s.choose_version(FN[2]);
         assert_eq!(s.version_action(Some(1e12)), Action::TooLarge);
         s.choose_version(FN[1]);
@@ -463,6 +468,18 @@ mod tests {
             cfg["models"],
             json!([{"alias":"qwen3","model":format!("/m/{}", FN[2]),"gpu":"0","max-context":32768,"vision":"off"}])
         );
+    }
+
+    #[test]
+    fn the_managers_setup_names_the_recommended_version() {
+        let mut s = sample();
+        opened(&mut s);
+        // the pick over these plans would be another version: the Manager's word stands, from the first plan on
+        let mut first = plan("fits", 0);
+        first["recommended"] = json!(FN[2]);
+        answer(&mut s, first);
+        assert_eq!(s.recommended_version().as_deref(), Some(FN[2]));
+        assert_eq!(s.versions.chosen, FN[2]);
     }
 
     #[test]

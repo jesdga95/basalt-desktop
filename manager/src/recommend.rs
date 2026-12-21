@@ -211,12 +211,14 @@ pub fn compatible(m: &Machine) -> impl Iterator<Item = &Gpu> {
     m.gpus.iter().filter(|g| matches!(g.sm.as_str(), "12.0" | "12.1"))
 }
 
-/// The tier a plan puts a model in: the engine's own verdict, with the RAM the plan names there (`packs::fit`).
+/// The tier a plan puts a model in: the engine's own verdict, with the RAM it needs there (`packs::fit`).
 fn tier(plan: &Value) -> &'static str {
     match packs::fit(plan).map(|f| f.tier) {
         Some(packs::Tier::Cards) => "vram",
-        Some(packs::Tier::Off) => "ram",
-        None => "no",
+        Some(packs::Tier::Ram) => "ram",
+        // experts read from the SSD beside a RAM tier the plan sized to what is free; else it needs RAM that is not there
+        Some(packs::Tier::Ssd) if plan["memory"]["host"]["available"].as_u64() >= Some(packs::ram_need(plan)) => "ram",
+        _ => "no",
     }
 }
 
@@ -236,7 +238,7 @@ fn setup_of(
     let on = &m["cards"][0];
     let used = gib(on["used"].as_f64().unwrap_or(0.));
     let total = gib(on["total"].as_f64().or(on["free"].as_f64()).unwrap_or(0.));
-    let host = gib(m["host"]["total"].as_f64().unwrap_or(0.));
+    let host = gib(packs::ram_need(&p.plan) as f64);
     let ram_free = gib(m["host"]["available"].as_f64().unwrap_or(0.));
     let per_token = on["kv"]["per_token"].as_f64().unwrap_or(0.) / 1024.0;
     let quant = quant_of(&p.file);
@@ -301,7 +303,9 @@ fn setup_of(
 /// experts can wait in RAM) cannot be held and is not planned. `plan` asks the engine for the plan of a candidate's
 /// version with an entry; every version that passes is planned once on the main card (up to three candidates at a
 /// time), the settings are picked from the plan, and it is planned again only where those differ from what was asked.
-/// The setup is of the version `packs::recommend` picks from those plans (the smallest when none starts). `gbps` is the
+/// The setup is of the version `packs::recommend` picks from those plans (the smallest when none starts). With several
+/// cards, a version is weighed by its plan across them, as its row in the Models list is (`fit::choose_plan`); the setup
+/// itself is for the main card. `gbps` is the
 /// main card's memory bandwidth.
 /// Ranking: speed alone (measured, else estimated), highest first; a setup that does not start comes last. The pick is
 /// the first that starts and whose successor chain has no setup that starts.
@@ -345,21 +349,34 @@ where
         }
     }
     let plan = &plan;
+    let devices: Vec<String> = compatible(m).map(|g| g.index.to_string()).collect();
+    let devices = &devices;
     let planned: Vec<(usize, Option<Setup>)> = stream::iter(chosen.into_iter().enumerate())
         .map(|(i, (c, files)): (usize, (Candidate, Vec<String>))| async move {
             let mut settled = Vec::new();
-            for file in files {
-                if let Some(s) = settle(&c, main, &file, plan).await {
-                    settled.push(s);
+            let mut fits = Vec::new();
+            for file in &files {
+                let Some((kv, p)) = settle(&c, main, file, plan).await else { continue };
+                let mut fit = kv.as_ref().and_then(|_| packs::fit(&p.plan));
+                if let Some((kv, context)) = kv.as_ref().filter(|_| files.len() > 1 && devices.len() > 1) {
+                    if fit.is_some_and(|f| f.tier != packs::Tier::Cards) {
+                        let entry = json!({"gpu": devices[0], "kv": kv, "max-context": context});
+                        let ask = |e| {
+                            let answer = plan(c.clone(), file.clone(), e);
+                            async move { answer.await.map(|p| p.plan) }
+                        };
+                        if let Ok(across) = crate::fit::choose_plan(entry, devices, false, ask, |_| {}).await {
+                            fit = packs::fit(&across).or(fit);
+                        }
+                    }
                 }
+                settled.push((kv, p));
+                fits.push(fit);
             }
             let list: Vec<packs::Version> = settled
                 .iter()
-                .map(|(kv, p)| packs::Version {
-                    file: &p.file,
-                    size: p.bytes,
-                    fit: kv.as_ref().and_then(|_| packs::fit(&p.plan)),
-                })
+                .zip(&fits)
+                .map(|((_, p), fit)| packs::Version { file: &p.file, size: p.bytes, fit: *fit })
                 .collect();
             // none starts: the smallest says why
             let Some(pick) = packs::recommend(&list).or_else(|| packs::smallest(&list)) else { return (i, None) };

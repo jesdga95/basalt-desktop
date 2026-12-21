@@ -22,7 +22,7 @@ fn fit_words(plan: &V) -> (String, u32, Option<String>) {
         RED => "Too large".to_owned(),
         _ => word,
     };
-    let ram = number(&plan["memory"]["host"]["expert_bytes"]);
+    let ram = basalt_common::packs::ram_experts(plan) as f64;
     let sub = (plan["memory"]["verdict"] == "ram" && ram > 0.).then(|| format!("{:.0} GB in RAM", ram / 1e9));
     (word, color, sub)
 }
