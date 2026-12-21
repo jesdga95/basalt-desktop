@@ -112,12 +112,13 @@ impl Clients {
     }
 }
 
-/// The text of an error answer: the Manager's `{error}`, or OpenAI style `{error: {message}}` from the engine.
+/// The text of an error answer: the Manager's `{error}`, or OpenAI style `{error: {message}}` from the engine. The
+/// engine's refusal of a prompt longer than the model's context reads as a pointer to the context setting.
 pub fn error_text(status: u16, text: &str) -> String {
     if let Ok(v) = serde_json::from_str::<Value>(text) {
         match &v["error"] {
             Value::String(s) => return s.clone(),
-            e if e["message"].is_string() => return e["message"].as_str().unwrap_or("").to_string(),
+            e if e["message"].is_string() => return too_long(e["message"].as_str().unwrap_or("")),
             _ => {}
         }
     }
@@ -126,6 +127,36 @@ pub fn error_text(status: u16, text: &str) -> String {
         format!("HTTP {status}")
     } else {
         format!("HTTP {status}: {rest}")
+    }
+}
+
+/// The engine's "request exceeds the context window" in plain words, with its numbers; any other message as it is.
+fn too_long(message: &str) -> String {
+    if !message.starts_with("request exceeds the context window") {
+        return message.to_string();
+    }
+    let after = |key: &str| -> Option<u64> {
+        let at = message.find(key)? + key.len();
+        message[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+    };
+    let grouped = |n: u64| {
+        let d = n.to_string();
+        d.chars().enumerate().fold(String::new(), |mut s, (i, c)| {
+            if i > 0 && (d.len() - i).is_multiple_of(3) {
+                s.push(',');
+            }
+            s.push(c);
+            s
+        })
+    };
+    let fix = "Raise the context in Model settings.";
+    match (after("context ("), after("prompt (")) {
+        (Some(ctx), Some(prompt)) => format!(
+            "The model's context ({} tokens) is too small for this chat: its prompt takes {}. {fix}",
+            grouped(ctx),
+            grouped(prompt)
+        ),
+        _ => format!("The model's context is too small for this chat. {fix}"),
     }
 }
 
@@ -199,6 +230,7 @@ pub async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn frames_are_cut_at_blank_lines_in_either_line_ending() {
@@ -215,5 +247,23 @@ mod tests {
         assert_eq!(error_text(500, r#"{"error":{"message":"bad"}}"#), "bad");
         assert_eq!(error_text(502, "boom"), "HTTP 502: boom");
         assert_eq!(error_text(504, ""), "HTTP 504");
+    }
+
+    #[test]
+    fn a_prompt_longer_than_the_context_points_to_the_context_setting() {
+        let engine = |m: &str| json!({"error": {"message": m, "type": "invalid_request_error"}}).to_string();
+        let room = "request exceeds the context window: prompt (9211 tokens) leaves no room to answer in the context \
+                    (8192); requests are never truncated";
+        assert_eq!(
+            error_text(400, &engine(room)),
+            "The model's context (8,192 tokens) is too small for this chat: its prompt takes 9,211. Raise the context \
+             in Model settings."
+        );
+        let pool = "request exceeds the context window: the KV pool has no room; requests are never truncated";
+        assert_eq!(
+            error_text(400, &engine(pool)),
+            "The model's context is too small for this chat. Raise the context in Model settings."
+        );
+        assert_eq!(error_text(400, &engine("model not found")), "model not found");
     }
 }
