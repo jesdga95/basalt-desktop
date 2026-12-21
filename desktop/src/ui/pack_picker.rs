@@ -10,7 +10,7 @@ use super::{
 };
 use basalt_desktop::{
     fit::restart_warning,
-    versions::{Action, label as version_label},
+    versions::{Action, Row, label as version_label},
 };
 
 const INK: u32 = 0xe9eaec;
@@ -59,6 +59,41 @@ fn machine_line(s: &State) -> String {
 
 fn free_bytes(s: &State) -> Option<f64> {
     model_disk(s)["free_mib"].as_f64().map(|n| n * 1048576.)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Face {
+    Word,
+    Hexagon,
+    Icon(&'static str),
+}
+
+/// What stands beside a version's name: its state, then the recommendation. The word is an icon's tooltip.
+fn marks(r: &Row, recommended: bool) -> Vec<(&'static str, Face, u32)> {
+    let state = if r.downloading {
+        Some(("Downloading", Face::Word, SOFT))
+    } else if r.in_use {
+        Some(("In use", Face::Hexagon, GREEN))
+    } else if r.local.is_some() {
+        Some(("Installed", Face::Icon("disk"), GREEN))
+    } else {
+        None
+    };
+    state.into_iter().chain(recommended.then_some(("Recommended", Face::Icon("star"), ACCENT))).collect()
+}
+
+/// Every icon takes the same width, so the star stays in place when an installed version comes into use.
+fn mark(i: usize, (word, face, color): (&'static str, Face, u32), cx: &Cx) -> AnyElement {
+    let slot = row().flex_none().size(px(15.)).justify_center();
+    let slot = match face {
+        Face::Word => return label(word, 12.5, color).into_any_element(),
+        Face::Hexagon => slot.child(steps::status_hexagon(color)),
+        Face::Icon(name) => slot.child(icon(name).size(px(15.)).text_color(rgb(color))),
+    };
+    slot.measure(format!("version-{i}-{word}"), cx)
+        .id((word, i))
+        .tooltip(move |_, cx| cx.new(|_| Tip(word.into())).into())
+        .into_any_element()
 }
 
 fn button(symbol: Option<&'static str>, title: String, enabled: bool) -> Div {
@@ -132,17 +167,7 @@ impl Desktop {
         for (i, r) in rows.iter().enumerate() {
             let on = r.file == s.versions.chosen;
             let (title, tag) = version_label(&r.file, &all);
-            let mut tags = Vec::new();
-            if r.downloading {
-                tags.push(("Downloading", SOFT));
-            } else if r.in_use {
-                tags.push(("In use", GREEN));
-            } else if r.local.is_some() {
-                tags.push(("Installed", GREEN));
-            }
-            if recommended.as_deref() == Some(r.file.as_str()) {
-                tags.push(("Recommended", ACCENT));
-            }
+            let marks = marks(r, recommended.as_deref() == Some(r.file.as_str()));
             let fit = match r.answer {
                 Some(plan) => {
                     let (word, color, sub) = fit_words(plan);
@@ -186,9 +211,11 @@ impl Desktop {
                         .min_w_0()
                         .child(
                             row()
-                                .gap(px(10.))
+                                .gap(px(12.))
                                 .child(label(title.clone(), 15., INK).font_family("BasaltMedium").line_height(px(22.)))
-                                .children(tags.into_iter().map(|(t, c)| label(t, 12.5, c))),
+                                .when(!marks.is_empty(), |d| {
+                                    d.child(row().gap(px(9.)).children(marks.into_iter().map(|m| mark(i, m, cx))))
+                                }),
                         )
                         .when(tag != title, |d| {
                             d.child(label(tag, 12., SOFT).font_family("Geist Mono").line_height(px(19.)).truncate())
@@ -239,7 +266,10 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Page, json, window_tests::window};
+    use super::{
+        super::{Page, json, window_tests::window},
+        ACCENT, Face, GREEN, Row, SOFT, marks,
+    };
     use gpui::{TestAppContext, px, size};
 
     const QUANTS: [(&str, u64); 11] = [
@@ -319,5 +349,70 @@ mod tests {
             assert!(s.modal.is_none(), "the download closes the picker");
             assert_eq!(s.outbox[0]["args"], json!(["GET", "/m/v1/models/files?repo=o%2Ffn"]));
         });
+    }
+
+    #[gpui::test]
+    fn a_versions_state_and_the_recommendation_are_icons_with_the_word_in_their_tooltip(cx: &mut TestAppContext) {
+        let row = |local, in_use, downloading| Row {
+            file: "M-Q8_0.basalt".into(),
+            size: 1.,
+            local,
+            in_use,
+            downloading,
+            answer: None,
+        };
+        let here = json!({});
+        let in_use = ("In use", Face::Hexagon, GREEN);
+        let installed = ("Installed", Face::Icon("disk"), GREEN);
+        let star = ("Recommended", Face::Icon("star"), ACCENT);
+        assert_eq!(marks(&row(None, false, false), false), []);
+        assert_eq!(marks(&row(None, false, false), true), [star]);
+        assert_eq!(marks(&row(Some(&here), false, false), true), [installed, star]);
+        assert_eq!(marks(&row(Some(&here), true, false), true), [in_use, star]);
+        assert_eq!(marks(&row(None, false, true), false), [("Downloading", Face::Word, SOFT)]);
+
+        let files = ["Qwen3.8-FN-NVFP4-DQ6_K.basalt", "Qwen3.8-FN-NVFP4-DQ8.basalt", "Qwen3.8-FN-Q8_0.basalt"];
+        let path = |f: &str| format!("/m/{f}");
+        let mut before = None;
+        for (used, state, hidden, hover) in [
+            (files[0], "version-0-In use", "version-0-Installed", "version-0-In use"),
+            (files[1], "version-0-Installed", "version-0-In use", "version-0-Installed"),
+            (files[1], "version-0-Installed", "version-0-In use", "version-0-Recommended"),
+        ] {
+            // debug_bounds keeps what earlier frames drew, so each case has a window of its own
+            let (view, win) = window(cx, Page::Models);
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    let s = &mut ui.s;
+                    s.models = json!({"catalog":{"models":[{"id":"Qwen3.8-Flash-Next","name":"Qwen3.8 Flash-Next",
+                        "repo":"o/fn","packs":files}]},"local":files[..2].iter().map(|f|
+                        json!({"model":"Qwen3.8-Flash-Next","file":f,"path":path(f)})).collect::<Vec<_>>()});
+                    s.config = json!({"text":json!({"models":[{"alias":"q","model":path(used)}]}).to_string()});
+                    s.server = json!({"state":"running"});
+                    s.frame = json!({"engine":{"model":path(used)},"models":[{"id":"q","status":{"value":"loaded"}}]});
+                    s.versions.model = "Qwen3.8-Flash-Next".into();
+                    s.versions.files = json!(files.map(|f| json!({"file":f,"size":1_000_000_000})));
+                    s.versions.chosen = files[0].into();
+                    s.versions.answers.insert(files[0].into(), json!({"error":"","recommended":files[0]}));
+                    s.modal = Some(basalt_desktop::versions::MODAL.into());
+                    ui.sync(w, cx);
+                })
+            });
+            win.run_until_parked();
+            let state = win.debug_bounds(state).expect(state);
+            let star = win.debug_bounds("version-0-Recommended").expect("the star");
+            let line = win.debug_bounds("version-0").expect("the row");
+            assert_eq!(star.left() - state.right(), px(9.));
+            assert_eq!((star.size, star.center().y), (state.size, state.center().y));
+            assert_eq!(*before.get_or_insert((state, star, line)), (state, star, line), "nothing shifts");
+            for absent in [hidden, "version-1-Recommended", "version-2-Installed", "version-2-In use", "tooltip"] {
+                assert!(win.debug_bounds(absent).is_none(), "{hover}: {absent}");
+            }
+            let at = win.debug_bounds(hover).expect(hover).center();
+            win.simulate_mouse_move(at, None, Default::default());
+            win.executor().advance_clock(std::time::Duration::from_secs(1));
+            win.run_until_parked();
+            assert!(win.debug_bounds("tooltip").is_some(), "{hover}: the icon has a tooltip");
+        }
     }
 }
