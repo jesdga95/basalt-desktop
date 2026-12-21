@@ -13,6 +13,7 @@ pub(super) fn dismiss_dialog(s: &mut State) {
         Some("picture") => {
             s.cache.remove("picture");
         }
+        Some("versions") => s.stop_versions(),
         _ => {}
     }
     s.error.clear();

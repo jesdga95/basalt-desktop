@@ -1,4 +1,4 @@
-use crate::{onboarding::pick_file, state::*};
+use crate::state::*;
 use basalt_common::packs;
 use serde_json::{Value as V, json};
 use std::collections::{BTreeMap, HashSet};
@@ -61,17 +61,14 @@ impl State {
     pub fn paused(&self, file: &str) -> bool {
         !self.transfers.active.contains_key(file) && list(&self.models["paused"]).iter().any(|p| p["file"] == file)
     }
+    /// The catalog model a pack file belongs to (`packs::model_of`).
     pub fn pack_model(&self, file: &str) -> Option<&V> {
-        let file = file.to_lowercase();
-        list(&self.models["catalog"]["models"])
-            .iter()
-            .filter(|m| {
-                let id = text(&m["id"]);
-                !id.is_empty() && file.starts_with(&id.to_lowercase())
-            })
-            .max_by_key(|m| text(&m["id"]).len())
+        packs::model_of(file, &self.models["catalog"])
     }
-    pub fn get_pack(&mut self, id: String, resume: Option<String>) {
+    /// Download a version of model `id`: `file` names it (a paused download resumes), else the model's first version.
+    pub fn get_pack(&mut self, id: String, file: Option<String>) {
+        let resume = file.clone().filter(|f| self.paused(f));
+        let wanted = file;
         let repo = text(&self.catalog(&id)["repo"]).to_owned();
         if repo.is_empty() || !self.transfers.starting.insert(id.clone()) {
             return;
@@ -86,25 +83,28 @@ impl State {
                     return;
                 }
             };
-            let pack = match &resume {
+            let pack = match &wanted {
                 Some(name) => {
                     let mut matches =
                         list(&files).iter().filter(|p| packs::local_name(text(&p["file"])) == Some(name.as_str()));
                     let first = matches.next();
                     if matches.next().is_some() {
                         s.transfers.starting.remove(&id);
-                        s.error = format!("Cannot resume {name}. Its repository lists multiple packs with that name.");
+                        s.error =
+                            format!("Cannot download {name}. Its repository lists multiple packs with that name.");
                         return;
                     }
                     first
                 }
-                None => pick_file(&files, &id),
+                None => packs::versions(s.catalog(&id), list(&files), |f| text(&f["file"])).into_iter().next(),
             };
             let file = pack.map_or("", |p| text(&p["file"]));
             let Some(name) = packs::local_name(file) else {
                 s.transfers.starting.remove(&id);
                 s.error = if resume.is_some() {
                     "The paused pack is no longer listed in its repository.".into()
+                } else if let Some(name) = &wanted {
+                    format!("{name} is no longer listed in its repository.")
                 } else {
                     format!("{id} has no pack to download yet.")
                 };

@@ -78,9 +78,6 @@ impl Setup {
         }
     }
 }
-pub fn pick_file<'a>(files: &'a V, model: &str) -> Option<&'a V> {
-    packs::pick(list(files), model, |f| text(&f["file"]))
-}
 impl State {
     pub fn discover(&mut self) {
         self.page = Machines;
@@ -276,6 +273,11 @@ impl State {
         }
         Some(first)
     }
+    /// The chosen setup's version on the machine: the pack of its model with the setup's file name.
+    pub fn setup_pack(&self) -> Option<&V> {
+        let (id, file) = (&self.setup.choice()["model"], &self.setup.choice()["file"]);
+        list(&self.models["local"]).iter().find(|p| p["model"] == *id && p["file"] == *file)
+    }
     pub fn choose(&mut self, index: usize) {
         let choice = &self.setup.choices["setups"][index];
         if choice["fit"] == "no" {
@@ -294,7 +296,7 @@ impl State {
         self.go(Welcome);
         let id = text(&self.setup.choice()["model"]);
         let repo = text(&self.catalog(id)["repo"]);
-        if self.local_pack(id).is_some() || repo.is_empty() {
+        if self.setup_pack().is_some() || repo.is_empty() {
             self.setup.ready = true;
             return;
         }
@@ -316,12 +318,12 @@ impl State {
     /// What the chosen setup still has to download, in bytes: the model's pack, the engine, and NVIDIA's libraries. The
     /// recommendation page adds them up and says which is which, so its figure agrees with the model list's pack size.
     pub fn download_parts(&self) -> (f64, f64, f64) {
-        let id = text(&self.setup.choice()["model"]);
+        let file = text(&self.setup.choice()["file"]);
         let engine = number(&self.setup.release["pick"]["size"]);
         let libraries = if self.engine["cuda"] != true { self.setup.cuda_bytes() } else { 0. };
         let mut model = 0.;
-        if self.local_pack(id).is_none()
-            && let Some(f) = pick_file(&self.setup.files, id)
+        if self.setup_pack().is_none()
+            && let Some(f) = list(&self.setup.files).iter().find(|f| packs::local_name(text(&f["file"])) == Some(file))
             && let Some(name) = packs::local_name(text(&f["file"]))
         {
             let done =
@@ -465,9 +467,9 @@ mod tests {
         assert!(s.outbox.iter().all(|m| m["args"][0] == "GET" || m["id"] == 1));
     }
     #[test]
-    fn prefers_the_models_own_pack_and_counts_partial_bytes() {
+    fn counts_the_setups_own_version_and_its_partial_bytes() {
         let mut s = State::default();
-        s.setup.choices = json!({"setups":[{"model":"Q"}]});
+        s.setup.choices = json!({"setups":[{"model":"Q","file":"Q-NVFP4.basalt"}]});
         s.setup.files = json!([
             {"file":"v/A-NVFP4.basalt","size":7_000_000_000u64},
             {"file":"nvfp4/Q-F8.basalt","size":30_000_000_000u64},
@@ -477,5 +479,10 @@ mod tests {
         assert_eq!(s.download_bytes(), 18_000_000_000.);
         s.models = json!({"paused":[{"file":"Q-NVFP4.basalt","done":3_000_000_000u64}]});
         assert_eq!(s.download_bytes(), 15_000_000_000.);
+        // another version of the model on the machine is not the setup's: it still downloads
+        s.models["local"] = json!([{"model":"Q","file":"Q-F8.basalt","path":"/m/Q-F8.basalt"}]);
+        assert_eq!(s.download_bytes(), 15_000_000_000.);
+        s.models["local"] = json!([{"model":"Q","file":"Q-NVFP4.basalt","path":"/m/Q-NVFP4.basalt"}]);
+        assert_eq!(s.download_bytes(), 0.);
     }
 }

@@ -149,8 +149,9 @@ impl State {
         let mut pack = file.clone();
         let id = text(&file["model"]);
         let model = self.catalog(id);
+        // a plan of another version of the model is not this pack's
         let plan =
-            self.plans.answers.get(id).filter(|p| {
+            self.plans.answers.get(id).filter(|p| p["file"].is_null() || p["file"] == file["file"]).filter(|p| {
                 p["from"] == "stub" || self.local_pack(id).is_some_and(|local| local["path"] == file["path"])
             });
         let measured = plan.filter(|p| matches!(p["memory"]["verdict"].as_str(), Some("fits" | "ram")));

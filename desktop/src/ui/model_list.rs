@@ -521,8 +521,14 @@ impl Desktop {
         } else if r.published() {
             let model = id.to_owned();
             let resume = r.paused.map(|p| text(&p["file"]).to_owned());
-            let (symbol, title) =
-                if resume.is_some() { ("play", "Resume".to_owned()) } else { ("down", format!("Get {}", r.name())) };
+            let many = resume.is_none() && s.version_count(id) > 1;
+            let (symbol, title) = if resume.is_some() {
+                ("play", "Resume".to_owned())
+            } else if many {
+                ("down", "Pick a version".to_owned())
+            } else {
+                ("down", format!("Get {}", r.name()))
+            };
             if s.transfers.starting.contains(id) {
                 acts = acts.child(
                     icon_control(symbol, 30., 30., 17., CARD)
@@ -532,8 +538,9 @@ impl Desktop {
                         .on_click(|_, _, cx| cx.stop_propagation()),
                 );
             } else {
-                acts = acts
-                    .child(row_button(cx, i, "get", symbol, title, move |s| s.get_pack(model.clone(), resume.clone())));
+                acts = acts.child(row_button(cx, i, "get", symbol, title, move |s| {
+                    if many { s.open_versions(&model) } else { s.get_pack(model.clone(), resume.clone()) }
+                }));
             }
         } else if r.paused.is_none() {
             acts = acts.child(label("Not published", 13., DIM).line_height(px(20.15)));
@@ -549,6 +556,7 @@ impl Desktop {
     fn model_row(&self, i: usize, r: &Model, width: f32, cx: &Cx) -> AnyElement {
         let s = &self.s;
         let id = r.id();
+        let versions = if r.published() { s.version_count(id) } else { 1 };
         let size = r.bytes(s);
         let wide = width >= WIDE;
         let detail = if let Some(m) = r.catalog
@@ -575,14 +583,48 @@ impl Desktop {
                         )
                         .child(label(" · ", 13., SOFT))
                     })
-                    .child(ellipsized(detail, "Geist", 13., SOFT)),
+                    .child(ellipsized(detail, "Geist", 13., SOFT))
+                    .when(versions > 1, |d| {
+                        let here = r.local.map(|p| s.version_name(id, text(&p["file"])));
+                        d.child(label(" · ", 13., SOFT))
+                            .child(icon("stack").flex_none().size(px(13.)).mr(px(5.)).text_color(rgb(ICON)))
+                            .when_some(here, |d, name| d.child(label(name, 13., SOFT).flex_none()))
+                            .child(
+                                label(
+                                    if r.local.is_some() {
+                                        format!(" · {versions} versions")
+                                    } else {
+                                        format!("{versions} versions")
+                                    },
+                                    13.,
+                                    if r.local.is_some() { DIM } else { SOFT },
+                                )
+                                .flex_none(),
+                            )
+                    }),
             );
         let plan = s.plans.answers.get(id);
+        let fit = fit_cell(i, s, r, cx);
+        let fit = if versions > 1 && (r.loaded || plan.is_some_and(|p| p["memory"].is_object())) {
+            let model = id.to_owned();
+            div()
+                .id(("fit-details", i))
+                .cursor_pointer()
+                .child(fit)
+                .on_click(cx.listener(move |ui, _, w, cx| {
+                    cx.stop_propagation();
+                    ui.s.show_fit(&model);
+                    ui.sync(w, cx)
+                }))
+                .into_any_element()
+        } else {
+            fit
+        };
         let metrics = row()
             .flex_none()
             .gap(px(12.))
             .flex_wrap()
-            .child(fit_cell(i, s, r, cx))
+            .child(fit)
             .child(self.model_speed_cell(i, r, size, cx))
             .when(wide, |d| {
                 d.child(label(if size > 0. { file_size(size) } else { "—".into() }, 14., SOFT).w(px(78.)).truncate())
@@ -609,7 +651,10 @@ impl Desktop {
         {
             body = body.child(pages::meter(number(&t["done"]) / number(&t["total"]), ACCENT));
         }
-        if r.catalog.is_some() && (r.loaded || plan.is_some_and(|p| p["memory"].is_object())) {
+        if versions > 1 {
+            let model = id.to_owned();
+            action(cx, ("versions", i), body, move |s| s.open_versions(&model)).into_any_element()
+        } else if r.catalog.is_some() && (r.loaded || plan.is_some_and(|p| p["memory"].is_object())) {
             let model = id.to_owned();
             action(cx, ("fit", i), body, move |s| s.show_fit(&model)).into_any_element()
         } else {

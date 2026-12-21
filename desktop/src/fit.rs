@@ -235,13 +235,14 @@ impl State {
         // samples taken while nothing measures, and only when two in a row cross a need, since a
         // sample taken during a plan can arrive after its answer.
         let idle = std::mem::take(&mut self.plans.idle);
+        let measuring = self.plans.pending || self.measuring_version();
         if start.moved(&memory)
-            || (!self.plans.pending
+            || (!measuring
                 && start.flips(&memory, &self.plans.answers)
                 && idle.is_some_and(|last| start.flips(&last, &self.plans.answers)))
         {
             self.invalidate_fit(true);
-        } else if !self.plans.pending {
+        } else if !measuring {
             self.plans.idle = Some(memory);
         }
     }
@@ -253,6 +254,7 @@ impl State {
         self.refresh_models();
     }
     pub(crate) fn invalidate_fit(&mut self, refresh: bool) {
+        self.invalidate_versions();
         self.plans.answers.clear();
         self.plans.started = None;
         self.plans.memory = None;
@@ -386,11 +388,24 @@ impl State {
         }
         self.reference_speed(id)
     }
+    /// The version a catalog row shows: the one here (the loaded one first), else the one its plan is of, else the
+    /// first setup's.
+    pub fn row_version(&self, id: &str) -> Option<&str> {
+        self.local_pack(id)
+            .and_then(|p| p["file"].as_str())
+            .or_else(|| self.plans.answers.get(id).and_then(|a| a["file"].as_str()))
+            .or_else(|| list(&self.setup.choices["setups"]).iter().find(|s| s["model"] == id)?["file"].as_str())
+            .filter(|f| !f.is_empty())
+    }
+    /// The community speed of the row's version (its quant as the runs name it); NVFP4's until the version is known.
     pub fn reference_speed(&self, id: &str) -> f64 {
+        let quant = self.row_version(id).map(basalt_common::packs::quant_of);
         list(&self.data("/m/v1/speeds")["speeds"])
             .iter()
             .find(|v| {
-                text(&v["model"]).eq_ignore_ascii_case(id) && text(&v["quant"]).to_ascii_lowercase().contains("nvfp4")
+                let q = text(&v["quant"]);
+                text(&v["model"]).eq_ignore_ascii_case(id)
+                    && quant.as_ref().map_or(q.to_ascii_lowercase().contains("nvfp4"), |w| q.eq_ignore_ascii_case(w))
             })
             .map_or(0., |v| number(&v["tps"]))
     }
@@ -634,6 +649,38 @@ mod tests {
         assert_eq!(checks(&s), 3, "one round of plans");
         assert_eq!(s.plans.answers.len(), 3);
         assert!(!s.plans.pending);
+    }
+
+    #[test]
+    fn planning_versions_never_restarts_the_plans() {
+        let mut s = State::default();
+        s.fit_hardware(sample(2000, 30000));
+        populate(&mut s);
+        while s.plans.pending {
+            reply_with(&mut s, tight());
+        }
+        let rows = checks(&s);
+        let files: Vec<String> = (1..=3).map(|n| format!("M-Q{n}.basalt")).collect();
+        for m in s.models["catalog"]["models"].as_array_mut().unwrap() {
+            if m["id"] == "remote" {
+                m["packs"] = json!(files);
+            }
+        }
+        s.open_versions("remote");
+        let listing: Vec<V> = files.iter().map(|f| json!({"file":f,"size":1})).collect();
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":listing}}));
+        while s.measuring_version() {
+            // the version's own dry run takes more than the rows' plans leave
+            s.fit_hardware(sample(2500, 31500));
+            s.fit_hardware(sample(2500, 31500));
+            reply_with(&mut s, tight());
+            s.fit_hardware(sample(2500, 31500));
+            assert!(checks(&s) <= rows + files.len(), "each version is planned once");
+        }
+        s.fit_hardware(sample(2000, 30000));
+        assert_eq!(checks(&s), rows + files.len());
+        assert_eq!((s.versions.answers.len(), s.plans.answers.len()), (3, 3));
     }
 
     #[test]

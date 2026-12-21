@@ -95,6 +95,7 @@ pub struct State {
     pub editor: crate::model_settings::Editor,
     pub plans: crate::fit::Plans,
     pub transfers: crate::downloads::Transfers,
+    pub versions: crate::versions::Versions,
     pub setup: Setup,
     pub bench: crate::benchmark::Benchmark,
     pub composer: crate::composer::Composer,

@@ -60,7 +60,7 @@ impl State {
         } else {
             format!("Your {card} can run {short}{speed}.")
         };
-        let lead = if self.local_pack(id).is_some() {
+        let lead = if self.setup_pack().is_some() {
             format!(
                 "{short} is already downloaded, so one click gets the engine and NVIDIA's libraries, each file checked."
             )
@@ -158,7 +158,7 @@ mod tests {
     fn stale_pack_errors_do_not_replace_new_selection() {
         let mut s = State::default();
         s.models = json!({"catalog":{"models":[{"id":"one","repo":"first"},{"id":"two","repo":"second"}]}});
-        s.setup.choices = json!({"setups":[{"model":"one"},{"model":"two"}]});
+        s.setup.choices = json!({"setups":[{"model":"one","file":"one.basalt"},{"model":"two","file":"two.basalt"}]});
         s.choose(0);
         s.choose(1);
         s.receive(json!({"id":2,"reply":{"ok":true,"value":[{"file":"two.basalt","size":5000000000_u64}]}}));
@@ -170,9 +170,9 @@ mod tests {
     fn local_pack_reuses_title_and_reports_no_download() {
         let mut s = State::default();
         s.setup.machine = json!({"gpus":[{"index":0,"name":"NVIDIA GeForce RTX 5090"}]});
-        s.models = json!({"catalog":{"models":[{"id":"qwen4-35b","name":"Qwen4 35B","input":["text","image","video"],"maxContext":8192}]},"local":[{"model":"qwen4-35b"}]});
-        s.setup.choices =
-            json!({"setups":[{"model":"qwen4-35b","speed_tps":123,"fit":"ram","entry":{"max-context":"65536"}}]});
+        s.models = json!({"catalog":{"models":[{"id":"qwen4-35b","name":"Qwen4 35B","input":["text","image","video"],"maxContext":8192}]},"local":[{"model":"qwen4-35b","file":"q.basalt"}]});
+        s.setup.choices = json!({"setups":[{"model":"qwen4-35b","file":"q.basalt","speed_tps":123,"fit":"ram",
+            "entry":{"max-context":"65536"}}]});
         s.choose(0);
         let r = s.recommendation();
         assert_eq!(r.headline, "Your RTX 5090 can run Qwen4 at up to 123 tok/s.");
@@ -188,7 +188,7 @@ mod tests {
         let mut s = State::default();
         s.setup.machine = json!({"os":"linux","arch":"x64","gpus":[{"index":0,"name":"NVIDIA GeForce RTX 5090"}]});
         s.models = json!({"catalog":{"models":[{"id":"q","name":"Q","maxContext":1048576}]}});
-        s.setup.choices = json!({"setups":[{"model":"q","entry":{"max-context":262144}}]});
+        s.setup.choices = json!({"setups":[{"model":"q","file":"q-NVFP4.basalt","entry":{"max-context":262144}}]});
         s.setup.release = json!({"pick":{"size":100_000_000u64}});
         s.setup.files = json!([{"file":"v/q-NVFP4.basalt","size":34_400_000_000u64}]);
         s.setup.ready = true;
