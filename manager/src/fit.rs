@@ -37,6 +37,8 @@ const FLAGS: &[&str] = &[
     "vram-reserve-mib",
     "expert-cache",
 ];
+/// The engine stopped, started or was replaced during a plan: no figure of the answer holds.
+const CHANGED: &str = "The engine changed while measuring. Refresh the preview.";
 /// What the app says when the installed engine has no memory section in its plan.
 pub const UPDATE: &str = "Update the engine to see the fit";
 
@@ -458,7 +460,7 @@ impl Cards {
 
     fn check_session(&self, other: &Cards) -> Result<(), String> {
         if self.pid != other.pid || self.engine != other.engine {
-            return Err("The engine changed while measuring. Refresh the preview.".into());
+            return Err(CHANGED.into());
         }
         Ok(())
     }
@@ -764,6 +766,19 @@ fn configured(mut entry: Value) -> Value {
     entry
 }
 
+/// A check made to improve on a plan that is already verified, of `entry`. When it fails the verified plan stands: None,
+/// and `log` gets the reason. Only a changed engine is still an error, as the verified plan no longer holds either.
+fn optional(entry: &Value, checked: Result<Value, String>, log: &impl Fn(&str)) -> Result<Option<Value>, String> {
+    match checked {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e == CHANGED => Err(e),
+        Err(e) => {
+            log(&format!("the check with {} failed, the plan before it is kept: {e}", flags(entry).join(" ")));
+            Ok(None)
+        }
+    }
+}
+
 /// How much of a card a recommended setup leaves free beyond the engine's own reserve, so a desktop session or another
 /// program holding a few hundred MiB does not tip a setup that fits on the edge into "does not fit".
 const MARGIN_MIB: u64 = 384;
@@ -793,6 +808,7 @@ async fn within_margin<Fut>(
     entry: &Value,
     first: &Value,
     candidate: &impl Fn(Value) -> Fut,
+    log: &impl Fn(&str),
 ) -> Result<Option<Value>, String>
 where
     Fut: std::future::Future<Output = Result<Value, String>>,
@@ -810,7 +826,7 @@ where
     let reserve = entry["vram-reserve-mib"].as_f64().unwrap_or((reserve / 1048576.).ceil()) as u64 + MARGIN_MIB;
     let mut kept = entry.clone();
     kept["vram-reserve-mib"] = json!(reserve);
-    let at = candidate(kept.clone()).await?;
+    let Some(at) = optional(&kept, candidate(kept.clone()).await, log)? else { return Ok(None) };
     if starts(&at) {
         return Ok(Some(at));
     }
@@ -832,7 +848,7 @@ where
     let mut shorter = kept;
     shorter["max-context"] = json!(context);
     shorter["kv"] = json!(kv);
-    let result = candidate(shorter).await?;
+    let Some(result) = optional(&shorter, candidate(shorter.clone()).await, log)? else { return Ok(None) };
     Ok(starts(&result).then(|| {
         let mut r = result;
         r["reduced"] = json!({"from": asked, "kv": kv != entry["kv"].as_str().unwrap_or(&kv)});
@@ -849,23 +865,25 @@ fn experts_in_ram(plan: &Value) -> Option<u64> {
 /// single-card setup was rejected, split and peer across the cards are tried. When a mixture-of-experts model fits one
 /// card only with experts in RAM, peer across the cards is planned too and kept when it holds more experts on the
 /// cards (Jay, 2026-12-18: measured 207 against 121 tok/s on two 5060 Ti); a dense model, or a model that fits one card
-/// whole, keeps the single-card plan. Configured entries and explicit previews have no alternate cards.
+/// whole, keeps the single-card plan. Configured entries and explicit previews have no alternate cards. Only the first
+/// plan has to succeed: the checks after it are `optional`.
 async fn choose_plan<Fut>(
     entry: Value,
     devices: &[String],
     recommended: bool,
     measure: impl Fn(Value) -> Fut,
+    log: impl Fn(&str),
 ) -> Result<Value, String>
 where
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
-    let measure = &measure;
+    let (measure, log) = (&measure, &log);
     let candidate = |mut e: Value| async move {
         let mut result = measure(e.clone()).await?;
         if let Some(longer) = at_longest(&e, &result) {
             // A combined memory estimate can overload one card: only a verified plan replaces a working one.
-            let checked = measure(longer.clone()).await?;
-            if matches!(checked["memory"]["verdict"].as_str(), Some("fits" | "ram")) {
+            let checked = optional(&longer, measure(longer.clone()).await, log)?;
+            if let Some(checked) = checked.filter(|c| matches!(c["memory"]["verdict"].as_str(), Some("fits" | "ram"))) {
                 e = longer;
                 result = checked;
             }
@@ -875,7 +893,7 @@ where
     };
     let mut single = candidate(entry.clone()).await?;
     if recommended {
-        if let Some(shorter) = within_margin(&entry, &single, &candidate).await? {
+        if let Some(shorter) = within_margin(&entry, &single, &candidate, log).await? {
             single = shorter;
         }
     }
@@ -895,7 +913,7 @@ where
         let mut multi = if rejected { entry.clone() } else { single["entry"].clone() };
         multi["gpu"] = json!(devices.join(","));
         multi["gpu-mode"] = json!(mode);
-        let result = candidate(multi).await?;
+        let Some(result) = optional(&multi, candidate(multi.clone()).await, log)? else { continue };
         let across = result["memory"]["cards"].as_array().is_some_and(|cards| cards.len() >= 2);
         if starts(&result) && across && (rejected || experts_in_ram(&result) < experts_in_ram(&single)) {
             return Ok(result);
@@ -934,12 +952,12 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     let urgency = if b.background { Urgency::Background } else { Urgency::Now };
     let cards = cards_now(&app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
-    let mut v = choose_plan(entry.clone(), &devices, setup, |e| {
+    let measure = |e| {
         let (bin, libs, pack, cards) = (&bin, libs.as_deref(), &pack, &cards);
         async move { plan(bin, libs, pack, &e, cards, urgency, fresh).await }
-    })
-    .await
-    .map_err(fail)?;
+    };
+    let log = |line: &str| app.hub.log("manager", &format!("fit of {}: {line}", b.model));
+    let mut v = choose_plan(entry.clone(), &devices, setup, measure, log).await.map_err(fail)?;
     cards.check_session(&cards_now(&app)).map_err(fail)?;
     v["setup"] = json!(setup && (entry == v["entry"] || v["reduced"].is_object()));
     v["from"] = json!(from);

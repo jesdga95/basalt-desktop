@@ -724,3 +724,80 @@ async fn an_expert_model_on_two_cards_is_planned_peer_and_kept_when_it_holds_mor
         assert!(result["entry"]["gpu-mode"].is_null());
     }
 }
+
+/// `choose_plan` with its log dropped.
+async fn choose_plan<Fut: std::future::Future<Output = Result<Value, String>>>(
+    entry: Value,
+    devices: &[String],
+    recommended: bool,
+    measure: impl Fn(Value) -> Fut,
+) -> Result<Value, String> {
+    super::choose_plan(entry, devices, recommended, measure, |_| {}).await
+}
+
+/// The plans of a mixture-of-experts model on two cards: the first one starts with experts in RAM, a longer context
+/// starts too, and peer holds more experts. `fail` names the check that fails and why.
+fn moe_with(fail: Option<(&'static str, &'static str)>) -> impl Fn(Value) -> std::future::Ready<Result<Value, String>> {
+    move |e: Value| {
+        let step = match (e["gpu-mode"].is_null(), e["vram-reserve-mib"].is_null(), e["max-context"].is_null()) {
+            (false, _, _) => "peer",
+            (_, false, _) => "margin",
+            (_, _, false) => "longer",
+            _ => "main",
+        };
+        if let Some((_, why)) = fail.filter(|(at, _)| *at == step) {
+            return std::future::ready(Err(why.into()));
+        }
+        let context = e["max-context"].as_u64().unwrap_or(8192);
+        let cards = if step == "peer" { json!([{}, {}]) } else { json!([card(16000, 15000, 900)]) };
+        std::future::ready(Ok(
+            json!({"memory":{"verdict":"ram","kv":"int8","context":context,"cards":cards,"experts":{"total":1000},
+            "host":{"experts":if step == "peer" { 100 } else { 600 }},
+            "largest_context":{"int8":{"fits":0,"starts":1048576}}}}),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_failed_optional_check_keeps_the_verified_plan() {
+    let devices = ["0".to_owned(), "1".to_owned()];
+    let entry = json!({"gpu":"0"});
+    let why = "the engine gave no plan: error: out of memory";
+    let good = choose_plan(entry.clone(), &devices, false, moe_with(None)).await.unwrap();
+    assert_eq!(good["entry"], json!({"gpu":"0,1","gpu-mode":"peer","max-context":262144}));
+    // peer fails: the single-card plan, at its longer context, and one line says so
+    let lines = std::cell::RefCell::new(Vec::new());
+    let log = |l: &str| lines.borrow_mut().push(l.to_owned());
+    let kept = super::choose_plan(entry.clone(), &devices, false, moe_with(Some(("peer", why))), log).await.unwrap();
+    assert_eq!(lines.borrow().len(), 1);
+    assert!(lines.borrow()[0].contains("--gpu-mode peer") && lines.borrow()[0].ends_with(why));
+    assert_eq!(kept["entry"], json!({"gpu":"0","max-context":262144}));
+    assert_eq!(kept["memory"]["verdict"], "ram");
+    // the longer context fails: the plan at the context that was verified
+    let kept = choose_plan(entry.clone(), &devices[..1], false, moe_with(Some(("longer", why)))).await.unwrap();
+    assert_eq!(kept["entry"], entry);
+    assert_eq!(kept["memory"]["context"], 8192);
+    // the margin of a recommended setup on the edge fails: the setup as it was planned
+    let setup = json!({"gpu":"0","max-context":65536});
+    let kept = choose_plan(setup.clone(), &devices[..1], true, moe_with(Some(("margin", why)))).await.unwrap();
+    assert_eq!(kept["entry"], setup);
+    assert!(kept["reduced"].is_null());
+}
+
+#[tokio::test]
+async fn a_failed_main_plan_or_a_changed_engine_ends_the_answer() {
+    let devices = ["0".to_owned(), "1".to_owned()];
+    let entry = json!({"gpu":"0"});
+    let main = choose_plan(entry.clone(), &devices, false, moe_with(Some(("main", "no pack")))).await;
+    assert_eq!(main.unwrap_err(), "no pack");
+    let old = Cards { pid: Some(1), ..Default::default() };
+    let changed: &'static str = old.check_session(&Cards::default()).unwrap_err().leak();
+    assert_eq!(changed, CHANGED);
+    for step in ["longer", "peer"] {
+        let r = choose_plan(entry.clone(), &devices, false, moe_with(Some((step, changed)))).await;
+        assert_eq!(r.unwrap_err(), changed, "{step}");
+    }
+    let setup = json!({"gpu":"0","max-context":65536});
+    let r = choose_plan(setup, &devices, true, moe_with(Some(("margin", changed)))).await;
+    assert_eq!(r.unwrap_err(), changed);
+}
