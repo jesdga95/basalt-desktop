@@ -2,7 +2,11 @@
 pub use crate::navigation::ServerTab;
 use crate::{chat::Conversation, onboarding::Setup};
 use serde_json::{Value as V, json};
-use std::collections::{HashMap, VecDeque};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+};
 
 pub fn text(v: &V) -> &str {
     v.as_str().unwrap_or_default()
@@ -81,6 +85,8 @@ pub struct State {
     pub hardware: V,
     pub engine: V,
     pub config: V,
+    /// The config's text and what it says, read again when the text changes (`parsed_config`).
+    parsed: RefCell<Option<(String, Option<Rc<V>>)>>,
     pub(crate) config_read_generation: u64,
     pub models: V,
     pub logs: VecDeque<V>,
@@ -122,6 +128,17 @@ pub struct State {
 impl State {
     pub fn field(&self, key: &str) -> &str {
         self.fields.get(key).map(String::as_str).unwrap_or_default()
+    }
+    /// The config as JSON; None when it cannot be read. Kept for its text: pages ask on every frame.
+    pub(crate) fn parsed_config(&self) -> Option<Rc<V>> {
+        let source = text(&self.config["text"]);
+        let mut parsed = self.parsed.borrow_mut();
+        if let Some((_, cfg)) = parsed.as_ref().filter(|(of, _)| of == source) {
+            return cfg.clone();
+        }
+        let cfg = crate::entry::config(source).ok().map(Rc::new);
+        *parsed = Some((source.to_owned(), cfg.clone()));
+        cfg
     }
     pub fn data(&self, key: &str) -> &V {
         self.cache.get(key).unwrap_or(&V::Null)

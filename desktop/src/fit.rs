@@ -98,6 +98,8 @@ pub struct Plans {
     /// The plan a pack being added waited for, with its path, while its entry is written.
     pub(crate) asked: Option<(String, V)>,
     pub ranked_out: HashSet<String>,
+    /// The version whose speed places a row, as it was known when the visit began, by model.
+    placed: HashMap<String, String>,
     memory: Option<Memory>,
     /// The last sample taken while no plan ran.
     idle: Option<Memory>,
@@ -261,6 +263,8 @@ impl State {
             .filter(|(_, a)| rejected(a) || packs::reads_ssd(a))
             .map(|(id, _)| id.clone())
             .collect();
+        let ids = list(&self.models["catalog"]["models"]).iter().map(|m| text(&m["id"]));
+        self.plans.placed = ids.filter_map(|id| Some((id.to_owned(), self.row_version(id)?.to_owned()))).collect();
         self.plans.visible.clear();
         self.refresh_models();
     }
@@ -400,12 +404,26 @@ impl State {
         }
         self.reference_speed(id)
     }
+    /// The version a row is of whatever its plan says: the one here, or the model's only one.
+    fn sure_version(&self, id: &str) -> Option<&str> {
+        self.local_pack(id).and_then(|p| p["file"].as_str()).or_else(|| {
+            match packs::names(self.catalog(id))?.as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            }
+        })
+    }
+    /// The speed that places a row in the list. Plans arrive while the list is read: the version they name changes the
+    /// row, but its place only on the next visit.
+    pub fn placing_speed(&self, id: &str) -> f64 {
+        let placed = self.sure_version(id).or_else(|| self.plans.placed.get(id).map(String::as_str));
+        self.speed_of(id, placed)
+    }
     /// The version a catalog row shows: the one here (the loaded one first), else the recommended one, which the row's
     /// plan or the first setup names, else the one the row's plan is of.
     pub fn row_version(&self, id: &str) -> Option<&str> {
         let plan = self.plans.answers.get(id);
-        self.local_pack(id)
-            .and_then(|p| p["file"].as_str())
+        self.sure_version(id)
             .or_else(|| plan?["recommended"].as_str())
             .or_else(|| list(&self.setup.choices["setups"]).iter().find(|s| s["model"] == id)?["file"].as_str())
             .or_else(|| plan?["file"].as_str())
@@ -413,7 +431,10 @@ impl State {
     }
     /// The community speed of the row's version (its quant as the runs name it); NVFP4's until the version is known.
     pub fn reference_speed(&self, id: &str) -> f64 {
-        let quant = self.row_version(id).map(packs::quant_of);
+        self.speed_of(id, self.row_version(id))
+    }
+    fn speed_of(&self, id: &str, version: Option<&str>) -> f64 {
+        let quant = version.map(packs::quant_of);
         list(&self.data("/m/v1/speeds")["speeds"])
             .iter()
             .find(|v| {

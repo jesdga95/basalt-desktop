@@ -36,7 +36,7 @@ impl Model<'_> {
         let no = s.plans.ranked_out.contains(self.id());
         (if self.loaded { 1e9 } else { 0. }) + (if self.local.is_some() { 1e8 } else { 0. })
             - (if no { 1e8 } else { 0. })
-            + s.reference_speed(self.id())
+            + s.placing_speed(self.id())
     }
 
     fn matches(&self, q: &str) -> bool {
@@ -135,10 +135,7 @@ fn inventory(s: &State) -> Vec<Model<'_>> {
         rows.retain(|r| r.matches(&q));
     }
     // File imports follow the sorted catalog in server order.
-    rows.sort_by(|a, b| match (a.catalog, b.catalog) {
-        (Some(_), Some(_)) => b.score(s).total_cmp(&a.score(s)),
-        _ => a.catalog.is_none().cmp(&b.catalog.is_none()),
-    });
+    rows.sort_by_cached_key(|m| (m.catalog.is_none(), m.catalog.map(|_| fastest(m.score(s)))));
     rows
 }
 
@@ -359,20 +356,42 @@ fn visible_models(s: &State) -> Vec<Model<'_>> {
             let n = m.bytes(s);
             (n <= 0., n as u64)
         }),
-        _ => rows.sort_by(|a, b| {
-            let rate = |m: &Model| {
-                if m.loaded {
-                    m.speed(s).map_or(0., |v| v.0)
-                } else if s.plans.ranked_out.contains(m.id()) || m.paused.is_some() && m.local.is_none() {
-                    0.
-                } else {
-                    s.reference_speed(m.id())
-                }
-            };
-            rate(b).total_cmp(&rate(a))
+        _ => rows.sort_by_cached_key(|m| {
+            fastest(if m.loaded {
+                m.speed(s).map_or(0., |v| v.0)
+            } else if s.plans.ranked_out.contains(m.id()) || m.paused.is_some() && m.local.is_none() {
+                0.
+            } else {
+                s.placing_speed(m.id())
+            })
         }),
     }
     rows
+}
+/// A sort key for the highest rate first, computed once per row.
+fn fastest(rate: f64) -> std::cmp::Reverse<i64> {
+    std::cmp::Reverse((rate * 1000.) as i64)
+}
+/// What the Models page draws from the engine's frames and the hardware samples. While it stays the same, a new one has
+/// nothing to draw. None when something else that reads them is open.
+pub(super) fn live_view(s: &State) -> Option<String> {
+    if s.page != Page::Models || s.tab() == ServerTab::Storage || s.modal.is_some() || s.panel != Panel::Closed {
+        return None;
+    }
+    let gpus: Vec<V> = list(&s.hardware["gpus"])
+        .iter()
+        .map(|g| json!([g["name"], g["engine_mib"].as_f64().map(|n| (n / 102.4).round()), g["engine_usage_unknown"]]))
+        .collect();
+    let free = settings_view::model_disk(s)["free_mib"].as_f64().map(|n| file_size(n * 1048576.));
+    let engine = json!([
+        s.frame["models"],
+        s.frame["engine"]["model"],
+        s.frame["live"]["state"],
+        number(&s.frame["best"]["decode"]["tok_s"]).round(),
+        s.server
+    ]);
+    let plans = json!([s.plans.checking, s.plans.answers.len(), s.loading_model(), s.data("engine-busy")]);
+    Some(json!([engine, gpus, free, plans, s.connected, s.error, s.notice]).to_string())
 }
 const WIDE: f32 = 735.;
 impl Desktop {
@@ -804,6 +823,91 @@ mod tests {
                 assert_eq!(s.versions.model, "fn", "{width}");
             });
         }
+    }
+
+    /// The page is drawn again on every step of a scroll: what it shows is worked out when its data changes, not then.
+    #[gpui::test]
+    fn scrolling_reads_no_config_and_samples_that_show_nothing_draw_nothing(cx: &mut gpui::TestAppContext) {
+        use basalt_desktop::entry::PARSED;
+        use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+        use std::{cell::Cell, rc::Rc, sync::atomic::Ordering::Relaxed};
+        let (view, win) = super::window_tests::window(cx, Page::Models);
+        let frame = |tokens: u64, model: &str| {
+            json!({"event":"stream:message","data":{"type":"state","data":{"engine":{"model":"fn"},"live":{"state":"ready","tok_s":tokens},
+                "models":[{"id":model,"status":{"value":"loaded"}}]}}})
+        };
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                listed(&mut ui.s);
+                let s = &mut ui.s;
+                // a running model the engine names by its alias only: the config says which pack it is
+                s.server = json!({"state":"running","pid":1});
+                s.config = json!({"text":r#"{"models":[{"alias":"fn","model":"/m/fn.basalt"}]}"#});
+                s.models["local"] = json!([{"model":"fn","path":"/m/fn.basalt","file":"Qwen3.8-FN-Q8_0.basalt"}]);
+                s.connected = true;
+                ui.receive_packet(frame(1, "fn"), w, cx);
+                ui.s.outbox.clear();
+                ui.sync(w, cx)
+            })
+        });
+        win.run_until_parked();
+        // tests run beside each other and count together, so the least of several scrolls is this page's own
+        let mut read = usize::MAX;
+        for _ in 0..20 {
+            let before = PARSED.load(Relaxed);
+            win.simulate_event(ScrollWheelEvent {
+                position: point(px(800.), px(500.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-3.))),
+                ..Default::default()
+            });
+            win.run_until_parked();
+            read = read.min(PARSED.load(Relaxed) - before);
+        }
+        assert_eq!(read, 0, "a scroll step reads the config again");
+
+        let drawn = Rc::new(Cell::new(0));
+        let count = drawn.clone();
+        let _watch = win.update(|_, app| app.observe(&view, move |_, _| count.set(count.get() + 1)));
+        let send = |win: &mut gpui::VisualTestContext, packet: super::V| {
+            drawn.set(0);
+            win.update(|w, app| view.update(app, |ui, cx| ui.receive_packet(packet, w, cx)));
+            win.run_until_parked();
+            drawn.get()
+        };
+        assert_eq!(send(win, frame(2, "fn")), 0, "the page does not show the tokens a second right now");
+        assert_eq!(win.update(|_, app| view.read(app).s.frame["live"]["tok_s"].clone()), 2, "the state still has them");
+        let hardware = |mib: u64| json!({"event":"stream:message","data":{"type":"hardware","data":{"gpus":[{"index":0,"name":"RTX 5090","engine_mib":mib}]}}});
+        assert!(send(win, hardware(20480)) > 0, "the memory the running model holds is shown");
+        assert_eq!(send(win, hardware(20482)), 0, "and is the same to a tenth of a GB");
+        assert!(send(win, frame(3, "other")) > 0, "another model runs");
+    }
+
+    /// The order holds while the list is read, though each plan can name a version with another speed.
+    #[test]
+    fn plans_that_arrive_never_move_the_rows() {
+        let mut s = State::default();
+        listed(&mut s);
+        s.cache.insert("models-sort".into(), json!(null));
+        s.cache.insert(
+            "/m/v1/speeds".into(),
+            json!({"speeds":[
+            {"model":"fn","quant":"NVFP4","tps":77},{"model":"fn","quant":"Q8_0","tps":300},
+            {"model":"long","quant":"NVFP4","tps":100},{"model":"one","quant":"FP8","tps":200}]}),
+        );
+        let order = |s: &State| visible_models(s).iter().map(|r| r.id().to_owned()).collect::<Vec<_>>();
+        let plans = std::mem::take(&mut s.plans.answers);
+        s.go(Page::Models);
+        assert_eq!(order(&s), ["one", "long", "fn"], "the only version's own speed, else NVFP4's");
+        for (id, mut plan) in plans {
+            if id == "fn" {
+                plan["recommended"] = json!("Qwen3.8-FN-Q8_0.basalt");
+            }
+            s.plans.answers.insert(id, plan);
+            assert_eq!(order(&s), ["one", "long", "fn"]);
+        }
+        assert_eq!(s.model_speed("fn"), 300., "the row shows its version's speed at once");
+        s.go(Page::Models);
+        assert_eq!(order(&s), ["fn", "one", "long"], "the next visit places it by that");
     }
 
     #[test]
