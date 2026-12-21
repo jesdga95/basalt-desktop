@@ -1,4 +1,8 @@
+use super::plans::{Gate, Plans, PLAN_TTL};
+use super::stub::{gguf_head_len, planned, ENTRY, MAGIC};
 use super::*;
+use basalt_common::fetch;
+use sha2::{Digest, Sha256};
 
 #[test]
 fn requested_pack_must_match_inventory_and_catalog_id() {
