@@ -144,12 +144,11 @@ async fn recommend_in(cat: Value, m: &Machine, speeds: &[Speed], gbps: Option<f6
         gbps,
         |c: Candidate| {
             let bytes = (spec(&c.id, moe[&c.id]).resident_gib * GIB) as u64;
-            async move { Some(bytes) }
+            async move { vec![(format!("{}-NVFP4.basalt", c.id), bytes)] }
         },
-        |c: Candidate, entry: Value| {
+        |c: Candidate, file: String, entry: Value| {
             run.plans.lock().unwrap().push((c.id.clone(), entry.clone()));
             let plan = answer(&c.id, moe[&c.id], &entry, card, ram);
-            let file = format!("{}-NVFP4.basalt", c.id);
             let active = (used && spec(&c.id, moe[&c.id]).moe).then_some(8.0 / 256.0);
             async move { Ok(Planned { plan, file, bytes: 20 << 30, active, expert_section: None }) }
         },
@@ -454,12 +453,11 @@ async fn a_pack_that_cannot_fit_the_card_and_the_ram_is_not_planned() {
         Some(GBPS),
         |c: Candidate| {
             let big = c.id != "Gemma-4-12B" && c.id != "Qwen4-35B-A3B";
-            async move { Some(if big { 200 << 30 } else { 14 << 30 }) }
+            async move { vec![(format!("{}-NVFP4.basalt", c.id), if big { 200 << 30 } else { 14 << 30 })] }
         },
-        |c: Candidate, entry: Value| {
+        |c: Candidate, file: String, entry: Value| {
             plans.lock().unwrap().push(c.id.clone());
             let plan = answer(&c.id, c.id == "Qwen4-35B-A3B", &entry, 16311, 32.0);
-            let file = format!("{}-NVFP4.basalt", c.id);
             async move { Ok(Planned { plan, file, bytes: 14 << 30, active: Some(0.03), expert_section: None }) }
         },
     )
@@ -522,6 +520,7 @@ fn apply_replaces_the_same_pack_and_keeps_the_rest() {
         estimated_tps: None,
         recommended: true,
         why: String::new(),
+        file: "Qwen4-35B-A3B-NVFP4.basalt".into(),
     };
     let cur = json!({"version": 2, "engine": {"idle-sleep": 300}, "models": [{"model": "/m/a.basalt"}, {"model": "/m/q.basalt", "kv": "fp16"}]});
     let out = apply(&cur, &s, "/m/q.basalt", "qwen4");
@@ -592,33 +591,32 @@ impl Live {
         Some((e.path(), e.metadata().ok()?.len()))
     }
 
-    async fn size(&self, id: &str) -> Option<u64> {
-        if let Some((_, n)) = self.local(id) {
-            return Some(n);
+    /// The model's published versions in the catalog's order, or the pack in `BASALT_PACKS` alone.
+    async fn versions(&self, id: &str) -> Vec<(String, u64)> {
+        if let Some((p, n)) = self.local(id) {
+            return vec![(p.file_name().unwrap().to_string_lossy().into_owned(), n)];
         }
-        let url = self.cat["models"].as_array()?.iter().find(|e| e["id"] == id)?["pack"].as_str()?.to_string();
-        let files = crate::models::remote_files(&self.http, &crate::models::repo_of(&url)?).await.ok()?;
-        crate::models::pick_file(&files, id).map(|f| f.size)
+        let Some(entry) = self.cat["models"].as_array().unwrap().iter().find(|e| e["id"] == id) else { return vec![] };
+        let Some(repo) = entry["pack"].as_str().and_then(crate::models::repo_of) else { return vec![] };
+        let files = crate::models::remote_files(&self.http, &repo).await.unwrap_or_default();
+        crate::models::versions(entry, &files).into_iter().map(|f| (f.file, f.size)).collect()
     }
 
-    /// The pack's path (a stub when it is not here), file name and size.
-    async fn pack(&self, id: &str) -> Result<(std::path::PathBuf, String, u64), String> {
-        if let Some((p, n)) = self.local(id) {
-            return Ok((p.clone(), p.file_name().unwrap().to_string_lossy().into_owned(), n));
+    /// The path of version `file` (a stub when it is not here), its file name and size.
+    async fn pack(&self, id: &str, file: &str) -> Result<(std::path::PathBuf, String, u64), String> {
+        if let Some((p, n)) = self.local(id).filter(|(p, _)| p.file_name().is_some_and(|f| f == file)) {
+            return Ok((p.clone(), file.to_string(), n));
         }
-        let url = self.cat["models"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap()["pack"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let repo = crate::models::repo_of(&url).unwrap();
+        let entry = self.cat["models"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap();
+        let repo = crate::models::repo_of(entry["pack"].as_str().unwrap()).unwrap();
         let files = crate::models::remote_files(&self.http, &repo).await?;
-        let f = crate::models::pick_file(&files, id).ok_or("no pack")?;
+        let f = crate::models::versions(entry, &files).into_iter().find(|f| f.file == file).ok_or("no pack")?;
         let u = format!("https://huggingface.co/{repo}/resolve/{}/{}", f.revision, f.file);
         Ok((crate::fit::stub(&self.http, &u, &f, &self.stubs).await?, f.file.clone(), f.size))
     }
 
-    async fn plan(&self, id: &str, entry: &Value) -> Result<Planned, String> {
-        let (path, file, bytes) = self.pack(id).await?;
+    async fn plan(&self, id: &str, file: &str, entry: &Value) -> Result<Planned, String> {
+        let (path, file, bytes) = self.pack(id, file).await?;
         let started = std::time::Instant::now();
         let mut argv = self.wrap.clone();
         argv.push(self.bin.clone());
@@ -669,11 +667,11 @@ async fn live_recommendation() {
         gbps,
         |c: Candidate| {
             let live = &live;
-            async move { live.size(&c.id).await }
+            async move { live.versions(&c.id).await }
         },
-        |c: Candidate, e: Value| {
+        |c: Candidate, file: String, e: Value| {
             let live = &live;
-            async move { live.plan(&c.id, &e).await }
+            async move { live.plan(&c.id, &file, &e).await }
         },
     )
     .await;
@@ -739,7 +737,8 @@ async fn calibration() {
             if reserve > 600 {
                 entry["vram-reserve-mib"] = json!(reserve);
             }
-            let Ok(p) = live.plan(&c.id, &entry).await else { continue };
+            let Some((file, _)) = live.versions(&c.id).await.into_iter().next() else { continue };
+            let Ok(p) = live.plan(&c.id, &file, &entry).await else { continue };
             if !p.plan["memory"].is_object() || tier(&p.plan) == "no" {
                 continue;
             }
@@ -774,4 +773,47 @@ async fn calibration() {
             ratios[ratios.len() * 3 / 4]
         );
     }
+}
+
+/// A model with several versions: each the machine can hold is planned, and the setup is of the one `packs::recommend`
+/// picks (here the one that keeps the least in RAM), never the largest native pack the old pick took.
+#[tokio::test]
+async fn a_model_with_versions_is_set_up_with_the_picked_one() {
+    let cat = json!({"models": [{"id": "DeepSeek-V4.1-Flash", "name": "DeepSeek V4.1 Flash", "type": "moe",
+        "maxContext": 1048576, "expertsInRam": true, "pack": "https://huggingface.co/o/r", "guide": "deepseek41.md",
+        "packs": ["DS-UD-IQ1_M.basalt", "DS-UD-IQ2_XXS.basalt", "DS-NVFP4.basalt"],
+        "recommend": {"kv": ["fp8"], "context": 262144}}]});
+    // a 32 GB card and 300 GB of free RAM: the 428 GB pack cannot be held, the others keep their experts in RAM
+    let m = machine(&[(32768, "12.0")], 300);
+    let sizes = [("DS-UD-IQ1_M.basalt", 260u64), ("DS-UD-IQ2_XXS.basalt", 285), ("DS-NVFP4.basalt", 428)];
+    let asked = Mutex::new(Vec::new());
+    let out = setups(
+        &m,
+        &cat,
+        &[],
+        Some(GBPS),
+        |_: Candidate| async move { sizes.iter().map(|(f, gb)| (f.to_string(), gb * 1_000_000_000)).collect() },
+        |_: Candidate, file: String, entry: Value| {
+            asked.lock().unwrap().push(file.clone());
+            let gb = sizes.iter().find(|(f, _)| *f == file).unwrap().1;
+            let off = (gb - 30) * 10;
+            let plan = json!({"error": "", "kv": {"supported": ["fp8"]}, "memory": {"verdict": "ram", "kv": "fp8",
+                "context": entry["max-context"], "largest_context": {"fp8": {"starts": 262144, "fits": 0}},
+                "experts": {"total": gb * 10, "bytes": gb * 1_000_000_000},
+                "host": {"experts": off, "expert_bytes": off * 100_000_000, "total": off * 100_000_000, "available": 300u64 << 30},
+                "cards": [{"used": 30u64 << 30, "total": 32u64 << 30, "weights": 1u64 << 30}]}});
+            async move { Ok(Planned { plan, file, bytes: gb * 1_000_000_000, active: Some(0.03), expert_section: None }) }
+        },
+    )
+    .await;
+    let s = of(&out, "DeepSeek-V4.1-Flash");
+    assert_eq!((s.file.as_str(), s.fit.as_str()), ("DS-UD-IQ1_M.basalt", "ram"));
+    assert_eq!(s.pack_gib, 242.1, "the setup carries its own version's size");
+    let mut asked = asked.into_inner().unwrap();
+    asked.dedup();
+    assert_eq!(
+        asked,
+        ["DS-UD-IQ1_M.basalt", "DS-UD-IQ2_XXS.basalt"],
+        "the pack the machine cannot hold is not planned"
+    );
 }

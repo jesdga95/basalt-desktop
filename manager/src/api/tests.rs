@@ -204,3 +204,50 @@ async fn pairing_directly_stays_owner_only() {
     assert_eq!(direct(&device).await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(direct(&owner).await.unwrap().status(), StatusCode::OK);
 }
+
+/// `POST /m/v1/models/fit` with a `file` plans that version of the model: the Flash-Next packs, whose names do not start
+/// with the model's id, both on this server, each planned from its own file.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fit_request_plans_the_version_it_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_path_buf());
+    let eng = paths.engines().join("v9.0.0");
+    let bin = source::engine_binary(&eng);
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    // a stand-in engine whose plan names the pack it was asked about
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\nfor a; do [ \"$prev\" = --model ] && m=\"$a\"; prev=\"$a\"; done\n\
+         echo \"{\\\"error\\\":\\\"\\\",\\\"memory\\\":{\\\"verdict\\\":\\\"fits\\\",\\\"why\\\":\\\"\\\",\\\"pack\\\":\\\"$m\\\"}}\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let catalog = json!({"models": [{"id": "Qwen3.8-Flash-Next", "pack": "https://huggingface.co/o/r",
+        "packs": ["Qwen3.8-FN-UD-IQ1_S.basalt", "Qwen3.8-FN-Q8_0.basalt"]}]});
+    std::fs::create_dir_all(eng.join("docs/models")).unwrap();
+    std::fs::write(eng.join("docs/models/models.json"), catalog.to_string()).unwrap();
+    install::activate(&paths, "v9.0.0").unwrap();
+    let models = dir.path().join("packs");
+    std::fs::create_dir_all(&models).unwrap();
+    for f in ["Qwen3.8-FN-UD-IQ1_S.basalt", "Qwen3.8-FN-Q8_0.basalt"] {
+        std::fs::write(models.join(f), b"x").unwrap();
+    }
+    let (url, owner, _) = serve_for_test(dir.path()).await;
+    let http = basalt_common::fetch::client();
+    let r = http.patch(format!("{url}/m/v1/settings")).bearer_auth(&owner).json(&json!({"model_dir": models}));
+    assert!(r.send().await.unwrap().status().is_success());
+    let listed: Value =
+        http.get(format!("{url}/m/v1/models")).bearer_auth(&owner).send().await.unwrap().json().await.unwrap();
+    let ids: Vec<&Value> = listed["local"].as_array().unwrap().iter().map(|p| &p["model"]).collect();
+    assert_eq!(ids, [&json!("Qwen3.8-Flash-Next"), &json!("Qwen3.8-Flash-Next")], "both packs attach to the model");
+    for file in ["Qwen3.8-FN-Q8_0.basalt", "Qwen3.8-FN-UD-IQ1_S.basalt"] {
+        let body = json!({"model": "Qwen3.8-Flash-Next", "file": file, "entry": {}});
+        let r = http.post(format!("{url}/m/v1/models/fit")).bearer_auth(&owner).json(&body).send().await.unwrap();
+        assert!(r.status().is_success(), "{file}");
+        let v: Value = r.json().await.unwrap();
+        assert_eq!((v["file"].as_str(), v["from"].as_str()), (Some(file), Some("here")));
+        assert!(v["memory"]["pack"].as_str().unwrap().ends_with(file), "{v}");
+    }
+}

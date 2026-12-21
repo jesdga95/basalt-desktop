@@ -205,7 +205,10 @@ async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
     let entry = catalog["models"].as_array().into_iter().flatten().find(|m| m["id"] == setup.model.as_str());
     let model_name = entry.and_then(|m| m["name"].as_str()).unwrap_or(&setup.model).to_string();
     let dirs = app.settings.read().unwrap().model_dirs.clone();
-    let local = models::local_found(&dirs, &catalog).into_iter().find(|l| l.model.as_deref() == Some(&setup.model));
+    // the setup's version: on this server, or downloaded
+    let local = models::local_found(&dirs, &catalog)
+        .into_iter()
+        .find(|l| l.model.as_deref() == Some(&setup.model) && l.file == setup.file);
     let engine = engine_lanes(app, &mut lanes, &mut need, false).await?;
     let cuda = cuda::ready(&app.paths).is_none();
     let remote = match &local {
@@ -216,8 +219,10 @@ async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
                 .and_then(models::repo_of)
                 .ok_or(format!("{} has no pack to download", setup.model))?;
             let files = models::remote_files(&app.http, &repo).await?;
-            let file = models::pick_file(&files, &setup.model)
-                .ok_or(format!("{repo} has no .basalt file for {}", setup.model))?;
+            let file = models::versions(entry.unwrap_or(&Value::Null), &files)
+                .into_iter()
+                .find(|f| basalt_common::packs::local_name(&f.file) == Some(setup.file.as_str()))
+                .ok_or(format!("{repo} has no {} for {}", setup.file, setup.model))?;
             let into = models::writable_dir(&dirs).ok_or("no writable models folder in manager.json")?.path.clone();
             std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
             let name = basalt_common::packs::local_name(&file.file).ok_or("invalid pack name")?;

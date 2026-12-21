@@ -638,37 +638,73 @@ fn local_choice(local: Vec<models::LocalPack>, id: &str, requested: Option<&Path
     }
 }
 
-/// What a catalog model's pack is planned from: the pack on this server when it is here, else its stub.
-async fn pack_of(app: &App, id: &str, requested: Option<&Path>) -> Result<(PathBuf, &'static str), String> {
-    let cat = crate::api::catalog(app).await;
-    let dirs = app.settings.read().unwrap().model_dirs.clone();
-    let mut local = models::local_found(&dirs, &cat);
-    let config = crate::api::store(app).path;
-    let text = std::fs::read_to_string(&config).unwrap_or_default();
-    models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), &cat, &mut local);
-    if let Some(path) = local_choice(local, id, requested)? {
-        return Ok((path, "here"));
-    }
-    let m = cat["models"].as_array().into_iter().flatten().find(|m| m["id"] == id).ok_or(format!("no model {id}"))?;
-    let repo = m["pack"].as_str().and_then(models::repo_of).ok_or(format!("{id} has no published pack"))?;
-    let remote = remote_file(&app.http, &repo, id).await?;
-    let url = format!("https://huggingface.co/{repo}/resolve/{}/{}", remote.revision, remote.file);
-    Ok((stub(&app.http, &url, &remote, &app.paths.fit_cache()).await?, "stub"))
+/// The pack a catalog model's version is planned from: its path (the pack on this server, else its stub), where that
+/// is, its file name and its size in bytes.
+struct Pack {
+    path: PathBuf,
+    from: &'static str,
+    file: String,
+    bytes: u64,
 }
 
-/// The pack a catalog model is planned from, as `pack_of` finds it, with its file name and size in bytes.
-async fn pack_meta(app: &App, id: &str) -> Result<(PathBuf, String, u64), String> {
-    let (path, from) = pack_of(app, id, None).await?;
-    if from == "here" {
-        let size = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-        let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        return Ok((path, file, size));
-    }
+fn entry_of<'a>(cat: &'a Value, id: &str) -> Result<&'a Value, String> {
+    cat["models"].as_array().into_iter().flatten().find(|m| m["id"] == id).ok_or(format!("no model {id}"))
+}
+
+/// The packs on this server: the models folders' and the ones the config names.
+async fn local_packs(app: &App, cat: &Value) -> Vec<models::LocalPack> {
+    let dirs = app.settings.read().unwrap().model_dirs.clone();
+    let mut local = models::local_found(&dirs, cat);
+    let config = crate::api::store(app).path;
+    let text = std::fs::read_to_string(&config).unwrap_or_default();
+    models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), cat, &mut local);
+    local
+}
+
+/// What a catalog model is planned from. `file` names one of its versions; with none named, the pack the request names,
+/// else the model's first pack on this server, else the published version `preferred` names (the recommended setup's),
+/// else its smallest. A pack on this server is planned in place, one that is not from its stub.
+async fn pack_of(
+    app: &App,
+    id: &str,
+    requested: Option<&Path>,
+    file: Option<&str>,
+    preferred: Option<&str>,
+) -> Result<Pack, String> {
     let cat = crate::api::catalog(app).await;
-    let m = cat["models"].as_array().into_iter().flatten().find(|m| m["id"] == id).ok_or(format!("no model {id}"))?;
+    let local = local_packs(app, &cat).await;
+    let here = |path: PathBuf| -> Result<Pack, String> {
+        let bytes = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+        let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(Pack { path, from: "here", file, bytes })
+    };
+    match file {
+        Some(f) => {
+            if let Some(p) = local.into_iter().find(|p| p.model.as_deref() == Some(id) && p.file == f) {
+                return here(p.path);
+            }
+        }
+        None => {
+            if let Some(path) = local_choice(local, id, requested)? {
+                return here(path);
+            }
+        }
+    }
+    let m = entry_of(&cat, id)?;
     let repo = m["pack"].as_str().and_then(models::repo_of).ok_or(format!("{id} has no published pack"))?;
-    let remote = remote_file(&app.http, &repo, id).await?;
-    Ok((path, remote.file, remote.size))
+    let versions = models::versions(m, &listing(&app.http, &repo).await?);
+    let named = |name: &str| versions.iter().find(|v| basalt_common::packs::local_name(&v.file) == Some(name));
+    let remote = match file {
+        Some(f) => named(f).ok_or(format!("{f} is not a version of {id}"))?,
+        None => preferred
+            .and_then(named)
+            .or_else(|| versions.iter().min_by_key(|v| v.size))
+            .ok_or(format!("{repo} has no pack"))?,
+    };
+    let url = format!("https://huggingface.co/{repo}/resolve/{}/{}", remote.revision, remote.file);
+    let path = stub(&app.http, &url, remote, &app.paths.fit_cache()).await?;
+    let file = basalt_common::packs::local_name(&remote.file).unwrap_or(&remote.file).to_string();
+    Ok(Pack { path, from: "stub", file, bytes: remote.size })
 }
 
 /// What a pack says of its routed experts: the share a token reads (`<arch>.expert_used_count` over `<arch>.expert_count`
@@ -699,46 +735,61 @@ pub fn experts_read(path: &Path) -> (Option<f64>, Option<u64>) {
     read().unwrap_or((None, None))
 }
 
-/// The size of the pack a catalog model's setup starts from, in bytes: the pack on this server, else the published one.
-pub async fn pack_size(app: &App, id: &str) -> Option<u64> {
+/// A catalog model's versions, each with its size in bytes: the published ones (the catalog's `packs`), or when the
+/// listing cannot be read, the model's packs on this server.
+pub async fn versions_of(app: &App, id: &str) -> Vec<(String, u64)> {
     let cat = crate::api::catalog(app).await;
-    let dirs = app.settings.read().unwrap().model_dirs.clone();
-    if let Some(p) = models::local_found(&dirs, &cat).into_iter().find(|p| p.model.as_deref() == Some(id)) {
-        return Some(p.size);
+    let Ok(m) = entry_of(&cat, id) else { return Vec::new() };
+    let published = match m["pack"].as_str().and_then(models::repo_of) {
+        Some(repo) => listing(&app.http, &repo).await.map(|files| models::versions(m, &files)).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if !published.is_empty() {
+        return published
+            .into_iter()
+            .map(|f| (basalt_common::packs::local_name(&f.file).unwrap_or(&f.file).to_string(), f.size))
+            .collect();
     }
-    let m = cat["models"].as_array()?.iter().find(|m| m["id"] == id)?;
-    let repo = m["pack"].as_str().and_then(models::repo_of)?;
-    remote_file(&app.http, &repo, id).await.ok().map(|f| f.size)
+    local_packs(app, &cat)
+        .await
+        .into_iter()
+        .filter(|p| p.model.as_deref() == Some(id))
+        .map(|p| (p.file, p.size))
+        .collect()
 }
 
-/// The engine's plan of catalog model `id` started with `entry` on this server's cards, with the pack it is of.
-pub async fn plan_catalog(app: &Arc<App>, id: &str, entry: &Value) -> Result<crate::recommend::Planned, String> {
+/// The engine's plan of catalog model `id`'s version `file` started with `entry` on this server's cards.
+pub async fn plan_catalog(
+    app: &Arc<App>,
+    id: &str,
+    file: &str,
+    entry: &Value,
+) -> Result<crate::recommend::Planned, String> {
     let (_, dir) = install::active(&app.paths).ok_or("no engine installed yet")?;
-    let (pack, file, bytes) = pack_meta(app, id).await?;
+    let pack = pack_of(app, id, None, Some(file), None).await?;
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
     let cards = cards_now(app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
-    let plan = plan(&bin, libs.as_deref(), &pack, entry, &cards, Urgency::Now, fresh).await?;
-    let (active, expert_section) = experts_read(&pack);
-    Ok(crate::recommend::Planned { plan, file, bytes, active, expert_section })
+    let plan = plan(&bin, libs.as_deref(), &pack.path, entry, &cards, Urgency::Now, fresh).await?;
+    let (active, expert_section) = experts_read(&pack.path);
+    Ok(crate::recommend::Planned { plan, file: pack.file, bytes: pack.bytes, active, expert_section })
 }
 
-/// The file Get downloads for `id`, its listing kept for ten minutes.
-async fn remote_file(http: &reqwest::Client, repo: &str, id: &str) -> Result<RemoteFile, String> {
+/// A repository's `.basalt` files, the listing kept for ten minutes.
+async fn listing(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
     static LIST: OnceLock<Kept<Vec<RemoteFile>>> = OnceLock::new();
     let list = LIST.get_or_init(Default::default);
     let kept =
         list.lock().unwrap().get(repo).filter(|(t, _)| t.elapsed() < Duration::from_secs(600)).map(|(_, f)| f.clone());
-    let files = match kept {
-        Some(f) => f,
+    match kept {
+        Some(f) => Ok(f),
         None => {
             let f = models::remote_files(http, repo).await?;
             list.lock().unwrap().insert(repo.to_string(), (Instant::now(), f.clone()));
-            f
+            Ok(f)
         }
-    };
-    models::pick_file(&files, id).ok_or(format!("{repo} has no pack"))
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -747,6 +798,9 @@ pub struct Ask {
     model: String,
     /// Optional exact inventory path when multiple packs share a catalog id.
     pack: Option<PathBuf>,
+    /// The version to plan: a file name of the model's `packs`, on this server or not.
+    #[serde(default)]
+    file: Option<String>,
     /// The model entry to plan; the recommended setup's when absent.
     entry: Option<Value>,
     /// The Models list's plan of a row: it waits behind the plans someone has a dialog open on.
@@ -915,6 +969,7 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     let (_, dir) =
         install::active(&app.paths).ok_or(ApiError(StatusCode::BAD_REQUEST, "no engine installed yet".into()))?;
     // Only catalog rows can choose a layout. An explicit entry always keeps the requested devices.
+    let mut preferred = None;
     let (entry, setup, devices) = match b.entry {
         Some(e) => (configured(e), false, Vec::new()),
         None => {
@@ -922,7 +977,10 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
             let devices = crate::recommend::compatible(&machine).map(|g| g.index.to_string()).collect::<Vec<_>>();
             let setups = crate::api::recommend_for(&app, &machine).await;
             match setups.into_iter().find(|s| s.model == b.model && s.fit != "no") {
-                Some(s) => (s.entry, true, devices),
+                Some(s) => {
+                    preferred = Some(s.file);
+                    (s.entry, true, devices)
+                }
                 None => {
                     let mut entry = json!({});
                     if let Some(main) = devices.first() {
@@ -933,7 +991,8 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
             }
         }
     };
-    let (pack, from) = pack_of(&app, &b.model, b.pack.as_deref()).await.map_err(fail)?;
+    let Pack { path: pack, from, file, .. } =
+        pack_of(&app, &b.model, b.pack.as_deref(), b.file.as_deref(), preferred.as_deref()).await.map_err(fail)?;
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
     let urgency = if b.background { Urgency::Background } else { Urgency::Now };
@@ -946,8 +1005,11 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     .await
     .map_err(fail)?;
     cards.check_session(&cards_now(&app)).map_err(fail)?;
+    // the recommended setup is of one version: another is planned with its settings, but is not it
+    let setup = setup && preferred.as_deref() == Some(file.as_str());
     v["setup"] = json!(setup && (entry == v["entry"] || v["reduced"].is_object()));
     v["from"] = json!(from);
+    v["file"] = json!(file);
     Ok(Json(v))
 }
 
