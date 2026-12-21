@@ -1,5 +1,5 @@
 //! Whose turn it is to plan, the cards a plan was made on, and the plans kept.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -8,44 +8,41 @@ use serde_json::{json, Value};
 
 use super::CHANGED;
 
-/// Who waits for a plan: a person, with a dialog open on it, or the Models list planning its rows in the background.
+/// Who waits for a plan or a stub, the first served first: a person with a dialog open on it, a row of the Models list or
+/// the version picker, or the recommendation over the whole catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Urgency {
     Now,
-    Background,
+    Row,
+    Sweep,
 }
 
-/// The cards, one plan at a time: each plan opens a context on every card it plans. A plan someone waits for takes the
-/// next turn, ahead of the list's.
-#[derive(Default)]
-pub struct Gate {
-    state: Mutex<Waiting>,
-}
+/// A number of slots, taken in the order of `Urgency` and in turn within one. The cards have a gate of one: each plan
+/// opens a context on every card it plans.
+pub struct Gate(Mutex<Waiting>);
 
-#[derive(Default)]
 struct Waiting {
-    busy: bool,
-    now: std::collections::VecDeque<tokio::sync::oneshot::Sender<Turn>>,
-    later: std::collections::VecDeque<tokio::sync::oneshot::Sender<Turn>>,
+    free: usize,
+    queues: [VecDeque<tokio::sync::oneshot::Sender<Turn>>; 3],
 }
 
-/// The cards are this plan's until it is dropped; the next waiter, the urgent first, gets them then.
+/// The slot is this caller's until it is dropped; the next waiter gets it then.
 pub struct Turn(&'static Gate);
 
 impl Gate {
+    pub const fn new(slots: usize) -> Gate {
+        Gate(Mutex::new(Waiting { free: slots, queues: [const { VecDeque::new() }; 3] }))
+    }
+
     pub async fn turn(&'static self, u: Urgency) -> Turn {
         let rx = {
-            let mut w = self.state.lock().unwrap();
-            if !w.busy {
-                w.busy = true;
+            let mut w = self.0.lock().unwrap();
+            if w.free > 0 {
+                w.free -= 1;
                 return Turn(self);
             }
             let (tx, rx) = tokio::sync::oneshot::channel();
-            if u == Urgency::Now {
-                w.now.push_back(tx)
-            } else {
-                w.later.push_back(tx)
-            }
+            w.queues[u as usize].push_back(tx);
             rx
         };
         // a waiter's sender is only dropped once its turn is sent
@@ -55,11 +52,11 @@ impl Gate {
     fn pass(&'static self) {
         loop {
             let tx = {
-                let mut w = self.state.lock().unwrap();
-                match w.now.pop_front().or_else(|| w.later.pop_front()) {
+                let mut w = self.0.lock().unwrap();
+                match w.queues.iter_mut().find_map(VecDeque::pop_front) {
                     Some(tx) => tx,
                     None => {
-                        w.busy = false;
+                        w.free += 1;
                         return;
                     }
                 }
@@ -79,10 +76,8 @@ impl Drop for Turn {
     }
 }
 
-pub(super) fn gate() -> &'static Gate {
-    static G: OnceLock<Gate> = OnceLock::new();
-    G.get_or_init(Gate::default)
-}
+/// The cards' gate.
+pub(super) static GATE: Gate = Gate::new(1);
 
 /// Expire plans even if the hardware stream stopped updating.
 pub(super) const PLAN_TTL: Duration = Duration::from_secs(600);

@@ -149,13 +149,14 @@ pub struct RemoteFile {
     pub revision: String,
 }
 
-/// The `.basalt` files of a Hugging Face tree listing, with their LFS sha256.
-pub fn parse_tree(tree: &Value, revision: &str) -> Vec<RemoteFile> {
-    tree.as_array()
+/// The `.basalt` files of a Hugging Face repository's revision (`?blobs=true`), with their LFS sha256.
+pub fn parse_revision(info: &Value, revision: &str) -> Vec<RemoteFile> {
+    info["siblings"]
+        .as_array()
         .into_iter()
         .flatten()
         .filter_map(|e| {
-            let path = e["path"].as_str()?;
+            let path = e["rfilename"].as_str()?;
             if !path.ends_with(".basalt") {
                 return None;
             }
@@ -163,7 +164,7 @@ pub fn parse_tree(tree: &Value, revision: &str) -> Vec<RemoteFile> {
             Some(RemoteFile {
                 file: path.to_string(),
                 size: lfs["size"].as_u64().or_else(|| e["size"].as_u64())?,
-                sha256: lfs["oid"].as_str()?.to_string(),
+                sha256: lfs["sha256"].as_str()?.to_string(),
                 revision: revision.to_string(),
             })
         })
@@ -176,10 +177,10 @@ pub fn versions(model: &Value, files: &[RemoteFile]) -> Vec<RemoteFile> {
 }
 
 pub async fn remote_files(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
-    // Resolve main to its commit once: the hashes of the listing and the bytes of the download must be of the same
-    // commit, even if the repo is pushed to while the file comes in.
-    let url = format!("https://huggingface.co/api/models/{repo}/revision/main");
-    let resp = http.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
+    // One answer names main's commit and that commit's files: the hashes of the listing and the bytes of the download
+    // must be of the same commit, even if the repo is pushed to while the file comes in.
+    let url = format!("https://huggingface.co/api/models/{repo}/revision/main?blobs=true");
+    let resp = fetch::get(http, &url, None).await?;
     if !resp.status().is_success() {
         return Err(format!("{url}: HTTP {}", resp.status()));
     }
@@ -187,14 +188,8 @@ pub async fn remote_files(http: &reqwest::Client, repo: &str) -> Result<Vec<Remo
     let revision = info["sha"]
         .as_str()
         .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or(format!("{url}: no commit"))?
-        .to_string();
-    let url = format!("https://huggingface.co/api/models/{repo}/tree/{revision}?recursive=true");
-    let resp = http.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("{url}: HTTP {}", resp.status()));
-    }
-    Ok(parse_tree(&resp.json().await.map_err(|e| format!("{url}: {e}"))?, &revision))
+        .ok_or(format!("{url}: no commit"))?;
+    Ok(parse_revision(&info, revision))
 }
 
 struct Download {
@@ -541,13 +536,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_hugging_face_trees() {
-        let tree = json!([
-            {"type": "file", "path": "README.md", "size": 10},
-            {"type": "file", "path": "Qwen4-35B-A3B-NVFP4.basalt", "size": 1, "lfs": {"oid": "abc", "size": 22000000000u64}}
-        ]);
+    fn parses_hugging_face_listings() {
+        let info = json!({"siblings": [
+            {"rfilename": "README.md", "size": 10},
+            {"rfilename": "Qwen4-35B-A3B-NVFP4.basalt", "size": 1, "lfs": {"sha256": "abc", "size": 22000000000u64}}
+        ]});
         assert_eq!(
-            parse_tree(&tree, &"c".repeat(40)),
+            parse_revision(&info, &"c".repeat(40)),
             vec![RemoteFile {
                 file: "Qwen4-35B-A3B-NVFP4.basalt".into(),
                 size: 22000000000,
@@ -574,11 +569,11 @@ fn rejects_incomplete_user_pack() {
 }
 #[test]
 fn matching_nested_model_wins_over_unrelated_pack() {
-    let entries = serde_json::json!([
-        {"path":"v/a-other-NVFP4.basalt","lfs":{"size":7,"oid":"aaa"}},
-        {"path":"v/Qwen4-35B-A3B-NVFP4.basalt","lfs":{"size":8,"oid":"bbb"}}
-    ]);
-    let files = parse_tree(&entries, "v1");
+    let info = serde_json::json!({"siblings": [
+        {"rfilename":"v/a-other-NVFP4.basalt","lfs":{"size":7,"sha256":"aaa"}},
+        {"rfilename":"v/Qwen4-35B-A3B-NVFP4.basalt","lfs":{"size":8,"sha256":"bbb"}}
+    ]});
+    let files = parse_revision(&info, "v1");
     let chosen = versions(&serde_json::json!({"id": "Qwen4-35B-A3B"}), &files);
     assert_eq!(chosen[0].file, "v/Qwen4-35B-A3B-NVFP4.basalt");
 }

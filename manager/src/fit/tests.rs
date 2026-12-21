@@ -136,7 +136,7 @@ async fn a_stub_holds_the_planned_sections_and_holes_for_the_weights_and_is_made
     let asked = Arc::new(Mutex::new(Vec::new()));
     let url = serve(body.clone(), asked.clone(), None).await;
     let cache = tempfile::tempdir().unwrap();
-    let path = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap();
+    let path = stub(&fetch::client(), &url, &remote(&body), cache.path(), Urgency::Now).await.unwrap();
     assert!(path.starts_with(cache.path()));
     let got = std::fs::read(&path).unwrap();
     assert_eq!(got.len() as u64, size, "the stub has the pack's size");
@@ -158,7 +158,7 @@ async fn a_stub_holds_the_planned_sections_and_holes_for_the_weights_and_is_made
         assert!(std::fs::metadata(&path).unwrap().blocks() * 512 < size / 2, "the weights take no disk");
     }
     // asked again: the stub is there, nothing is fetched
-    let again = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap();
+    let again = stub(&fetch::client(), &url, &remote(&body), cache.path(), Urgency::Now).await.unwrap();
     assert_eq!(again, path);
     assert_eq!(asked.lock().unwrap().len(), want.len());
 }
@@ -171,18 +171,77 @@ async fn rebuilds_a_cached_stub_missing_the_mtp_index_without_fetching_draft_wei
     let file = remote(&body);
     let cache = tempfile::tempdir().unwrap();
     let path = cache.path().join(format!("{}.basalt", file.sha256));
-    write_sparse(&path, SIZE, &[(0, body[..HEADER as usize].to_vec())]).unwrap();
+    write_sparse(&path, SIZE, &[(0, &body[..HEADER as usize])]).unwrap();
     std::fs::write(cache.path().join(format!("{}.ready2", file.sha256)), b"").unwrap();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let url = serve(body.clone(), asked.clone(), None).await;
     let http = fetch::client();
-    assert_eq!(stub(&http, &url, &file, cache.path()).await.unwrap(), path);
+    assert_eq!(stub(&http, &url, &file, cache.path(), Urgency::Now).await.unwrap(), path);
     let got = std::fs::read(&path).unwrap();
     let (_, off, len) = parts[1];
     let index = off as usize..(off + len) as usize;
     assert_eq!(got[index.clone()], body[index]);
-    assert_eq!(stub(&http, &url, &file, cache.path()).await.unwrap(), path);
+    assert_eq!(stub(&http, &url, &file, cache.path(), Urgency::Now).await.unwrap(), path);
     assert_eq!(*asked.lock().unwrap(), [(0, HEADER), (off, off + len)]);
+}
+
+/// Two versions with the same tokenizer, asked for at once and one after the other: its bytes come in once. A pack asked
+/// for twice at once is fetched once.
+#[tokio::test]
+async fn versions_share_the_sections_they_have_in_common() {
+    let version = |meta: u64| {
+        let mut s = secs();
+        s.last_mut().unwrap().2 = meta;
+        pack(&s, SIZE)
+    };
+    let http = fetch::client();
+    let cache = tempfile::tempdir().unwrap();
+    let (mut asked, mut stubs) = (Vec::new(), Vec::new());
+    for meta in [4000, 4001, 4002] {
+        let body = version(meta);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        stubs.push((serve(body.clone(), log.clone(), None).await, remote(&body), body));
+        asked.push(log);
+    }
+    let get = |i: usize| stub(&http, &stubs[i].0, &stubs[i].1, cache.path(), Urgency::Row);
+    let (a, b, again) = tokio::join!(get(0), get(1), get(0));
+    assert_eq!(a.unwrap(), again.unwrap());
+    let c = get(2).await.unwrap();
+    let vocab = (2 << 20, (2 << 20) + 3000);
+    let times = asked.iter().flat_map(|l| l.lock().unwrap().clone()).filter(|r| *r == vocab).count();
+    assert_eq!(times, 1, "the tokenizer is fetched once");
+    assert_eq!(asked[0].lock().unwrap().len() + asked[1].lock().unwrap().len(), 2 + 2 + 3, "headers, metas, the rest");
+    assert_eq!(asked[2].lock().unwrap().len(), 2, "the header and its own metadata");
+    for (path, (_, _, body)) in [(b.unwrap(), &stubs[1]), (c, &stubs[2])] {
+        let got = std::fs::read(path).unwrap();
+        for (name, off, n) in sections(body).unwrap().into_iter().filter(planned).map(|s| (s.name, s.offset, s.bytes)) {
+            let at = off as usize..(off + n) as usize;
+            assert_eq!(got[at.clone()], body[at], "{name}");
+        }
+    }
+}
+
+/// Only a pack's first range goes through the repository's redirect.
+#[tokio::test]
+async fn a_stub_asks_the_repository_once() {
+    let body = pack(&secs(), SIZE);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let cdn = serve(body.clone(), asked.clone(), None).await;
+    let hops = Arc::new(Mutex::new(0));
+    let seen = hops.clone();
+    let app = axum::Router::new().route(
+        "/p",
+        axum::routing::get(move || {
+            *seen.lock().unwrap() += 1;
+            async move { axum::response::Redirect::temporary(&cdn) }
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/p", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let cache = tempfile::tempdir().unwrap();
+    stub(&fetch::client(), &url, &remote(&body), cache.path(), Urgency::Now).await.unwrap();
+    assert_eq!((*hops.lock().unwrap(), asked.lock().unwrap().len()), (1, 5));
 }
 
 #[tokio::test]
@@ -190,7 +249,7 @@ async fn a_bad_mtp_index_is_not_cached() {
     let body = pack(&[("mtp/dense.index", HEADER, 100)], HEADER + 100);
     let url = serve(body.clone(), Arc::new(Mutex::new(Vec::new())), Some(HEADER as usize)).await;
     let cache = tempfile::tempdir().unwrap();
-    let e = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap_err();
+    let e = stub(&fetch::client(), &url, &remote(&body), cache.path(), Urgency::Now).await.unwrap_err();
     assert!(e.contains("mtp/dense.index does not match its hash"), "{e}");
     assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
 }
@@ -201,7 +260,7 @@ async fn a_section_that_does_not_match_its_hash_leaves_no_stub() {
     let meta = secs().iter().find(|s| s.0 == "meta").unwrap().1 as usize;
     let url = serve(body.clone(), Arc::new(Mutex::new(Vec::new())), Some(meta + 7)).await;
     let cache = tempfile::tempdir().unwrap();
-    let e = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap_err();
+    let e = stub(&fetch::client(), &url, &remote(&body), cache.path(), Urgency::Now).await.unwrap_err();
     assert!(e.contains("meta does not match its hash"), "{e}");
     assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0, "nothing is kept");
 }
@@ -286,7 +345,7 @@ async fn a_stub_holds_a_drafters_gguf_head_and_not_its_weights() {
     body[6 << 20..(6 << 20) + g.len()].copy_from_slice(&g);
     let url = serve(body.clone(), Arc::new(Mutex::new(Vec::new())), None).await;
     let cache = tempfile::tempdir().unwrap();
-    let path = stub(&fetch::client(), &url, &remote(&body), cache.path()).await.unwrap();
+    let path = stub(&fetch::client(), &url, &remote(&body), cache.path(), Urgency::Now).await.unwrap();
     let got = std::fs::read(&path).unwrap();
     let at = 6usize << 20;
     assert_eq!(got[at..at + g.len()], g[..], "the head is the pack's bytes");
@@ -334,8 +393,8 @@ fn turns_an_entry_into_the_engines_flags() {
 
 #[tokio::test]
 async fn a_plan_someone_waits_for_goes_before_the_lists() {
-    let g: &'static Gate = Box::leak(Box::default());
-    let first = g.turn(Urgency::Background).await;
+    let g: &'static Gate = Box::leak(Box::new(Gate::new(1)));
+    let first = g.turn(Urgency::Row).await;
     let order = Arc::new(Mutex::new(Vec::new()));
     let wait = |name: &'static str, u: Urgency| {
         let order = order.clone();
@@ -345,9 +404,13 @@ async fn a_plan_someone_waits_for_goes_before_the_lists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         })
     };
-    let a = wait("list a", Urgency::Background);
+    let a = wait("list a", Urgency::Row);
     tokio::time::sleep(Duration::from_millis(10)).await;
-    let b = wait("list b", Urgency::Background);
+    let b = wait("list b", Urgency::Row);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let all = wait("whole catalog", Urgency::Sweep);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let c = wait("list c", Urgency::Row);
     tokio::time::sleep(Duration::from_millis(10)).await;
     // a request that ends before its turn comes is skipped
     let gone = tokio::spawn(async move { g.turn(Urgency::Now).await });
@@ -357,12 +420,11 @@ async fn a_plan_someone_waits_for_goes_before_the_lists() {
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(order.lock().unwrap().is_empty(), "one plan at a time");
     drop(first);
-    for t in [a, b, dialog] {
+    for t in [a, b, c, all, dialog] {
         t.await.unwrap();
     }
-    assert_eq!(*order.lock().unwrap(), ["dialog", "list a", "list b"]);
-    let _again =
-        tokio::time::timeout(Duration::from_secs(1), g.turn(Urgency::Background)).await.expect("the gate is free");
+    assert_eq!(*order.lock().unwrap(), ["dialog", "list a", "list b", "list c", "whole catalog"]);
+    let _again = tokio::time::timeout(Duration::from_secs(1), g.turn(Urgency::Row)).await.expect("the gate is free");
 }
 
 fn gpu(index: u32, vram: u64, used: u64, engine: Option<u64>) -> crate::sample::GpuNow {
@@ -502,7 +564,7 @@ async fn plans_once_per_inputs_and_tells_the_engine_what_it_reclaims() {
     assert_eq!(a["memory"]["verdict"], "fits");
     // An identical measurement can still be shared with a background request.
     let more = running.clone();
-    plan(&bin, None, &pack, &entry, &more, Urgency::Background, |_| async { Ok(more.clone()) }).await.unwrap();
+    plan(&bin, None, &pack, &entry, &more, Urgency::Row, |_| async { Ok(more.clone()) }).await.unwrap();
     let runs = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
         runs.lines().collect::<Vec<_>>(),
@@ -512,9 +574,7 @@ async fn plans_once_per_inputs_and_tells_the_engine_what_it_reclaims() {
     );
     // stopped: planned once more, without the flag, then kept too
     for _ in 0..2 {
-        plan(&bin, None, &pack, &entry, &stopped, Urgency::Background, |_| async { Ok(stopped.clone()) })
-            .await
-            .unwrap();
+        plan(&bin, None, &pack, &entry, &stopped, Urgency::Row, |_| async { Ok(stopped.clone()) }).await.unwrap();
     }
     let runs = std::fs::read_to_string(&log).unwrap();
     assert_eq!(runs.lines().count(), 2, "{runs}");
@@ -537,10 +597,10 @@ fn only_background_checks_tolerate_ram_noise_away_from_a_limit() {
     let old = Cards { available_ram_mib: Some(4096), ..Default::default() };
     let now = Cards { available_ram_mib: Some(4000), ..Default::default() };
     let answer = |needed: u64| json!({"memory":{"host":{"total":needed<<20,"available":4096u64<<20}}});
-    assert!(old.reusable(&now, &answer(3500), Urgency::Background));
+    assert!(old.reusable(&now, &answer(3500), Urgency::Row));
     assert!(!old.reusable(&now, &answer(3500), Urgency::Now));
-    assert!(!old.reusable(&now, &answer(4020), Urgency::Background));
-    assert!(!old.reusable(&Cards { pid: Some(5), ..now }, &answer(3500), Urgency::Background));
+    assert!(!old.reusable(&now, &answer(4020), Urgency::Row));
+    assert!(!old.reusable(&Cards { pid: Some(5), ..now }, &answer(3500), Urgency::Row));
 }
 
 /// A change of 1.5 GiB (a program started and stopped) re-plans nothing while the plan's RAM need stays on one side.
@@ -549,9 +609,9 @@ fn a_large_ram_change_that_cannot_flip_the_fit_keeps_the_plan() {
     let ram = |mib| Cards { available_ram_mib: Some(mib), ..Default::default() };
     let answer = |needed: u64| json!({"memory":{"host":{"total":needed<<20,"available":8192u64<<20}}});
     let (old, now) = (ram(8192), ram(6656));
-    assert!(old.reusable(&now, &answer(3500), Urgency::Background), "fits before and after");
-    assert!(ram(3000).reusable(&ram(1500), &answer(3500), Urgency::Background), "does not fit before or after");
-    assert!(!old.reusable(&now, &answer(7000), Urgency::Background), "the change crosses the need");
+    assert!(old.reusable(&now, &answer(3500), Urgency::Row), "fits before and after");
+    assert!(ram(3000).reusable(&ram(1500), &answer(3500), Urgency::Row), "does not fit before or after");
+    assert!(!old.reusable(&now, &answer(7000), Urgency::Row), "the change crosses the need");
     assert!(!old.reusable(&now, &answer(3500), Urgency::Now));
 }
 

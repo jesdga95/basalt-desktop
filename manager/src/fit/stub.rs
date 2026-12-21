@@ -1,8 +1,11 @@
 //! A pack's header, and the stub a pack that is not here is planned from.
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use sha2::{Digest, Sha256};
 
+use super::plans::{Gate, Urgency};
 use crate::models::RemoteFile;
 use basalt_common::fetch;
 
@@ -10,6 +13,9 @@ use basalt_common::fetch;
 pub const HEADER: u64 = 65536;
 pub(super) const MAGIC: &[u8] = b"BASALTMF";
 pub(super) const ENTRY: usize = 128;
+/// The extension of the mark beside a finished stub. Another name once a stub has to hold more: this one is of the GGUF
+/// heads and the MTP dense index.
+const READY: &str = "ready3";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
@@ -109,10 +115,10 @@ pub fn gguf_head_len(b: &[u8]) -> Option<usize> {
 }
 
 /// The head of a GGUF section, fetched in growing ranges until its tensor list ends.
-async fn fetch_gguf_head(http: &reqwest::Client, url: &str, s: &Section) -> Result<Vec<u8>, String> {
+async fn gguf_head_bytes(http: &reqwest::Client, url: &str, s: &Section) -> Result<Vec<u8>, String> {
     let mut n = (1u64 << 20).min(s.bytes);
     loop {
-        let b = fetch::range(http, url, s.offset, n).await?;
+        let (b, _) = fetch::range(http, url, s.offset, n).await?;
         if let Some(len) = gguf_head_len(&b) {
             return Ok(b[..len].to_vec());
         }
@@ -123,40 +129,123 @@ async fn fetch_gguf_head(http: &reqwest::Client, url: &str, s: &Section) -> Resu
     }
 }
 
-/// The stub of `remote` in `cache`: made once per pack hash, each section's bytes checked before they are kept.
-pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache: &Path) -> Result<PathBuf, String> {
+/// Stubs fetched at a time, over every request.
+const AT_ONCE: usize = 4;
+/// Ranges of one stub fetched at a time.
+const RANGES: usize = 3;
+
+/// One at a time per `key`: whoever comes second waits, then finds the first one's result.
+pub(super) async fn alone(key: String) -> tokio::sync::OwnedMutexGuard<()> {
+    static BUSY: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let lock = BUSY.get_or_init(Default::default).lock().unwrap().entry(key).or_default().clone();
+    lock.lock_owned().await
+}
+
+/// The bytes of section `s` in a stub already in `cache`: the versions of a model share their tokenizer.
+fn held(cache: &Path, s: &Section) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = |ready: PathBuf| -> Option<Vec<u8>> {
+        if ready.extension()? != READY {
+            return None;
+        }
+        let mut f = std::fs::File::open(ready.with_extension("basalt")).ok()?;
+        let mut head = Vec::new();
+        f.by_ref().take(HEADER).read_to_end(&mut head).ok()?;
+        let same = sections(&head).ok()?.into_iter().find(|x| x.sha256 == s.sha256 && x.bytes == s.bytes)?;
+        f.seek(SeekFrom::Start(same.offset)).ok()?;
+        let mut bytes = Vec::new();
+        f.take(same.bytes).read_to_end(&mut bytes).ok()?;
+        (hex::encode(Sha256::digest(&bytes)) == s.sha256).then_some(bytes)
+    };
+    std::fs::read_dir(cache).ok()?.flatten().find_map(|e| read(e.path()))
+}
+
+/// A section's bytes while a stub that needs them is being made.
+type Bytes = tokio::sync::OnceCell<Vec<u8>>;
+
+/// The bytes of planned section `s`, checked: another stub's, the ones being fetched for another stub, or fetched.
+/// The answer is kept until the caller drops it, which it does once its stub is in `cache`.
+async fn section(
+    http: &reqwest::Client,
+    url: &str,
+    file: &str,
+    cache: &Path,
+    s: &Section,
+) -> Result<Arc<Bytes>, String> {
+    static COMING: OnceLock<Mutex<HashMap<String, Weak<Bytes>>>> = OnceLock::new();
+    let cell = {
+        let mut coming = COMING.get_or_init(Default::default).lock().unwrap();
+        coming.retain(|_, c| c.strong_count() > 0);
+        let key = format!("{}\u{0}{}", cache.display(), s.sha256);
+        coming.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| {
+            let new = Arc::<Bytes>::default();
+            coming.insert(key, Arc::downgrade(&new));
+            new
+        })
+    };
+    cell.get_or_try_init(|| async {
+        if s.bytes == 0 {
+            return Ok(Vec::new());
+        }
+        if let Some(bytes) = held(cache, s) {
+            return Ok(bytes);
+        }
+        let (bytes, _) = fetch::range(http, url, s.offset, s.bytes).await?;
+        if hex::encode(Sha256::digest(&bytes)) != s.sha256 {
+            return Err(format!("{file}: section {} does not match its hash", s.name));
+        }
+        Ok(bytes)
+    })
+    .await?;
+    Ok(cell)
+}
+
+/// The stub of `remote` in `cache`: made once per pack hash, each section's bytes checked before they are kept. Its
+/// header is asked of `url`, the rest of the address that served it.
+pub async fn stub(
+    http: &reqwest::Client,
+    url: &str,
+    remote: &RemoteFile,
+    cache: &Path,
+    urgency: Urgency,
+) -> Result<PathBuf, String> {
+    static SLOTS: Gate = Gate::new(AT_ONCE);
     let hash = remote.sha256.to_ascii_lowercase();
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("{}: no sha256 to name its stub by", remote.file));
     }
     let path = cache.join(format!("{hash}.basalt"));
-    let done = cache.join(format!("{hash}.ready3")); // Includes GGUF heads and the MTP dense index.
-    if done.exists() && reusable_stub(&path, remote.size) {
+    let done = cache.join(format!("{hash}.{READY}"));
+    let ready = || done.exists() && reusable_stub(&path, remote.size);
+    if ready() {
+        return Ok(path);
+    }
+    let _slot = SLOTS.turn(urgency).await;
+    let _alone = alone(path.display().to_string()).await;
+    if ready() {
         return Ok(path);
     }
     std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    let head = fetch::range(http, url, 0, HEADER.min(remote.size)).await?;
+    let (head, at) = fetch::range(http, url, 0, HEADER.min(remote.size)).await?;
     let entries = sections(&head)?;
-    let mut parts = vec![(0u64, head)];
+    let at = &at;
     // Fetch independent sections concurrently. Keep writes ordered and verify before publishing.
     use futures_util::{stream, StreamExt, TryStreamExt};
     let ranges = entries.into_iter().filter(|s| planned(s) || gguf_head(s)).map(|s| async move {
         if s.offset.checked_add(s.bytes).is_none_or(|end| end > remote.size) {
             return Err(format!("{}: section {} lies past the end of the pack", remote.file, s.name));
         }
-        let bytes = if s.bytes == 0 {
-            Vec::new()
-        } else if planned(&s) {
-            fetch::range(http, url, s.offset, s.bytes).await?
+        let bytes = if planned(&s) {
+            section(http, at, &remote.file, cache, &s).await?
         } else {
-            fetch_gguf_head(http, url, &s).await.map_err(|e| format!("{}: {e}", remote.file))?
+            let head = gguf_head_bytes(http, at, &s).await.map_err(|e| format!("{}: {e}", remote.file))?;
+            Arc::new(Bytes::new_with(Some(head)))
         };
-        if planned(&s) && hex::encode(Sha256::digest(&bytes)) != s.sha256 {
-            return Err(format!("{}: section {} does not match its hash", remote.file, s.name));
-        }
         Ok((s.offset, bytes))
     });
-    parts.extend(stream::iter(ranges).buffered(3).try_collect::<Vec<_>>().await?);
+    let shared = stream::iter(ranges).buffered(RANGES).try_collect::<Vec<_>>().await?;
+    let mut parts = vec![(0u64, head.as_slice())];
+    parts.extend(shared.iter().filter_map(|(at, b)| Some((*at, b.get()?.as_slice()))));
     let tmp = cache.join(format!("{hash}.basalt.tmp"));
     write_sparse(&tmp, remote.size, &parts)?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -179,7 +268,7 @@ fn reusable_stub(path: &Path, size: u64) -> bool {
 }
 
 /// A file of `size` bytes that holds `parts` at their offsets and holes everywhere else.
-pub(crate) fn write_sparse(path: &Path, size: u64, parts: &[(u64, Vec<u8>)]) -> Result<(), String> {
+pub(crate) fn write_sparse(path: &Path, size: u64, parts: &[(u64, &[u8])]) -> Result<(), String> {
     use std::io::{Seek, SeekFrom, Write};
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut f = std::fs::File::create(path).map_err(err)?;

@@ -21,7 +21,9 @@ use basalt_common::context;
 
 mod plans;
 mod stub;
-use plans::{gate, key, plans, Cards, Urgency};
+pub(crate) use plans::Urgency;
+use plans::{key, plans, Cards, GATE};
+use stub::alone;
 #[cfg(test)]
 pub(crate) use stub::write_sparse;
 pub(crate) use stub::{sections, stub, HEADER};
@@ -100,7 +102,7 @@ pub fn at_longest(entry: &Value, answer: &Value) -> Option<Value> {
 type Kept<T> = Mutex<HashMap<String, (Instant, T)>>;
 
 /// The plan of `pack` with `entry`'s flags by the engine at `bin` on `cards`, kept while those stay as they are. One
-/// plan runs at a time (`gate`), the one someone waits for first; the running engine's memory counts as free.
+/// plan runs at a time (`GATE`), the one someone waits for first; the running engine's memory counts as free.
 /// `sample(true)` refreshes the hardware once the gate is held. After planning, only recheck the session.
 pub async fn plan<F, Fut>(
     bin: &Path,
@@ -121,7 +123,7 @@ where
     if let Some(v) = plans().get(&key(cards), cards, urgency) {
         return Ok(v);
     }
-    let _turn = gate().turn(urgency).await;
+    let _turn = GATE.turn(urgency).await;
     let measured = sample(true).await?;
     cards.check_session(&measured)?;
     let cards = measured;
@@ -242,6 +244,7 @@ async fn pack_of(
     requested: Option<&Path>,
     file: Option<&str>,
     preferred: Option<&str>,
+    urgency: Urgency,
 ) -> Result<Pack, String> {
     let cat = crate::api::catalog(app).await;
     let local = local_packs(app, &cat).await;
@@ -274,7 +277,7 @@ async fn pack_of(
             .ok_or(format!("{repo} has no pack"))?,
     };
     let url = format!("https://huggingface.co/{repo}/resolve/{}/{}", remote.revision, remote.file);
-    let path = stub(&app.http, &url, remote, &app.paths.fit_cache()).await?;
+    let path = stub(&app.http, &url, remote, &app.paths.fit_cache(), urgency).await?;
     let file = basalt_common::packs::local_name(&remote.file).unwrap_or(&remote.file).to_string();
     Ok(Pack { path, from: "stub", file, bytes: remote.size })
 }
@@ -338,30 +341,34 @@ pub async fn plan_catalog(
     entry: &Value,
 ) -> Result<crate::recommend::Planned, String> {
     let (_, dir) = install::active(&app.paths).ok_or("no engine installed yet")?;
-    let pack = pack_of(app, id, None, Some(file), None).await?;
+    let pack = pack_of(app, id, None, Some(file), None, Urgency::Sweep).await?;
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
     let cards = cards_now(app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
-    let plan = plan(&bin, libs.as_deref(), &pack.path, entry, &cards, Urgency::Now, fresh).await?;
+    let plan = plan(&bin, libs.as_deref(), &pack.path, entry, &cards, Urgency::Sweep, fresh).await?;
     let (active, expert_section) = experts_read(&pack.path);
     Ok(crate::recommend::Planned { plan, file: pack.file, bytes: pack.bytes, active, expert_section })
 }
 
-/// A repository's `.basalt` files, the listing kept for ten minutes.
+/// A repository's `.basalt` files, the listing kept for ten minutes and asked for once however many wait for it.
 async fn listing(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
     static LIST: OnceLock<Kept<Vec<RemoteFile>>> = OnceLock::new();
     let list = LIST.get_or_init(Default::default);
-    let kept =
-        list.lock().unwrap().get(repo).filter(|(t, _)| t.elapsed() < Duration::from_secs(600)).map(|(_, f)| f.clone());
-    match kept {
-        Some(f) => Ok(f),
-        None => {
-            let f = models::remote_files(http, repo).await?;
-            list.lock().unwrap().insert(repo.to_string(), (Instant::now(), f.clone()));
-            Ok(f)
-        }
+    let kept = || {
+        let list = list.lock().unwrap();
+        list.get(repo).filter(|(t, _)| t.elapsed() < Duration::from_secs(600)).map(|(_, f)| f.clone())
+    };
+    if let Some(f) = kept() {
+        return Ok(f);
     }
+    let _alone = alone(repo.to_string()).await;
+    if let Some(f) = kept() {
+        return Ok(f);
+    }
+    let f = models::remote_files(http, repo).await?;
+    list.lock().unwrap().insert(repo.to_string(), (Instant::now(), f.clone()));
+    Ok(f)
 }
 
 #[derive(serde::Deserialize)]
@@ -578,12 +585,12 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     };
     let recommended = setup.as_ref().map(|s| s.file.clone());
     let preferred = recommended.as_deref();
+    let urgency = if b.background { Urgency::Row } else { Urgency::Now };
     let Pack { path: pack, from, file, .. } =
-        pack_of(&app, &b.model, b.pack.as_deref(), b.file.as_deref(), preferred).await.map_err(fail)?;
+        pack_of(&app, &b.model, b.pack.as_deref(), b.file.as_deref(), preferred, urgency).await.map_err(fail)?;
     let (entry, setup) = first_entry(b.entry, setup, &file, devices.first());
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
-    let urgency = if b.background { Urgency::Background } else { Urgency::Now };
     let cards = cards_now(&app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
     let measure = |e| {

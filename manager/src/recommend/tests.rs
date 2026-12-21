@@ -616,7 +616,7 @@ impl Live {
         let files = crate::models::remote_files(&self.http, &repo).await?;
         let f = crate::models::versions(entry, &files).into_iter().find(|f| f.file == file).ok_or("no pack")?;
         let u = format!("https://huggingface.co/{repo}/resolve/{}/{}", f.revision, f.file);
-        Ok((crate::fit::stub(&self.http, &u, &f, &self.stubs).await?, f.file.clone(), f.size))
+        Ok((crate::fit::stub(&self.http, &u, &f, &self.stubs, crate::fit::Urgency::Now).await?, f.file.clone(), f.size))
     }
 
     async fn plan(&self, id: &str, file: &str, entry: &Value) -> Result<Planned, String> {
