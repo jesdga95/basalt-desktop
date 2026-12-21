@@ -9,8 +9,6 @@ use serde_json::{Value as V, json};
 use std::collections::{HashMap, VecDeque};
 
 pub const MODAL: &str = "versions";
-/// The entry's settings that are chosen for a pack's size: how much context, in what format, on which cards.
-const SIZED: [&str; 5] = ["max-context", "kv", "gpu", "gpu-mode", "vram-reserve-mib"];
 
 #[derive(Default)]
 pub struct Versions {
@@ -290,55 +288,74 @@ impl State {
         }
     }
     /// Make the pack the version its model runs: the config entry that loads another version of the same model points
-    /// at this pack instead. Its alias and other settings stay; the ones that depend on the pack's size (`SIZED`) come
-    /// from this pack's own plan. With no such entry, the pack is added as a model of its own.
+    /// at this pack instead, and keeps every setting. The entry is planned with the pack first; only when it does not
+    /// start is its context lowered, to what fits, and the notice says so. With no such entry, the pack is added as a
+    /// model of its own.
     pub fn use_version(&mut self, pack: &V) {
-        if self.alias_for_pack(text(&pack["path"])).is_some() {
-            return self.use_pack(pack);
+        let path = text(&pack["path"]).to_owned();
+        if self.plans.adding.contains(&path) {
+            return;
         }
+        let Some(mut entry) = self.sibling_entry(pack) else { return self.use_pack(pack) };
+        entry["model"] = json!(path);
+        let body = json!({"model":pack["model"],"pack":path,"entry":entry});
+        self.plans.adding.insert(path.clone());
         let pack = pack.clone();
-        self.with_plan(&pack.clone(), move |s| s.replace_version(&pack));
-    }
-    fn replace_version(&mut self, pack: &V) {
-        let source = text(&self.config["text"]).to_owned();
-        let Some(alias) = self.sibling_alias(&source, pack) else { return self.add_and_use(pack) };
-        let draft = self.new_pack_draft("", pack).and_then(|fresh| {
-            let mut entry = json!({});
-            for key in SIZED {
-                entry[key] = V::Null;
-            }
-            for (key, value) in crate::entry::config(&fresh)?["models"][0].as_object().into_iter().flatten() {
-                entry[key] = value.clone();
-            }
-            entry["alias"] = json!(alias);
-            crate::entry::apply_entry(&source, &entry)
+        self.request("manager:request", json!(["POST", "/m/v1/models/fit", body]), move |s, r| {
+            s.plans.adding.remove(&path);
+            s.replace_version(&pack, &r.unwrap_or_default());
         });
-        let draft = match draft {
+    }
+    /// Point the entry, as it is in the config by now, at the pack. `plan` is of the entry with the pack.
+    fn replace_version(&mut self, pack: &V, plan: &V) {
+        let Some(entry) = self.sibling_entry(pack) else { return self.use_pack(pack) };
+        let alias = text(&entry["alias"]).to_owned();
+        let name = text(&pack["name"]).to_owned();
+        let mut change = json!({"alias": alias, "model": pack["path"]});
+        let mut notice = String::new();
+        let had = entry["max-context"].as_u64().unwrap_or(crate::fit::DEFAULT_CONTEXT);
+        if crate::fit::rejected(plan) {
+            let memory = &plan["memory"];
+            let limit = self.catalog(text(&pack["model"]))["maxContext"].as_u64().unwrap_or(u64::MAX);
+            let fits = basalt_common::context::fitting(memory, text(&memory["kv"]), limit);
+            if (1..had).contains(&fits) {
+                change["max-context"] = json!(fits);
+                let words = |n: u64| crate::fit::context(n as f64);
+                notice = format!(
+                    "{name}: context lowered from {} to {}, the most this version fits here.",
+                    words(had),
+                    words(fits)
+                );
+            }
+        }
+        let draft = match crate::entry::apply_entry(text(&self.config["text"]), &change) {
             Ok(d) => d,
             Err(e) => {
                 self.error = e;
                 return;
             }
         };
-        let name = text(&pack["name"]).to_owned();
         self.call("manager:request", json!(["PUT", "/m/v1/config", {"text": draft}]), move |s, _| {
             s.config_written(draft);
             s.refresh_config();
             s.inventory();
+            if !notice.is_empty() {
+                s.notice = notice;
+            }
             s.start_model(&alias, &name);
         });
     }
-    /// The alias of the entry that loads another version of the pack's model; None too when an entry loads the pack.
-    fn sibling_alias(&self, source: &str, pack: &V) -> Option<String> {
+    /// The entry that loads another version of the pack's model; None too when an entry loads the pack itself.
+    fn sibling_entry(&self, pack: &V) -> Option<V> {
         if self.alias_for_pack(text(&pack["path"])).is_some() {
             return None;
         }
-        let cfg = crate::entry::config(source).ok()?;
+        let cfg = crate::entry::config(text(&self.config["text"])).ok()?;
         let here = list(&self.models["local"]);
         let sibling = |e: &&V| {
             self.inventory_path(e).is_some_and(|at| here.iter().any(|p| p["model"] == pack["model"] && p["path"] == at))
         };
-        list(&cfg["models"]).iter().find(sibling).map(|e| text(&e["alias"]).to_owned())
+        list(&cfg["models"]).iter().find(sibling).cloned()
     }
 }
 
@@ -439,35 +456,82 @@ mod tests {
         );
     }
 
-    #[test]
-    fn installed_versions_are_used_and_switching_rewrites_the_entrys_model() {
+    /// Two versions here, the first in the config with settings made by hand.
+    fn installed() -> State {
         let mut s = sample();
         let pack = |f: &str| json!({"model":"Qwen3.8-Flash-Next","file":f,"path":format!("/m/{f}"),"name":"Qwen3.8 Flash-Next"});
         s.models["local"] = json!([pack(FN[1]), pack(FN[2])]);
         s.models["configured"] = json!({});
-        s.config = json!({"text":json!({"models":[{"alias":"qwen3","model":format!("/m/{}", FN[1]),"kv":"int8",
-            "max-context":262144,"vision":"off"}]}).to_string()});
+        s.config = json!({"text":json!({"models":[by_hand(FN[1], 1048576)]}).to_string()});
         opened(&mut s);
+        s
+    }
+    fn by_hand(file: &str, context: u64) -> V {
+        json!({"alias":"qwen3","model":format!("/m/{file}"),"kv":"int8","gpu":"0,1","gpu-mode":"peer",
+            "vram-reserve-mib":900,"max-context":context,"vision":"off"})
+    }
+    fn puts(s: &State) -> Vec<V> {
+        let put = s.outbox.iter().filter(|q| q["args"][0] == "PUT");
+        put.map(|q| crate::entry::config(text(&q["args"][2]["text"])).unwrap()["models"].clone()).collect()
+    }
+    fn write_ok(s: &mut State) {
+        let id = s.outbox.iter().rev().find(|q| q["args"][0] == "PUT").unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":{}}}));
+    }
+
+    #[test]
+    fn switching_versions_changes_only_the_model_path() {
+        let mut s = installed();
         assert_eq!(s.versions.chosen, FN[1], "the version here is selected");
         let rows = s.version_rows();
         assert!(rows[1].local.is_some() && rows[2].local.is_some() && rows[0].local.is_none());
         s.choose_version(FN[2]);
         assert_eq!(s.version_action(None), Action::Use);
         s.act_on_version(None);
-        // the chosen file is planned first: the other version's context is not its own
-        assert_eq!(fit_asks(&s).last(), Some(&json!({"model":"Qwen3.8-Flash-Next","pack":format!("/m/{}", FN[2])})));
+        // the entry is planned with the chosen pack and every setting it has
+        let asked =
+            json!({"model":"Qwen3.8-Flash-Next","pack":format!("/m/{}", FN[2]),"entry":by_hand(FN[2], 1048576)});
+        assert_eq!(fit_asks(&s).last(), Some(&asked));
+        assert!(puts(&s).is_empty());
+        // it starts, though a shorter context would keep more on the cards: nothing else changes
         answer(
             &mut s,
-            json!({"file":FN[2],"from":"here","memory":{"verdict":"ram","context":32768},
-            "entry":{"gpu":"0","max-context":32768}}),
+            json!({"memory":{"verdict":"ram","kv":"int8","context":1048576,
+            "largest_context":{"int8":{"starts":1048576,"fits":65536}}}}),
         );
-        let put = s.outbox.last().unwrap()["args"].clone();
-        assert_eq!((&put[0], &put[1]), (&json!("PUT"), &json!("/m/v1/config")));
-        let cfg: V = serde_json::from_str(put[2]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            cfg["models"],
-            json!([{"alias":"qwen3","model":format!("/m/{}", FN[2]),"gpu":"0","max-context":32768,"vision":"off"}])
-        );
+        assert_eq!(puts(&s), [json!([by_hand(FN[2], 1048576)])]);
+        write_ok(&mut s);
+        assert_eq!(s.notice, "");
+        // no plan at all: the switch goes on with the settings as they are
+        let mut s = installed();
+        s.choose_version(FN[2]);
+        s.act_on_version(None);
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":false,"error":"timed out"}}));
+        assert_eq!(puts(&s), [json!([by_hand(FN[2], 1048576)])]);
+    }
+
+    #[test]
+    fn a_switch_that_would_not_start_lowers_only_the_context_and_says_so() {
+        let refused = |starts: u64| {
+            json!({"memory":{"verdict":"no","kv":"int8","context":1048576,
+            "largest_context":{"int8":{"starts":starts,"fits":0},"fp8":{"starts":1048576,"fits":0}}}})
+        };
+        let mut s = installed();
+        s.choose_version(FN[2]);
+        s.act_on_version(None);
+        answer(&mut s, refused(200000));
+        assert_eq!(puts(&s), [json!([by_hand(FN[2], 131072)])]);
+        write_ok(&mut s);
+        assert_eq!(s.notice, "Qwen3.8 Flash-Next: context lowered from 1M to 128K, the most this version fits here.");
+        // a shorter context does not help: the settings stay, and the engine says why it does not start
+        let mut s = installed();
+        s.choose_version(FN[2]);
+        s.act_on_version(None);
+        answer(&mut s, refused(0));
+        assert_eq!(puts(&s), [json!([by_hand(FN[2], 1048576)])]);
+        write_ok(&mut s);
+        assert_eq!(s.notice, "");
     }
 
     #[test]

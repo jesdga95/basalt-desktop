@@ -58,7 +58,7 @@ impl State {
         let pack = pack.clone();
         self.with_plan(&pack.clone(), move |s| s.add_and_use(&pack));
     }
-    pub(crate) fn add_and_use(&mut self, pack: &V) {
+    fn add_and_use(&mut self, pack: &V) {
         let path = text(&pack["path"]).to_owned();
         // added by someone else while its plan ran
         if let Some(alias) = self.alias_for_pack(&path) {
