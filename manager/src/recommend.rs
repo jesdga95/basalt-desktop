@@ -214,10 +214,8 @@ pub fn compatible(m: &Machine) -> impl Iterator<Item = &Gpu> {
 /// The tier a plan puts a model in: the engine's own verdict, with the RAM it needs there (`packs::fit`).
 fn tier(plan: &Value) -> &'static str {
     match packs::fit(plan).map(|f| f.tier) {
-        Some(packs::Tier::Cards) => "vram",
+        Some(packs::Tier::Card | packs::Tier::Across) => "vram",
         Some(packs::Tier::Ram) => "ram",
-        // experts read from the SSD beside a RAM tier the plan sized to what is free; else it needs RAM that is not there
-        Some(packs::Tier::Ssd) if plan["memory"]["host"]["available"].as_u64() >= Some(packs::ram_need(plan)) => "ram",
         _ => "no",
     }
 }
@@ -299,8 +297,8 @@ fn setup_of(
 }
 
 /// Every setup this machine's main card could run, the fastest first. `versions` tells a candidate's versions: each
-/// pack's file name and size in bytes. A pack larger than the card (the card and the free RAM together for a model whose
-/// experts can wait in RAM) cannot be held and is not planned. `plan` asks the engine for the plan of a candidate's
+/// pack's file name and size in bytes. A pack larger than the card is not planned for a
+/// model whose weights all sit on it, and a model whose pick reads experts from the SSD has no setup. `plan` asks the engine for the plan of a candidate's
 /// version with an entry; every version that passes is planned once on the main card (up to three candidates at a
 /// time), the settings are picked from the plan, and it is planned again only where those differ from what was asked.
 /// The setup is of the version `packs::recommend` picks from those plans (the smallest when none starts). With several
@@ -324,7 +322,7 @@ where
     PF: Future<Output = Result<Planned, String>>,
 {
     let Some(main) = compatible(m).next() else { return Vec::new() };
-    let (card, room) = (main.vram_mib * 1048576, (main.vram_mib + m.ram_free_mib) * 1048576);
+    let card = main.vram_mib * 1048576;
     let mut chosen = Vec::new();
     // every model of the catalog, with or without a pack: its name and the model that replaces it
     let info: HashMap<String, (String, Option<String>)> = catalog["models"]
@@ -340,10 +338,14 @@ where
         })
         .collect();
     for c in candidates(catalog) {
-        // the least a pack takes: the card for a model whose weights all sit on it, else the card and the RAM together
-        let holds = |bytes: u64| bytes <= if c.experts_in_ram { room } else { card };
-        let held: Vec<String> =
-            versions(c.clone()).await.into_iter().filter(|(_, b)| holds(*b)).map(|(f, _)| f).collect();
+        // a model whose weights all sit on the card has to fit it. One with experts in RAM is the plan's to judge: its
+        // file can hold a table the start reads from the SSD and never loads
+        let held: Vec<String> = versions(c.clone())
+            .await
+            .into_iter()
+            .filter(|(_, bytes)| c.experts_in_ram || *bytes <= card)
+            .map(|(f, _)| f)
+            .collect();
         if !held.is_empty() {
             chosen.push((c, held));
         }
@@ -359,7 +361,7 @@ where
                 let Some((kv, p)) = settle(&c, main, file, plan).await else { continue };
                 let mut fit = kv.as_ref().and_then(|_| packs::fit(&p.plan));
                 if let Some((kv, context)) = kv.as_ref().filter(|_| files.len() > 1 && devices.len() > 1) {
-                    if fit.is_some_and(|f| f.tier != packs::Tier::Cards) {
+                    if fit.is_some_and(|f| f.tier != packs::Tier::Card) {
                         let entry = json!({"gpu": devices[0], "kv": kv, "max-context": context});
                         let ask = |e| {
                             let answer = plan(c.clone(), file.clone(), e);
@@ -381,6 +383,10 @@ where
             // none starts: the smallest says why
             let Some(pick) = packs::recommend(&list).or_else(|| packs::smallest(&list)) else { return (i, None) };
             let (kv, at) = &settled[pick];
+            // a first setup never reads experts from the SSD
+            if packs::reads_ssd(&at.plan) {
+                return (i, None);
+            }
             let (kv, context) = kv.clone().unwrap_or_default();
             (i, Some(setup_of(&c, main, &kv, context, at, speeds, gbps)))
         })

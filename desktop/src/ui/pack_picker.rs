@@ -1,7 +1,13 @@
 //! The version picker: a model's versions with their fit on this machine, size, and Recommended / Installed / In use,
 //! one button that downloads the selected version or makes it the model's. The approved design is
 //! ~/agent/brand/prototypes/proto-quantpicker.
-use super::{model_list::fit_description, panels::file_size, settings_view::model_disk, shell::*, *};
+use super::{
+    model_list::{READS_SSD, SPILL, experts_line, fit_description},
+    panels::file_size,
+    settings_view::model_disk,
+    shell::*,
+    *,
+};
 use basalt_desktop::{
     fit::restart_warning,
     versions::{Action, label as version_label},
@@ -12,19 +18,18 @@ const DIM: u32 = 0x74777e;
 const ICON: u32 = 0x5f6268;
 const CARD2: u32 = 0x1e1f23;
 
-/// A plan in the Models list's words, and the RAM a plan with experts in RAM keeps there.
+/// A plan in the Models list's words, and where its experts past the cards are.
 fn fit_words(plan: &V) -> (String, u32, Option<String>) {
     let (word, title, color) = fit_description(plan);
     let word = match color {
         GREEN if title.starts_with("Fits across ") => "Across GPUs".to_owned(),
         GREEN => "Fits on GPU".to_owned(),
         WARN if restart_warning(plan).is_none() => "Experts in RAM".to_owned(),
+        SPILL => READS_SSD.to_owned(),
         RED => "Too large".to_owned(),
         _ => word,
     };
-    let ram = basalt_common::packs::ram_experts(plan) as f64;
-    let sub = (plan["memory"]["verdict"] == "ram" && ram > 0.).then(|| format!("{:.0} GB in RAM", ram / 1e9));
-    (word, color, sub)
+    (word, color, experts_line(plan))
 }
 
 /// The machine the versions are planned on: its cards, their memory, the RAM and the models folder's free space.
@@ -104,7 +109,7 @@ impl Desktop {
             .gap(px(14.))
             .child(div().w(px(20.)).flex_none())
             .child(label("Version", 12.5, DIM).flex_1())
-            .child(label("Fit", 12.5, DIM).w(px(170.)).flex_none())
+            .child(label("Fit", 12.5, DIM).w(px(216.)).flex_none())
             .child(label("Size", 12.5, DIM).w(px(70.)).flex_none().text_right());
         let first_open = rows.iter().position(|r| r.answer.is_none());
         let mut list = scroll("versions-list")
@@ -126,7 +131,7 @@ impl Desktop {
         }
         for (i, r) in rows.iter().enumerate() {
             let on = r.file == s.versions.chosen;
-            let (title, hint) = version_label(&r.file, &all);
+            let (title, tag) = version_label(&r.file, &all);
             let mut tags = Vec::new();
             if r.downloading {
                 tags.push(("Downloading", SOFT));
@@ -182,12 +187,14 @@ impl Desktop {
                         .child(
                             row()
                                 .gap(px(10.))
-                                .child(label(title, 15., INK).font_family("BasaltMedium").line_height(px(22.)))
+                                .child(label(title.clone(), 15., INK).font_family("BasaltMedium").line_height(px(22.)))
                                 .children(tags.into_iter().map(|(t, c)| label(t, 12.5, c))),
                         )
-                        .when(!hint.is_empty(), |d| d.child(label(hint, 13., SOFT).line_height(px(19.)).truncate())),
+                        .when(tag != title, |d| {
+                            d.child(label(tag, 12., SOFT).font_family("Geist Mono").line_height(px(19.)).truncate())
+                        }),
                 )
-                .child(fit.w(px(170.)).flex_none())
+                .child(fit.w(px(216.)).flex_none())
                 .child(label(file_size(r.size), 14., SOFT).w(px(70.)).flex_none().text_right());
             let line = line.measure(format!("version-{i}"), cx);
             list = list.child(action(cx, ("version", i), line, move |s| s.choose_version(&file)));

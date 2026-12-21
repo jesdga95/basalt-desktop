@@ -1,4 +1,5 @@
 use super::{panels::file_size, shell::*, sidebar::icon_control, *};
+use basalt_common::packs;
 use basalt_desktop::{
     downloads::progress,
     fit::{card_name, context, rejected, restart_warning, verdict},
@@ -35,7 +36,7 @@ impl Model<'_> {
         let no = s.plans.ranked_out.contains(self.id());
         (if self.loaded { 1e9 } else { 0. }) + (if self.local.is_some() { 1e8 } else { 0. })
             - (if no { 1e8 } else { 0. })
-            + s.reference_speed(self.id())
+            + s.placing_speed(self.id())
     }
 
     fn matches(&self, q: &str) -> bool {
@@ -134,10 +135,7 @@ fn inventory(s: &State) -> Vec<Model<'_>> {
         rows.retain(|r| r.matches(&q));
     }
     // File imports follow the sorted catalog in server order.
-    rows.sort_by(|a, b| match (a.catalog, b.catalog) {
-        (Some(_), Some(_)) => b.score(s).total_cmp(&a.score(s)),
-        _ => a.catalog.is_none().cmp(&b.catalog.is_none()),
-    });
+    rows.sort_by_cached_key(|m| (m.catalog.is_none(), m.catalog.map(|_| fastest(m.score(s)))));
     rows
 }
 
@@ -147,6 +145,25 @@ fn paused_word(done: f64, size: f64) -> String {
     } else {
         format!("Paused, {} here", file_size(done))
     }
+}
+
+/// Between the amber of experts in RAM and the red of a model that does not start: it runs, slowly.
+pub(super) const SPILL: u32 = 0xd9763f;
+pub(super) const READS_SSD: &str = "Reads from SSD";
+
+/// Where a plan keeps the experts the cards do not hold: "106 GB in RAM · 175 GB from SSD".
+pub(super) fn experts_line(plan: &V) -> Option<String> {
+    let tier = packs::fit(plan)?.tier;
+    let at = packs::placement(plan);
+    let gb = |n: u64| if n < 1_000_000_000 { "<1 GB".to_owned() } else { format!("{:.0} GB", n as f64 / 1e9) };
+    let mut parts = Vec::new();
+    if tier >= packs::Tier::Ram && at.held > 0 {
+        parts.push(format!("{} in RAM", gb(at.held)));
+    }
+    if tier == packs::Tier::Ssd {
+        parts.push(format!("{} from SSD", gb(at.spill)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
@@ -163,6 +180,11 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
             "No fit preview".into()
         };
         return ("No fit preview".into(), title, ICON);
+    }
+    if packs::reads_ssd(plan) {
+        let title =
+            experts_line(plan).map_or(READS_SSD.to_owned(), |at| format!("Some experts are read from the SSD: {at}"));
+        return (verdict(plan), title, SPILL);
     }
     let count = list(&memory["cards"]).len();
     let mode = text(&plan["entry"]["gpu-mode"]);
@@ -242,6 +264,7 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
         RED if single => "Too large for 1 GPU",
         GREEN => "Fits on GPU",
         WARN if restart_warning(plan).is_none() => "Experts in RAM",
+        SPILL => READS_SSD,
         RED => "Too large",
         _ => word.as_str(),
     }
@@ -258,6 +281,35 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
         .id(("fit-cell", i))
         .tooltip(move |_, cx| cx.new(|_| Tip(title.clone().into())).into())
         .into_any_element()
+}
+
+/// The version a row is about, beside the model's name, with the chevron that says there are others: it opens the
+/// picker, as the row does. Before the version is known it is the chevron alone.
+fn version_menu(i: usize, s: &State, r: &Model, versions: usize, cx: &Cx) -> Stateful<Div> {
+    let id = r.id().to_owned();
+    let name = s.row_version(&id).map(|f| s.version_name(&id, f)).unwrap_or_default();
+    let face = row()
+        .flex_none()
+        .h(px(22.))
+        .ml(px(8.))
+        .pl(px(7.))
+        .pr(px(5.))
+        .gap(px(3.))
+        .rounded(px(6.))
+        .text_color(rgb(SOFT))
+        .group_hover("model-row", |d| d.bg(rgb(0x1e1f23)).text_color(rgb(INK)))
+        .when(!name.is_empty(), |d| d.child(div().text_size(px(13.)).line_height(px(19.5)).child(name)))
+        .child(
+            icon("chev")
+                .flex_none()
+                .size(px(12.))
+                .text_color(rgb(ICON))
+                .with_transformation(Transformation::rotate(percentage(0.25))),
+        )
+        .measure(format!("model-version-{i}"), cx);
+    action(cx, ("model-version", i), face, move |s| s.open_versions(&id))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .tooltip(move |_, cx| cx.new(|_| Tip(format!("{versions} versions").into())).into())
 }
 
 fn row_button(
@@ -310,20 +362,42 @@ fn visible_models(s: &State) -> Vec<Model<'_>> {
             let n = m.bytes(s);
             (n <= 0., n as u64)
         }),
-        _ => rows.sort_by(|a, b| {
-            let rate = |m: &Model| {
-                if m.loaded {
-                    m.speed(s).map_or(0., |v| v.0)
-                } else if s.plans.ranked_out.contains(m.id()) || m.paused.is_some() && m.local.is_none() {
-                    0.
-                } else {
-                    s.reference_speed(m.id())
-                }
-            };
-            rate(b).total_cmp(&rate(a))
+        _ => rows.sort_by_cached_key(|m| {
+            fastest(if m.loaded {
+                m.speed(s).map_or(0., |v| v.0)
+            } else if s.plans.ranked_out.contains(m.id()) || m.paused.is_some() && m.local.is_none() {
+                0.
+            } else {
+                s.placing_speed(m.id())
+            })
         }),
     }
     rows
+}
+/// A sort key for the highest rate first, computed once per row.
+fn fastest(rate: f64) -> std::cmp::Reverse<i64> {
+    std::cmp::Reverse((rate * 1000.) as i64)
+}
+/// What the Models page draws from the engine's frames and the hardware samples. While it stays the same, a new one has
+/// nothing to draw. None when something else that reads them is open.
+pub(super) fn live_view(s: &State) -> Option<String> {
+    if s.page != Page::Models || s.tab() == ServerTab::Storage || s.modal.is_some() || s.panel != Panel::Closed {
+        return None;
+    }
+    let gpus: Vec<V> = list(&s.hardware["gpus"])
+        .iter()
+        .map(|g| json!([g["name"], g["engine_mib"].as_f64().map(|n| (n / 102.4).round()), g["engine_usage_unknown"]]))
+        .collect();
+    let free = settings_view::model_disk(s)["free_mib"].as_f64().map(|n| file_size(n * 1048576.));
+    let engine = json!([
+        s.frame["models"],
+        s.frame["engine"]["model"],
+        s.frame["live"]["state"],
+        number(&s.frame["best"]["decode"]["tok_s"]).round(),
+        s.server
+    ]);
+    let plans = json!([s.plans.checking, s.plans.answers.len(), s.loading_model(), s.data("engine-busy")]);
+    Some(json!([engine, gpus, free, plans, s.connected, s.error, s.notice]).to_string())
 }
 const WIDE: f32 = 735.;
 impl Desktop {
@@ -570,7 +644,22 @@ impl Desktop {
             .measure(format!("model-info-{i}"), cx)
             .min_w_0()
             .flex_1()
-            .child(row().child(ellipsized(r.name().to_owned(), "BasaltMedium", 15., INK)))
+            .child(if versions > 1 {
+                // the name takes its own width, so the version sits beside it; a long one gives way
+                row()
+                    .min_w_0()
+                    .h(px(23.25))
+                    .child(
+                        label(r.name().to_owned(), 15., INK)
+                            .font_family("BasaltMedium")
+                            .line_height(px(23.25))
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(version_menu(i, s, r, versions, cx))
+            } else {
+                row().child(ellipsized(r.name().to_owned(), "BasaltMedium", 15., INK))
+            })
             .child(
                 row()
                     .min_w_0()
@@ -583,25 +672,7 @@ impl Desktop {
                         )
                         .child(label(" · ", 13., SOFT))
                     })
-                    .child(ellipsized(detail, "Geist", 13., SOFT))
-                    .when(versions > 1, |d| {
-                        let here = r.local.map(|p| s.version_name(id, text(&p["file"])));
-                        d.child(label(" · ", 13., SOFT))
-                            .child(icon("stack").flex_none().size(px(13.)).mr(px(5.)).text_color(rgb(ICON)))
-                            .when_some(here, |d, name| d.child(label(name, 13., SOFT).flex_none()))
-                            .child(
-                                label(
-                                    if r.local.is_some() {
-                                        format!(" · {versions} versions")
-                                    } else {
-                                        format!("{versions} versions")
-                                    },
-                                    13.,
-                                    if r.local.is_some() { DIM } else { SOFT },
-                                )
-                                .flex_none(),
-                            )
-                    }),
+                    .child(ellipsized(detail, "Geist", 13., SOFT)),
             );
         let plan = s.plans.answers.get(id);
         let fit = fit_cell(i, s, r, cx);
@@ -640,6 +711,7 @@ impl Desktop {
             .py(px(12.))
             .border_b_1()
             .border_color(rgba(0xffffff10))
+            .group("model-row")
             .measure(format!("model-{i}"), cx);
         body = if wide {
             body.child(main.child(metrics).child(controls))
@@ -665,7 +737,181 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{GREEN, ICON, Page, RED, State, WARN, fit_description, inventory, json, paused_word};
+    use super::{
+        GREEN, ICON, Page, RED, SPILL, State, WARN, experts_line, fit_description, inventory, json, paused_word,
+        visible_models,
+    };
+
+    /// DeepSeek's NVFP4 pack on two cards and 128 GB of RAM: 24.7 GB of its 305.8 GB of experts on the cards.
+    fn deepseek() -> super::V {
+        json!({"error":"","entry":{"gpu-mode":"peer"},"memory":{"verdict":"ram","context":262144,
+            "experts":{"total":15360,"bytes":305765007360u64},
+            "cards":[{"role":"main","experts":{"count":560}},{"role":"peer","experts":{"count":680}}],
+            "host":{"experts":14120,"expert_bytes":105902984320u64,"total":106976726144u64,"available":126701535232u64}}})
+    }
+    #[test]
+    fn a_plan_that_reads_from_the_ssd_never_shows_as_in_ram() {
+        let plan = deepseek();
+        let (verdict, title, color) = fit_description(&plan);
+        assert_eq!(verdict, "Reads from SSD · 256K context");
+        assert_eq!(title, "Some experts are read from the SSD: 106 GB in RAM · 175 GB from SSD");
+        assert_eq!(color, SPILL);
+        assert_eq!(experts_line(&plan).as_deref(), Some("106 GB in RAM · 175 GB from SSD"));
+        // it is no "Fits on GPU", and the community speed of runs from RAM neither ranks it nor shows on it
+        let mut s = State::default();
+        s.models = json!({"catalog":{"models":[{"id":"deep","repo":"o/d"},{"id":"small","repo":"o/s"}]},"local":[]});
+        s.cache.insert(
+            "/m/v1/speeds".into(),
+            json!({"speeds":[
+            {"model":"deep","quant":"NVFP4","tps":90},{"model":"small","quant":"NVFP4","tps":40}]}),
+        );
+        s.plans.answers.insert("deep".into(), plan);
+        s.plans.answers.insert("small".into(), json!({"memory":{"verdict":"fits"}}));
+        assert_eq!((s.model_speed("deep"), s.model_speed("small")), (0., 40.));
+        s.go(Page::Models);
+        let shown = |s: &State| visible_models(s).iter().map(|r| r.id().to_owned()).collect::<Vec<_>>();
+        assert_eq!(shown(&s), ["small", "deep"]);
+        s.cache.insert("gpu-only".into(), json!(true));
+        assert_eq!(shown(&s), ["small"]);
+    }
+
+    /// A model with three versions, one with two and a name longer than any row, and one with a single version.
+    fn listed(s: &mut State) {
+        let long = "A model whose name is longer than any row has room for ".repeat(4);
+        let model = |id: &str, name: &str, packs: &[&str]| {
+            json!({"id":id,"name":name,"repo":format!("o/{id}"),"pack":format!("https://huggingface.co/o/{id}"),
+                "input":["text"],"maxContext":262144,"packs":packs})
+        };
+        let fnext = ["Qwen3.8-FN-UD-IQ1_S.basalt", "Qwen3.8-FN-NVFP4-DQ8.basalt", "Qwen3.8-FN-Q8_0.basalt"];
+        s.models = json!({"configured":{},"local":[],"catalog":{"models":[
+            model("fn", "Qwen3.8 Flash-Next", &fnext),
+            model("long", &long, &["L-NVFP4.basalt", "L-MXFP8.basalt"]),
+            model("one", "Gemma", &["Gemma-F8.basalt"])]}});
+        s.cache.insert("models-sort".into(), json!("Name"));
+        for (id, file) in [("fn", fnext[1]), ("long", "L-MXFP8.basalt"), ("one", "Gemma-F8.basalt")] {
+            s.plans.answers.insert(id.into(), json!({"file":file,"memory":{"verdict":"fits","context":262144}}));
+        }
+    }
+    #[gpui::test]
+    fn a_model_with_versions_names_its_own_beside_its_name_and_opens_the_picker(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+        let (view, win) = super::window_tests::window(cx, Page::Models);
+        for width in [1440., 1000.] {
+            win.simulate_resize(size(px(width), px(900.)));
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    listed(&mut ui.s);
+                    ui.s.modal = None;
+                    ui.sync(w, cx)
+                })
+            });
+            win.run_until_parked();
+            // by name: the long one, Gemma, Flash-Next
+            let (long, info) =
+                (win.debug_bounds("model-version-0").unwrap(), win.debug_bounds("model-info-0").unwrap());
+            assert!(long.right() <= info.right() + px(0.5), "{width}: a long name gives way to its version");
+            assert!(win.debug_bounds("model-version-1").is_none(), "{width}: one version, nothing to pick");
+            let (fnext, info) =
+                (win.debug_bounds("model-version-2").unwrap(), win.debug_bounds("model-info-2").unwrap());
+            assert_eq!(fnext.size.height, px(22.), "{width}");
+            assert!(
+                fnext.top() >= info.top() && fnext.bottom() <= info.top() + px(23.5),
+                "{width}: on the name's line"
+            );
+            assert!(fnext.right() < info.right() - px(20.), "{width}: beside the name, not at the column's end");
+            let height = |win: &mut gpui::VisualTestContext, row| win.debug_bounds(row).unwrap().size.height;
+            assert_eq!(height(win, "model-1"), height(win, "model-2"), "{width}: a row with versions is no taller");
+            win.simulate_click(fnext.center(), Default::default());
+            win.run_until_parked();
+            win.update(|_, app| {
+                let s = &view.read(app).s;
+                assert_eq!(s.modal.as_deref(), Some(basalt_desktop::versions::MODAL), "{width}");
+                assert_eq!(s.versions.model, "fn", "{width}");
+            });
+        }
+    }
+
+    /// The page is drawn again on every step of a scroll: what it shows is worked out when its data changes, not then.
+    #[gpui::test]
+    fn scrolling_reads_no_config_and_samples_that_show_nothing_draw_nothing(cx: &mut gpui::TestAppContext) {
+        use basalt_desktop::entry::PARSED;
+        use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+        use std::{cell::Cell, rc::Rc};
+        let (view, win) = super::window_tests::window(cx, Page::Models);
+        let frame = |tokens: u64, model: &str| {
+            json!({"event":"stream:message","data":{"type":"state","data":{"engine":{"model":"fn"},"live":{"state":"ready","tok_s":tokens},
+                "models":[{"id":model,"status":{"value":"loaded"}}]}}})
+        };
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                listed(&mut ui.s);
+                let s = &mut ui.s;
+                // a running model the engine names by its alias only: the config says which pack it is
+                s.server = json!({"state":"running","pid":1});
+                s.config = json!({"text":r#"{"models":[{"alias":"fn","model":"/m/fn.basalt"}]}"#});
+                s.models["local"] = json!([{"model":"fn","path":"/m/fn.basalt","file":"Qwen3.8-FN-Q8_0.basalt"}]);
+                s.connected = true;
+                ui.receive_packet(frame(1, "fn"), w, cx);
+                ui.s.outbox.clear();
+                ui.sync(w, cx)
+            })
+        });
+        win.run_until_parked();
+        PARSED.with(|n| n.set(0));
+        for _ in 0..20 {
+            win.simulate_event(ScrollWheelEvent {
+                position: point(px(800.), px(500.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-3.))),
+                ..Default::default()
+            });
+            win.run_until_parked();
+        }
+        assert_eq!(PARSED.with(|n| n.get()), 0, "a scroll step reads the config again");
+
+        let drawn = Rc::new(Cell::new(0));
+        let count = drawn.clone();
+        let _watch = win.update(|_, app| app.observe(&view, move |_, _| count.set(count.get() + 1)));
+        let send = |win: &mut gpui::VisualTestContext, packet: super::V| {
+            drawn.set(0);
+            win.update(|w, app| view.update(app, |ui, cx| ui.receive_packet(packet, w, cx)));
+            win.run_until_parked();
+            drawn.get()
+        };
+        assert_eq!(send(win, frame(2, "fn")), 0, "the page does not show the tokens a second right now");
+        assert_eq!(win.update(|_, app| view.read(app).s.frame["live"]["tok_s"].clone()), 2, "the state still has them");
+        let hardware = |mib: u64| json!({"event":"stream:message","data":{"type":"hardware","data":{"gpus":[{"index":0,"name":"RTX 5090","engine_mib":mib}]}}});
+        assert!(send(win, hardware(20480)) > 0, "the memory the running model holds is shown");
+        assert_eq!(send(win, hardware(20482)), 0, "and is the same to a tenth of a GB");
+        assert!(send(win, frame(3, "other")) > 0, "another model runs");
+    }
+
+    /// The order holds while the list is read, though each plan can name a version with another speed.
+    #[test]
+    fn plans_that_arrive_never_move_the_rows() {
+        let mut s = State::default();
+        listed(&mut s);
+        s.cache.insert("models-sort".into(), json!(null));
+        s.cache.insert(
+            "/m/v1/speeds".into(),
+            json!({"speeds":[
+            {"model":"fn","quant":"NVFP4","tps":77},{"model":"fn","quant":"Q8_0","tps":300},
+            {"model":"long","quant":"NVFP4","tps":100},{"model":"one","quant":"FP8","tps":200}]}),
+        );
+        let order = |s: &State| visible_models(s).iter().map(|r| r.id().to_owned()).collect::<Vec<_>>();
+        let plans = std::mem::take(&mut s.plans.answers);
+        s.go(Page::Models);
+        assert_eq!(order(&s), ["one", "long", "fn"], "the only version's own speed, else NVFP4's");
+        for (id, mut plan) in plans {
+            if id == "fn" {
+                plan["recommended"] = json!("Qwen3.8-FN-Q8_0.basalt");
+            }
+            s.plans.answers.insert(id, plan);
+            assert_eq!(order(&s), ["one", "long", "fn"]);
+        }
+        assert_eq!(s.model_speed("fn"), 300., "the row shows its version's speed at once");
+        s.go(Page::Models);
+        assert_eq!(order(&s), ["fn", "one", "long"], "the next visit places it by that");
+    }
 
     #[test]
     fn installed_and_available_models_rank_by_fit_and_use_separate_speed_sources() {

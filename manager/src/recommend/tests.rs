@@ -442,11 +442,11 @@ async fn every_model_with_a_pack_gets_a_setup_from_a_plan() {
 }
 
 #[tokio::test]
-async fn a_pack_that_cannot_fit_the_card_and_the_ram_is_not_planned() {
+async fn only_a_model_whose_weights_all_sit_on_the_card_is_judged_by_its_file() {
     let m = machine(&[(16311, "12.0")], 32);
     let cat = catalog();
     let plans = Mutex::new(Vec::new());
-    let out = setups(
+    setups(
         &m,
         &cat,
         &[],
@@ -465,8 +465,12 @@ async fn a_pack_that_cannot_fit_the_card_and_the_ram_is_not_planned() {
     let mut asked = plans.lock().unwrap().clone();
     asked.sort();
     asked.dedup();
-    assert_eq!(asked, ["Gemma-4-12B", "Qwen4-35B-A3B"]);
-    assert_eq!(out.len(), 2);
+    // a file can hold a table the start never loads: a model with experts in RAM is the plan's to judge, whatever its size
+    let mut want: Vec<String> =
+        candidates(&cat).into_iter().filter(|c| c.experts_in_ram || c.id == "Gemma-4-12B").map(|c| c.id).collect();
+    want.sort();
+    assert_eq!(asked, want);
+    assert!(!asked.iter().any(|id| id == "Qwen3.8-27B"), "a dense pack larger than the card is not planned");
 }
 
 #[test]
@@ -783,7 +787,7 @@ async fn a_model_with_versions_is_set_up_with_the_picked_one() {
         "maxContext": 1048576, "expertsInRam": true, "pack": "https://huggingface.co/o/r", "guide": "deepseek41.md",
         "packs": ["DS-UD-IQ1_M.basalt", "DS-UD-IQ2_XXS.basalt", "DS-NVFP4.basalt"],
         "recommend": {"kv": ["fp8"], "context": 262144}}]});
-    // a 32 GB card and 300 GB of free RAM: the 428 GB pack cannot be held, the others keep their experts in RAM
+    // a 32 GB card and 300 GB of free RAM: the 428 GB pack reads experts from the SSD, the others keep them in RAM
     let m = machine(&[(32768, "12.0")], 300);
     let sizes = [("DS-UD-IQ1_M.basalt", 260u64), ("DS-UD-IQ2_XXS.basalt", 285), ("DS-NVFP4.basalt", 428)];
     let asked = Mutex::new(Vec::new());
@@ -797,10 +801,11 @@ async fn a_model_with_versions_is_set_up_with_the_picked_one() {
             asked.lock().unwrap().push(file.clone());
             let gb = sizes.iter().find(|(f, _)| *f == file).unwrap().1;
             let off = (gb - 30) * 10;
+            let held = off.min(3000);
             let plan = json!({"error": "", "kv": {"supported": ["fp8"]}, "memory": {"verdict": "ram", "kv": "fp8",
                 "context": entry["max-context"], "largest_context": {"fp8": {"starts": 262144, "fits": 0}},
                 "experts": {"total": gb * 10, "bytes": gb * 1_000_000_000},
-                "host": {"experts": off, "expert_bytes": off * 100_000_000, "total": off * 100_000_000, "available": 300u64 << 30},
+                "host": {"experts": off, "expert_bytes": held * 100_000_000, "total": held * 100_000_000, "available": 300u64 << 30},
                 "cards": [{"used": 30u64 << 30, "total": 32u64 << 30, "weights": 1u64 << 30}]}});
             async move { Ok(Planned { plan, file, bytes: gb * 1_000_000_000, active: Some(0.03), expert_section: None }) }
         },
@@ -811,15 +816,11 @@ async fn a_model_with_versions_is_set_up_with_the_picked_one() {
     assert_eq!(s.pack_gib, 265.4, "the setup carries its own version's size");
     let mut asked = asked.into_inner().unwrap();
     asked.dedup();
-    assert_eq!(
-        asked,
-        ["DS-UD-IQ1_M.basalt", "DS-UD-IQ2_XXS.basalt"],
-        "the pack the machine cannot hold is not planned"
-    );
+    assert_eq!(asked, sizes.map(|(f, _)| f), "the plan judges each version, not its file's size");
 }
 
-/// With two cards a version is weighed across them, as the Models list plans its row: the version that fits both cards
-/// whole is the setup's, though on the main card alone a smaller one would keep less in RAM.
+/// With two cards a version is weighed across them, as the Models list plans its row: of the native ones that fit both
+/// cards whole the largest is the setup's, though on the main card alone the smaller one keeps less in RAM.
 #[tokio::test]
 async fn versions_are_weighed_across_the_cards() {
     let cat = &json!({"models": [{"id": "Qwen3.8-Flash-Next", "name": "Qwen3.8 Flash-Next", "type": "moe",
@@ -854,6 +855,6 @@ async fn versions_are_weighed_across_the_cards() {
     let main = json!({"gpu": "0", "kv": "fp8", "max-context": 262144});
     let two: &[(u64, &str)] = &[(97887, "12.0"), (97887, "12.0")];
     assert_eq!(pick(two).await, ("FN-NVFP4-DQ8.basalt".into(), main.clone()));
-    // one card holds the 1-bit whole, which is the better tier there
-    assert_eq!(pick(&two[..1]).await, ("FN-UD-IQ1_S.basalt".into(), main));
+    // one card holds the 1-bit version whole, and the native ones in RAM still go before it
+    assert_eq!(pick(&two[..1]).await, ("FN-NVFP4-DQ6_K.basalt".into(), main));
 }

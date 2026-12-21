@@ -1,6 +1,7 @@
 //! Memory plans share data and colors. The editor uses compact meters and the
 //! read-only report keeps the larger bars and KV table.
 use super::{fields_view::*, shell::*, *};
+use basalt_common::packs;
 use basalt_desktop::fit::{card_name, context, memory_size, restart_warning};
 const GIB: f64 = 1073741824.;
 const COLORS: [u32; 7] = [0x3a3c42, 0x8b8f99, 0x5b8def, 0x55585f, 0xe07a3f, 0x2b2d32, 0xa58bd6];
@@ -79,7 +80,9 @@ fn devices(a: &V, edit: bool) -> Vec<Device> {
         });
     }
     let h = &m["host"];
-    let n = number(&h["total"]);
+    // where RAM has no room for a copy of every expert, only the ones it holds count
+    let n = packs::ram_need(a) as f64;
+    let experts = number(&h["expert_bytes"]) - (number(&h["total"]) - n);
     let free = number(&h["available"]);
     if n > 0. {
         let used = if edit && many {
@@ -96,11 +99,7 @@ fn devices(a: &V, edit: bool) -> Vec<Device> {
             total: n.max(free),
             reclaimed: 0.,
             parts: parts([
-                segment(
-                    4,
-                    number(&h["expert_bytes"]),
-                    if number(&h["experts"]) > 0. { "Experts" } else { "Expert copy" },
-                ),
+                segment(4, experts, if number(&h["experts"]) > 0. { "Experts" } else { "Expert copy" }),
                 segment(6, number(&h["ple"]), "N-gram table"),
                 segment(3, number(&h["pinned"]), "Buffers"),
             ]),
@@ -216,7 +215,8 @@ fn experts_in_vram(m: &V) -> String {
     let (now, full) = (share("count"), share("full"));
     if full < now { format!("{now}% in VRAM · {full}% when the context is full") } else { format!("{now}% in VRAM") }
 }
-fn preview_verdict(m: &V) -> (&'static str, u32, String) {
+fn preview_verdict(a: &V) -> (&'static str, u32, String) {
+    let m = &a["memory"];
     let cards = list(&m["cards"]);
     match text(&m["verdict"]) {
         "no" => {
@@ -227,6 +227,9 @@ fn preview_verdict(m: &V) -> (&'static str, u32, String) {
             let shortage =
                 if short > 0. { short } else { number(&m["host"]["total"]) - number(&m["host"]["available"]) };
             ("Doesn't fit", RED, if shortage > 0. { format!("Short {}", memory_size(shortage)) } else { String::new() })
+        }
+        "ram" if packs::reads_ssd(a) => {
+            (model_list::READS_SSD, model_list::SPILL, model_list::experts_line(a).unwrap_or_default())
         }
         "ram" => ("Experts in RAM", WARN, experts_in_vram(m)),
         _ => ("Fits on the cards", GREEN, "All VRAM".into()),
@@ -481,7 +484,7 @@ impl Desktop {
                 .child(live_usage(&self.s.frame, cx))
                 .when(pending, |v| v.opacity(0.6));
         }
-        let (name, color, detail) = preview_verdict(m);
+        let (name, color, detail) = preview_verdict(a);
 
         let head = col()
             .gap(px(3.))
@@ -630,6 +633,10 @@ impl Desktop {
             )
             .when(m["verdict"] == "no", |v| v.child(note(why_line(a))))
             .child(split)
+            .when(packs::reads_ssd(a), |v| {
+                let at = model_list::experts_line(a).unwrap_or_default();
+                v.child(note(format!("Experts past the cards: {at}.")).measure("fit-ssd", cx))
+            })
             .child(kv_table(m).measure("fit-kv", cx))
             .child(note(format!("Planned before a start, from {}. Nothing is loaded.", how.join(", "))));
         dialog_layer(card.child(content))
@@ -687,7 +694,9 @@ fn why_line(a: &V) -> String {
 }
 #[cfg(test)]
 mod tests {
-    use super::{GIB, State, V, devices, experts_in_vram, json, kv_rows, layout, live_devices, live_summary};
+    use super::{
+        GIB, State, V, devices, experts_in_vram, json, kv_rows, layout, live_devices, live_summary, preview_verdict,
+    };
     #[test]
     fn the_plan_detail_names_the_layout_on_a_machine_with_several_cards() {
         let mut s = State::default();
@@ -736,6 +745,18 @@ mod tests {
         assert_eq!(experts_in_vram(&m), "68% in VRAM · 3% when the context is full");
         let steady = json!({"experts":{"total":100},"cards":[{"experts":{"count":40,"full":40}},{"experts":{"count":20,"full":20}}]});
         assert_eq!(experts_in_vram(&steady), "60% in VRAM");
+    }
+    #[test]
+    fn model_settings_name_the_ssd_too() {
+        let plan = |ram: u64| {
+            json!({"error":"","memory":{"verdict":"ram","experts":{"total":100,"bytes":200e9},
+            "cards":[{"experts":{"count":10,"full":10}}],
+            "host":{"experts":90,"expert_bytes":ram,"total":ram,"available":118000000000u64}}})
+        };
+        let (word, _, detail) = preview_verdict(&plan(106_000_000_000));
+        assert_eq!((word, detail.as_str()), ("Reads from SSD", "106 GB in RAM · 74 GB from SSD"));
+        // the engine says it starts and counts every expert off the cards in RAM: all held, though it is more than is free
+        assert_eq!(preview_verdict(&plan(180_000_000_000)).0, "Experts in RAM");
     }
     #[test]
     fn the_ram_row_says_it_needs_the_experts_and_how_much_is_free() {

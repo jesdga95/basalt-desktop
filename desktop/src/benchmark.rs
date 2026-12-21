@@ -1,7 +1,4 @@
-use crate::{
-    entry::{config, short_alias},
-    state::*,
-};
+use crate::{entry::short_alias, state::*};
 use serde_json::{Value as V, json};
 use std::{fs, path::PathBuf, time::Instant};
 
@@ -68,7 +65,7 @@ impl State {
                 return p["path"].as_str().map(str::to_owned);
             }
         }
-        if let Ok(cfg) = config(text(&self.config["text"]))
+        if let Some(cfg) = self.parsed_config()
             && let Some(entry) = list(&cfg["models"]).iter().find(|m| text(&m["alias"]).eq_ignore_ascii_case(model))
         {
             return self.inventory_path(entry).map(str::to_owned);

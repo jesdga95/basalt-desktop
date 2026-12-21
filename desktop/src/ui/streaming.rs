@@ -103,7 +103,14 @@ impl Desktop {
         {
             self.engine_log.scroll_to_bottom();
         }
+        // a sample of the engine or the hardware comes all the time: it draws the Models page only where it shows
+        let sample =
+            packet["event"] == "stream:message" && matches!(event["type"].as_str(), Some("state" | "hardware"));
+        let shown = if sample { model_list::live_view(&self.s) } else { None };
         self.s.receive(packet);
+        if shown.is_some() && self.s.outbox.is_empty() && shown == model_list::live_view(&self.s) {
+            return;
+        }
         // Apply data immediately, including tool and approval transitions. Batch only
         // presentation work. Requests and terminal events must also work offscreen.
         if patch && self.s.outbox.is_empty() {

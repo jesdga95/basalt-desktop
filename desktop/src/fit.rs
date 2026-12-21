@@ -1,4 +1,5 @@
 use crate::{entry::config, state::*};
+use basalt_common::packs;
 use serde_json::{Value as V, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -97,6 +98,8 @@ pub struct Plans {
     /// The plan a pack being added waited for, with its path, while its entry is written.
     pub(crate) asked: Option<(String, V)>,
     pub ranked_out: HashSet<String>,
+    /// The version whose speed places a row, as it was known when the visit began, by model.
+    placed: HashMap<String, String>,
     memory: Option<Memory>,
     /// The last sample taken while no plan ran.
     idle: Option<Memory>,
@@ -130,6 +133,7 @@ pub fn verdict(v: &V) -> String {
     let ctx = context(number(&m["context"]));
     match text(&m["verdict"]) {
         "fits" => format!("Fits · {ctx} context"),
+        "ram" if packs::reads_ssd(v) => format!("Reads from SSD · {ctx} context"),
         "ram" => format!("Experts in RAM · {ctx} context"),
         "no" => "Doesn’t fit".into(),
         _ => "No fit preview".into(),
@@ -252,8 +256,15 @@ impl State {
     }
     pub(crate) fn enter_models(&mut self) {
         // Freeze the fit contribution to sorting until the next visit.
-        self.plans.ranked_out =
-            self.plans.answers.iter().filter(|(_, a)| rejected(a)).map(|(id, _)| id.clone()).collect();
+        self.plans.ranked_out = self
+            .plans
+            .answers
+            .iter()
+            .filter(|(_, a)| rejected(a) || packs::reads_ssd(a))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let ids = list(&self.models["catalog"]["models"]).iter().map(|m| text(&m["id"]));
+        self.plans.placed = ids.filter_map(|id| Some((id.to_owned(), self.row_version(id)?.to_owned()))).collect();
         self.plans.visible.clear();
         self.refresh_models();
     }
@@ -386,24 +397,44 @@ impl State {
             s.next_plan();
         });
     }
+    /// The community speed of a model that runs here as the runs did: they have no expert on the SSD.
     pub fn model_speed(&self, id: &str) -> f64 {
-        if self.plans.answers.get(id).is_some_and(rejected) {
+        if self.plans.answers.get(id).is_some_and(|a| rejected(a) || packs::reads_ssd(a)) {
             return 0.;
         }
         self.reference_speed(id)
     }
-    /// The version a catalog row shows: the one here (the loaded one first), else the one its plan is of, else the
-    /// first setup's.
+    /// The version a row is of whatever its plan says: the one here, or the model's only one.
+    fn sure_version(&self, id: &str) -> Option<&str> {
+        self.local_pack(id).and_then(|p| p["file"].as_str()).or_else(|| {
+            match packs::names(self.catalog(id))?.as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            }
+        })
+    }
+    /// The speed that places a row in the list. Plans arrive while the list is read: the version they name changes the
+    /// row, but its place only on the next visit.
+    pub fn placing_speed(&self, id: &str) -> f64 {
+        let placed = self.sure_version(id).or_else(|| self.plans.placed.get(id).map(String::as_str));
+        self.speed_of(id, placed)
+    }
+    /// The version a catalog row shows: the one here (the loaded one first), else the recommended one, which the row's
+    /// plan or the first setup names, else the one the row's plan is of.
     pub fn row_version(&self, id: &str) -> Option<&str> {
-        self.local_pack(id)
-            .and_then(|p| p["file"].as_str())
-            .or_else(|| self.plans.answers.get(id).and_then(|a| a["file"].as_str()))
+        let plan = self.plans.answers.get(id);
+        self.sure_version(id)
+            .or_else(|| plan?["recommended"].as_str())
             .or_else(|| list(&self.setup.choices["setups"]).iter().find(|s| s["model"] == id)?["file"].as_str())
+            .or_else(|| plan?["file"].as_str())
             .filter(|f| !f.is_empty())
     }
     /// The community speed of the row's version (its quant as the runs name it); NVFP4's until the version is known.
     pub fn reference_speed(&self, id: &str) -> f64 {
-        let quant = self.row_version(id).map(basalt_common::packs::quant_of);
+        self.speed_of(id, self.row_version(id))
+    }
+    fn speed_of(&self, id: &str, version: Option<&str>) -> f64 {
+        let quant = version.map(packs::quant_of);
         list(&self.data("/m/v1/speeds")["speeds"])
             .iter()
             .find(|v| {
@@ -423,6 +454,19 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_row_names_the_version_here_then_the_recommended_one() {
+        let mut s = State::default();
+        assert_eq!(s.row_version("m"), None);
+        s.plans.answers.insert("m".into(), json!({"file":"M-Q8_0.basalt","recommended":null}));
+        assert_eq!(s.row_version("m"), Some("M-Q8_0.basalt"));
+        s.setup.choices = json!({"setups":[{"model":"m","file":"M-MXFP8.basalt"}]});
+        assert_eq!(s.row_version("m"), Some("M-MXFP8.basalt"));
+        s.plans.answers.insert("m".into(), json!({"file":"M-Q8_0.basalt","recommended":"M-NVFP4.basalt"}));
+        assert_eq!(s.row_version("m"), Some("M-NVFP4.basalt"));
+        s.models = json!({"local":[{"model":"m","path":"/m","file":"M-UD-IQ1_S.basalt"}]});
+        assert_eq!(s.row_version("m"), Some("M-UD-IQ1_S.basalt"));
+    }
     #[test]
     fn older_managers_cannot_measure_an_ambiguous_file() {
         let mut s = State::default();

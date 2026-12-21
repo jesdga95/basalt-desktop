@@ -68,26 +68,11 @@ fn suffix<'a>(file: &'a str, all: &[&str]) -> &'a str {
     if all.len() < 2 || cut >= stem.len() { stem } else { &stem[cut..] }
 }
 
-/// A version's plain name and one-line explanation, by its quant (the part of its file name after the model's): UI
-/// text, not catalog data. A quant this table does not know shows as it is written.
-pub fn label(file: &str, all: &[&str]) -> (String, &'static str) {
-    let q = suffix(file, all);
-    let (name, hint) = match q {
-        "UD-IQ1_S" => ("1-bit, smallest", "Least memory, least accurate."),
-        "UD-IQ1_M" => ("1-bit", "Very little memory, still rough."),
-        "UD-IQ2_XXS" | "UD-IQ2_XS" => ("2-bit", "A good trade when memory is tight."),
-        "UD-IQ3_XXS" => ("3-bit", "Closer to the original than 2-bit."),
-        "UD-IQ4_XS" => ("4-bit", "Unsloth’s compact 4-bit mix."),
-        "UD-Q4_K_XL" => ("4-bit, large", "Unsloth 4-bit with more bits where they count."),
-        "NVFP4" | "NVFP4-DQ6_K" => ("NVIDIA 4-bit", "NVIDIA’s own 4-bit, made for Blackwell."),
-        "NVFP4-DQ8" => ("NVIDIA 4-bit, 8-bit core", "NVIDIA 4-bit with 8-bit core layers: a bit closer."),
-        "UD-Q5_K_XL" => ("5-bit", "Very close to the original."),
-        "UD-Q6_K_XL" => ("6-bit", "Hard to tell from the original."),
-        "MXFP8" => ("8-bit", "Closer to the original. Twice the memory of 4-bit."),
-        "Q8_0" => ("8-bit", "Closest to the original. Largest."),
-        _ => return (q.to_owned(), ""),
-    };
-    (name.to_owned(), hint)
+/// A version's name and its exact format tag, both from its file name (`packs::format_tag`). A name with no format in it
+/// shows what follows the part the model's versions share.
+pub fn label(file: &str, all: &[&str]) -> (String, String) {
+    let tag = packs::format_tag(file).unwrap_or_else(|| suffix(file, all));
+    (packs::tag_name(tag), tag.to_owned())
 }
 
 impl State {
@@ -402,15 +387,12 @@ mod tests {
 
     #[test]
     fn names_come_from_the_quant_after_the_models_shared_part() {
-        assert_eq!(label(FN[0], &FN).0, "1-bit, smallest");
-        assert_eq!(label(FN[2], &FN), ("NVIDIA 4-bit".into(), "NVIDIA’s own 4-bit, made for Blackwell."));
-        let qwen4 = ["Qwen4-35B-A3B-NVFP4.basalt", "Qwen4-35B-A3B-MXFP8.basalt"];
-        assert_eq!(label(qwen4[1], &qwen4).0, "8-bit");
-        assert_eq!(
-            label("M-Q3_K.basalt", &["M-Q3_K.basalt", "M-Q8_0.basalt"]).0,
-            "Q3_K",
-            "an unknown quant as written"
-        );
+        let is = |file: &str, all: &[&str], name: &str, tag: &str| {
+            assert_eq!(label(file, all), (name.to_owned(), tag.to_owned()))
+        };
+        is(FN[0], &FN, "1-bit", "UD-IQ1_S");
+        is(FN[2], &FN, "NVIDIA 4-bit", "NVFP4-DQ6_K");
+        is("M-custom.basalt", &["M-custom.basalt", "M-Q8_0.basalt"], "custom", "custom");
     }
 
     #[test]
