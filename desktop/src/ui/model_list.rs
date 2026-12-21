@@ -1,4 +1,5 @@
 use super::{panels::file_size, shell::*, sidebar::icon_control, *};
+use basalt_common::packs;
 use basalt_desktop::{
     downloads::progress,
     fit::{card_name, context, rejected, restart_warning, verdict},
@@ -149,6 +150,25 @@ fn paused_word(done: f64, size: f64) -> String {
     }
 }
 
+/// Between the amber of experts in RAM and the red of a model that does not start: it runs, slowly.
+pub(super) const SPILL: u32 = 0xd9763f;
+pub(super) const READS_SSD: &str = "Reads from SSD";
+
+/// Where a plan keeps the experts the cards do not hold: "106 GB in RAM · 175 GB from SSD".
+pub(super) fn experts_line(plan: &V) -> Option<String> {
+    let tier = packs::fit(plan)?.tier;
+    let at = packs::placement(plan);
+    let gb = |n: u64| if n < 1_000_000_000 { "<1 GB".to_owned() } else { format!("{:.0} GB", n as f64 / 1e9) };
+    let mut parts = Vec::new();
+    if tier != packs::Tier::Cards && at.held > 0 {
+        parts.push(format!("{} in RAM", gb(at.held)));
+    }
+    if tier == packs::Tier::Ssd {
+        parts.push(format!("{} from SSD", gb(at.spill)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     let memory = &plan["memory"];
     if let Some(reason) = restart_warning(plan) {
@@ -163,6 +183,11 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
             "No fit preview".into()
         };
         return ("No fit preview".into(), title, ICON);
+    }
+    if packs::reads_ssd(plan) {
+        let title =
+            experts_line(plan).map_or(READS_SSD.to_owned(), |at| format!("Some experts are read from the SSD: {at}"));
+        return (verdict(plan), title, SPILL);
     }
     let count = list(&memory["cards"]).len();
     let mode = text(&plan["entry"]["gpu-mode"]);
@@ -242,6 +267,7 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
         RED if single => "Too large for 1 GPU",
         GREEN => "Fits on GPU",
         WARN if restart_warning(plan).is_none() => "Experts in RAM",
+        SPILL => READS_SSD,
         RED => "Too large",
         _ => word.as_str(),
     }
@@ -686,7 +712,43 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{GREEN, ICON, Page, RED, State, WARN, fit_description, inventory, json, paused_word};
+    use super::{
+        GREEN, ICON, Page, RED, SPILL, State, WARN, experts_line, fit_description, inventory, json, paused_word,
+        visible_models,
+    };
+
+    /// DeepSeek's NVFP4 pack on two cards and 128 GB of RAM: 24.7 GB of its 305.8 GB of experts on the cards.
+    fn deepseek() -> super::V {
+        json!({"error":"","entry":{"gpu-mode":"peer"},"memory":{"verdict":"ram","context":262144,
+            "experts":{"total":15360,"bytes":305765007360u64},
+            "cards":[{"role":"main","experts":{"count":560}},{"role":"peer","experts":{"count":680}}],
+            "host":{"experts":14120,"expert_bytes":105902984320u64,"total":106976726144u64,"available":126701535232u64}}})
+    }
+    #[test]
+    fn a_plan_that_reads_from_the_ssd_never_shows_as_in_ram() {
+        let plan = deepseek();
+        let (verdict, title, color) = fit_description(&plan);
+        assert_eq!(verdict, "Reads from SSD · 256K context");
+        assert_eq!(title, "Some experts are read from the SSD: 106 GB in RAM · 175 GB from SSD");
+        assert_eq!(color, SPILL);
+        assert_eq!(experts_line(&plan).as_deref(), Some("106 GB in RAM · 175 GB from SSD"));
+        // it is no "Fits on GPU", and the community speed of runs from RAM neither ranks it nor shows on it
+        let mut s = State::default();
+        s.models = json!({"catalog":{"models":[{"id":"deep","repo":"o/d"},{"id":"small","repo":"o/s"}]},"local":[]});
+        s.cache.insert(
+            "/m/v1/speeds".into(),
+            json!({"speeds":[
+            {"model":"deep","quant":"NVFP4","tps":90},{"model":"small","quant":"NVFP4","tps":40}]}),
+        );
+        s.plans.answers.insert("deep".into(), plan);
+        s.plans.answers.insert("small".into(), json!({"memory":{"verdict":"fits"}}));
+        assert_eq!((s.model_speed("deep"), s.model_speed("small")), (0., 40.));
+        s.go(Page::Models);
+        let shown = |s: &State| visible_models(s).iter().map(|r| r.id().to_owned()).collect::<Vec<_>>();
+        assert_eq!(shown(&s), ["small", "deep"]);
+        s.cache.insert("gpu-only".into(), json!(true));
+        assert_eq!(shown(&s), ["small"]);
+    }
 
     /// A model with three versions, one with two and a name longer than any row, and one with a single version.
     fn listed(s: &mut State) {

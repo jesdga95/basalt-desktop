@@ -1,4 +1,5 @@
 use crate::{entry::config, state::*};
+use basalt_common::packs;
 use serde_json::{Value as V, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -130,6 +131,7 @@ pub fn verdict(v: &V) -> String {
     let ctx = context(number(&m["context"]));
     match text(&m["verdict"]) {
         "fits" => format!("Fits · {ctx} context"),
+        "ram" if packs::reads_ssd(v) => format!("Reads from SSD · {ctx} context"),
         "ram" => format!("Experts in RAM · {ctx} context"),
         "no" => "Doesn’t fit".into(),
         _ => "No fit preview".into(),
@@ -252,8 +254,13 @@ impl State {
     }
     pub(crate) fn enter_models(&mut self) {
         // Freeze the fit contribution to sorting until the next visit.
-        self.plans.ranked_out =
-            self.plans.answers.iter().filter(|(_, a)| rejected(a)).map(|(id, _)| id.clone()).collect();
+        self.plans.ranked_out = self
+            .plans
+            .answers
+            .iter()
+            .filter(|(_, a)| rejected(a) || packs::reads_ssd(a))
+            .map(|(id, _)| id.clone())
+            .collect();
         self.plans.visible.clear();
         self.refresh_models();
     }
@@ -386,8 +393,9 @@ impl State {
             s.next_plan();
         });
     }
+    /// The community speed of a model that runs here as the runs did: they have no expert on the SSD.
     pub fn model_speed(&self, id: &str) -> f64 {
-        if self.plans.answers.get(id).is_some_and(rejected) {
+        if self.plans.answers.get(id).is_some_and(|a| rejected(a) || packs::reads_ssd(a)) {
             return 0.;
         }
         self.reference_speed(id)
@@ -405,7 +413,7 @@ impl State {
     }
     /// The community speed of the row's version (its quant as the runs name it); NVFP4's until the version is known.
     pub fn reference_speed(&self, id: &str) -> f64 {
-        let quant = self.row_version(id).map(basalt_common::packs::quant_of);
+        let quant = self.row_version(id).map(packs::quant_of);
         list(&self.data("/m/v1/speeds")["speeds"])
             .iter()
             .find(|v| {
