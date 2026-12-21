@@ -7,10 +7,11 @@
 //! the hash never reads ahead of the disk. A reply is used only if it is a 206 that starts at the byte asked for. The
 //! position saved for resuming is the last one synced to disk, and a resume starts the hash again from byte 0 over
 //! everything kept, so the final SHA-256 covers every byte; a mismatch removes all of it.
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
@@ -350,17 +351,57 @@ async fn fill_once(
 /// The most one `range` call reads: a pack's header, metadata and small sections, never a weight section.
 pub const RANGE_MAX: u64 = 64 << 20;
 
-/// `len` bytes of `url` from `start`, from a 206 reply that starts at the byte asked for.
-pub async fn range(http: &reqwest::Client, url: &str, start: u64, len: u64) -> Result<Vec<u8>, String> {
+/// The longest a request waits here for a server that answered 429; a longer pause is an error that says how long.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// How long a 429 asks to wait: `Retry-After` in seconds, else the reset (`t=`) of Hugging Face's `RateLimit`, else five
+/// seconds.
+fn retry_after(h: &reqwest::header::HeaderMap) -> Duration {
+    let text = |name: &str| h.get(name).and_then(|v| v.to_str().ok());
+    let reset = || text("ratelimit")?.split(';').find_map(|p| p.trim().strip_prefix("t="))?.parse().ok();
+    let seconds = text("retry-after").and_then(|v| v.trim().parse().ok()).or_else(reset);
+    Duration::from_secs(seconds.unwrap_or(5).max(1))
+}
+
+/// GET `url`, or its bytes `span` (the first and the last). After a 429 no request made here goes to that host until the
+/// pause it asked for is over.
+pub async fn get(http: &reqwest::Client, url: &str, span: Option<(u64, u64)>) -> Result<reqwest::Response, String> {
+    static PAUSED: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let paused = PAUSED.get_or_init(Default::default);
+    let asked = reqwest::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
+    for _ in 0..=RETRIES {
+        let until = paused.lock().unwrap().get(asked.authority()).copied();
+        if let Some(wait) = until.and_then(|t| t.checked_duration_since(Instant::now())) {
+            if wait > PATIENCE {
+                return Err(format!("{} takes no more requests for {} s", asked.authority(), wait.as_secs()));
+            }
+            tokio::time::sleep(wait).await;
+        }
+        let mut request = http.get(asked.clone());
+        if let Some((first, last)) = span {
+            request = request.header(reqwest::header::RANGE, format!("bytes={first}-{last}"));
+        }
+        let reply = request.send().await.map_err(|e| format!("{url}: {e}"))?;
+        if reply.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Ok(reply);
+        }
+        let until = Instant::now() + retry_after(reply.headers());
+        let mut paused = paused.lock().unwrap();
+        // the host asked, and the one it redirected to
+        for host in [asked.authority(), reply.url().authority()] {
+            paused.insert(host.to_string(), until);
+        }
+    }
+    Err(format!("{url}: HTTP 429 Too Many Requests"))
+}
+
+/// `len` bytes of `url` from `start`, from a 206 reply that starts at the byte asked for, and the address that served
+/// them: past the redirects of `url`, the next range of the same file can be asked of it directly.
+pub async fn range(http: &reqwest::Client, url: &str, start: u64, len: u64) -> Result<(Vec<u8>, String), String> {
     if len == 0 || len > RANGE_MAX {
         return Err(format!("{url}: a range of {len} bytes"));
     }
-    let resp = http
-        .get(url)
-        .header(reqwest::header::RANGE, format!("bytes={start}-{}", start + len - 1))
-        .send()
-        .await
-        .map_err(|e| format!("{url}: {e}"))?;
+    let resp = get(http, url, Some((start, start + len - 1))).await?;
     if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
         return Err(format!("{url}: HTTP {} for a range", resp.status()));
     }
@@ -374,11 +415,12 @@ pub async fn range(http: &reqwest::Client, url: &str, start: u64, len: u64) -> R
     if starts != Some(start) {
         return Err(format!("{url}: the reply starts at {starts:?}, not {start}"));
     }
+    let served = resp.url().to_string();
     let body = resp.bytes().await.map_err(|e| format!("{url}: {e}"))?;
     if body.len() as u64 != len {
         return Err(format!("{url}: {} bytes for a range of {len}", body.len()));
     }
-    Ok(body.to_vec())
+    Ok((body.to_vec(), served))
 }
 
 /// The whole file on one connection, for a server that ignores Range.
@@ -542,6 +584,58 @@ mod tests {
         let addr = l.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         format!("http://{addr}/f")
+    }
+
+    /// A 429 is waited out for as long as it asks, by every request to that host, and a pause too long to sit through is
+    /// an error that sends nothing more.
+    #[tokio::test]
+    async fn a_429_pauses_every_request_to_the_host() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let app = axum::Router::new()
+            .route(
+                "/busy",
+                axum::routing::get(move || {
+                    let mut l = log.lock().unwrap();
+                    l.push(Instant::now());
+                    let first = l.len() == 1;
+                    async move {
+                        if first {
+                            (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")], "").into_response()
+                        } else {
+                            "ok".into_response()
+                        }
+                    }
+                }),
+            )
+            .route("/other", axum::routing::get(|| async { "ok" }))
+            .route(
+                "/closed",
+                axum::routing::get(|| async {
+                    (StatusCode::TOO_MANY_REQUESTS, [("ratelimit", "\"api\";r=0;t=300")], "").into_response()
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let (http, at) = (client(), |p: &str| format!("http://{addr}/{p}"));
+        let busy = tokio::spawn({
+            let (http, url) = (http.clone(), at("busy"));
+            async move { get(&http, &url, None).await.unwrap().status() }
+        });
+        while asked.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(busy.await.unwrap(), StatusCode::OK);
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.len(), 2);
+            assert!(asked[1] - asked[0] >= Duration::from_millis(950), "asked again only after the pause");
+        }
+        let e = get(&http, &at("closed"), None).await.unwrap_err();
+        assert!(e.contains("takes no more requests for"), "{e}");
+        let e = get(&http, &at("other"), None).await.unwrap_err();
+        assert!(e.contains("takes no more requests for"), "the whole host waits: {e}");
     }
 
     async fn big_download(fault: Fault, size: usize) {

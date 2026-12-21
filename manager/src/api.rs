@@ -278,6 +278,11 @@ pub(crate) async fn probe() -> crate::hw::Machine {
     tokio::task::spawn_blocking(crate::hw::probe).await.expect("probe")
 }
 
+/// The cards alone: a fraction of a whole `probe`.
+pub(crate) async fn gpus() -> Vec<crate::hw::Gpu> {
+    tokio::task::spawn_blocking(|| crate::hw::cards().unwrap_or_default().0).await.expect("cards")
+}
+
 async fn machine() -> R {
     let m = probe().await;
     let mut v = json!(m);
@@ -914,30 +919,19 @@ pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
     v
 }
 
-/// The setups for this machine, with the speeds the runs give its card.
+/// The setups for this machine, with the speeds the runs give its card. Each is made of its own model's plans, which the
+/// rows of the Models list and the version picker share (fit.rs keeps them).
 pub(crate) async fn recommend_for(app: &Arc<App>, m: &crate::hw::Machine) -> Vec<crate::recommend::Setup> {
-    // the setups are planned once for a while: the Models list asks for one of them per row
-    static LAST: tokio::sync::Mutex<Option<(std::time::Instant, String, Vec<crate::recommend::Setup>)>> =
-        tokio::sync::Mutex::const_new(None);
-    let Some((tag, _)) = install::active(&app.paths) else { return Vec::new() };
-    let key = format!(
-        "{tag}|{}|{}",
-        m.gpus.iter().map(|g| format!("{}:{}:{}", g.name, g.vram_mib, g.used_mib / 512)).collect::<Vec<_>>().join(","),
-        m.ram_free_mib / 2048
-    );
-    let mut last = LAST.lock().await;
-    if let Some((t, k, v)) = last.as_ref() {
-        if *k == key && t.elapsed() < std::time::Duration::from_secs(120) {
-            return v.clone();
-        }
+    if active_dir(app).is_none() {
+        return Vec::new();
     }
     let catalog = recommend_catalog(app).await;
     let speeds = speeds(app).await;
     let versions = |c: crate::recommend::Candidate| async move { crate::fit::versions_of(app, &c.id).await };
     let plan = |c: crate::recommend::Candidate, file: String, entry: Value| async move {
-        crate::fit::plan_catalog(app, &c.id, &file, &entry).await
+        crate::fit::plan_catalog(app, &c.id, &file, &entry, crate::fit::Urgency::Sweep).await
     };
-    let main = crate::recommend::compatible(m).next().map(|g| (g.index, g.name.clone()));
+    let main = crate::recommend::compatible(&m.gpus).next().map(|g| (g.index, g.name.clone()));
     let gbps = match main {
         Some((index, name)) => tokio::task::spawn_blocking(move || {
             crate::hw::max_memory_clock(index).and_then(|mhz| crate::recommend::card_gbps(&name, mhz))
@@ -947,9 +941,19 @@ pub(crate) async fn recommend_for(app: &Arc<App>, m: &crate::hw::Machine) -> Vec
         .flatten(),
         None => None,
     };
-    let out = crate::recommend::setups(m, &catalog, &speeds, gbps, versions, plan).await;
-    *last = Some((std::time::Instant::now(), key, out.clone()));
-    out
+    crate::recommend::setups(m, &catalog, &speeds, gbps, versions, plan).await
+}
+
+/// Catalog model `id`'s setup on `gpus`, from its own versions' plans alone and without its speed; None when it has none
+/// or does not start.
+pub(crate) async fn setup_for(app: &Arc<App>, gpus: &[crate::hw::Gpu], id: &str) -> Option<crate::recommend::Setup> {
+    let catalog = recommend_catalog(app).await;
+    let candidate = crate::recommend::candidates(&catalog).into_iter().find(|c| c.id == id)?;
+    let versions = crate::fit::versions_of(app, id).await;
+    let plan = |c: crate::recommend::Candidate, file: String, entry: Value| async move {
+        crate::fit::plan_catalog(app, &c.id, &file, &entry, crate::fit::Urgency::Row).await
+    };
+    crate::recommend::setup(&candidate, gpus, versions, &[], None, &plan).await.filter(|s| s.fit != "no")
 }
 
 /// The catalog the recommendation reads: the installed engine's, or the repository's current one when the engine's has no
@@ -959,15 +963,26 @@ pub(crate) async fn recommend_catalog(app: &App) -> Value {
     if crate::recommend::has_recommend(&cat) || active_dir(app).is_none() {
         return cat;
     }
+    // every row of the Models list reads it: asked for once in a while
+    static NEWEST: tokio::sync::Mutex<Option<(std::time::Instant, String, Value)>> =
+        tokio::sync::Mutex::const_new(None);
     let repo = app.settings.read().unwrap().engine_repo.clone();
-    source::catalog(&app.http, &repo, None).await.unwrap_or(cat)
+    let mut newest = NEWEST.lock().await;
+    if let Some((at, of, v)) = newest.as_ref() {
+        if *of == repo && at.elapsed() < std::time::Duration::from_secs(120) {
+            return v.clone();
+        }
+    }
+    let v = source::catalog(&app.http, &repo, None).await.unwrap_or(cat);
+    *newest = Some((std::time::Instant::now(), repo, v.clone()));
+    v
 }
 
 /// `GET /m/v1/speeds`: the (conservative) speed of every model with community runs on this machine's main
 /// card: the median prose decode speed, rounded down, per model (lower-case id) and quant. A model with fewer is absent.
 async fn speeds_route(State(app): S) -> R {
-    let m = probe().await;
-    let main = m.gpus.iter().find(|g| g.sm == "12.0" || g.sm == "12.1").or(m.gpus.first());
+    let gpus = gpus().await;
+    let main = crate::recommend::compatible(&gpus).next().or(gpus.first());
     let Some(card) = main.map(|g| crate::runs::card_key(&g.name)) else { return Ok(Json(json!({"speeds": []}))) };
     let out: Vec<Value> = speeds(&app)
         .await

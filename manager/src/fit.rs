@@ -8,7 +8,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -18,12 +17,17 @@ use std::sync::Arc;
 use crate::api::{ApiError, App};
 use crate::engine::install;
 use crate::models::{self, RemoteFile};
-use basalt_common::{context, fetch};
+use basalt_common::context;
 
-/// A `.basalt` pack's header: the magic, the section count at byte 12, then a 128-byte entry per section.
-pub const HEADER: u64 = 65536;
-const MAGIC: &[u8] = b"BASALTMF";
-const ENTRY: usize = 128;
+mod plans;
+mod stub;
+pub(crate) use plans::Urgency;
+use plans::{key, plans, Cards, GATE};
+use stub::alone;
+#[cfg(test)]
+pub(crate) use stub::write_sparse;
+pub(crate) use stub::{sections, stub, HEADER};
+
 /// The entry keys that change a plan, as the engine's flags.
 const FLAGS: &[&str] = &[
     "gpu",
@@ -41,210 +45,6 @@ const FLAGS: &[&str] = &[
 const CHANGED: &str = "The engine changed while measuring. Refresh the preview.";
 /// What the app says when the installed engine has no memory section in its plan.
 pub const UPDATE: &str = "Update the engine to see the fit";
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Section {
-    pub name: String,
-    pub offset: u64,
-    pub bytes: u64,
-    pub sha256: String,
-}
-
-/// The sections of a pack header; an error for anything that is not one.
-pub fn sections(head: &[u8]) -> Result<Vec<Section>, String> {
-    if head.len() < 16 || &head[..8] != MAGIC {
-        return Err("not a .basalt pack".into());
-    }
-    let n = u32::from_le_bytes(head[12..16].try_into().unwrap()) as usize;
-    if 64 + n * ENTRY > head.len() {
-        return Err(format!("the header lists {n} sections, more than it holds"));
-    }
-    (0..n)
-        .map(|i| {
-            let e = &head[64 + i * ENTRY..64 + (i + 1) * ENTRY];
-            let name = String::from_utf8(e[..64].iter().take_while(|&&b| b != 0).copied().collect())
-                .map_err(|_| format!("section {i} has no name"))?;
-            Ok(Section {
-                name,
-                offset: u64::from_le_bytes(e[64..72].try_into().unwrap()),
-                bytes: u64::from_le_bytes(e[72..80].try_into().unwrap()),
-                sha256: hex::encode(&e[80..112]),
-            })
-        })
-        .collect()
-}
-
-/// The sections the engine's plan reads: the metadata, both dense indexes, the experts layout and the tokenizer.
-pub fn planned(s: &Section) -> bool {
-    matches!(s.name.as_str(), "meta" | "dense.index" | "mtp/dense.index" | "experts.layout")
-        || s.name.starts_with("tokenizer/")
-}
-
-/// The GGUF files a pack carries (`<part>/gguf`, a drafter's weights) whose tensor list the plan reads: only their head is
-/// fetched, which their hash, of the whole section, cannot check.
-pub fn gguf_head(s: &Section) -> bool {
-    s.name.ends_with("/gguf")
-}
-
-/// The length of a GGUF file's head (the header, its key-values and its tensor list) in `b`; None while `b` holds less.
-pub fn gguf_head_len(b: &[u8]) -> Option<usize> {
-    struct R<'a>(&'a [u8], usize);
-    impl R<'_> {
-        fn take(&mut self, n: usize) -> Option<&[u8]> {
-            let s = self.0.get(self.1..self.1.checked_add(n)?)?;
-            self.1 += n;
-            Some(s)
-        }
-        fn u32(&mut self) -> Option<u32> {
-            self.take(4).map(|s| u32::from_le_bytes(s.try_into().unwrap()))
-        }
-        fn u64(&mut self) -> Option<u64> {
-            self.take(8).map(|s| u64::from_le_bytes(s.try_into().unwrap()))
-        }
-        fn string(&mut self) -> Option<()> {
-            let n = usize::try_from(self.u64()?).ok()?;
-            self.take(n).map(|_| ())
-        }
-        fn value(&mut self, t: u32) -> Option<()> {
-            match t {
-                0 | 1 | 7 => self.take(1).map(|_| ()),
-                2 | 3 => self.take(2).map(|_| ()),
-                4..=6 => self.take(4).map(|_| ()),
-                10..=12 => self.take(8).map(|_| ()),
-                8 => self.string(),
-                9 => {
-                    let (et, n) = (self.u32()?, self.u64()?);
-                    (0..n).try_for_each(|_| self.value(et))
-                }
-                _ => None,
-            }
-        }
-    }
-    let mut r = R(b, 0);
-    if r.take(4)? != b"GGUF" {
-        return None;
-    }
-    r.u32()?;
-    let (tensors, kvs) = (r.u64()?, r.u64()?);
-    for _ in 0..kvs {
-        r.string()?;
-        let t = r.u32()?;
-        r.value(t)?;
-    }
-    for _ in 0..tensors {
-        r.string()?;
-        let dims = usize::try_from(r.u32()?).ok()?;
-        r.take(dims.checked_mul(8)?.checked_add(12)?)?;
-    }
-    Some(r.1)
-}
-
-/// The head of a GGUF section, fetched in growing ranges until its tensor list ends.
-async fn fetch_gguf_head(http: &reqwest::Client, url: &str, s: &Section) -> Result<Vec<u8>, String> {
-    let mut n = (1u64 << 20).min(s.bytes);
-    loop {
-        let b = fetch::range(http, url, s.offset, n).await?;
-        if let Some(len) = gguf_head_len(&b) {
-            return Ok(b[..len].to_vec());
-        }
-        if n == s.bytes || n >= fetch::RANGE_MAX {
-            return Err(format!("section {}: no GGUF tensor list in its first {n} bytes", s.name));
-        }
-        n = (n * 4).min(s.bytes).min(fetch::RANGE_MAX);
-    }
-}
-
-/// The stub of `remote` in `cache`: made once per pack hash, each section's bytes checked before they are kept.
-pub async fn stub(http: &reqwest::Client, url: &str, remote: &RemoteFile, cache: &Path) -> Result<PathBuf, String> {
-    let hash = remote.sha256.to_ascii_lowercase();
-    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!("{}: no sha256 to name its stub by", remote.file));
-    }
-    let path = cache.join(format!("{hash}.basalt"));
-    let done = cache.join(format!("{hash}.ready3")); // Includes GGUF heads and the MTP dense index.
-    if done.exists() && reusable_stub(&path, remote.size) {
-        return Ok(path);
-    }
-    std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    let head = fetch::range(http, url, 0, HEADER.min(remote.size)).await?;
-    let entries = sections(&head)?;
-    let mut parts = vec![(0u64, head)];
-    // Fetch independent sections concurrently. Keep writes ordered and verify before publishing.
-    use futures_util::{stream, StreamExt, TryStreamExt};
-    let ranges = entries.into_iter().filter(|s| planned(s) || gguf_head(s)).map(|s| async move {
-        if s.offset.checked_add(s.bytes).is_none_or(|end| end > remote.size) {
-            return Err(format!("{}: section {} lies past the end of the pack", remote.file, s.name));
-        }
-        let bytes = if s.bytes == 0 {
-            Vec::new()
-        } else if planned(&s) {
-            fetch::range(http, url, s.offset, s.bytes).await?
-        } else {
-            fetch_gguf_head(http, url, &s).await.map_err(|e| format!("{}: {e}", remote.file))?
-        };
-        if planned(&s) && hex::encode(Sha256::digest(&bytes)) != s.sha256 {
-            return Err(format!("{}: section {} does not match its hash", remote.file, s.name));
-        }
-        Ok((s.offset, bytes))
-    });
-    parts.extend(stream::iter(ranges).buffered(3).try_collect::<Vec<_>>().await?);
-    let tmp = cache.join(format!("{hash}.basalt.tmp"));
-    write_sparse(&tmp, remote.size, &parts)?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::write(&done, b"").map_err(|e| format!("{}: {e}", done.display()))?;
-    Ok(path)
-}
-
-fn reusable_stub(path: &Path, size: u64) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else { return false };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        // Rebuild older fully allocated stubs on use, preserving them until replacement succeeds.
-        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
-        if meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE == 0 {
-            return false;
-        }
-    }
-    meta.is_file() && meta.len() == size
-}
-
-/// A file of `size` bytes that holds `parts` at their offsets and holes everywhere else.
-pub(crate) fn write_sparse(path: &Path, size: u64, parts: &[(u64, Vec<u8>)]) -> Result<(), String> {
-    use std::io::{Seek, SeekFrom, Write};
-    let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    let mut f = std::fs::File::create(path).map_err(err)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::{Ioctl::FSCTL_SET_SPARSE, IO::DeviceIoControl};
-
-        // NTFS reserves the full file on extension unless it is marked sparse first.
-        let mut returned = 0;
-        // SAFETY: the file owns this synchronous handle and the operation needs no buffers.
-        let ok = unsafe {
-            DeviceIoControl(
-                f.as_raw_handle(),
-                FSCTL_SET_SPARSE,
-                std::ptr::null(),
-                0,
-                std::ptr::null_mut(),
-                0,
-                &mut returned,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            return Err(err(std::io::Error::last_os_error()));
-        }
-    }
-    f.set_len(size).map_err(err)?;
-    for (at, bytes) in parts {
-        f.seek(SeekFrom::Start(*at)).map_err(err)?;
-        f.write_all(bytes).map_err(err)?;
-    }
-    f.sync_all().map_err(err)
-}
 
 /// The engine's flags for an entry's keys that change the plan.
 pub fn flags(entry: &Value) -> Vec<String> {
@@ -301,238 +101,10 @@ pub fn at_longest(entry: &Value, answer: &Value) -> Option<Value> {
 /// Answers by key, each with when it came.
 type Kept<T> = Mutex<HashMap<String, (Instant, T)>>;
 
-/// Who waits for a plan: a person, with a dialog open on it, or the Models list planning its rows in the background.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Urgency {
-    Now,
-    Background,
-}
-
-/// The cards, one plan at a time: each plan opens a context on every card it plans. A plan someone waits for takes the
-/// next turn, ahead of the list's.
-#[derive(Default)]
-pub struct Gate {
-    state: Mutex<Waiting>,
-}
-
-#[derive(Default)]
-struct Waiting {
-    busy: bool,
-    now: std::collections::VecDeque<tokio::sync::oneshot::Sender<Turn>>,
-    later: std::collections::VecDeque<tokio::sync::oneshot::Sender<Turn>>,
-}
-
-/// The cards are this plan's until it is dropped; the next waiter, the urgent first, gets them then.
-pub struct Turn(&'static Gate);
-
-impl Gate {
-    pub async fn turn(&'static self, u: Urgency) -> Turn {
-        let rx = {
-            let mut w = self.state.lock().unwrap();
-            if !w.busy {
-                w.busy = true;
-                return Turn(self);
-            }
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            if u == Urgency::Now {
-                w.now.push_back(tx)
-            } else {
-                w.later.push_back(tx)
-            }
-            rx
-        };
-        // a waiter's sender is only dropped once its turn is sent
-        rx.await.expect("the gate sends each waiter its turn")
-    }
-
-    fn pass(&'static self) {
-        loop {
-            let tx = {
-                let mut w = self.state.lock().unwrap();
-                match w.now.pop_front().or_else(|| w.later.pop_front()) {
-                    Some(tx) => tx,
-                    None => {
-                        w.busy = false;
-                        return;
-                    }
-                }
-            };
-            // a waiter that gave up (its request ended) is skipped
-            match tx.send(Turn(self)) {
-                Ok(()) => return,
-                Err(t) => std::mem::forget(t),
-            }
-        }
-    }
-}
-
-impl Drop for Turn {
-    fn drop(&mut self) {
-        self.0.pass()
-    }
-}
-
-fn gate() -> &'static Gate {
-    static G: OnceLock<Gate> = OnceLock::new();
-    G.get_or_init(Gate::default)
-}
-
-/// Expire plans even if the hardware stream stopped updating.
-const PLAN_TTL: Duration = Duration::from_secs(600);
-/// Plans kept at most; the oldest goes first.
-const KEEP: usize = 512;
-
-/// The cards as a plan sees them: each card's (nvidia-smi number, MiB) free, the running engine's memory counted free,
-/// and that memory, which the plan is told to count (`--plan-reclaim-mib`): a start replaces the running engine.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Cards {
-    pub free: Vec<(u32, u64)>,
-    pub reclaim: Vec<(u32, u64)>,
-    /// The engine runs: a plan then names the memory it counts free.
-    pub engine: bool,
-    pub pid: Option<u32>,
-    devices: Vec<(String, u64)>,
-    pub available_ram_mib: Option<u64>,
-    pub ram_total_mib: Option<u64>,
-    pub unknown: Vec<u32>,
-}
-
-impl Cards {
-    /// From a hardware sample; the engine's memory only while it runs.
-    pub fn of(hw: Option<&crate::sample::Hardware>, engine_runs: bool) -> Cards {
-        let gpus = hw.map(|h| h.gpus.as_slice()).unwrap_or_default();
-        let held = |g: &crate::sample::GpuNow| {
-            g.engine_mib
-                .filter(|&m| engine_runs && !g.engine_usage_unknown && m <= g.used_mib && g.used_mib <= g.vram_mib)
-                .unwrap_or(0)
-        };
-        Cards {
-            free: gpus
-                .iter()
-                .map(|g| (g.index, (g.vram_mib.saturating_sub(g.used_mib) + held(g)).min(g.vram_mib)))
-                .collect(),
-            reclaim: gpus.iter().filter(|g| held(g) > 0).map(|g| (g.index, held(g))).collect(),
-            engine: engine_runs,
-            pid: None,
-            devices: gpus.iter().map(|g| (g.name.clone(), g.vram_mib)).collect(),
-            ram_total_mib: hw.map(|h| h.ram_total_mib),
-            available_ram_mib: hw.map(|h| h.ram_total_mib.saturating_sub(h.ram_used_mib)),
-            unknown: gpus
-                .iter()
-                .filter(|g| engine_runs && (g.engine_usage_unknown || g.engine_mib.is_some_and(|m| held(g) != m)))
-                .map(|g| g.index)
-                .collect(),
-        }
-    }
-
-    /// `--plan-reclaim-mib`'s value; None when the engine holds nothing.
-    pub fn reclaim_flag(&self) -> Option<String> {
-        (!self.reclaim.is_empty())
-            .then(|| self.reclaim.iter().map(|(i, m)| format!("{i}:{m}")).collect::<Vec<_>>().join(","))
-    }
-
-    // Catalog checks survive any change of available RAM that leaves the RAM the plan needs on the same side of it.
-    // Keep exact measurements for the editor and when a change could flip the verdict.
-    fn reusable(&self, now: &Self, answer: &Value, urgency: Urgency) -> bool {
-        if self == now {
-            return true;
-        }
-        if urgency == Urgency::Now
-            || self.engine != now.engine
-            || self.pid != now.pid
-            || self.devices != now.devices
-            || self.free != now.free
-            || self.unknown != now.unknown
-            || self.ram_total_mib != now.ram_total_mib
-            || self.reclaim != now.reclaim
-        {
-            return false;
-        }
-        let host = &answer["memory"]["host"];
-        let (Some(old), Some(new), Some(needed)) =
-            (self.available_ram_mib, now.available_ram_mib, host["total"].as_u64())
-        else {
-            return false;
-        };
-        let fits = |mib: u64| mib.saturating_mul(1 << 20) >= needed;
-        fits(old) == fits(new)
-    }
-
-    fn check_session(&self, other: &Cards) -> Result<(), String> {
-        if self.pid != other.pid || self.engine != other.engine {
-            return Err(CHANGED.into());
-        }
-        Ok(())
-    }
-
-    // Do not credit resident RAM: shared and file-backed pages are not necessarily released.
-    // Keep the engine's verdict intact for clients that need the raw startup estimate.
-    fn describe_restart(&self, answer: &mut Value) {
-        if self.engine && answer["memory"].is_object() {
-            let mut unknown = self.unknown.clone();
-            // CUDA may see devices even when nvidia-smi is unavailable or returned only some rows.
-            for index in answer["cards"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| c["smi"].as_u64().and_then(|i| u32::try_from(i).ok()))
-            {
-                if !self.free.iter().any(|(i, _)| *i == index) && !unknown.contains(&index) {
-                    unknown.push(index);
-                }
-            }
-            answer["restart"] =
-                json!({"unknown_vram":unknown,"ram_reclaimed":false,"ram_total_mib": self.ram_total_mib});
-        }
-    }
-}
-
-/// A file as the cache tells its versions apart: its path, size and modification time.
-fn stamp(p: &Path) -> String {
-    let m = std::fs::metadata(p).ok();
-    let t = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-    format!("{}:{}:{}", p.display(), m.map_or(0, |m| m.len()), t.map_or(0, |t| t.as_nanos()))
-}
-
-/// The key of a plan: the engine build, the pack and the flags. A switched engine, a pack downloaded (the stub gives
-/// way to it) or deleted, or other flags make another key.
-pub fn key(bin: &Path, pack: &Path, args: &[String]) -> String {
-    format!("{}\u{0}{}\u{0}{}", stamp(bin), stamp(pack), args.join(" "))
-}
-
-/// Plans by key, each with the cards it was made on, kept for the Manager's life.
-#[derive(Default)]
-pub struct Plans(Mutex<HashMap<String, (Instant, Cards, Value)>>);
-
-impl Plans {
-    pub fn get(&self, key: &str, cards: &Cards, urgency: Urgency) -> Option<Value> {
-        self.0
-            .lock()
-            .unwrap()
-            .get(key)
-            .filter(|(at, c, answer)| at.elapsed() < PLAN_TTL && c.reusable(cards, answer, urgency))
-            .map(|(_, _, v)| v.clone())
-    }
-
-    pub fn put(&self, key: String, cards: Cards, v: Value) {
-        let mut m = self.0.lock().unwrap();
-        if m.len() >= KEEP && !m.contains_key(&key) {
-            if let Some(old) = m.iter().min_by_key(|(_, (t, _, _))| *t).map(|(k, _)| k.clone()) {
-                m.remove(&old);
-            }
-        }
-        m.insert(key, (Instant::now(), cards, v));
-    }
-}
-
-fn plans() -> &'static Plans {
-    static P: OnceLock<Plans> = OnceLock::new();
-    P.get_or_init(Plans::default)
-}
-
-/// The plan of `pack` with `entry`'s flags by the engine at `bin` on `cards`, kept while those stay as they are. One
-/// plan runs at a time (`gate`), the one someone waits for first; the running engine's memory counts as free.
-/// `sample(true)` refreshes the hardware once the gate is held. After planning, only recheck the session.
+/// The plan of `pack` with `entry`'s flags by the engine at `bin` on `cards`, kept while it still answers
+/// (`Cards::reusable`). One plan runs at a time (`GATE`), the one someone waits for first; the running engine's memory
+/// counts as free. `sample(true)` reads the hardware again once the gate is held, when no other plan holds memory. After
+/// planning, only recheck the session.
 pub async fn plan<F, Fut>(
     bin: &Path,
     libs: Option<&Path>,
@@ -552,7 +124,15 @@ where
     if let Some(v) = plans().get(&key(cards), cards, urgency) {
         return Ok(v);
     }
-    let _turn = gate().turn(urgency).await;
+    let _turn = GATE.turn(urgency).await;
+    // the turn before may have made this plan
+    if urgency != Urgency::Now {
+        let last = sample(false).await?;
+        cards.check_session(&last)?;
+        if let Some(v) = plans().get(&key(&last), &last, urgency) {
+            return Ok(v);
+        }
+    }
     let measured = sample(true).await?;
     cards.check_session(&measured)?;
     let cards = measured;
@@ -596,7 +176,8 @@ where
     };
     let mut v = v;
     cards.describe_restart(&mut v);
-    if v["memory"].is_object() {
+    let refused = v["error"].as_str().is_some_and(|e| e.starts_with("gpu-mode "));
+    if v["memory"].is_object() || v["update"].is_string() || refused {
         plans().put(key, cards, v.clone());
     }
     Ok(v)
@@ -610,10 +191,10 @@ fn cards_now(app: &App) -> Cards {
     cards
 }
 
-/// The cards read again: a new sample while the engine runs (its memory as it is now), else the last one.
+/// The cards read again with `refresh`, else from the last sample, which can count the memory a plan held as it was taken.
 async fn cards_fresh(app: Arc<App>, refresh: bool) -> Result<Cards, String> {
     let initial = cards_now(&app);
-    if !refresh || !initial.engine {
+    if !refresh {
         return Ok(initial);
     }
     let pid = initial.pid;
@@ -623,9 +204,9 @@ async fn cards_fresh(app: Arc<App>, refresh: bool) -> Result<Cards, String> {
         a.hardware.sample(&a.paths.engines(), pid, models.as_deref())
     })
     .await
-    .map_err(|_| "Could not sample the running engine.".to_string())?;
+    .map_err(|_| "Could not read the hardware.".to_string())?;
     initial.check_session(&cards_now(&app))?;
-    let mut cards = Cards::of(Some(&hw), true);
+    let mut cards = Cards::of(Some(&hw), initial.engine);
     cards.pid = pid;
     Ok(cards)
 }
@@ -673,6 +254,7 @@ async fn pack_of(
     requested: Option<&Path>,
     file: Option<&str>,
     preferred: Option<&str>,
+    urgency: Urgency,
 ) -> Result<Pack, String> {
     let cat = crate::api::catalog(app).await;
     let local = local_packs(app, &cat).await;
@@ -705,14 +287,23 @@ async fn pack_of(
             .ok_or(format!("{repo} has no pack"))?,
     };
     let url = format!("https://huggingface.co/{repo}/resolve/{}/{}", remote.revision, remote.file);
-    let path = stub(&app.http, &url, remote, &app.paths.fit_cache()).await?;
+    let path = stub(&app.http, &url, remote, &app.paths.fit_cache(), urgency).await?;
     let file = basalt_common::packs::local_name(&remote.file).unwrap_or(&remote.file).to_string();
     Ok(Pack { path, from: "stub", file, bytes: remote.size })
 }
 
+type Experts = (Option<f64>, Option<u64>);
+
 /// What a pack says of its routed experts: the share a token reads (`<arch>.expert_used_count` over `<arch>.expert_count`
-/// in its metadata, None when it states neither) and the bytes of its `experts` section. A stub holds both.
-pub fn experts_read(path: &Path) -> (Option<f64>, Option<u64>) {
+/// in its metadata, None when it states neither) and the bytes of its `experts` section. A stub holds both. Kept by file:
+/// the metadata is megabytes.
+pub fn experts_read(path: &Path) -> Experts {
+    static READ: OnceLock<Mutex<HashMap<String, Experts>>> = OnceLock::new();
+    let kept = READ.get_or_init(Default::default);
+    let key = plans::stamp(path);
+    if let Some(v) = kept.lock().unwrap().get(&key) {
+        return *v;
+    }
     use std::io::{Read, Seek, SeekFrom};
     let read = || -> Option<(Option<f64>, Option<u64>)> {
         let mut f = std::fs::File::open(path).ok()?;
@@ -735,7 +326,9 @@ pub fn experts_read(path: &Path) -> (Option<f64>, Option<u64>) {
             .map(|(count, used)| (used / count).min(1.0));
         Some((share, experts))
     };
-    read().unwrap_or((None, None))
+    let v = read().unwrap_or((None, None));
+    kept.lock().unwrap().insert(key, v);
+    v
 }
 
 /// A catalog model's versions, each with its size in bytes: the published ones (the catalog's `packs`), or when the
@@ -767,32 +360,37 @@ pub async fn plan_catalog(
     id: &str,
     file: &str,
     entry: &Value,
+    urgency: Urgency,
 ) -> Result<crate::recommend::Planned, String> {
     let (_, dir) = install::active(&app.paths).ok_or("no engine installed yet")?;
-    let pack = pack_of(app, id, None, Some(file), None).await?;
+    let pack = pack_of(app, id, None, Some(file), None, urgency).await?;
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
     let cards = cards_now(app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
-    let plan = plan(&bin, libs.as_deref(), &pack.path, entry, &cards, Urgency::Now, fresh).await?;
+    let plan = plan(&bin, libs.as_deref(), &pack.path, entry, &cards, urgency, fresh).await?;
     let (active, expert_section) = experts_read(&pack.path);
     Ok(crate::recommend::Planned { plan, file: pack.file, bytes: pack.bytes, active, expert_section })
 }
 
-/// A repository's `.basalt` files, the listing kept for ten minutes.
+/// A repository's `.basalt` files, the listing kept for ten minutes and asked for once however many wait for it.
 async fn listing(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
     static LIST: OnceLock<Kept<Vec<RemoteFile>>> = OnceLock::new();
     let list = LIST.get_or_init(Default::default);
-    let kept =
-        list.lock().unwrap().get(repo).filter(|(t, _)| t.elapsed() < Duration::from_secs(600)).map(|(_, f)| f.clone());
-    match kept {
-        Some(f) => Ok(f),
-        None => {
-            let f = models::remote_files(http, repo).await?;
-            list.lock().unwrap().insert(repo.to_string(), (Instant::now(), f.clone()));
-            Ok(f)
-        }
+    let kept = || {
+        let list = list.lock().unwrap();
+        list.get(repo).filter(|(t, _)| t.elapsed() < Duration::from_secs(600)).map(|(_, f)| f.clone())
+    };
+    if let Some(f) = kept() {
+        return Ok(f);
     }
+    let _alone = alone(repo.to_string()).await;
+    if let Some(f) = kept() {
+        return Ok(f);
+    }
+    let f = models::remote_files(http, repo).await?;
+    list.lock().unwrap().insert(repo.to_string(), (Instant::now(), f.clone()));
+    Ok(f)
 }
 
 #[derive(serde::Deserialize)]
@@ -994,6 +592,13 @@ fn first_entry(
 
 /// `POST /m/v1/models/fit`: the engine's plan of the model with the entry, on this server's cards.
 pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Json<Value>, ApiError> {
+    // an explicit entry names its cards
+    let gpus = if b.entry.is_some() { Vec::new() } else { crate::api::gpus().await };
+    fit(&app, &gpus, b).await.map(Json)
+}
+
+/// The answer to `b` on `gpus`. It waits for the plans of its own model alone.
+async fn fit(app: &Arc<App>, gpus: &[crate::hw::Gpu], b: Ask) -> Result<Value, ApiError> {
     let fail = |e: String| ApiError(StatusCode::BAD_GATEWAY, e);
     let (_, dir) =
         install::active(&app.paths).ok_or(ApiError(StatusCode::BAD_REQUEST, "no engine installed yet".into()))?;
@@ -1001,21 +606,19 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     let (setup, devices) = match &b.entry {
         Some(_) => (None, Vec::new()),
         None => {
-            let machine = crate::api::probe().await;
-            let devices = crate::recommend::compatible(&machine).map(|g| g.index.to_string()).collect::<Vec<_>>();
-            let setups = crate::api::recommend_for(&app, &machine).await;
-            (setups.into_iter().find(|s| s.model == b.model && s.fit != "no"), devices)
+            let devices = crate::recommend::compatible(gpus).map(|g| g.index.to_string()).collect::<Vec<_>>();
+            (crate::api::setup_for(app, gpus, &b.model).await, devices)
         }
     };
     let recommended = setup.as_ref().map(|s| s.file.clone());
     let preferred = recommended.as_deref();
+    let urgency = if b.background { Urgency::Row } else { Urgency::Now };
     let Pack { path: pack, from, file, .. } =
-        pack_of(&app, &b.model, b.pack.as_deref(), b.file.as_deref(), preferred).await.map_err(fail)?;
+        pack_of(app, &b.model, b.pack.as_deref(), b.file.as_deref(), preferred, urgency).await.map_err(fail)?;
     let (entry, setup) = first_entry(b.entry, setup, &file, devices.first());
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
-    let urgency = if b.background { Urgency::Background } else { Urgency::Now };
-    let cards = cards_now(&app);
+    let cards = cards_now(app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
     let measure = |e| {
         let (bin, libs, pack, cards) = (&bin, libs.as_deref(), &pack, &cards);
@@ -1023,13 +626,13 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     };
     let log = |line: &str| app.hub.log("manager", &format!("fit of {}: {line}", b.model));
     let mut v = choose_plan(entry.clone(), &devices, setup, measure, log).await.map_err(fail)?;
-    cards.check_session(&cards_now(&app)).map_err(fail)?;
+    cards.check_session(&cards_now(app)).map_err(fail)?;
     v["setup"] = json!(setup && (entry == v["entry"] || v["reduced"].is_object()));
     v["from"] = json!(from);
     v["file"] = json!(file);
     // the version the model's recommended setup is of, whichever this plan is of
     v["recommended"] = json!(recommended);
-    Ok(Json(v))
+    Ok(v)
 }
 
 #[cfg(test)]

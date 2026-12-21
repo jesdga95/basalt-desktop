@@ -122,6 +122,12 @@ fn glibc() -> Option<String> {
     }
 }
 
+/// The cards and the driver's version alone; None when nvidia-smi does not run.
+pub fn cards() -> Option<(Vec<Gpu>, Option<String>)> {
+    let query = "--query-gpu=index,name,compute_cap,memory.total,memory.used,driver_version";
+    nvidia_smi(&[query, "--format=csv,noheader,nounits"]).as_deref().map(parse_gpus)
+}
+
 pub fn probe() -> Machine {
     use sysinfo::System;
     let mut sys = System::new().expect("system info");
@@ -129,14 +135,10 @@ pub fn probe() -> Machine {
     sys.refresh_cpu_all();
     let cpu = sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default();
     let mut problems = Vec::new();
-    let query = "--query-gpu=index,name,compute_cap,memory.total,memory.used,driver_version";
-    let (gpus, driver) = match nvidia_smi(&[query, "--format=csv,noheader,nounits"]) {
-        Some(csv) => parse_gpus(&csv),
-        None => {
-            problems.push("nvidia-smi did not run: no NVIDIA driver, or no NVIDIA GPU".into());
-            (Vec::new(), None)
-        }
-    };
+    let (gpus, driver) = cards().unwrap_or_else(|| {
+        problems.push("nvidia-smi did not run: no NVIDIA driver, or no NVIDIA GPU".into());
+        (Vec::new(), None)
+    });
     let cuda = nvidia_smi(&[]).as_deref().and_then(parse_cuda);
     let mut disks: Vec<Disk> = basalt_common::browse::disks_raw()
         .into_iter()
