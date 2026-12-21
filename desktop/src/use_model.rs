@@ -60,6 +60,11 @@ impl State {
     }
     fn add_and_use(&mut self, pack: &V) {
         let path = text(&pack["path"]).to_owned();
+        // added by someone else while its plan ran
+        if let Some(alias) = self.alias_for_pack(&path) {
+            self.start_model(&alias, text(&pack["name"]));
+            return;
+        }
         let source = text(&self.config["text"]).to_owned();
         if source.is_empty() {
             self.error = "Could not read the current config. Open Settings to check it.".into();
@@ -257,18 +262,20 @@ mod tests {
         assert_eq!(posts(&s)[1], json!(["POST", "/m/v1/server/start"]));
     }
     #[test]
-    fn a_new_pack_is_planned_first_and_added_at_the_longest_context_that_starts() {
+    fn a_new_pack_is_planned_first_and_added_once_at_the_context_that_fits() {
         let mut s = state(json!([{"id":"qwen4","status":{"value":"loaded"}}]));
         let pack = json!({"model":"gemma","path":"/m/Gemma.basalt","name":"Gemma"});
         s.models = json!({"local":[pack],"catalog":{"models":[{"id":"gemma","maxContext":131072}]}});
         s.use_pack(&pack);
-        // no plan yet: the Manager plans the row before anything is written
+        s.use_pack(&pack);
+        // no plan yet: the Manager plans the row before anything is written, once however often it is clicked
         assert_eq!(posts(&s), [json!(["POST", "/m/v1/models/fit", {"model":"gemma","pack":"/m/Gemma.basalt"}])]);
         let id = s.outbox[0]["id"].clone();
         let plan = json!({"memory":{"verdict":"fits","context":131072},"entry":{"gpu":"0","max-context":131072}});
         s.receive(json!({"id":id,"reply":{"ok":true,"value":plan}}));
         let put = &s.outbox[1]["args"];
         assert_eq!(put[1], "/m/v1/config");
+        assert_eq!(s.outbox.len(), 2);
         let added = crate::entry::config(text(&put[2]["text"])).unwrap()["models"][2].clone();
         assert_eq!(added, json!({"gpu":"0","max-context":131072,"model":"/m/Gemma.basalt","alias":"gemma"}));
         // a pack the Manager cannot plan (no catalog model) is added at once, with the engine default written out
