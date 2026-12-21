@@ -1,5 +1,6 @@
-//! Shared pack selection, downloads, folder browsing, config block edits, removal and file helpers.
+//! Shared pack selection, downloads, folder browsing, config block edits, model entry contexts, removal and file helpers.
 pub mod browse;
+pub mod context;
 pub mod docs;
 pub mod entry_edit;
 pub mod fetch;

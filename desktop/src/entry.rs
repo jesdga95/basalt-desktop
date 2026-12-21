@@ -142,22 +142,74 @@ pub(crate) fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
     }
     Ok(format!("{cfg:#}\n"))
 }
+/// A plan or a setup is of the pack's own file. One without a file name comes from a Manager that knows one version of
+/// each model.
+fn of_file(of: &Value, pack: &Value) -> bool {
+    of["file"].is_null() || of["file"] == pack["file"]
+}
 impl State {
-    /// New entries use the same setup as the measured row. A plan for another file can
-    /// contain that file's custom settings, so only reuse an inventory plan for its own path.
+    /// This pack's plan: the one just asked for it, else its row's when that is of this file. A model's versions share
+    /// one row, and a plan of another version holds that version's own context and settings.
+    pub(crate) fn pack_plan(&self, file: &Value) -> Option<&Value> {
+        let id = text(&file["model"]);
+        if let Some((_, plan)) = self.plans.asked.as_ref().filter(|(path, _)| file["path"] == path.as_str()) {
+            return Some(plan);
+        }
+        self.plans.answers.get(id).filter(|p| of_file(p, file) && (p["from"] == "stub" || self.is_row_pack(file)))
+    }
+    /// The pack is the one its model's row shows and plans.
+    fn is_row_pack(&self, file: &Value) -> bool {
+        self.local_pack(text(&file["model"])).is_some_and(|local| local["path"] == file["path"])
+    }
+    /// The pack has no plan, or its last one failed, but the Manager can make one: a catalog model's file in its
+    /// inventory.
+    pub(crate) fn unplanned(&self, file: &Value) -> bool {
+        let id = text(&file["model"]);
+        !id.is_empty()
+            && !self.pack_plan(file).is_some_and(|a| a["memory"].is_object() || !a["update"].is_null())
+            && !self.ambiguous_legacy_pack(id)
+            && crate::state::list(&self.models["local"]).iter().any(|p| p["model"] == id && p["path"] == file["path"])
+    }
+    /// Run `then` once the pack itself has the engine's plan, asking for it first when it has none, so a new entry gets
+    /// the context that fits (`new_pack_draft`). A pack the Manager cannot plan goes on at once. The plan can take a
+    /// while: `then` reads the config as it is by then, and a pack that already waits is not asked for again.
+    pub(crate) fn with_plan(&mut self, file: &Value, then: impl FnOnce(&mut State) + 'static) {
+        let path = text(&file["path"]).to_owned();
+        if self.plans.adding.contains(&path) {
+            return;
+        }
+        if !self.unplanned(file) {
+            return then(self);
+        }
+        let pack = file.clone();
+        let body = json!({"model":file["model"],"pack":path});
+        self.plans.adding.insert(path.clone());
+        self.request("manager:request", json!(["POST", "/m/v1/models/fit", body]), move |s, r| {
+            s.plans.adding.remove(&path);
+            if let Ok(plan) = r
+                && plan["memory"].is_object()
+            {
+                if s.is_row_pack(&pack) {
+                    s.plans.answers.insert(text(&pack["model"]).to_owned(), plan.clone());
+                }
+                s.plans.asked = Some((path, plan));
+            }
+            then(s);
+            s.plans.asked = None;
+        });
+    }
+    /// New entries use the same setup as the measured row: the recommended setup's, else the context the
+    /// engine's plan fits (fit.rs `at_longest` in the Manager). Only a pack the Manager cannot plan gets the engine
+    /// default, written out.
     pub(crate) fn new_pack_draft(&self, source: &str, file: &Value) -> Result<String, String> {
         let mut pack = file.clone();
         let id = text(&file["model"]);
         let model = self.catalog(id);
-        // a plan of another version of the model is not this pack's
-        let plan =
-            self.plans.answers.get(id).filter(|p| p["file"].is_null() || p["file"] == file["file"]).filter(|p| {
-                p["from"] == "stub" || self.local_pack(id).is_some_and(|local| local["path"] == file["path"])
-            });
+        let plan = self.pack_plan(file);
         let measured = plan.filter(|p| matches!(p["memory"]["verdict"].as_str(), Some("fits" | "ram")));
         let setup = crate::state::list(&self.setup.choices["setups"])
             .iter()
-            .find(|v| v["model"] == id && v["fit"] != "no" && v["entry"].is_object());
+            .find(|v| v["model"] == id && of_file(v, file) && v["fit"] != "no" && v["entry"].is_object());
         let mut entry = measured
             .and_then(|p| p["entry"].as_object())
             .or_else(|| setup.filter(|_| !plan.is_some_and(crate::fit::rejected))?.get("entry")?.as_object())
@@ -169,8 +221,8 @@ impl State {
             .or_else(|| measured.and_then(|p| p["memory"]["context"].as_u64()))
             .filter(|&n| n >= 1024)
             .unwrap_or(crate::fit::DEFAULT_CONTEXT);
-        let max = model["maxContext"].as_u64().filter(|&n| n >= 1024).unwrap_or(262144);
-        entry.insert("max-context".into(), json!(context.min(max).min(262144)));
+        let max = model["maxContext"].as_u64().filter(|&n| n >= 1024).unwrap_or(u64::MAX);
+        entry.insert("max-context".into(), json!(context.min(max)));
         if let Some(explicit) = file["entry"].as_object() {
             entry.extend(explicit.clone());
         }
@@ -178,11 +230,31 @@ impl State {
         pack_draft(source, &pack)
     }
 
+    /// Add the pack to the config just read, `cfg`. When its plan has to come first, the entry goes into the config as
+    /// it is once the plan is here: a PUT replaces the whole file, so a draft from before would undo changes made since.
     pub(crate) fn register_pack(&mut self, cfg: &Value, file: &Value) {
         let Some(source) = cfg["text"].as_str() else {
             self.error = "Could not read the current config. Open Settings to check it.".into();
             return;
         };
+        let known = match config(source) {
+            Ok(c) => crate::state::list(&c["models"]).iter().any(|m| m["model"] == file["path"]),
+            Err(e) => {
+                self.error = e;
+                return;
+            }
+        };
+        if !known && self.unplanned(file) {
+            self.modal = None;
+            self.accept_config(cfg.clone());
+            let pack = file.clone();
+            self.with_plan(file, move |s| s.write_pack(&s.config.clone(), &pack));
+        } else {
+            self.write_pack(cfg, file);
+        }
+    }
+    fn write_pack(&mut self, cfg: &Value, file: &Value) {
+        let source = text(&cfg["text"]);
         let draft = match self.new_pack_draft(source, file) {
             Ok(v) => v,
             Err(e) => {
@@ -215,10 +287,11 @@ impl State {
         });
     }
     pub fn add_pack(&mut self, file: &Value) {
-        match self.new_pack_draft(text(&self.config["text"]), file) {
-            Ok(draft) => self.edit_config(draft),
-            Err(e) => self.error = e,
-        }
+        let pack = file.clone();
+        self.with_plan(file, move |s| match s.new_pack_draft(text(&s.config["text"]), &pack) {
+            Ok(draft) => s.edit_config(draft),
+            Err(e) => s.error = e,
+        });
     }
     pub fn review(&mut self, suggestion: &Suggestion) {
         let draft = match suggestion {
@@ -325,5 +398,111 @@ mod tests {
         assert_eq!(pack_draft(&one, &f).unwrap(), one);
         let two = pack_draft(&one, &json!({"path":"two","file":"My model.basalt"})).unwrap();
         assert_eq!(parse(&two).unwrap()["models"][1]["alias"], "my-model-2");
+    }
+    fn unplanned_pack() -> (State, Value) {
+        let mut s = State::default();
+        let pack = json!({"model":"gemma","path":"/m/Gemma.basalt","name":"Gemma"});
+        s.models = json!({"local":[pack],"catalog":{"models":[{"id":"gemma","maxContext":131072}]}});
+        (s, pack)
+    }
+    fn planned(s: &mut State) {
+        let id = s.outbox.iter().find(|q| q["args"][1] == "/m/v1/models/fit").unwrap()["id"].clone();
+        let plan = json!({"memory":{"verdict":"fits","context":65536},"entry":{"max-context":65536}});
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":plan}}));
+    }
+    fn count(s: &State, method: &str, route: &str) -> usize {
+        s.outbox.iter().filter(|q| q["args"][0] == method && q["args"][1] == route).count()
+    }
+    #[test]
+    fn a_config_changed_while_the_plan_runs_is_kept() {
+        let (mut s, pack) = unplanned_pack();
+        s.register_pack(&json!({"text":r#"{"engine":{"port":1},"models":[]}"#}), &pack);
+        // a second pick of the same file waits for the same plan
+        s.register_pack(&json!({"text":r#"{"engine":{"port":1},"models":[]}"#}), &pack);
+        assert_eq!(count(&s, "POST", "/m/v1/models/fit"), 1);
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 0);
+        // another client writes the config, and the stream says so
+        s.receive(json!({"event":"stream:message","data":{"type":"config"}}));
+        let id = s.outbox.iter().rev().find(|q| q["args"][1] == "/m/v1/config").unwrap()["id"].clone();
+        let now = r#"{"engine":{"port":2},"models":[{"alias":"new","model":"/m/New.basalt"}]}"#;
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":{"text":now}}}));
+        planned(&mut s);
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 1);
+        let put = s.outbox.iter().find(|q| q["args"][0] == "PUT").unwrap();
+        assert_eq!(
+            parse(text(&put["args"][2]["text"])).unwrap(),
+            json!({"engine":{"port":2},"models":[{"alias":"new","model":"/m/New.basalt"},
+                {"alias":"gemma","model":"/m/Gemma.basalt","max-context":65536}]})
+        );
+    }
+    #[test]
+    fn a_pack_whose_row_failed_to_plan_is_planned_again_before_it_is_added() {
+        let (mut s, pack) = unplanned_pack();
+        s.plans.answers.insert("gemma".into(), json!({"error":"timed out"}));
+        s.register_pack(&json!({"text":r#"{"models":[]}"#}), &pack);
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 0);
+        planned(&mut s);
+        let put = s.outbox.iter().find(|q| q["args"][0] == "PUT").unwrap();
+        assert_eq!(parse(text(&put["args"][2]["text"])).unwrap()["models"][0]["max-context"], 65536);
+    }
+    /// Two versions of one model here; the row's plan is of the first.
+    fn two_versions() -> (State, Value, Value) {
+        let mut s = State::default();
+        let pack = |q: &str| json!({"model":"fn","path":format!("/m/FN-{q}.basalt"),"file":format!("FN-{q}.basalt"),"name":"FN"});
+        let (one, two) = (pack("Q1"), pack("Q8"));
+        s.models = json!({"configured":{},"local":[one, two],"catalog":{"models":[
+            {"id":"fn","maxContext":262144,"packs":["FN-Q1.basalt","FN-Q8.basalt"]}]}});
+        s.config = json!({"text":r#"{"models":[]}"#});
+        s.plans.answers.insert(
+            "fn".into(),
+            json!({"file":"FN-Q1.basalt","from":"here",
+            "memory":{"verdict":"fits","context":262144},"entry":{"kv":"int8","max-context":262144}}),
+        );
+        s.setup.choices = json!({"setups":[{"model":"fn","file":"FN-Q1.basalt","fit":"vram","entry":{"kv":"int8","max-context":262144}}]});
+        (s, one, two)
+    }
+    fn written(s: &State) -> Value {
+        let put = s.outbox.iter().rev().find(|q| q["args"][0] == "PUT").expect("a config write");
+        parse(text(&put["args"][2]["text"])).unwrap()["models"].clone()
+    }
+    #[test]
+    fn a_second_version_is_planned_by_its_own_file_and_gets_its_own_context() {
+        type Add = fn(&mut State, &Value);
+        let ways: [Add; 2] = [|s, p| s.use_pack(p), |s, p| s.register_pack(&s.config.clone(), p)];
+        for add in ways {
+            let (mut s, _, two) = two_versions();
+            add(&mut s, &two);
+            add(&mut s, &two);
+            assert_eq!(count(&s, "POST", "/m/v1/models/fit"), 1, "asked once, though the row has the other's plan");
+            assert_eq!(s.outbox.last().unwrap()["args"][2], json!({"model":"fn","pack":"/m/FN-Q8.basalt"}));
+            assert_eq!(count(&s, "PUT", "/m/v1/config"), 0);
+            let id = s.outbox.last().unwrap()["id"].clone();
+            s.receive(json!({"id":id,"reply":{"ok":true,"value":{"file":"FN-Q8.basalt","from":"here",
+                "memory":{"verdict":"ram","context":32768},"entry":{"max-context":32768}}}}));
+            assert_eq!(written(&s), json!([{"alias":"fn","model":"/m/FN-Q8.basalt","max-context":32768}]));
+            assert_eq!(s.plans.answers["fn"]["file"], "FN-Q1.basalt", "the row keeps the plan of its own version");
+        }
+        // a second version that cannot be planned takes the engine's default, not the first one's settings
+        let (mut s, _, two) = two_versions();
+        s.use_pack(&two);
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":false,"error":"timed out"}}));
+        assert_eq!(written(&s), json!([{"alias":"fn","model":"/m/FN-Q8.basalt","max-context":8192}]));
+    }
+    #[test]
+    fn the_rows_own_version_is_added_from_the_rows_plan() {
+        let (mut s, one, _) = two_versions();
+        s.use_pack(&one);
+        assert_eq!(count(&s, "POST", "/m/v1/models/fit"), 0);
+        assert_eq!(written(&s)[0]["max-context"], 262144);
+    }
+    #[test]
+    fn a_pack_added_elsewhere_while_its_plan_runs_is_not_added_again() {
+        let (mut s, pack) = unplanned_pack();
+        s.register_pack(&json!({"text":r#"{"models":[]}"#}), &pack);
+        s.config = json!({"text":r#"{"models":[{"alias":"g","model":"/m/Gemma.basalt"}]}"#});
+        planned(&mut s);
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 0);
+        assert_eq!(s.notice, "Gemma is already in the config.");
     }
 }

@@ -92,6 +92,10 @@ pub struct Plans {
     pub(crate) pending: bool,
     pub(crate) config_ready: bool,
     pub checking: Option<String>,
+    /// Packs being added that wait for their plan, by path.
+    pub(crate) adding: HashSet<String>,
+    /// The plan a pack being added waited for, with its path, while its entry is written.
+    pub(crate) asked: Option<(String, V)>,
     pub ranked_out: HashSet<String>,
     memory: Option<Memory>,
     /// The last sample taken while no plan ran.
@@ -235,7 +239,7 @@ impl State {
         // samples taken while nothing measures, and only when two in a row cross a need, since a
         // sample taken during a plan can arrive after its answer.
         let idle = std::mem::take(&mut self.plans.idle);
-        let measuring = self.plans.pending || self.measuring_version();
+        let measuring = self.plans.pending || self.measuring_version() || !self.plans.adding.is_empty();
         if start.moved(&memory)
             || (!measuring
                 && start.flips(&memory, &self.plans.answers)
@@ -681,6 +685,17 @@ mod tests {
         s.fit_hardware(sample(2000, 30000));
         assert_eq!(checks(&s), rows + files.len());
         assert_eq!((s.versions.answers.len(), s.plans.answers.len()), (3, 3));
+        // nor does the plan of a pack that is being added
+        s.close_versions();
+        s.models["local"] =
+            json!([{"model":"remote","path":"/1","file":files[0]},{"model":"remote","path":"/2","file":files[1]}]);
+        s.config = json!({"text":r#"{"models":[]}"#});
+        let second = s.models["local"][1].clone();
+        s.use_pack(&second);
+        assert_eq!(checks(&s), rows + files.len() + 1);
+        s.fit_hardware(sample(2500, 31500));
+        s.fit_hardware(sample(2500, 31500));
+        assert_eq!(s.plans.answers.len(), 3);
     }
 
     #[test]

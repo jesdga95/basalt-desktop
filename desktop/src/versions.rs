@@ -9,6 +9,8 @@ use serde_json::{Value as V, json};
 use std::collections::{HashMap, VecDeque};
 
 pub const MODAL: &str = "versions";
+/// The entry's settings that are chosen for a pack's size: how much context, in what format, on which cards.
+const SIZED: [&str; 5] = ["max-context", "kv", "gpu", "gpu-mode", "vram-reserve-mib"];
 
 #[derive(Default)]
 pub struct Versions {
@@ -283,27 +285,30 @@ impl State {
         }
     }
     /// Make the pack the version its model runs: the config entry that loads another version of the same model points
-    /// at this pack instead (its alias and settings stay). With no such entry, the pack is added as a model of its own.
+    /// at this pack instead. Its alias and other settings stay; the ones that depend on the pack's size (`SIZED`) come
+    /// from this pack's own plan. With no such entry, the pack is added as a model of its own.
     pub fn use_version(&mut self, pack: &V) {
-        let path = text(&pack["path"]).to_owned();
-        if self.alias_for_pack(&path).is_some() {
+        if self.alias_for_pack(text(&pack["path"])).is_some() {
             return self.use_pack(pack);
         }
-        let id = text(&pack["model"]).to_owned();
+        let pack = pack.clone();
+        self.with_plan(&pack.clone(), move |s| s.replace_version(&pack));
+    }
+    fn replace_version(&mut self, pack: &V) {
         let source = text(&self.config["text"]).to_owned();
-        let Ok(cfg) = crate::entry::config(&source) else { return self.use_pack(pack) };
-        let siblings: Vec<&str> = list(&self.models["local"])
-            .iter()
-            .filter(|p| p["model"] == id.as_str())
-            .filter_map(|p| p["path"].as_str())
-            .collect();
-        let Some(entry) =
-            list(&cfg["models"]).iter().find(|e| self.inventory_path(e).is_some_and(|p| siblings.contains(&p)))
-        else {
-            return self.use_pack(pack);
-        };
-        let alias = text(&entry["alias"]).to_owned();
-        let draft = match crate::entry::apply_entry(&source, &json!({"alias": alias, "model": path})) {
+        let Some(alias) = self.sibling_alias(&source, pack) else { return self.add_and_use(pack) };
+        let draft = self.new_pack_draft("", pack).and_then(|fresh| {
+            let mut entry = json!({});
+            for key in SIZED {
+                entry[key] = V::Null;
+            }
+            for (key, value) in crate::entry::config(&fresh)?["models"][0].as_object().into_iter().flatten() {
+                entry[key] = value.clone();
+            }
+            entry["alias"] = json!(alias);
+            crate::entry::apply_entry(&source, &entry)
+        });
+        let draft = match draft {
             Ok(d) => d,
             Err(e) => {
                 self.error = e;
@@ -317,6 +322,18 @@ impl State {
             s.inventory();
             s.start_model(&alias, &name);
         });
+    }
+    /// The alias of the entry that loads another version of the pack's model; None too when an entry loads the pack.
+    fn sibling_alias(&self, source: &str, pack: &V) -> Option<String> {
+        if self.alias_for_pack(text(&pack["path"])).is_some() {
+            return None;
+        }
+        let cfg = crate::entry::config(source).ok()?;
+        let here = list(&self.models["local"]);
+        let sibling = |e: &&V| {
+            self.inventory_path(e).is_some_and(|at| here.iter().any(|p| p["model"] == pack["model"] && p["path"] == at))
+        };
+        list(&cfg["models"]).iter().find(sibling).map(|e| text(&e["alias"]).to_owned())
     }
 }
 
@@ -422,7 +439,9 @@ mod tests {
         let mut s = sample();
         let pack = |f: &str| json!({"model":"Qwen3.8-Flash-Next","file":f,"path":format!("/m/{f}"),"name":"Qwen3.8 Flash-Next"});
         s.models["local"] = json!([pack(FN[1]), pack(FN[2])]);
-        s.config = json!({"text":json!({"models":[{"alias":"qwen3","model":format!("/m/{}", FN[1]),"kv":"int8"}]}).to_string()});
+        s.models["configured"] = json!({});
+        s.config = json!({"text":json!({"models":[{"alias":"qwen3","model":format!("/m/{}", FN[1]),"kv":"int8",
+            "max-context":262144,"vision":"off"}]}).to_string()});
         opened(&mut s);
         assert_eq!(s.versions.chosen, FN[1], "the version here is selected");
         let rows = s.version_rows();
@@ -430,10 +449,20 @@ mod tests {
         s.choose_version(FN[2]);
         assert_eq!(s.version_action(None), Action::Use);
         s.act_on_version(None);
+        // the chosen file is planned first: the other version's context is not its own
+        assert_eq!(fit_asks(&s).last(), Some(&json!({"model":"Qwen3.8-Flash-Next","pack":format!("/m/{}", FN[2])})));
+        answer(
+            &mut s,
+            json!({"file":FN[2],"from":"here","memory":{"verdict":"ram","context":32768},
+            "entry":{"gpu":"0","max-context":32768}}),
+        );
         let put = s.outbox.last().unwrap()["args"].clone();
         assert_eq!((&put[0], &put[1]), (&json!("PUT"), &json!("/m/v1/config")));
         let cfg: V = serde_json::from_str(put[2]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(cfg["models"], json!([{"alias":"qwen3","model":format!("/m/{}", FN[2]),"kv":"int8"}]));
+        assert_eq!(
+            cfg["models"],
+            json!([{"alias":"qwen3","model":format!("/m/{}", FN[2]),"gpu":"0","max-context":32768,"vision":"off"}])
+        );
     }
 
     #[test]

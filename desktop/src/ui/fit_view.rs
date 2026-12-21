@@ -502,7 +502,7 @@ impl Desktop {
         body = body.child(head).when(pending, |v| v.opacity(0.6));
         let rows = devices(a, true);
         let cards = list(&m["cards"]);
-        if m["verdict"] == "no" && !pending {
+        if !pending {
             let fixes = self.s.model_fixes();
             if !fixes.is_empty() {
                 body =
