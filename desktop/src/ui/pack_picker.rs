@@ -190,7 +190,9 @@ impl Desktop {
                                 .child(label(title.clone(), 15., INK).font_family("BasaltMedium").line_height(px(22.)))
                                 .children(tags.into_iter().map(|(t, c)| label(t, 12.5, c))),
                         )
-                        .when(tag != title, |d| d.child(label(tag, 13., SOFT).line_height(px(19.)).truncate())),
+                        .when(tag != title, |d| {
+                            d.child(label(tag, 12., SOFT).font_family("Geist Mono").line_height(px(19.)).truncate())
+                        }),
                 )
                 .child(fit.w(px(216.)).flex_none())
                 .child(label(file_size(r.size), 14., SOFT).w(px(70.)).flex_none().text_right());

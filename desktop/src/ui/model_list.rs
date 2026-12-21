@@ -299,7 +299,13 @@ fn version_menu(i: usize, s: &State, r: &Model, versions: usize, cx: &Cx) -> Sta
         .text_color(rgb(SOFT))
         .group_hover("model-row", |d| d.bg(rgb(0x1e1f23)).text_color(rgb(INK)))
         .when(!name.is_empty(), |d| d.child(div().text_size(px(13.)).line_height(px(19.5)).child(name)))
-        .child(fields_view::chevron())
+        .child(
+            icon("chev")
+                .flex_none()
+                .size(px(12.))
+                .text_color(rgb(ICON))
+                .with_transformation(Transformation::rotate(percentage(0.25))),
+        )
         .measure(format!("model-version-{i}"), cx);
     action(cx, ("model-version", i), face, move |s| s.open_versions(&id))
         .on_click(|_, _, cx| cx.stop_propagation())
@@ -830,7 +836,7 @@ mod tests {
     fn scrolling_reads_no_config_and_samples_that_show_nothing_draw_nothing(cx: &mut gpui::TestAppContext) {
         use basalt_desktop::entry::PARSED;
         use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
-        use std::{cell::Cell, rc::Rc, sync::atomic::Ordering::Relaxed};
+        use std::{cell::Cell, rc::Rc};
         let (view, win) = super::window_tests::window(cx, Page::Models);
         let frame = |tokens: u64, model: &str| {
             json!({"event":"stream:message","data":{"type":"state","data":{"engine":{"model":"fn"},"live":{"state":"ready","tok_s":tokens},
@@ -851,19 +857,16 @@ mod tests {
             })
         });
         win.run_until_parked();
-        // tests run beside each other and count together, so the least of several scrolls is this page's own
-        let mut read = usize::MAX;
+        PARSED.with(|n| n.set(0));
         for _ in 0..20 {
-            let before = PARSED.load(Relaxed);
             win.simulate_event(ScrollWheelEvent {
                 position: point(px(800.), px(500.)),
                 delta: ScrollDelta::Pixels(point(px(0.), px(-3.))),
                 ..Default::default()
             });
             win.run_until_parked();
-            read = read.min(PARSED.load(Relaxed) - before);
         }
-        assert_eq!(read, 0, "a scroll step reads the config again");
+        assert_eq!(PARSED.with(|n| n.get()), 0, "a scroll step reads the config again");
 
         let drawn = Rc::new(Cell::new(0));
         let count = drawn.clone();

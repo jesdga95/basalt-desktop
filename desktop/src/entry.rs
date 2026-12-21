@@ -2,13 +2,15 @@
 use crate::state::{ServerTab, State, text};
 use serde_json::{Value, json};
 
-/// How many times a config was read as JSON: a page that is only drawn again reads none.
 #[cfg(debug_assertions)]
-pub static PARSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// How many times this thread read a config as JSON: a page that is only drawn again reads none.
+    pub static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn parse(source: &str) -> Result<Value, String> {
     #[cfg(debug_assertions)]
-    PARSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    PARSED.with(|n| n.set(n.get() + 1));
     let body = source.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
     if body.trim().is_empty() {
         return Ok(json!({}));
