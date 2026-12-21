@@ -64,7 +64,7 @@ pub fn fit(text: Option<&str>, dir: &Path, config_dir: &Path) -> Fit {
 
 /// The config text with the keys `fit` named removed (dotted paths, array indexes as numbers).
 pub fn without_keys(text: &str, keys: &[String]) -> Result<String, String> {
-    let mut v: Value = serde_json::from_str(&config::strip_comments(text)).map_err(|e| e.to_string())?;
+    let mut v: Value = serde_json::from_str(&config::strip_comments(text)).map_err(|_| "Invalid syntax")?;
     for k in keys {
         let parts: Vec<&str> = k.split('.').collect();
         let (last, path) = parts.split_last().ok_or("empty key")?;
@@ -374,6 +374,7 @@ mod tests {
             serde_json::from_str(&without_keys(t, &["engine".into(), "models.0.kv".into()]).unwrap()).unwrap();
         assert_eq!(v, json!({"version": 2, "models": [{"model": "m"}]}));
         assert!(without_keys(t, &["models.5.kv".into()]).is_err());
+        assert_eq!(without_keys("{,}", &[]).unwrap_err(), "Invalid syntax");
     }
 
     fn schema(dir: &Path, version: u64, keys: &[&str]) {
