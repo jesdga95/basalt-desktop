@@ -24,7 +24,7 @@ pub struct Editor {
     tested: Vec<ModelFix>,
     learned: bool,
     existing: bool,
-    /// A new entry drafted before its pack had a plan: the first preview sets the context it starts.
+    /// A new entry drafted before its pack had a plan: the first preview sets the context that fits.
     fill: bool,
 }
 impl Editor {
@@ -95,7 +95,7 @@ impl State {
         let mut fixes = self.editor.tested.clone();
         let ctx = number(&m["context"]);
         let kv = text(&m["kv"]);
-        // an entry with no context runs at the engine's default: offer the longest that starts
+        // an entry with no context runs at the engine's default: offer the one that fits
         if self.editor.draft["max-context"].is_null()
             && matches!(text(&m["verdict"]), "fits" | "ram")
             && let Some(n) = self.fitted_context()
@@ -125,11 +125,11 @@ impl State {
         fixes
     }
 
-    /// The longest context the preview's plan starts with its KV format, at most the model's limit.
+    /// The context the preview's plan gives an entry that names none (`context::fitting`), at most the model's limit.
     fn fitted_context(&self) -> Option<u64> {
         let m = &self.editor.plan["memory"];
         let limit = self.catalog(&self.editor.id)["maxContext"].as_u64().filter(|&n| n > 0).unwrap_or(u64::MAX);
-        Some(context::longest(m, m["kv"].as_str()?, limit)).filter(|&n| n > 0)
+        Some(context::fitting(m, m["kv"].as_str()?, limit)).filter(|&n| n > 0)
     }
 
     pub fn apply_model_fix(&mut self, changes: &V) {
@@ -712,7 +712,7 @@ mod tests {
         assert_eq!(s.error, "write failed");
     }
     #[test]
-    fn an_entry_with_no_context_shows_the_default_and_offers_the_longest_that_starts() {
+    fn an_entry_with_no_context_shows_the_default_and_offers_the_one_that_fits() {
         let mut s = editor();
         s.models["catalog"]["models"][0]["maxContext"] = json!(1048576);
         assert_eq!(s.field("model-context"), "", "the field shows the engine default");
@@ -720,7 +720,7 @@ mod tests {
         reply(
             &mut s,
             json!({"memory":{"verdict":"fits","kv":"fp16","context":8192,
-                "largest_context":{"fp16":{"starts":200000,"fits":150000},"int8":{"starts":400000}}}}),
+                "largest_context":{"fp16":{"starts":1048576,"fits":150000},"int8":{"starts":400000}}}}),
         );
         let fixes = s.model_fixes();
         assert_eq!(fixes.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), ["Use 128K context"]);
@@ -746,7 +746,7 @@ mod tests {
         assert_eq!(s.model_fixes()[0].changes, json!({"max-context":8192}));
     }
     #[test]
-    fn a_new_entry_drafted_before_its_plan_takes_the_context_the_first_preview_starts() {
+    fn a_new_entry_drafted_before_its_plan_takes_the_context_the_first_preview_fits() {
         let mut s = State::default();
         let pack = json!({"model":"demo","path":"/demo"});
         s.models = json!({"local":[pack],"catalog":{"models":[{"id":"demo","maxContext":1048576}]}});

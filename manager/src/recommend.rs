@@ -15,10 +15,8 @@ use serde_json::{json, Value};
 
 use crate::hw::{Gpu, Machine};
 use crate::runs::{card_key, Speed};
+use basalt_common::context::{self, FLOOR_CONTEXT};
 
-/// The shortest context a model is offered at: below it the next KV format is tried, and a model none reaches it with is
-/// not offered as fitting.
-pub const FLOOR_CONTEXT: u64 = 32768;
 /// Plans asked for at a time (the engine runs them one after another; the packs' stubs come in together).
 const AT_ONCE: usize = 3;
 /// Positions of KV each decoded token reads in the estimate: a conversation of typical length, not the context the
@@ -127,7 +125,7 @@ pub fn choose(c: &Candidate, plan: &Value) -> Option<(String, u64)> {
         if supported.as_ref().is_some_and(|s| !s.contains(&kv.as_str())) {
             return None;
         }
-        let context = basalt_common::context::longest(&plan["memory"], kv, c.max_context.min(c.context));
+        let context = context::longest(&plan["memory"], kv, c.max_context.min(c.context));
         (context >= FLOOR_CONTEXT).then(|| (kv.clone(), context))
     })
 }

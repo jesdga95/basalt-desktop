@@ -277,8 +277,8 @@ pub fn answer(plan: &Value) -> Value {
 }
 
 /// An entry that names no context (a model with no recommended setup) is planned at the context it is added to the
-/// config with: the longest that starts with the plan's KV format, at most the model's limit, rounded down to a power
-/// of two (`context::longest`), not the engine's short default. The entry with that context, or None when it names
+/// config with, from the plan's KV format and the model's limit (`context::fitting`: the longest that stays on the
+/// cards, else the longest that starts), not the engine's short default. The entry with that context, or None when it names
 /// one, nothing starts, or the plan is at that context already.
 pub fn at_longest(entry: &Value, answer: &Value) -> Option<Value> {
     if !entry["max-context"].is_null() {
@@ -287,7 +287,7 @@ pub fn at_longest(entry: &Value, answer: &Value) -> Option<Value> {
     let m = &answer["memory"];
     let kv = m["kv"].as_str()?;
     let limit = answer["max_context"].as_u64().filter(|&n| n > 0).unwrap_or(u64::MAX);
-    let ctx = context::longest(m, kv, limit);
+    let ctx = context::fitting(m, kv, limit);
     if ctx == 0 || m["context"].as_u64() == Some(ctx) {
         return None;
     }
