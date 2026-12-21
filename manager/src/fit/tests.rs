@@ -236,23 +236,26 @@ fn gguf(dims: u32) -> Vec<u8> {
 
 #[test]
 fn a_model_with_no_context_is_planned_at_the_one_its_row_shows() {
-    // nothing fits on the cards: the longest context that starts
+    // nothing worth offering stays on the cards: the longest that starts with the plan's KV, at most 256K
     let short = json!({"memory": {"kv": "fp8", "context": 8192, "verdict": "ram",
                        "largest_context": {"fp8": {"starts": 1048576, "fits": 0}, "fp16": {"starts": 524288, "fits": 0}}}});
     let e = at_longest(&json!({"gpu": "0"}), &short).unwrap();
-    assert_eq!(e, json!({"gpu": "0", "max-context": 1048576}), "the row's context, with the plan's KV");
-    assert_eq!(flags(&e), ["--gpu", "0", "--max-context", "1048576"]);
-    assert_eq!(at_longest(&json!({}), &short).unwrap()["max-context"], 1048576);
+    assert_eq!(e, json!({"gpu": "0", "max-context": 262144}), "the row's context, with the plan's KV");
+    assert_eq!(flags(&e), ["--gpu", "0", "--max-context", "262144"]);
+    assert_eq!(at_longest(&json!({}), &short).unwrap()["max-context"], 262144);
+    // the model's limit caps it
+    let mut limited = short.clone();
+    limited["max_context"] = json!(131072);
+    assert_eq!(at_longest(&json!({}), &limited).unwrap()["max-context"], 131072);
     // a context that keeps the model on the cards: that one, not the longer one that puts experts in RAM
-    let fits = json!({"memory": {"kv": "fp16", "context": 8192, "verdict": "fits",
-                      "largest_context": {"fp16": {"starts": 722944, "fits": 325632}, "fp8": {"starts": 1048576, "fits": 589824}}}});
-    assert_eq!(at_longest(&json!({}), &fits).unwrap()["max-context"], 325632, "the plan's KV format's");
+    let odd = json!({"memory": {"kv": "fp16", "context": 8192, "verdict": "fits",
+                     "largest_context": {"fp16": {"starts": 1048576, "fits": 95000}, "fp8": {"starts": 1048576, "fits": 589824}}}});
+    assert_eq!(at_longest(&json!({}), &odd).unwrap()["max-context"], 65536, "the plan's KV format's");
     // the plan at that context: the row's words and the planned context are one number
-    let at = json!({"memory": {"kv": "fp8", "context": 1048576, "largest_context": {"fp8": {"starts": 1048576, "fits": 0}}}});
+    let at =
+        json!({"memory": {"kv": "fp8", "context": 262144, "largest_context": {"fp8": {"starts": 1048576, "fits": 0}}}});
     assert_eq!(at_longest(&e, &at), None, "a context named is kept");
     assert_eq!(at_longest(&json!({}), &at), None, "planned there already");
-    let at_fit = json!({"memory": {"kv": "fp16", "context": 325632, "largest_context": {"fp16": {"starts": 722944, "fits": 325632}}}});
-    assert_eq!(at_longest(&json!({}), &at_fit), None, "planned where it fits already");
     assert_eq!(at_longest(&json!({"max-context": 65536}), &short), None, "a recommended setup's context is kept");
     let none = json!({"memory": {"kv": "fp8", "context": 8192, "largest_context": {"fp8": {"starts": 0, "fits": 0}}}});
     assert_eq!(at_longest(&json!({}), &none), None, "nothing starts: the plan says why");
@@ -554,7 +557,7 @@ fn settings_without_a_context_plan_the_engine_default() {
         let entry = configured(entry);
         assert_eq!(flags(&entry), ["--max-context", "8192"]);
         assert!(
-            at_longest(&entry, &json!({"memory":{"kv":"int8","largest_context":{"int8":{"fits":524288}}}})).is_none()
+            at_longest(&entry, &json!({"memory":{"kv":"int8","largest_context":{"int8":{"starts":524288}}}})).is_none()
         );
     }
     assert_eq!(configured(json!({"max-context":65536}))["max-context"], 65536);
@@ -573,7 +576,7 @@ async fn only_an_engine_confirmed_multi_gpu_plan_replaces_a_rejection() {
         assert_eq!(e["gpu"], "0,2");
         assert_eq!(e["kv"], "int8");
         Ok(json!({"memory":{"verdict":"fits","cards":[{"role":"main"},{"role":"split"}],
-            "context":e["max-context"],"kv":"int8","largest_context":{"int8":{"fits":65536}}}}))
+            "context":e["max-context"],"kv":"int8","largest_context":{"int8":{"fits":65536,"starts":65536}}}}))
     })
     .await
     .unwrap();
@@ -620,11 +623,11 @@ async fn a_failed_context_increase_keeps_the_working_split() {
             }
             assert_eq!(e["gpu-mode"], "split");
             if !e["max-context"].is_null() {
-                assert_eq!(e["max-context"], limit.min(262144));
+                assert_eq!(e["max-context"], if limit == 131072 { 131072 } else { 524288 });
                 return Ok(json!({"memory":{"verdict":"no"}}));
             }
             Ok(json!({"max_context":limit,"memory":{"cards":[{},{}],"verdict":"fits","context":8192,
-                "kv":"fp16","largest_context":{"fp16":{"fits":573440}}}}))
+                "kv":"fp16","largest_context":{"fp16":{"fits":573440,"starts":573440}}}}))
         })
         .await
         .unwrap();
@@ -720,4 +723,81 @@ async fn an_expert_model_on_two_cards_is_planned_peer_and_kept_when_it_holds_mor
         .unwrap();
         assert!(result["entry"]["gpu-mode"].is_null());
     }
+}
+
+/// `choose_plan` with its log dropped.
+async fn choose_plan<Fut: std::future::Future<Output = Result<Value, String>>>(
+    entry: Value,
+    devices: &[String],
+    recommended: bool,
+    measure: impl Fn(Value) -> Fut,
+) -> Result<Value, String> {
+    super::choose_plan(entry, devices, recommended, measure, |_| {}).await
+}
+
+/// The plans of a mixture-of-experts model on two cards: the first one starts with experts in RAM, a longer context
+/// starts too, and peer holds more experts. `fail` names the check that fails and why.
+fn moe_with(fail: Option<(&'static str, &'static str)>) -> impl Fn(Value) -> std::future::Ready<Result<Value, String>> {
+    move |e: Value| {
+        let step = match (e["gpu-mode"].is_null(), e["vram-reserve-mib"].is_null(), e["max-context"].is_null()) {
+            (false, _, _) => "peer",
+            (_, false, _) => "margin",
+            (_, _, false) => "longer",
+            _ => "main",
+        };
+        if let Some((_, why)) = fail.filter(|(at, _)| *at == step) {
+            return std::future::ready(Err(why.into()));
+        }
+        let context = e["max-context"].as_u64().unwrap_or(8192);
+        let cards = if step == "peer" { json!([{}, {}]) } else { json!([card(16000, 15000, 900)]) };
+        std::future::ready(Ok(
+            json!({"memory":{"verdict":"ram","kv":"int8","context":context,"cards":cards,"experts":{"total":1000},
+            "host":{"experts":if step == "peer" { 100 } else { 600 }},
+            "largest_context":{"int8":{"fits":0,"starts":1048576}}}}),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_failed_optional_check_keeps_the_verified_plan() {
+    let devices = ["0".to_owned(), "1".to_owned()];
+    let entry = json!({"gpu":"0"});
+    let why = "the engine gave no plan: error: out of memory";
+    let good = choose_plan(entry.clone(), &devices, false, moe_with(None)).await.unwrap();
+    assert_eq!(good["entry"], json!({"gpu":"0,1","gpu-mode":"peer","max-context":262144}));
+    // peer fails: the single-card plan, at its longer context, and one line says so
+    let lines = std::cell::RefCell::new(Vec::new());
+    let log = |l: &str| lines.borrow_mut().push(l.to_owned());
+    let kept = super::choose_plan(entry.clone(), &devices, false, moe_with(Some(("peer", why))), log).await.unwrap();
+    assert_eq!(lines.borrow().len(), 1);
+    assert!(lines.borrow()[0].contains("--gpu-mode peer") && lines.borrow()[0].ends_with(why));
+    assert_eq!(kept["entry"], json!({"gpu":"0","max-context":262144}));
+    assert_eq!(kept["memory"]["verdict"], "ram");
+    // the longer context fails: the plan at the context that was verified
+    let kept = choose_plan(entry.clone(), &devices[..1], false, moe_with(Some(("longer", why)))).await.unwrap();
+    assert_eq!(kept["entry"], entry);
+    assert_eq!(kept["memory"]["context"], 8192);
+    // the margin of a recommended setup on the edge fails: the setup as it was planned
+    let setup = json!({"gpu":"0","max-context":65536});
+    let kept = choose_plan(setup.clone(), &devices[..1], true, moe_with(Some(("margin", why)))).await.unwrap();
+    assert_eq!(kept["entry"], setup);
+    assert!(kept["reduced"].is_null());
+}
+
+#[tokio::test]
+async fn a_failed_main_plan_or_a_changed_engine_ends_the_answer() {
+    let devices = ["0".to_owned(), "1".to_owned()];
+    let entry = json!({"gpu":"0"});
+    let main = choose_plan(entry.clone(), &devices, false, moe_with(Some(("main", "no pack")))).await;
+    assert_eq!(main.unwrap_err(), "no pack");
+    let old = Cards { pid: Some(1), ..Default::default() };
+    let changed: &'static str = old.check_session(&Cards::default()).unwrap_err().leak();
+    assert_eq!(changed, CHANGED);
+    for step in ["longer", "peer"] {
+        let r = choose_plan(entry.clone(), &devices, false, moe_with(Some((step, changed)))).await;
+        assert_eq!(r.unwrap_err(), changed, "{step}");
+    }
+    let setup = json!({"gpu":"0","max-context":65536});
+    let r = choose_plan(setup, &devices, true, moe_with(Some(("margin", changed)))).await;
+    assert_eq!(r.unwrap_err(), changed);
 }

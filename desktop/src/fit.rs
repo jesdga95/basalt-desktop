@@ -92,6 +92,8 @@ pub struct Plans {
     pub(crate) pending: bool,
     pub(crate) config_ready: bool,
     pub checking: Option<String>,
+    /// Packs being added that wait for their plan, by path.
+    pub(crate) adding: HashSet<String>,
     pub ranked_out: HashSet<String>,
     memory: Option<Memory>,
     /// The last sample taken while no plan ran.
