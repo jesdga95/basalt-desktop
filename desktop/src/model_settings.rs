@@ -2,6 +2,7 @@ use crate::{
     entry::{apply_entry, config},
     state::*,
 };
+use basalt_common::context;
 use serde_json::{Value as V, json};
 
 #[derive(Default)]
@@ -23,6 +24,8 @@ pub struct Editor {
     tested: Vec<ModelFix>,
     learned: bool,
     existing: bool,
+    /// A new entry drafted before its pack had a plan: the first preview sets the context it starts.
+    fill: bool,
 }
 impl Editor {
     pub(crate) fn invalidate_preview(&mut self) {
@@ -90,16 +93,23 @@ impl State {
     pub fn model_fixes(&self) -> Vec<ModelFix> {
         let m = &self.editor.plan["memory"];
         let mut fixes = self.editor.tested.clone();
+        let ctx = number(&m["context"]);
+        let kv = text(&m["kv"]);
+        // an entry with no context runs at the engine's default: offer the longest that starts
+        if self.editor.draft["max-context"].is_null()
+            && matches!(text(&m["verdict"]), "fits" | "ram")
+            && let Some(n) = self.fitted_context()
+            && n as f64 > ctx
+        {
+            fixes.push(ModelFix {
+                label: format!("Use {} context", crate::fit::context(n as f64)),
+                changes: json!({"max-context":n}),
+            });
+        }
         if m["verdict"] == "no" {
-            let ctx = number(&m["context"]);
-            let kv = text(&m["kv"]);
             let limits = &m["largest_context"];
-            let max = number(&limits[kv]["starts"]);
-            if let Some(n) = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
-                .into_iter()
-                .rev()
-                .find(|&n| n as f64 <= max && (n as f64) < ctx)
-            {
+            let n = context::longest(m, kv, (ctx as u64).saturating_sub(1));
+            if n >= crate::fit::DEFAULT_CONTEXT {
                 fixes.push(ModelFix {
                     label: format!("Use {} context", crate::fit::context(n as f64)),
                     changes: json!({"max-context":n}),
@@ -113,6 +123,13 @@ impl State {
         }
         fixes.truncate(3);
         fixes
+    }
+
+    /// The longest context the preview's plan starts with its KV format, at most the model's limit.
+    fn fitted_context(&self) -> Option<u64> {
+        let m = &self.editor.plan["memory"];
+        let limit = self.catalog(&self.editor.id)["maxContext"].as_u64().filter(|&n| n > 0).unwrap_or(context::CEILING);
+        Some(context::longest(m, m["kv"].as_str()?, limit.min(context::CEILING))).filter(|&n| n > 0)
     }
 
     pub fn apply_model_fix(&mut self, changes: &V) {
@@ -262,6 +279,7 @@ impl State {
             id: id.into(),
             pack: p["path"].clone(),
             existing: existing.is_some(),
+            fill: existing.is_none() && self.unplanned(p),
             running: self.server["state"] == "running",
             pool: original["kv-pool"] == "full",
             ple: !original["ple-io"].is_null(),
@@ -400,6 +418,14 @@ impl State {
             s.editor.observe(&plan);
             s.editor.plan = plan;
             s.editor.tested.clear();
+            if std::mem::take(&mut s.editor.fill)
+                && let Some(n) = s.fitted_context()
+                && s.editor.draft["max-context"] != n
+            {
+                s.fields.insert("model-context", n.to_string());
+                s.preview_model();
+                return;
+            }
             s.run_followup(s.followup_plans());
         });
     }
@@ -684,5 +710,68 @@ mod tests {
         s.receive(json!({"id":id,"reply":{"ok":false,"error":"write failed"}}));
         assert_eq!(s.outbox.len(), count);
         assert_eq!(s.error, "write failed");
+    }
+    #[test]
+    fn an_entry_with_no_context_shows_the_default_and_offers_the_longest_that_starts() {
+        let mut s = editor();
+        s.models["catalog"]["models"][0]["maxContext"] = json!(1048576);
+        assert_eq!(s.field("model-context"), "", "the field shows the engine default");
+        assert!(s.editor.draft["max-context"].is_null());
+        reply(
+            &mut s,
+            json!({"memory":{"verdict":"fits","kv":"fp16","context":8192,
+                "largest_context":{"fp16":{"starts":200000,"fits":150000},"int8":{"starts":400000}}}}),
+        );
+        let fixes = s.model_fixes();
+        assert_eq!(fixes.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), ["Use 128K context"]);
+        assert_eq!(fixes[0].changes, json!({"max-context":131072}));
+        // nothing is written until the person saves
+        assert!(!s.outbox.iter().any(|r| r["args"][0] == "PUT"));
+        s.apply_model_fix(&fixes[0].changes);
+        assert_eq!(s.field("model-context"), "131072");
+        assert_eq!(s.outbox.last().unwrap()["args"][2]["entry"]["max-context"], 131072);
+        reply(
+            &mut s,
+            json!({"memory":{"verdict":"fits","kv":"fp16","context":131072,
+            "largest_context":{"fp16":{"starts":200000}}}}),
+        );
+        assert!(s.model_fixes().is_empty(), "an entry that names its context is left as it is");
+        // the model's limit caps it
+        let mut s = editor();
+        reply(
+            &mut s,
+            json!({"memory":{"verdict":"fits","kv":"fp16","context":4096,
+            "largest_context":{"fp16":{"starts":200000}}}}),
+        );
+        assert_eq!(s.model_fixes()[0].changes, json!({"max-context":8192}));
+    }
+    #[test]
+    fn a_new_entry_drafted_before_its_plan_takes_the_context_the_first_preview_starts() {
+        let mut s = State::default();
+        let pack = json!({"model":"demo","path":"/demo"});
+        s.models = json!({"local":[pack],"catalog":{"models":[{"id":"demo","maxContext":1048576}]}});
+        s.config = json!({"text":"{}"});
+        s.open_model("demo");
+        assert_eq!(s.field("model-context"), "8192");
+        reply(
+            &mut s,
+            json!({"memory":{"verdict":"fits","kv":"int8","context":8192,
+            "largest_context":{"int8":{"starts":100000}}}}),
+        );
+        assert_eq!(s.field("model-context"), "65536");
+        assert_eq!(s.outbox.last().unwrap()["args"][2]["entry"]["max-context"], 65536);
+        // once only: the person's own context stays
+        reply(
+            &mut s,
+            json!({"memory":{"verdict":"fits","kv":"int8","context":65536,
+            "largest_context":{"int8":{"starts":100000}}}}),
+        );
+        s.choose_setting("max-context", "16384");
+        reply(
+            &mut s,
+            json!({"memory":{"verdict":"fits","kv":"int8","context":16384,
+            "largest_context":{"int8":{"starts":100000}}}}),
+        );
+        assert_eq!(s.field("model-context"), "16384");
     }
 }

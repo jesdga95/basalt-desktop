@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::api::{ApiError, App};
 use crate::engine::install;
 use crate::models::{self, RemoteFile};
-use basalt_common::fetch;
+use basalt_common::{context, fetch};
 
 /// A `.basalt` pack's header: the magic, the section count at byte 12, then a 128-byte entry per section.
 pub const HEADER: u64 = 65536;
@@ -276,18 +276,19 @@ pub fn answer(plan: &Value) -> Value {
     })
 }
 
-/// An entry that names no context (a model with no recommended setup) is planned at the longest context that keeps the
-/// model on the cards with its KV format, or when none does at the longest that starts: the context its row then shows,
-/// not the engine's short default. The entry with that context, or None when it names one or nothing starts.
+/// An entry that names no context (a model with no recommended setup) is planned at the context it is added to the
+/// config with: the longest that starts with the plan's KV format, at most the model's limit and `context::CEILING`,
+/// rounded down to a power of two (`context::longest`), not the engine's short default. The entry with that context, or
+/// None when it names one, nothing starts, or the plan is at that context already.
 pub fn at_longest(entry: &Value, answer: &Value) -> Option<Value> {
     if !entry["max-context"].is_null() {
         return None;
     }
     let m = &answer["memory"];
     let kv = m["kv"].as_str()?;
-    let longest = &m["largest_context"][kv];
-    let ctx = [&longest["fits"], &longest["starts"]].into_iter().find_map(|n| n.as_u64().filter(|&n| n > 0))?;
-    if m["context"].as_u64() == Some(ctx) {
+    let limit = answer["max_context"].as_u64().filter(|&n| n > 0).map_or(context::CEILING, |n| n.min(context::CEILING));
+    let ctx = context::longest(m, kv, limit);
+    if ctx == 0 || m["context"].as_u64() == Some(ctx) {
         return None;
     }
     let mut e = if entry.is_object() { entry.clone() } else { json!({}) };
@@ -861,18 +862,12 @@ where
     let measure = &measure;
     let candidate = |mut e: Value| async move {
         let mut result = measure(e.clone()).await?;
-        if let Some(mut longer) = at_longest(&e, &result) {
-            // A combined memory estimate can exceed the model limit or overload one card.
-            // Only replace a working plan with another verified plan.
-            let ceiling = result["max_context"].as_u64().filter(|&n| n > 0).unwrap_or(262144).min(262144);
-            let proposed = longer["max-context"].as_u64().unwrap().min(ceiling);
-            longer["max-context"] = json!(proposed);
-            if result["memory"]["context"] != proposed {
-                let checked = measure(longer.clone()).await?;
-                if matches!(checked["memory"]["verdict"].as_str(), Some("fits" | "ram")) {
-                    e = longer;
-                    result = checked;
-                }
+        if let Some(longer) = at_longest(&e, &result) {
+            // A combined memory estimate can overload one card: only a verified plan replaces a working one.
+            let checked = measure(longer.clone()).await?;
+            if matches!(checked["memory"]["verdict"].as_str(), Some("fits" | "ram")) {
+                e = longer;
+                result = checked;
             }
         }
         result["entry"] = e;

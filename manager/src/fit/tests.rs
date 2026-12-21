@@ -236,23 +236,26 @@ fn gguf(dims: u32) -> Vec<u8> {
 
 #[test]
 fn a_model_with_no_context_is_planned_at_the_one_its_row_shows() {
-    // nothing fits on the cards: the longest context that starts
+    // the longest that starts with the plan's KV, at most the ceiling, a power of two
     let short = json!({"memory": {"kv": "fp8", "context": 8192, "verdict": "ram",
                        "largest_context": {"fp8": {"starts": 1048576, "fits": 0}, "fp16": {"starts": 524288, "fits": 0}}}});
     let e = at_longest(&json!({"gpu": "0"}), &short).unwrap();
-    assert_eq!(e, json!({"gpu": "0", "max-context": 1048576}), "the row's context, with the plan's KV");
-    assert_eq!(flags(&e), ["--gpu", "0", "--max-context", "1048576"]);
-    assert_eq!(at_longest(&json!({}), &short).unwrap()["max-context"], 1048576);
-    // a context that keeps the model on the cards: that one, not the longer one that puts experts in RAM
-    let fits = json!({"memory": {"kv": "fp16", "context": 8192, "verdict": "fits",
-                      "largest_context": {"fp16": {"starts": 722944, "fits": 325632}, "fp8": {"starts": 1048576, "fits": 589824}}}});
-    assert_eq!(at_longest(&json!({}), &fits).unwrap()["max-context"], 325632, "the plan's KV format's");
+    assert_eq!(e, json!({"gpu": "0", "max-context": 262144}), "the row's context, with the plan's KV");
+    assert_eq!(flags(&e), ["--gpu", "0", "--max-context", "262144"]);
+    assert_eq!(at_longest(&json!({}), &short).unwrap()["max-context"], 262144);
+    // the model's limit caps it
+    let mut limited = short.clone();
+    limited["max_context"] = json!(131072);
+    assert_eq!(at_longest(&json!({}), &limited).unwrap()["max-context"], 131072);
+    // rounded down to a power of two, from the plan's KV format's starts
+    let odd = json!({"memory": {"kv": "fp16", "context": 8192, "verdict": "fits",
+                     "largest_context": {"fp16": {"starts": 95000, "fits": 40000}, "fp8": {"starts": 1048576}}}});
+    assert_eq!(at_longest(&json!({}), &odd).unwrap()["max-context"], 65536, "the plan's KV format's");
     // the plan at that context: the row's words and the planned context are one number
-    let at = json!({"memory": {"kv": "fp8", "context": 1048576, "largest_context": {"fp8": {"starts": 1048576, "fits": 0}}}});
+    let at =
+        json!({"memory": {"kv": "fp8", "context": 262144, "largest_context": {"fp8": {"starts": 1048576, "fits": 0}}}});
     assert_eq!(at_longest(&e, &at), None, "a context named is kept");
     assert_eq!(at_longest(&json!({}), &at), None, "planned there already");
-    let at_fit = json!({"memory": {"kv": "fp16", "context": 325632, "largest_context": {"fp16": {"starts": 722944, "fits": 325632}}}});
-    assert_eq!(at_longest(&json!({}), &at_fit), None, "planned where it fits already");
     assert_eq!(at_longest(&json!({"max-context": 65536}), &short), None, "a recommended setup's context is kept");
     let none = json!({"memory": {"kv": "fp8", "context": 8192, "largest_context": {"fp8": {"starts": 0, "fits": 0}}}});
     assert_eq!(at_longest(&json!({}), &none), None, "nothing starts: the plan says why");
@@ -554,7 +557,7 @@ fn settings_without_a_context_plan_the_engine_default() {
         let entry = configured(entry);
         assert_eq!(flags(&entry), ["--max-context", "8192"]);
         assert!(
-            at_longest(&entry, &json!({"memory":{"kv":"int8","largest_context":{"int8":{"fits":524288}}}})).is_none()
+            at_longest(&entry, &json!({"memory":{"kv":"int8","largest_context":{"int8":{"starts":524288}}}})).is_none()
         );
     }
     assert_eq!(configured(json!({"max-context":65536}))["max-context"], 65536);
@@ -573,7 +576,7 @@ async fn only_an_engine_confirmed_multi_gpu_plan_replaces_a_rejection() {
         assert_eq!(e["gpu"], "0,2");
         assert_eq!(e["kv"], "int8");
         Ok(json!({"memory":{"verdict":"fits","cards":[{"role":"main"},{"role":"split"}],
-            "context":e["max-context"],"kv":"int8","largest_context":{"int8":{"fits":65536}}}}))
+            "context":e["max-context"],"kv":"int8","largest_context":{"int8":{"starts":65536}}}}))
     })
     .await
     .unwrap();
@@ -624,7 +627,7 @@ async fn a_failed_context_increase_keeps_the_working_split() {
                 return Ok(json!({"memory":{"verdict":"no"}}));
             }
             Ok(json!({"max_context":limit,"memory":{"cards":[{},{}],"verdict":"fits","context":8192,
-                "kv":"fp16","largest_context":{"fp16":{"fits":573440}}}}))
+                "kv":"fp16","largest_context":{"fp16":{"starts":573440}}}}))
         })
         .await
         .unwrap();

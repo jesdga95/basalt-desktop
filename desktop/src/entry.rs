@@ -1,5 +1,6 @@
 // Suggestions are data for the checked config editor. Displaying a reply never applies it.
 use crate::state::{ServerTab, State, text};
+use basalt_common::context::CEILING;
 use serde_json::{Value, json};
 
 fn parse(source: &str) -> Result<Value, String> {
@@ -143,16 +144,48 @@ pub(crate) fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
     Ok(format!("{cfg:#}\n"))
 }
 impl State {
-    /// New entries use the same setup as the measured row. A plan for another file can
-    /// contain that file's custom settings, so only reuse an inventory plan for its own path.
+    /// The plan of the row a pack belongs to, when it is this pack's: a plan of another file of the same model can hold
+    /// that file's own settings.
+    fn pack_plan(&self, file: &Value) -> Option<&Value> {
+        let id = text(&file["model"]);
+        self.plans
+            .answers
+            .get(id)
+            .filter(|p| p["from"] == "stub" || self.local_pack(id).is_some_and(|local| local["path"] == file["path"]))
+    }
+    /// The pack has no plan yet but the Manager can make one: a catalog model's file in its inventory.
+    pub(crate) fn unplanned(&self, file: &Value) -> bool {
+        let id = text(&file["model"]);
+        !id.is_empty()
+            && !self.plans.answers.contains_key(id)
+            && !self.ambiguous_legacy_pack(id)
+            && self.local_pack(id).is_some_and(|local| local["path"] == file["path"])
+    }
+    /// Run `then` once the pack's row has the engine's plan, asking for it first when it has none, so a new entry gets
+    /// the context the plan starts (`new_pack_draft`). A pack the Manager cannot plan goes on at once.
+    pub(crate) fn with_plan(&mut self, file: &Value, then: impl FnOnce(&mut State) + 'static) {
+        if !self.unplanned(file) {
+            return then(self);
+        }
+        let id = text(&file["model"]).to_owned();
+        let body = json!({"model":id,"pack":file["path"]});
+        self.request("manager:request", json!(["POST", "/m/v1/models/fit", body]), move |s, r| {
+            if let Ok(plan) = r
+                && plan["memory"].is_object()
+            {
+                s.plans.answers.insert(id, plan);
+            }
+            then(s);
+        });
+    }
+    /// New entries use the same setup as the measured row: the recommended setup's, else the longest context the
+    /// engine's plan starts (fit.rs `at_longest` in the Manager). Only a pack the Manager cannot plan gets the engine
+    /// default, written out.
     pub(crate) fn new_pack_draft(&self, source: &str, file: &Value) -> Result<String, String> {
         let mut pack = file.clone();
         let id = text(&file["model"]);
         let model = self.catalog(id);
-        let plan =
-            self.plans.answers.get(id).filter(|p| {
-                p["from"] == "stub" || self.local_pack(id).is_some_and(|local| local["path"] == file["path"])
-            });
+        let plan = self.pack_plan(file);
         let measured = plan.filter(|p| matches!(p["memory"]["verdict"].as_str(), Some("fits" | "ram")));
         let setup = crate::state::list(&self.setup.choices["setups"])
             .iter()
@@ -168,8 +201,8 @@ impl State {
             .or_else(|| measured.and_then(|p| p["memory"]["context"].as_u64()))
             .filter(|&n| n >= 1024)
             .unwrap_or(crate::fit::DEFAULT_CONTEXT);
-        let max = model["maxContext"].as_u64().filter(|&n| n >= 1024).unwrap_or(262144);
-        entry.insert("max-context".into(), json!(context.min(max).min(262144)));
+        let max = model["maxContext"].as_u64().filter(|&n| n >= 1024).unwrap_or(CEILING);
+        entry.insert("max-context".into(), json!(context.min(max).min(CEILING)));
         if let Some(explicit) = file["entry"].as_object() {
             entry.extend(explicit.clone());
         }
@@ -182,17 +215,15 @@ impl State {
             self.error = "Could not read the current config. Open Settings to check it.".into();
             return;
         };
-        let draft = match self.new_pack_draft(source, file) {
-            Ok(v) => v,
-            Err(e) => {
-                self.error = e;
-                return;
-            }
-        };
+        if let Err(e) = self.new_pack_draft(source, file) {
+            self.error = e;
+            return;
+        }
         self.modal = None;
-        let path = text(&file["path"]);
-        let entry =
-            |source: &str| config(source).ok()?.get("models")?.as_array()?.iter().find(|v| v["model"] == path).cloned();
+        let path = text(&file["path"]).to_owned();
+        let entry = move |source: &str| {
+            config(source).ok()?.get("models")?.as_array()?.iter().find(|v| v["model"] == path).cloned()
+        };
         let name = text(&file["name"]).to_owned();
         if entry(source).is_some() {
             self.accept_config(cfg.clone());
@@ -200,24 +231,35 @@ impl State {
             self.inventory();
             return;
         }
-        let Some(added) = entry(&draft) else {
-            self.error = "The pack could not be added.".into();
-            return;
-        };
-        let alias = text(&added["alias"]).to_owned();
-        let context = crate::fit::context(crate::state::number(&added["max-context"]));
-        self.call("manager:request", json!(["PUT","/m/v1/config",{"text":draft}]), move |s, _| {
-            s.notice = format!("Added {name} as {alias} with {context} context.");
-            s.config_written(draft);
-            s.refresh_config();
-            s.inventory();
+        let (source, file) = (source.to_owned(), file.clone());
+        self.with_plan(&file.clone(), move |s| {
+            let draft = match s.new_pack_draft(&source, &file) {
+                Ok(v) => v,
+                Err(e) => {
+                    s.error = e;
+                    return;
+                }
+            };
+            let Some(added) = entry(&draft) else {
+                s.error = "The pack could not be added.".into();
+                return;
+            };
+            let alias = text(&added["alias"]).to_owned();
+            let context = crate::fit::context(crate::state::number(&added["max-context"]));
+            s.call("manager:request", json!(["PUT","/m/v1/config",{"text":draft}]), move |s, _| {
+                s.notice = format!("Added {name} as {alias} with {context} context.");
+                s.config_written(draft);
+                s.refresh_config();
+                s.inventory();
+            });
         });
     }
     pub fn add_pack(&mut self, file: &Value) {
-        match self.new_pack_draft(text(&self.config["text"]), file) {
-            Ok(draft) => self.edit_config(draft),
-            Err(e) => self.error = e,
-        }
+        let pack = file.clone();
+        self.with_plan(file, move |s| match s.new_pack_draft(text(&s.config["text"]), &pack) {
+            Ok(draft) => s.edit_config(draft),
+            Err(e) => s.error = e,
+        });
     }
     pub fn review(&mut self, suggestion: &Suggestion) {
         let draft = match suggestion {
