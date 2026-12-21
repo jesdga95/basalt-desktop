@@ -819,8 +819,8 @@ async fn a_model_with_versions_is_set_up_with_the_picked_one() {
     assert_eq!(asked, sizes.map(|(f, _)| f), "the plan judges each version, not its file's size");
 }
 
-/// With two cards a version is weighed across them, as the Models list plans its row: the version that fits both cards
-/// whole is the setup's, though on the main card alone a smaller one would keep less in RAM.
+/// With two cards a version is weighed across them, as the Models list plans its row: of the native ones that fit both
+/// cards whole the largest is the setup's, though on the main card alone the smaller one keeps less in RAM.
 #[tokio::test]
 async fn versions_are_weighed_across_the_cards() {
     let cat = &json!({"models": [{"id": "Qwen3.8-Flash-Next", "name": "Qwen3.8 Flash-Next", "type": "moe",
@@ -855,6 +855,6 @@ async fn versions_are_weighed_across_the_cards() {
     let main = json!({"gpu": "0", "kv": "fp8", "max-context": 262144});
     let two: &[(u64, &str)] = &[(97887, "12.0"), (97887, "12.0")];
     assert_eq!(pick(two).await, ("FN-NVFP4-DQ8.basalt".into(), main.clone()));
-    // one card holds the 1-bit whole, which is the better tier there
-    assert_eq!(pick(&two[..1]).await, ("FN-UD-IQ1_S.basalt".into(), main));
+    // one card holds the 1-bit version whole, and the native ones in RAM still go before it
+    assert_eq!(pick(&two[..1]).await, ("FN-NVFP4-DQ6_K.basalt".into(), main));
 }

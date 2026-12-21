@@ -157,7 +157,7 @@ pub(super) fn experts_line(plan: &V) -> Option<String> {
     let at = packs::placement(plan);
     let gb = |n: u64| if n < 1_000_000_000 { "<1 GB".to_owned() } else { format!("{:.0} GB", n as f64 / 1e9) };
     let mut parts = Vec::new();
-    if tier != packs::Tier::Cards && at.held > 0 {
+    if tier >= packs::Tier::Ram && at.held > 0 {
         parts.push(format!("{} in RAM", gb(at.held)));
     }
     if tier == packs::Tier::Ssd {

@@ -214,7 +214,7 @@ pub fn compatible(m: &Machine) -> impl Iterator<Item = &Gpu> {
 /// The tier a plan puts a model in: the engine's own verdict, with the RAM it needs there (`packs::fit`).
 fn tier(plan: &Value) -> &'static str {
     match packs::fit(plan).map(|f| f.tier) {
-        Some(packs::Tier::Cards) => "vram",
+        Some(packs::Tier::Card | packs::Tier::Across) => "vram",
         Some(packs::Tier::Ram) => "ram",
         _ => "no",
     }
@@ -361,7 +361,7 @@ where
                 let Some((kv, p)) = settle(&c, main, file, plan).await else { continue };
                 let mut fit = kv.as_ref().and_then(|_| packs::fit(&p.plan));
                 if let Some((kv, context)) = kv.as_ref().filter(|_| files.len() > 1 && devices.len() > 1) {
-                    if fit.is_some_and(|f| f.tier != packs::Tier::Cards) {
+                    if fit.is_some_and(|f| f.tier != packs::Tier::Card) {
                         let entry = json!({"gpu": devices[0], "kv": kv, "max-context": context});
                         let ask = |e| {
                             let answer = plan(c.clone(), file.clone(), e);

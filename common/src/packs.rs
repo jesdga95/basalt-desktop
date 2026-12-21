@@ -124,11 +124,12 @@ pub fn quant_of(file: &str) -> String {
     }
 }
 
-/// Where the engine's plan of a version puts it, best first: every weight on the cards (one or across several), the
-/// routed experts they do not hold in RAM, or some of those read from the SSD.
+/// Where the engine's plan of a version puts it, best first: whole on one card, whole across several, the routed experts
+/// they do not hold in RAM, or some of those read from the SSD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
-    Cards,
+    Card,
+    Across,
     Ram,
     Ssd,
 }
@@ -190,6 +191,26 @@ pub fn ram_need(plan: &Value) -> u64 {
     }
 }
 
+/// A plan that fits needs more than one card: another card runs layers, or holds experts the main one does not. A peer
+/// that only holds copies of what the main card has is not needed.
+fn across(plan: &Value) -> bool {
+    let memory = &plan["memory"];
+    let cards = memory["cards"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let n = |v: &Value| v.as_u64().unwrap_or(0);
+    let main = cards.iter().position(|c| c["role"] == "main").unwrap_or(0);
+    let holds_all = cards.get(main).is_some_and(|c| {
+        let kept = c["experts"]["full"].as_u64().unwrap_or(n(&c["experts"]["count"]));
+        n(&memory["experts"]["total"]) > 0 && kept >= n(&memory["experts"]["total"])
+    });
+    cards.iter().enumerate().filter(|(i, _)| *i != main).any(|(_, c)| {
+        if c["role"] == "peer" {
+            !holds_all && n(&c["experts"]["count"]) > 0
+        } else {
+            n(&c["used"]) > 0
+        }
+    })
+}
+
 /// The fit a plan (`POST /m/v1/models/fit`, or the engine's `--gpu-plan` answer) gives; None when it does not start: the
 /// engine's verdict is "no", it reports an error, or a plan that leaves no expert off the cards needs more RAM than is
 /// free. A version reads from the SSD when more than 1% of its experts off the cards spill.
@@ -198,7 +219,7 @@ pub fn fit(plan: &Value) -> Option<Fit> {
         return None;
     }
     match plan["memory"]["verdict"].as_str()? {
-        "fits" => Some(Fit { tier: Tier::Cards, off_cards: 0 }),
+        "fits" => Some(Fit { tier: if across(plan) { Tier::Across } else { Tier::Card }, off_cards: 0 }),
         "ram" => {
             let off_cards = off_cards(plan);
             let host = &plan["memory"]["host"];
@@ -226,23 +247,24 @@ pub struct Version<'a> {
     pub fit: Option<Fit>,
 }
 
-/// The version to recommend. The best tier any version reaches comes first. Inside it a native format goes before the
-/// others: on the cards the largest native one, in RAM the native one that keeps the least there; with no native one, the
-/// largest that stays in the tier. When the best tier reads from the SSD, the smallest, native or not. None when no
-/// version starts.
+/// The version to recommend. When a native format starts without reading experts from the SSD, only the native ones that
+/// do are weighed, else every version that starts. The best placement among them comes first (`Tier`). Inside it: on the
+/// cards the largest; in RAM the native one that keeps the least there, or with no native one the largest; from the SSD
+/// the smallest. None when no version starts.
 pub fn recommend(versions: &[Version]) -> Option<usize> {
-    let tier = versions.iter().filter_map(|v| v.fit).map(|f| f.tier).min()?;
-    versions
-        .iter()
-        .enumerate()
-        .filter_map(|(i, v)| v.fit.filter(|f| f.tier == tier).map(|f| (i, f, v)))
+    let starts = || versions.iter().enumerate().filter_map(|(i, v)| Some((i, v.fit?, v)));
+    let good = |f: Fit, v: &Version| native(v.file) && f.tier < Tier::Ssd;
+    let only_native = starts().any(|(_, f, v)| good(f, v));
+    starts()
+        .filter(|(_, f, v)| !only_native || good(*f, v))
         .min_by_key(|(_, f, v)| {
             let largest = u64::MAX - v.size;
-            match (tier, native(v.file)) {
-                (Tier::Ssd, _) => (false, v.size, 0),
-                (Tier::Ram, true) => (false, f.off_cards, largest),
-                (_, native) => (!native, largest, 0),
-            }
+            let inside = match f.tier {
+                Tier::Ssd => (v.size, 0),
+                Tier::Ram if only_native => (f.off_cards, largest),
+                _ => (largest, 0),
+            };
+            (f.tier, inside)
         })
         .map(|(i, _, _)| i)
 }
@@ -380,7 +402,7 @@ mod tests {
 
     #[test]
     fn fits_from_the_engine_plan() {
-        assert_eq!(fit(&plan("fits", 10, 5, 0, 0)), Some(Fit { tier: Tier::Cards, off_cards: 0 }));
+        assert_eq!(fit(&plan("fits", 10, 5, 0, 0)), Some(Fit { tier: Tier::Card, off_cards: 0 }));
         assert_eq!(fit(&plan("ram", 10, 5, 4, 4)), Some(Fit { tier: Tier::Ram, off_cards: 20 }));
         // experts past what RAM holds are read from the SSD: they count off the cards too
         assert_eq!(fit(&plan("ram", 10, 5, 8, 3)), Some(Fit { tier: Tier::Ssd, off_cards: 40 }));
@@ -506,11 +528,29 @@ mod tests {
         assert_eq!(picked(&plans), "NVFP4-DQ6_K");
     }
 
-    /// The rule puts the best tier first: once the two cards hold every expert of a 1-bit version, it goes before the
-    /// native ones in RAM.
+    /// Jay's box: a 1-bit version whole on the two cards does not go before NVIDIA's in RAM.
     #[test]
-    fn a_version_whole_on_the_cards_goes_before_a_native_one_in_ram() {
-        assert_eq!(picked(&flash_next_on_two_cards(35.)), "UD-IQ1_M");
+    fn flash_next_is_an_nvidia_version_however_much_the_cards_hold() {
+        for on_cards in [28., 33.5, 35., 45.] {
+            assert_eq!(picked(&flash_next_on_two_cards(on_cards)), "NVFP4-DQ6_K", "{on_cards} GB on the cards");
+        }
+    }
+
+    #[test]
+    fn one_card_or_several_comes_from_the_plan() {
+        let tier = |cards: Value| {
+            let plan = json!({"error": "", "memory": {"verdict": "fits", "experts": {"total": 100}, "cards": cards}});
+            fit(&plan).unwrap().tier
+        };
+        let card = |role: &str, experts: u64, used: u64| json!({"role": role, "used": used, "experts": {"count": experts, "full": experts}});
+        assert_eq!(tier(json!([card("main", 100, 9)])), Tier::Card);
+        assert_eq!(tier(json!([card("main", 60, 9), card("peer", 40, 9)])), Tier::Across);
+        assert_eq!(tier(json!([card("main", 100, 9), card("peer", 30, 9)])), Tier::Card, "the peer holds copies only");
+        assert_eq!(tier(json!([card("main", 50, 9), card("split", 50, 9)])), Tier::Across);
+        assert_eq!(tier(json!([card("main", 100, 9), card("split", 0, 0)])), Tier::Card, "an unused card");
+        // experts the context pushes off the main card once it is full are the peer's
+        let grown = json!({"role": "main", "used": 9, "experts": {"count": 100, "full": 80}});
+        assert_eq!(tier(json!([grown, card("peer", 30, 9)])), Tier::Across);
     }
 
     /// The two ways the engine counts experts in RAM: a copy of all of them (qwen4exp), or only the ones RAM holds
@@ -591,16 +631,20 @@ mod tests {
         } else {
             "ram"
         };
-        plan(verdict, all, 1, off, off.min(unit(ram - 8.)))
+        let mut plan = plan(verdict, all, 1, off, off.min(unit(ram - 8.)));
+        let main = all.min(unit((used[0] - base).max(0.)));
+        let card = |role: &str, n: u64| json!({"role": role, "used": 1, "experts": {"count": n, "full": n}});
+        plan["memory"]["cards"] = json!([card("main", main), card("peer", all - off - main)]);
+        plan
     }
 
     #[test]
     fn the_pick_on_the_prototypes_machines() {
         // Jay's rule, 2026-12-21
         let expected = [
-            ["NVFP4-DQ6_K", "UD-IQ1_S", "UD-IQ1_M", "NVFP4-DQ8"],
-            ["NVFP4", "NVFP4", "MXFP8", "MXFP8"],
-            ["UD-IQ1_M", "", "UD-IQ1_M", "UD-IQ2_XXS"],
+            ["NVFP4-DQ6_K", "UD-IQ1_S", "NVFP4-DQ6_K", "NVFP4-DQ8"],
+            ["NVFP4", "NVFP4", "NVFP4", "MXFP8"],
+            ["UD-IQ1_M", "", "UD-IQ1_M", "NVFP4"],
         ];
         for ((prefix, gpus, packs), want) in MODELS.iter().zip(expected) {
             for ((machine, cards, ram), want) in MACHINES.iter().zip(want) {
@@ -621,23 +665,28 @@ mod tests {
     }
 
     #[test]
-    fn the_rule_inside_each_tier() {
+    fn the_rule_inside_each_placement() {
         let at = |tier, off_cards| Some(Fit { tier, off_cards });
         let v = |file, size, fit| Version { file, size, fit };
         let picked = |list: &[Version]| recommend(list).map(|i| list[i].file.to_owned());
-        let (cards, ram, ssd) = (at(Tier::Cards, 0), |n| at(Tier::Ram, n), |n| at(Tier::Ssd, n));
+        let (card, across) = (at(Tier::Card, 0), at(Tier::Across, 0));
+        let (ram, ssd) = (|n| at(Tier::Ram, n), |n| at(Tier::Ssd, n));
         let is = |list: &[Version], file: &str| assert_eq!(picked(list).as_deref(), Some(file));
-        // on the cards: the largest native one, before a larger other one
-        is(&[v("m-Q8_0", 30, cards), v("m-NVFP4", 10, cards), v("m-MXFP8", 20, cards)], "m-MXFP8");
-        is(&[v("m-UD-IQ1_S", 5, cards), v("m-Q8_0", 30, cards)], "m-Q8_0");
-        // in RAM: the native one that keeps the least there; with none, the largest
+        // on one card: the largest native one, before a larger other one
+        is(&[v("m-Q8_0", 30, card), v("m-NVFP4", 10, card), v("m-MXFP8", 20, card)], "m-MXFP8");
+        // one card before several, and several before RAM
+        is(&[v("m-NVFP4", 10, card), v("m-MXFP8", 20, across)], "m-NVFP4");
+        is(&[v("m-NVFP4", 10, ram(2)), v("m-MXFP8", 20, across)], "m-MXFP8");
+        // in RAM: the native one that keeps the least there
         is(&[v("m-MXFP8", 20, ram(9)), v("m-UD-IQ1_S", 5, ram(1)), v("m-NVFP4", 10, ram(5))], "m-NVFP4");
+        // a native one that reads nothing from the SSD goes before any other, wherever that one is
+        is(&[v("m-NVFP4", 10, ram(5)), v("m-UD-IQ1_S", 5, card)], "m-NVFP4");
+        // with none, every version is weighed: the largest on the cards or in RAM
+        is(&[v("m-UD-IQ1_S", 5, card), v("m-Q8_0", 30, card), v("m-NVFP4", 10, ssd(5))], "m-Q8_0");
         is(&[v("m-UD-IQ1_S", 5, ram(1)), v("m-UD-IQ2_XS", 8, ram(4)), v("m-Q8_0", 30, ssd(20))], "m-UD-IQ2_XS");
-        // a better tier beats a native format in a worse one
-        is(&[v("m-NVFP4", 10, ram(5)), v("m-UD-IQ1_S", 5, cards)], "m-UD-IQ1_S");
         // from the SSD: the smallest, native or not
         is(&[v("m-NVFP4", 10, ssd(5)), v("m-UD-IQ1_S", 5, ssd(3)), v("m-Q8_0", 30, None)], "m-UD-IQ1_S");
         assert_eq!(picked(&[v("m-NVFP4", 10, None)]), None);
-        assert_eq!(smallest(&[v("m-NVFP4", 10, None), v("m-UD-IQ1_S", 8, cards)]), Some(1));
+        assert_eq!(smallest(&[v("m-NVFP4", 10, None), v("m-UD-IQ1_S", 8, card)]), Some(1));
     }
 }
