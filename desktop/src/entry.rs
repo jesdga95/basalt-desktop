@@ -152,11 +152,12 @@ impl State {
             .get(id)
             .filter(|p| p["from"] == "stub" || self.local_pack(id).is_some_and(|local| local["path"] == file["path"]))
     }
-    /// The pack has no plan yet but the Manager can make one: a catalog model's file in its inventory.
+    /// The pack has no plan, or its last one failed, but the Manager can make one: a catalog model's file in its
+    /// inventory.
     pub(crate) fn unplanned(&self, file: &Value) -> bool {
         let id = text(&file["model"]);
         !id.is_empty()
-            && !self.plans.answers.contains_key(id)
+            && !self.plans.answers.get(id).is_some_and(|a| a["memory"].is_object() || !a["update"].is_null())
             && !self.ambiguous_legacy_pack(id)
             && self.local_pack(id).is_some_and(|local| local["path"] == file["path"])
     }
@@ -420,6 +421,16 @@ mod tests {
             json!({"engine":{"port":2},"models":[{"alias":"new","model":"/m/New.basalt"},
                 {"alias":"gemma","model":"/m/Gemma.basalt","max-context":65536}]})
         );
+    }
+    #[test]
+    fn a_pack_whose_row_failed_to_plan_is_planned_again_before_it_is_added() {
+        let (mut s, pack) = unplanned_pack();
+        s.plans.answers.insert("gemma".into(), json!({"error":"timed out"}));
+        s.register_pack(&json!({"text":r#"{"models":[]}"#}), &pack);
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 0);
+        planned(&mut s);
+        let put = s.outbox.iter().find(|q| q["args"][0] == "PUT").unwrap();
+        assert_eq!(parse(text(&put["args"][2]["text"])).unwrap()["models"][0]["max-context"], 65536);
     }
     #[test]
     fn a_pack_added_elsewhere_while_its_plan_runs_is_not_added_again() {
