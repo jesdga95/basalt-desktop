@@ -1,0 +1,316 @@
+//! The version picker: a model's versions with their fit on this machine, size, and Recommended / Installed / In use,
+//! one button that downloads the selected version or makes it the model's. The approved design is
+//! ~/agent/brand/prototypes/proto-quantpicker.
+use super::{model_list::fit_description, panels::file_size, settings_view::model_disk, shell::*, *};
+use basalt_desktop::{
+    fit::restart_warning,
+    versions::{Action, label as version_label},
+};
+
+const INK: u32 = 0xe9eaec;
+const DIM: u32 = 0x74777e;
+const ICON: u32 = 0x5f6268;
+const CARD2: u32 = 0x1e1f23;
+
+/// A plan in the Models list's words, and the RAM a plan with experts in RAM keeps there.
+fn fit_words(plan: &V) -> (String, u32, Option<String>) {
+    let (word, title, color) = fit_description(plan);
+    let word = match color {
+        GREEN if title.starts_with("Fits across ") => "Across GPUs".to_owned(),
+        GREEN => "Fits on GPU".to_owned(),
+        WARN if restart_warning(plan).is_none() => "Experts in RAM".to_owned(),
+        RED => "Too large".to_owned(),
+        _ => word,
+    };
+    let ram = basalt_common::packs::ram_experts(plan) as f64;
+    let sub = (plan["memory"]["verdict"] == "ram" && ram > 0.).then(|| format!("{:.0} GB in RAM", ram / 1e9));
+    (word, color, sub)
+}
+
+/// The machine the versions are planned on: its cards, their memory, the RAM and the models folder's free space.
+fn machine_line(s: &State) -> String {
+    let gpus = list(&s.hardware["gpus"]);
+    let names: Vec<&str> =
+        gpus.iter().map(|g| text(&g["name"]).trim_start_matches("NVIDIA ").trim_start_matches("GeForce ")).collect();
+    let cards = match names.as_slice() {
+        [] => String::new(),
+        [one, rest @ ..] if rest.iter().all(|n| n == one) && !rest.is_empty() => format!("{}× {one}", names.len()),
+        _ => names.join(" + "),
+    };
+    let gib = |mib: f64| format!("{:.0} GB", mib / 1024.);
+    let vram: f64 = gpus.iter().map(|g| number(&g["vram_mib"])).sum();
+    let mut parts = vec![cards];
+    if vram > 0. {
+        parts.push(format!("{} VRAM", gib(vram)));
+    }
+    if let Some(ram) = s.hardware["ram_total_mib"].as_f64() {
+        parts.push(format!("{} RAM", gib(ram)));
+    }
+    if let Some(free) = free_bytes(s) {
+        parts.push(format!("{} free", file_size(free)));
+    }
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+fn free_bytes(s: &State) -> Option<f64> {
+    model_disk(s)["free_mib"].as_f64().map(|n| n * 1048576.)
+}
+
+fn button(symbol: Option<&'static str>, title: String, enabled: bool) -> Div {
+    let ink = if enabled { 0x111111 } else { DIM };
+    row()
+        .flex_none()
+        .h(px(38.))
+        .px(px(18.))
+        .gap(px(8.))
+        .rounded(px(8.))
+        .bg(rgb(if enabled { ACCENT } else { CARD2 }))
+        .when(enabled, |d| d.hover(|d| d.bg(rgb(0xff8a52))))
+        .when_some(symbol, |d, symbol| d.child(icon(symbol).size(px(16.)).text_color(rgb(ink))))
+        .child(label(title, 14., ink).font_family("BasaltMedium"))
+}
+
+impl Desktop {
+    pub(super) fn version_picker(&self, window: &Window, cx: &Cx) -> Div {
+        let s = &self.s;
+        let id = s.versions.model.clone();
+        let name = s.catalog(&id)["name"].as_str().unwrap_or(&id).to_owned();
+        let rows = s.version_rows();
+        let all: Vec<&str> = rows.iter().map(|r| r.file.as_str()).collect();
+        let recommended = s.recommended_version();
+        let head = row()
+            .flex_none()
+            .items_start()
+            .gap(px(12.))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(label(name, 19., INK).line_height(px(24.7)).font_family("BasaltSemibold"))
+                    .child(
+                        row()
+                            .mt(px(4.))
+                            .gap(px(7.))
+                            .child(icon("server").size(px(14.)).text_color(rgb(ICON)))
+                            .child(label(machine_line(s), 13., SOFT).truncate()),
+                    ),
+            )
+            .child(icon_button(cx, "versions-close", "x", "Close", |s| s.close_versions()).mt(px(-4.)).mr(px(-6.)));
+        let columns = row()
+            .flex_none()
+            .mt(px(18.))
+            .mb(px(4.))
+            .px(px(12.))
+            .gap(px(14.))
+            .child(div().w(px(20.)).flex_none())
+            .child(label("Version", 12.5, DIM).flex_1())
+            .child(label("Fit", 12.5, DIM).w(px(170.)).flex_none())
+            .child(label("Size", 12.5, DIM).w(px(70.)).flex_none().text_right());
+        let first_open = rows.iter().position(|r| r.answer.is_none());
+        let mut list = scroll("versions-list")
+            .flex_initial()
+            .min_h_0()
+            .gap(px(2.))
+            .mx(px(-6.))
+            .px(px(6.))
+            .measure("versions-list", cx);
+        if s.versions.files.is_null() && s.error.is_empty() {
+            list = list.child(
+                row()
+                    .gap(px(10.))
+                    .py(px(14.))
+                    .px(px(12.))
+                    .child(steps::small_spinner(self.started.elapsed().as_secs_f32()))
+                    .child(label("Reading the versions…", 14., SOFT)),
+            );
+        }
+        for (i, r) in rows.iter().enumerate() {
+            let on = r.file == s.versions.chosen;
+            let (title, hint) = version_label(&r.file, &all);
+            let mut tags = Vec::new();
+            if r.downloading {
+                tags.push(("Downloading", SOFT));
+            } else if r.in_use {
+                tags.push(("In use", GREEN));
+            } else if r.local.is_some() {
+                tags.push(("Installed", GREEN));
+            }
+            if recommended.as_deref() == Some(r.file.as_str()) {
+                tags.push(("Recommended", ACCENT));
+            }
+            let fit = match r.answer {
+                Some(plan) => {
+                    let (word, color, sub) = fit_words(plan);
+                    col()
+                        .gap(px(1.))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(steps::status_hexagon(color))
+                                .child(label(word, 13., SOFT).line_height(px(19.5))),
+                        )
+                        .when_some(sub, |d, sub| d.child(label(sub, 12., DIM).line_height(px(16.))))
+                }
+                None if first_open == Some(i) => col().child(
+                    row()
+                        .gap(px(8.))
+                        .child(steps::pulsing_hexagon(WARN, 10., 11.))
+                        .child(label("Measuring…", 13., SOFT).line_height(px(19.5))),
+                ),
+                None => col().child(label("Queued", 13., DIM).line_height(px(19.5))),
+            };
+            let file = r.file.clone();
+            let line = row()
+                .w_full()
+                .px(px(12.))
+                .py(px(7.))
+                .gap(px(14.))
+                .rounded(px(8.))
+                .when(on, |d| d.bg(rgb(CARD2)))
+                .when(!on, |d| d.hover(|d| d.bg(rgb(0x1c1d21))))
+                .child(
+                    row()
+                        .w(px(20.))
+                        .flex_none()
+                        .justify_center()
+                        .when(on, |d| d.child(icon("check").size(px(17.)).text_color(rgb(ACCENT)))),
+                )
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            row()
+                                .gap(px(10.))
+                                .child(label(title, 15., INK).font_family("BasaltMedium").line_height(px(22.)))
+                                .children(tags.into_iter().map(|(t, c)| label(t, 12.5, c))),
+                        )
+                        .when(!hint.is_empty(), |d| d.child(label(hint, 13., SOFT).line_height(px(19.)).truncate())),
+                )
+                .child(fit.w(px(170.)).flex_none())
+                .child(label(file_size(r.size), 14., SOFT).w(px(70.)).flex_none().text_right());
+            let line = line.measure(format!("version-{i}"), cx);
+            list = list.child(action(cx, ("version", i), line, move |s| s.choose_version(&file)));
+        }
+        let free = free_bytes(s);
+        let button = |symbol, title, enabled| button(symbol, title, enabled).measure("version-button", cx);
+        let footer = match s.version_action(free) {
+            Action::Download(n) => {
+                action(cx, "version-act", button(Some("down"), format!("Download {}", file_size(n)), true), move |s| {
+                    s.act_on_version(free)
+                })
+                .into_any_element()
+            }
+            Action::Use => action(cx, "version-act", button(Some("use"), "Use this version".into(), true), move |s| {
+                s.act_on_version(free)
+            })
+            .into_any_element(),
+            Action::InUse => button(None, "In use".into(), false).into_any_element(),
+            Action::Downloading => button(None, "Downloading".into(), false).into_any_element(),
+            Action::TooLarge => button(None, "Too large".into(), false).into_any_element(),
+            Action::NeedsFree(n) => button(None, format!("Needs {} free", file_size(n)), false).into_any_element(),
+            Action::Wait => div().into_any_element(),
+        };
+        let card = dialog_frame(720.)
+            .px(px(24.))
+            .pt(px(22.))
+            .pb(px(20.))
+            .max_h(window.viewport_size().height * 0.94)
+            .measure("versions-dialog", cx)
+            .on_mouse_down_out(cx.listener(|ui, _, w, cx| {
+                ui.s.close_versions();
+                ui.sync(w, cx)
+            }))
+            .child(head)
+            .child(columns)
+            .child(list)
+            .when(!s.error.is_empty(), |d| d.child(label(s.error.clone(), 14., RED).mt(px(10.))))
+            .child(row().flex_none().justify_end().mt(px(16.)).child(footer));
+        dialog_layer(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Page, json, window_tests::window};
+    use gpui::{TestAppContext, px, size};
+
+    const QUANTS: [(&str, u64); 11] = [
+        ("UD-IQ1_S", 70),
+        ("UD-IQ1_M", 72),
+        ("UD-IQ2_XS", 80),
+        ("UD-IQ3_XXS", 88),
+        ("UD-IQ4_XS", 98),
+        ("UD-Q4_K_XL", 115),
+        ("NVFP4-DQ6_K", 132),
+        ("NVFP4-DQ8", 132),
+        ("UD-Q5_K_XL", 162),
+        ("UD-Q6_K_XL", 173),
+        ("Q8_0", 192),
+    ];
+
+    #[gpui::test]
+    fn the_picker_lists_every_version_inside_the_window_and_downloads_the_chosen_one(cx: &mut TestAppContext) {
+        let (view, win) = window(cx, Page::Models);
+        let files: Vec<String> = QUANTS.iter().map(|(q, _)| format!("Qwen3.8-FN-{q}.basalt")).collect();
+        for (width, height) in [(1280., 800.), (1000., 680.)] {
+            win.simulate_resize(size(px(width), px(height)));
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    let s = &mut ui.s;
+                    s.hardware =
+                        json!({"gpus":[{"name":"NVIDIA GeForce RTX 5090","vram_mib":32607}],"ram_total_mib":65536});
+                    s.models = json!({"catalog":{"models":[{"id":"Qwen3.8-Flash-Next","name":"Qwen3.8 Flash-Next",
+                        "repo":"o/fn","packs":files}]},"local":[]});
+                    s.versions.model = "Qwen3.8-Flash-Next".into();
+                    s.versions.files = json!(
+                        QUANTS
+                            .iter()
+                            .zip(&files)
+                            .map(|((_, gb), f)| json!({"file":f,"size":gb * 1_000_000_000}))
+                            .collect::<Vec<_>>()
+                    );
+                    s.versions.chosen = files[2].clone();
+                    for ((_, gb), f) in QUANTS.iter().zip(&files) {
+                        let off = (gb - 30) * 10;
+                        let plan = if *gb > 90 {
+                            json!({"error":"","memory":{"verdict":"no","cards":[{"role":"main"}]}})
+                        } else {
+                            json!({"error":"","memory":{"verdict":"ram","cards":[{"role":"main"}],
+                                "experts":{"total":gb * 10,"bytes":gb * 1_000_000_000},
+                                "host":{"experts":off,"expert_bytes":off * 100_000_000,"total":0,"available":1}}})
+                        };
+                        s.versions.answers.insert(f.clone(), plan);
+                    }
+                    s.modal = Some(basalt_desktop::versions::MODAL.into());
+                    ui.sync(w, cx);
+                })
+            });
+            win.run_until_parked();
+            let card = win.debug_bounds("versions-dialog").expect("the dialog");
+            let button = win.debug_bounds("version-button").expect("the button");
+            let first = win.debug_bounds("version-0").expect("the first version");
+            assert!(card.top() >= px(0.) && card.bottom() <= px(height), "{width}: the dialog fits the window");
+            assert_eq!(card.size.width, px(720.), "{width}");
+            assert_eq!(card.right() - button.right(), px(24.), "{width}: the button sits at the card's padding");
+            assert_eq!(first.left() - card.left(), px(24.), "{width}: rows align with the header");
+            assert!(button.bottom() <= card.bottom() - px(19.), "{width}: the button stays visible");
+            // the list scrolls inside the card: it never pushes the button out
+            let list = win.debug_bounds("versions-list").expect("the list");
+            assert!(list.bottom() <= button.top() - px(16.), "{width}");
+            let third = win.debug_bounds("version-3").expect("a version").center();
+            win.simulate_click(third, Default::default());
+            win.run_until_parked();
+            win.update(|_, app| assert_eq!(view.read(app).s.versions.chosen, files[3], "{width}"));
+        }
+        win.update(|_, app| view.update(app, |ui, _| ui.s.outbox.clear()));
+        let button = win.debug_bounds("version-button").expect("the button").center();
+        win.simulate_click(button, Default::default());
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert!(s.modal.is_none(), "the download closes the picker");
+            assert_eq!(s.outbox[0]["args"], json!(["GET", "/m/v1/models/files?repo=o%2Ffn"]));
+        });
+    }
+}

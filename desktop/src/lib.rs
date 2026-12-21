@@ -34,6 +34,7 @@ pub mod tree;
 pub mod uninstall;
 pub mod updates;
 pub mod use_model;
+pub mod versions;
 #[cfg(target_os = "macos")]
 pub mod web_preview;
 

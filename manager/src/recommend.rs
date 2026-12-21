@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use crate::hw::{Gpu, Machine};
 use crate::runs::{card_key, Speed};
 use basalt_common::context::{self, FLOOR_CONTEXT};
+use basalt_common::packs;
 
 /// Plans asked for at a time (the engine runs them one after another; the packs' stubs come in together).
 const AT_ONCE: usize = 3;
@@ -44,6 +45,8 @@ pub struct Setup {
     pub fit: String,
     /// The fit in plain words, with the numbers behind it.
     pub fit_note: String,
+    /// The version of the model this setup starts: its pack's file name (`packs::recommend` chose it).
+    pub file: String,
     /// The pack's size, and the card memory and RAM the setup needs, in GiB (from the plan).
     pub pack_gib: f64,
     pub vram_gib: u64,
@@ -136,20 +139,7 @@ fn ask(c: &Candidate, main: &Gpu) -> Value {
            "max-context": c.max_context.min(c.context)})
 }
 
-/// The quant of a pack as the community runs name it, from its file name.
-pub fn quant_of(file: &str) -> String {
-    let stem = file.strip_suffix(".basalt").unwrap_or(file).to_uppercase();
-    for q in ["NVFP4", "MXFP8", "MXFP4"] {
-        if stem.split('-').any(|t| t == q) {
-            return q.into();
-        }
-    }
-    match stem.rsplit('-').next() {
-        Some("F8") => "FP8".into(),
-        Some(t) => t.into(),
-        None => String::new(),
-    }
-}
+pub use basalt_common::packs::quant_of;
 
 /// The peak memory bandwidth of a card in GB/s from its name and highest memory clock in MHz (as NVML reports it, half
 /// the data rate: GB/s is the clock times the bus width in bits over 4,000), the formula the engine uses. The bus width
@@ -221,17 +211,13 @@ pub fn compatible(m: &Machine) -> impl Iterator<Item = &Gpu> {
     m.gpus.iter().filter(|g| matches!(g.sm.as_str(), "12.0" | "12.1"))
 }
 
-/// The tier a plan puts a model in: the engine's own verdict.
+/// The tier a plan puts a model in: the engine's own verdict, with the RAM it needs there (`packs::fit`).
 fn tier(plan: &Value) -> &'static str {
-    let host = &plan["memory"]["host"];
-    // the RAM the plan names must be there
-    let ram = match (host["total"].as_u64(), host["available"].as_u64()) {
-        (Some(need), Some(have)) => need <= have,
-        _ => true,
-    };
-    match (plan["memory"]["verdict"].as_str(), plan["error"].as_str().unwrap_or("")) {
-        (Some("fits"), "") => "vram",
-        (Some("ram"), "") if ram => "ram",
+    match packs::fit(plan).map(|f| f.tier) {
+        Some(packs::Tier::Cards) => "vram",
+        Some(packs::Tier::Ram) => "ram",
+        // experts read from the SSD beside a RAM tier the plan sized to what is free; else it needs RAM that is not there
+        Some(packs::Tier::Ssd) if plan["memory"]["host"]["available"].as_u64() >= Some(packs::ram_need(plan)) => "ram",
         _ => "no",
     }
 }
@@ -252,7 +238,7 @@ fn setup_of(
     let on = &m["cards"][0];
     let used = gib(on["used"].as_f64().unwrap_or(0.));
     let total = gib(on["total"].as_f64().or(on["free"].as_f64()).unwrap_or(0.));
-    let host = gib(m["host"]["total"].as_f64().unwrap_or(0.));
+    let host = gib(packs::ram_need(&p.plan) as f64);
     let ram_free = gib(m["host"]["available"].as_f64().unwrap_or(0.));
     let per_token = on["kv"]["per_token"].as_f64().unwrap_or(0.) / 1024.0;
     let quant = quant_of(&p.file);
@@ -308,14 +294,19 @@ fn setup_of(
         },
         recommended: false,
         why: String::new(),
+        file: p.file.clone(),
     }
 }
 
-/// Every setup this machine's main card could run, the fastest first. `size` tells a candidate's pack size in bytes (None
-/// when unknown): a pack larger than the card (the card and the free RAM together for a model whose experts can wait in
-/// RAM) cannot be held and is not planned. `plan` asks the engine for the plan of a candidate with an entry; every
-/// candidate that passes is planned once on the main card (up to three at a time), the settings are picked from the plan,
-/// and it is planned again only where those differ from what was asked. `gbps` is the main card's memory bandwidth.
+/// Every setup this machine's main card could run, the fastest first. `versions` tells a candidate's versions: each
+/// pack's file name and size in bytes. A pack larger than the card (the card and the free RAM together for a model whose
+/// experts can wait in RAM) cannot be held and is not planned. `plan` asks the engine for the plan of a candidate's
+/// version with an entry; every version that passes is planned once on the main card (up to three candidates at a
+/// time), the settings are picked from the plan, and it is planned again only where those differ from what was asked.
+/// The setup is of the version `packs::recommend` picks from those plans (the smallest when none starts). With several
+/// cards, a version is weighed by its plan across them, as its row in the Models list is (`fit::choose_plan`); the setup
+/// itself is for the main card. `gbps` is the
+/// main card's memory bandwidth.
 /// Ranking: speed alone (measured, else estimated), highest first; a setup that does not start comes last. The pick is
 /// the first that starts and whose successor chain has no setup that starts.
 pub async fn setups<S, SF, P, PF>(
@@ -323,13 +314,13 @@ pub async fn setups<S, SF, P, PF>(
     catalog: &Value,
     speeds: &[Speed],
     gbps: Option<f64>,
-    size: S,
+    versions: S,
     plan: P,
 ) -> Vec<Setup>
 where
     S: Fn(Candidate) -> SF,
-    SF: Future<Output = Option<u64>>,
-    P: Fn(Candidate, Value) -> PF,
+    SF: Future<Output = Vec<(String, u64)>>,
+    P: Fn(Candidate, String, Value) -> PF,
     PF: Future<Output = Result<Planned, String>>,
 {
     let Some(main) = compatible(m).next() else { return Vec::new() };
@@ -351,40 +342,47 @@ where
     for c in candidates(catalog) {
         // the least a pack takes: the card for a model whose weights all sit on it, else the card and the RAM together
         let holds = |bytes: u64| bytes <= if c.experts_in_ram { room } else { card };
-        if size(c.clone()).await.is_none_or(holds) {
-            chosen.push(c);
+        let held: Vec<String> =
+            versions(c.clone()).await.into_iter().filter(|(_, b)| holds(*b)).map(|(f, _)| f).collect();
+        if !held.is_empty() {
+            chosen.push((c, held));
         }
     }
     let plan = &plan;
+    let devices: Vec<String> = compatible(m).map(|g| g.index.to_string()).collect();
+    let devices = &devices;
     let planned: Vec<(usize, Option<Setup>)> = stream::iter(chosen.into_iter().enumerate())
-        .map(|(i, c): (usize, Candidate)| async move {
-            let first = match plan(c.clone(), ask(&c, main)).await {
-                Ok(p) => p,
-                Err(_) => return (i, None),
-            };
-            // an engine whose plan has no memory section for this model (no dry run) says nothing of the fit
-            if !first.plan["memory"].is_object() {
-                return (i, None);
-            }
-            let Some((kv, context)) = choose(&c, &first.plan) else {
-                // no KV format starts the floor: not offered as fitting, with the engine's own reason
-                let mut no = first.clone();
-                no.plan["memory"]["verdict"] = json!("no");
-                return (i, Some(setup_of(&c, main, "", 0, &no, speeds, gbps)));
-            };
-            let asked = ask(&c, main);
-            let at = if asked["kv"] == json!(kv) && asked["max-context"] == json!(context) {
-                first
-            } else {
-                let mut e = asked;
-                e["kv"] = json!(kv);
-                e["max-context"] = json!(context);
-                match plan(c.clone(), e).await {
-                    Ok(p) => p,
-                    Err(_) => return (i, None),
+        .map(|(i, (c, files)): (usize, (Candidate, Vec<String>))| async move {
+            let mut settled = Vec::new();
+            let mut fits = Vec::new();
+            for file in &files {
+                let Some((kv, p)) = settle(&c, main, file, plan).await else { continue };
+                let mut fit = kv.as_ref().and_then(|_| packs::fit(&p.plan));
+                if let Some((kv, context)) = kv.as_ref().filter(|_| files.len() > 1 && devices.len() > 1) {
+                    if fit.is_some_and(|f| f.tier != packs::Tier::Cards) {
+                        let entry = json!({"gpu": devices[0], "kv": kv, "max-context": context});
+                        let ask = |e| {
+                            let answer = plan(c.clone(), file.clone(), e);
+                            async move { answer.await.map(|p| p.plan) }
+                        };
+                        if let Ok(across) = crate::fit::choose_plan(entry, devices, false, ask, |_| {}).await {
+                            fit = packs::fit(&across).or(fit);
+                        }
+                    }
                 }
-            };
-            (i, Some(setup_of(&c, main, &kv, context, &at, speeds, gbps)))
+                settled.push((kv, p));
+                fits.push(fit);
+            }
+            let list: Vec<packs::Version> = settled
+                .iter()
+                .zip(&fits)
+                .map(|((_, p), fit)| packs::Version { file: &p.file, size: p.bytes, fit: *fit })
+                .collect();
+            // none starts: the smallest says why
+            let Some(pick) = packs::recommend(&list).or_else(|| packs::smallest(&list)) else { return (i, None) };
+            let (kv, at) = &settled[pick];
+            let (kv, context) = kv.clone().unwrap_or_default();
+            (i, Some(setup_of(&c, main, &kv, context, at, speeds, gbps)))
         })
         .buffered(AT_ONCE)
         .collect()
@@ -435,6 +433,35 @@ where
         out[i].why = why;
     }
     out
+}
+
+/// The plan of a candidate's version at the settings it starts with: the KV format and context `choose` picks from a
+/// plan on the main card, planned again at them when they differ from what was asked. None when the engine gives no plan
+/// or no memory section (no dry run); no settings, with the plan marked "no", when no KV format starts the floor.
+async fn settle<P, PF>(c: &Candidate, main: &Gpu, file: &str, plan: &P) -> Option<(Option<(String, u64)>, Planned)>
+where
+    P: Fn(Candidate, String, Value) -> PF,
+    PF: Future<Output = Result<Planned, String>>,
+{
+    let first = plan(c.clone(), file.to_string(), ask(c, main)).await.ok()?;
+    if !first.plan["memory"].is_object() {
+        return None;
+    }
+    let Some((kv, context)) = choose(c, &first.plan) else {
+        // not offered as fitting, with the engine's own reason
+        let mut no = first;
+        no.plan["memory"]["verdict"] = json!("no");
+        return Some((None, no));
+    };
+    let asked = ask(c, main);
+    if asked["kv"] == json!(kv) && asked["max-context"] == json!(context) {
+        return Some((Some((kv, context)), first));
+    }
+    let mut e = asked;
+    e["kv"] = json!(kv);
+    e["max-context"] = json!(context);
+    let at = plan(c.clone(), file.to_string(), e).await.ok()?;
+    Some((Some((kv, context)), at))
 }
 
 /// What was chosen and why, in plain words, from the plan's numbers.

@@ -142,26 +142,35 @@ pub(crate) fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
     }
     Ok(format!("{cfg:#}\n"))
 }
+/// A plan or a setup is of the pack's own file. One without a file name comes from a Manager that knows one version of
+/// each model.
+fn of_file(of: &Value, pack: &Value) -> bool {
+    of["file"].is_null() || of["file"] == pack["file"]
+}
 impl State {
-    /// The plan of the row a pack belongs to, when it is this pack's: a plan of another file of the same model can hold
-    /// that file's own settings.
-    fn pack_plan(&self, file: &Value) -> Option<&Value> {
+    /// This pack's plan: the one just asked for it, else its row's when that is of this file. A model's versions share
+    /// one row, and a plan of another version holds that version's own context and settings.
+    pub(crate) fn pack_plan(&self, file: &Value) -> Option<&Value> {
         let id = text(&file["model"]);
-        self.plans
-            .answers
-            .get(id)
-            .filter(|p| p["from"] == "stub" || self.local_pack(id).is_some_and(|local| local["path"] == file["path"]))
+        if let Some((_, plan)) = self.plans.asked.as_ref().filter(|(path, _)| file["path"] == path.as_str()) {
+            return Some(plan);
+        }
+        self.plans.answers.get(id).filter(|p| of_file(p, file) && (p["from"] == "stub" || self.is_row_pack(file)))
+    }
+    /// The pack is the one its model's row shows and plans.
+    fn is_row_pack(&self, file: &Value) -> bool {
+        self.local_pack(text(&file["model"])).is_some_and(|local| local["path"] == file["path"])
     }
     /// The pack has no plan, or its last one failed, but the Manager can make one: a catalog model's file in its
     /// inventory.
     pub(crate) fn unplanned(&self, file: &Value) -> bool {
         let id = text(&file["model"]);
         !id.is_empty()
-            && !self.plans.answers.get(id).is_some_and(|a| a["memory"].is_object() || !a["update"].is_null())
+            && !self.pack_plan(file).is_some_and(|a| a["memory"].is_object() || !a["update"].is_null())
             && !self.ambiguous_legacy_pack(id)
-            && self.local_pack(id).is_some_and(|local| local["path"] == file["path"])
+            && crate::state::list(&self.models["local"]).iter().any(|p| p["model"] == id && p["path"] == file["path"])
     }
-    /// Run `then` once the pack's row has the engine's plan, asking for it first when it has none, so a new entry gets
+    /// Run `then` once the pack itself has the engine's plan, asking for it first when it has none, so a new entry gets
     /// the context that fits (`new_pack_draft`). A pack the Manager cannot plan goes on at once. The plan can take a
     /// while: `then` reads the config as it is by then, and a pack that already waits is not asked for again.
     pub(crate) fn with_plan(&mut self, file: &Value, then: impl FnOnce(&mut State) + 'static) {
@@ -172,17 +181,21 @@ impl State {
         if !self.unplanned(file) {
             return then(self);
         }
-        let id = text(&file["model"]).to_owned();
-        let body = json!({"model":id,"pack":path});
+        let pack = file.clone();
+        let body = json!({"model":file["model"],"pack":path});
         self.plans.adding.insert(path.clone());
         self.request("manager:request", json!(["POST", "/m/v1/models/fit", body]), move |s, r| {
             s.plans.adding.remove(&path);
             if let Ok(plan) = r
                 && plan["memory"].is_object()
             {
-                s.plans.answers.insert(id, plan);
+                if s.is_row_pack(&pack) {
+                    s.plans.answers.insert(text(&pack["model"]).to_owned(), plan.clone());
+                }
+                s.plans.asked = Some((path, plan));
             }
             then(s);
+            s.plans.asked = None;
         });
     }
     /// New entries use the same setup as the measured row: the recommended setup's, else the context the
@@ -196,7 +209,7 @@ impl State {
         let measured = plan.filter(|p| matches!(p["memory"]["verdict"].as_str(), Some("fits" | "ram")));
         let setup = crate::state::list(&self.setup.choices["setups"])
             .iter()
-            .find(|v| v["model"] == id && v["fit"] != "no" && v["entry"].is_object());
+            .find(|v| v["model"] == id && of_file(v, file) && v["fit"] != "no" && v["entry"].is_object());
         let mut entry = measured
             .and_then(|p| p["entry"].as_object())
             .or_else(|| setup.filter(|_| !plan.is_some_and(crate::fit::rejected))?.get("entry")?.as_object())
@@ -431,6 +444,57 @@ mod tests {
         planned(&mut s);
         let put = s.outbox.iter().find(|q| q["args"][0] == "PUT").unwrap();
         assert_eq!(parse(text(&put["args"][2]["text"])).unwrap()["models"][0]["max-context"], 65536);
+    }
+    /// Two versions of one model here; the row's plan is of the first.
+    fn two_versions() -> (State, Value, Value) {
+        let mut s = State::default();
+        let pack = |q: &str| json!({"model":"fn","path":format!("/m/FN-{q}.basalt"),"file":format!("FN-{q}.basalt"),"name":"FN"});
+        let (one, two) = (pack("Q1"), pack("Q8"));
+        s.models = json!({"configured":{},"local":[one, two],"catalog":{"models":[
+            {"id":"fn","maxContext":262144,"packs":["FN-Q1.basalt","FN-Q8.basalt"]}]}});
+        s.config = json!({"text":r#"{"models":[]}"#});
+        s.plans.answers.insert(
+            "fn".into(),
+            json!({"file":"FN-Q1.basalt","from":"here",
+            "memory":{"verdict":"fits","context":262144},"entry":{"kv":"int8","max-context":262144}}),
+        );
+        s.setup.choices = json!({"setups":[{"model":"fn","file":"FN-Q1.basalt","fit":"vram","entry":{"kv":"int8","max-context":262144}}]});
+        (s, one, two)
+    }
+    fn written(s: &State) -> Value {
+        let put = s.outbox.iter().rev().find(|q| q["args"][0] == "PUT").expect("a config write");
+        parse(text(&put["args"][2]["text"])).unwrap()["models"].clone()
+    }
+    #[test]
+    fn a_second_version_is_planned_by_its_own_file_and_gets_its_own_context() {
+        type Add = fn(&mut State, &Value);
+        let ways: [Add; 2] = [|s, p| s.use_pack(p), |s, p| s.register_pack(&s.config.clone(), p)];
+        for add in ways {
+            let (mut s, _, two) = two_versions();
+            add(&mut s, &two);
+            add(&mut s, &two);
+            assert_eq!(count(&s, "POST", "/m/v1/models/fit"), 1, "asked once, though the row has the other's plan");
+            assert_eq!(s.outbox.last().unwrap()["args"][2], json!({"model":"fn","pack":"/m/FN-Q8.basalt"}));
+            assert_eq!(count(&s, "PUT", "/m/v1/config"), 0);
+            let id = s.outbox.last().unwrap()["id"].clone();
+            s.receive(json!({"id":id,"reply":{"ok":true,"value":{"file":"FN-Q8.basalt","from":"here",
+                "memory":{"verdict":"ram","context":32768},"entry":{"max-context":32768}}}}));
+            assert_eq!(written(&s), json!([{"alias":"fn","model":"/m/FN-Q8.basalt","max-context":32768}]));
+            assert_eq!(s.plans.answers["fn"]["file"], "FN-Q1.basalt", "the row keeps the plan of its own version");
+        }
+        // a second version that cannot be planned takes the engine's default, not the first one's settings
+        let (mut s, _, two) = two_versions();
+        s.use_pack(&two);
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":false,"error":"timed out"}}));
+        assert_eq!(written(&s), json!([{"alias":"fn","model":"/m/FN-Q8.basalt","max-context":8192}]));
+    }
+    #[test]
+    fn the_rows_own_version_is_added_from_the_rows_plan() {
+        let (mut s, one, _) = two_versions();
+        s.use_pack(&one);
+        assert_eq!(count(&s, "POST", "/m/v1/models/fit"), 0);
+        assert_eq!(written(&s)[0]["max-context"], 262144);
     }
     #[test]
     fn a_pack_added_elsewhere_while_its_plan_runs_is_not_added_again() {

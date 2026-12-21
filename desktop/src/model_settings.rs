@@ -287,7 +287,7 @@ impl State {
             original,
             ..Default::default()
         };
-        if let Some(plan) = self.plans.answers.get(id) {
+        if let Some(plan) = self.pack_plan(p) {
             editor.observe(plan);
             if !plan["update"].is_null() {
                 editor.plan = plan.clone()

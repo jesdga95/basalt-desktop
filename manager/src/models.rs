@@ -26,15 +26,9 @@ pub struct LocalPack {
     pub name: Option<String>,
 }
 
-/// Catalog id for a pack file name: the longest id the file name starts with.
+/// Catalog id for a pack file name: the model whose `packs` lists it (`packs::model_of`).
 pub fn match_model(file: &str, catalog: &Value) -> Option<String> {
-    catalog["models"]
-        .as_array()?
-        .iter()
-        .filter_map(|m| m["id"].as_str())
-        .filter(|id| file.to_ascii_lowercase().starts_with(&id.to_ascii_lowercase()))
-        .max_by_key(|id| id.len())
-        .map(str::to_string)
+    packs::model_of(file, catalog).and_then(|m| m["id"].as_str()).map(str::to_string)
 }
 
 /// Clients compare paths as strings. Use the server's separators even when the client is remote.
@@ -176,8 +170,9 @@ pub fn parse_tree(tree: &Value, revision: &str) -> Vec<RemoteFile> {
         .collect()
 }
 
-pub fn pick_file(files: &[RemoteFile], model: &str) -> Option<RemoteFile> {
-    packs::pick(files, model, |f| &f.file).cloned()
+/// A catalog model's versions among a repository's files (`packs::versions`).
+pub fn versions(model: &Value, files: &[RemoteFile]) -> Vec<RemoteFile> {
+    packs::versions(model, files, |f| &f.file).into_iter().cloned().collect()
 }
 
 pub async fn remote_files(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
@@ -374,19 +369,50 @@ pub fn delete(dirs: &[ModelDir], file: &str, ledger: &Path) -> Result<(), String
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_pack_of_a_model_is_picked_by_its_id() {
+    fn an_older_catalog_gives_a_model_the_pack_picked_by_its_id() {
         let f = |n: &str| RemoteFile { file: n.into(), size: 1, sha256: String::new(), revision: String::new() };
+        let one = |id: &str, files: &[RemoteFile]| -> Vec<String> {
+            versions(&json!({"id": id}), files).into_iter().map(|f| f.file).collect()
+        };
         let gemma = [
             f("Gemma-4-12B-it-F8.basalt"),
             f("Gemma-4-26B-A4B-it-NVFP4-F8.basalt"),
             f("Gemma-4-31B-it-NVFP4-F8.basalt"),
         ];
-        assert_eq!(pick_file(&gemma, "Gemma-4-12B").unwrap().file, "Gemma-4-12B-it-F8.basalt");
-        assert_eq!(pick_file(&gemma, "Gemma-4-26B-A4B").unwrap().file, "Gemma-4-26B-A4B-it-NVFP4-F8.basalt");
+        assert_eq!(one("Gemma-4-12B", &gemma), ["Gemma-4-12B-it-F8.basalt"]);
+        assert_eq!(one("Gemma-4-26B-A4B", &gemma), ["Gemma-4-26B-A4B-it-NVFP4-F8.basalt"]);
         let qwen = [f("Qwen4-35B-A3B-MXFP8.basalt"), f("Qwen4-35B-A3B-NVFP4.basalt")];
-        assert_eq!(pick_file(&qwen, "Qwen4-35B-A3B").unwrap().file, "Qwen4-35B-A3B-NVFP4.basalt");
-        assert_eq!(pick_file(&[f("odd.basalt")], "Qwen4-35B-A3B").unwrap().file, "odd.basalt");
-        assert!(pick_file(&[], "x").is_none());
+        assert_eq!(one("Qwen4-35B-A3B", &qwen), ["Qwen4-35B-A3B-NVFP4.basalt"]);
+        assert_eq!(one("Qwen4-35B-A3B", &[f("odd.basalt")]), ["odd.basalt"]);
+        assert!(one("x", &[]).is_empty());
+        // with `packs`, every listed file is a version, in the catalog's order
+        let listed =
+            json!({"id": "Qwen4-35B-A3B", "packs": ["Qwen4-35B-A3B-NVFP4.basalt", "Qwen4-35B-A3B-MXFP8.basalt"]});
+        let all: Vec<String> = versions(&listed, &qwen).into_iter().map(|f| f.file).collect();
+        assert_eq!(all, ["Qwen4-35B-A3B-NVFP4.basalt", "Qwen4-35B-A3B-MXFP8.basalt"]);
+    }
+
+    #[test]
+    fn flash_next_packs_attach_to_their_model() {
+        // `Qwen3.8-FN-*` never starts with the id `Qwen3.8-Flash-Next`: the catalog's list matches it
+        let t = tempfile::tempdir().unwrap();
+        for f in ["Qwen3.8-FN-UD-IQ2_XS.basalt", "Qwen3.8-FN-NVFP4-DQ6_K.basalt", "Qwen3.8-27B-QUASAR-NVFP4.basalt"] {
+            std::fs::write(t.path().join(f), b"x").unwrap();
+        }
+        let dirs = [ModelDir { path: t.path().to_path_buf(), writable: true }];
+        let cat = json!({"models": [
+            {"id": "Qwen3.8-Flash-Next", "packs": ["Qwen3.8-FN-UD-IQ2_XS.basalt", "Qwen3.8-FN-NVFP4-DQ6_K.basalt"]},
+            {"id": "Qwen3.8-27B", "packs": ["Qwen3.8-27B-QUASAR-NVFP4.basalt"]}
+        ]});
+        let found: Vec<(String, Option<String>)> = local(&dirs, &cat).into_iter().map(|p| (p.file, p.model)).collect();
+        assert_eq!(
+            found,
+            [
+                ("Qwen3.8-27B-QUASAR-NVFP4.basalt".into(), Some("Qwen3.8-27B".into())),
+                ("Qwen3.8-FN-NVFP4-DQ6_K.basalt".into(), Some("Qwen3.8-Flash-Next".into())),
+                ("Qwen3.8-FN-UD-IQ2_XS.basalt".into(), Some("Qwen3.8-Flash-Next".into())),
+            ]
+        );
     }
 
     use super::*;
@@ -553,6 +579,6 @@ fn matching_nested_model_wins_over_unrelated_pack() {
         {"path":"v/Qwen4-35B-A3B-NVFP4.basalt","lfs":{"size":8,"oid":"bbb"}}
     ]);
     let files = parse_tree(&entries, "v1");
-    let chosen = pick_file(&files, "Qwen4-35B-A3B").unwrap();
-    assert_eq!(chosen.file, "v/Qwen4-35B-A3B-NVFP4.basalt");
+    let chosen = versions(&serde_json::json!({"id": "Qwen4-35B-A3B"}), &files);
+    assert_eq!(chosen[0].file, "v/Qwen4-35B-A3B-NVFP4.basalt");
 }

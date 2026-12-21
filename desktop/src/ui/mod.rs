@@ -18,6 +18,7 @@ mod markdown;
 mod model_editor;
 mod model_list;
 mod overlays;
+mod pack_picker;
 mod pages;
 mod panels;
 mod picker_view;

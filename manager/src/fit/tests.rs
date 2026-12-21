@@ -801,3 +801,34 @@ async fn a_failed_main_plan_or_a_changed_engine_ends_the_answer() {
     let r = choose_plan(setup, &devices, true, moe_with(Some(("margin", changed)))).await;
     assert_eq!(r.unwrap_err(), changed);
 }
+
+#[test]
+fn a_setup_starts_only_the_version_it_is_of() {
+    use crate::recommend::Setup;
+    let setup = || Setup {
+        title: String::new(),
+        model: "Qwen4-35B-A3B".into(),
+        measured: false,
+        source: String::new(),
+        entry: json!({"gpu": "0", "kv": "int8", "max-context": 262144}),
+        reasons: json!({}),
+        fit: "vram".into(),
+        fit_note: String::new(),
+        pack_gib: 0.,
+        vram_gib: 0,
+        ram_gib: 0,
+        speed_tps: None,
+        estimated_tps: None,
+        recommended: true,
+        why: String::new(),
+        file: "M-NVFP4.basalt".into(),
+    };
+    let main = "0".to_string();
+    let entry = setup().entry;
+    assert_eq!(first_entry(None, Some(setup()), "M-NVFP4.basalt", Some(&main)), (entry, true));
+    // another version finds its own context from its own plan
+    assert_eq!(first_entry(None, Some(setup()), "M-MXFP8.basalt", Some(&main)), (json!({"gpu": "0"}), false));
+    assert_eq!(first_entry(None, None, "M-NVFP4.basalt", None), (json!({}), false));
+    let asked = json!({"kv": "fp8", "max-context": 4096});
+    assert_eq!(first_entry(Some(asked.clone()), Some(setup()), "M-NVFP4.basalt", Some(&main)), (asked, false));
+}

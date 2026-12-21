@@ -933,9 +933,9 @@ pub(crate) async fn recommend_for(app: &Arc<App>, m: &crate::hw::Machine) -> Vec
     }
     let catalog = recommend_catalog(app).await;
     let speeds = speeds(app).await;
-    let size = |c: crate::recommend::Candidate| async move { crate::fit::pack_size(app, &c.id).await };
-    let plan = |c: crate::recommend::Candidate, entry: Value| async move {
-        crate::fit::plan_catalog(app, &c.id, &entry).await
+    let versions = |c: crate::recommend::Candidate| async move { crate::fit::versions_of(app, &c.id).await };
+    let plan = |c: crate::recommend::Candidate, file: String, entry: Value| async move {
+        crate::fit::plan_catalog(app, &c.id, &file, &entry).await
     };
     let main = crate::recommend::compatible(m).next().map(|g| (g.index, g.name.clone()));
     let gbps = match main {
@@ -947,7 +947,7 @@ pub(crate) async fn recommend_for(app: &Arc<App>, m: &crate::hw::Machine) -> Vec
         .flatten(),
         None => None,
     };
-    let out = crate::recommend::setups(m, &catalog, &speeds, gbps, size, plan).await;
+    let out = crate::recommend::setups(m, &catalog, &speeds, gbps, versions, plan).await;
     *last = Some((std::time::Instant::now(), key, out.clone()));
     out
 }

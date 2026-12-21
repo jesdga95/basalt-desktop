@@ -325,6 +325,7 @@ impl Desktop {
             }
             let dialog = match mode {
                 "model-fit" => self.fit_dialog(window, cx),
+                "versions" => self.version_picker(window, cx),
                 "model-settings" => self.model_editor(window, cx),
                 "agent-settings" | "agent-edit" => self.agent_dialog(mode, window, cx),
                 "new-branch" | "discard" | "switch-branch" | "undo-commit" => self.git_dialog(mode).show(s, cx),
