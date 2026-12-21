@@ -183,29 +183,37 @@ impl Cards {
         let memory = &answer["memory"];
         let verdict = memory["verdict"].as_str()?;
         let margin = (MARGIN_MIB << 20) as f64;
-        let (mut lost, mut gained) = (0., 0.);
-        for card in memory["cards"].as_array()? {
+        // a setup is shortened inside the margin
+        let same =
+            |room: f64, delta: f64| [0., margin].iter().all(|limit| (room >= *limit) == (room + delta >= *limit));
+        let cards = memory["cards"].as_array()?;
+        let (mut lost, mut gained, mut rooms) = (0., 0., 0.);
+        for card in cards {
             let named = answer["cards"].as_array()?.iter().find(|c| c["visible"] == card["visible"])?;
             let index = named["smi"].as_u64()?;
             let free = |c: &Self| c.free.iter().find(|(i, _)| *i as u64 == index).map(|(_, mib)| (mib << 20) as f64);
             let delta = free(now)? - free(self)?;
             let bytes = |v: &Value| v.as_f64().unwrap_or(0.);
+            // the caches still have to grow to the whole context
+            let grow = (bytes(&card["kv"]["full"]) - bytes(&card["kv"]["bytes"])).max(0.);
             let room = card["free"].as_f64()? - card["used"].as_f64()? - bytes(&card["reserve"]);
-            let same = match verdict {
-                // the caches still have to grow to the whole context; a setup is shortened inside the margin
-                "fits" => {
-                    let room = room - (bytes(&card["kv"]["full"]) - bytes(&card["kv"]["bytes"])).max(0.);
-                    [0., margin].iter().all(|limit| (room >= *limit) == (room + delta >= *limit))
-                }
-                // the experts on the card make way for the rest
-                "ram" => delta >= 0. || room + bytes(&card["experts"]["bytes"]) + delta >= margin,
+            let experts = bytes(&card["experts"]["bytes"]);
+            let holds = match verdict {
+                // experts make way for the rest: to RAM, or to another card
+                "ram" => delta >= 0. || room + experts + delta >= margin,
+                "fits" if experts > 0. && cards.len() > 1 => delta >= 0. || room - grow + experts + delta >= margin,
+                "fits" => same(room - grow, delta),
                 _ => delta <= 0. || room + delta < 0.,
             };
-            if delta.abs() > margin || !same {
+            if delta.abs() > margin || !holds {
                 return None;
             }
             lost += (-delta).max(0.);
             gained += delta.max(0.);
+            rooms += room - grow;
+        }
+        if verdict == "fits" && !same(rooms, gained - lost) {
+            return None;
         }
         let off = packs::fit(answer).map_or(0, |f| f.off_cards) as f64;
         (verdict != "ram" || gained == 0. || gained < off).then_some(lost as u64)

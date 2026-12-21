@@ -662,6 +662,15 @@ fn a_rows_plan_outlives_vram_drift_that_cannot_change_it() {
     assert!(keeps(&full, 29800) && keeps(&full, 30300));
     assert!(!keeps(&plan("ram", 29500, 9000, 0), 30010), "all of its experts are nearly on the card");
     assert!(!keeps(&plan("ram", 29500, 300, 50), 29990), "little but the experts it cannot do without");
+    // whole across two cards, the main one full: its experts move to the other while the two have room together
+    let across = |spare: u64| {
+        let mut p = plan("fits", 29500, 9000, 0);
+        p["cards"].as_array_mut().unwrap().push(json!({"visible": 1, "smi": 4}));
+        p["memory"]["cards"].as_array_mut().unwrap().push(json!({"visible": 1, "role": "peer", "free": 9000u64 << 20,
+            "used": (9000 - spare) << 20, "reserve": 0, "experts": {"bytes": 5000u64 << 20}}));
+        p
+    };
+    assert!(keeps(&across(2000), 29950) && !keeps(&across(30), 29950));
     // what does not start stays so with less memory, not with what it lacks
     let no = plan("no", 29700, 0, 0);
     assert!(keeps(&no, 29900) && keeps(&no, 30100) && !keeps(&no, 30200));
