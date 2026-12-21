@@ -1,6 +1,5 @@
 // Suggestions are data for the checked config editor. Displaying a reply never applies it.
 use crate::state::{ServerTab, State, text};
-use basalt_common::context::CEILING;
 use serde_json::{Value, json};
 
 fn parse(source: &str) -> Result<Value, String> {
@@ -201,8 +200,8 @@ impl State {
             .or_else(|| measured.and_then(|p| p["memory"]["context"].as_u64()))
             .filter(|&n| n >= 1024)
             .unwrap_or(crate::fit::DEFAULT_CONTEXT);
-        let max = model["maxContext"].as_u64().filter(|&n| n >= 1024).unwrap_or(CEILING);
-        entry.insert("max-context".into(), json!(context.min(max).min(CEILING)));
+        let max = model["maxContext"].as_u64().filter(|&n| n >= 1024).unwrap_or(u64::MAX);
+        entry.insert("max-context".into(), json!(context.min(max)));
         if let Some(explicit) = file["entry"].as_object() {
             entry.extend(explicit.clone());
         }

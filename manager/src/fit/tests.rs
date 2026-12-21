@@ -236,13 +236,13 @@ fn gguf(dims: u32) -> Vec<u8> {
 
 #[test]
 fn a_model_with_no_context_is_planned_at_the_one_its_row_shows() {
-    // the longest that starts with the plan's KV, at most the ceiling, a power of two
+    // the longest that starts with the plan's KV, a power of two
     let short = json!({"memory": {"kv": "fp8", "context": 8192, "verdict": "ram",
                        "largest_context": {"fp8": {"starts": 1048576, "fits": 0}, "fp16": {"starts": 524288, "fits": 0}}}});
     let e = at_longest(&json!({"gpu": "0"}), &short).unwrap();
-    assert_eq!(e, json!({"gpu": "0", "max-context": 262144}), "the row's context, with the plan's KV");
-    assert_eq!(flags(&e), ["--gpu", "0", "--max-context", "262144"]);
-    assert_eq!(at_longest(&json!({}), &short).unwrap()["max-context"], 262144);
+    assert_eq!(e, json!({"gpu": "0", "max-context": 1048576}), "the row's context, with the plan's KV");
+    assert_eq!(flags(&e), ["--gpu", "0", "--max-context", "1048576"]);
+    assert_eq!(at_longest(&json!({}), &short).unwrap()["max-context"], 1048576);
     // the model's limit caps it
     let mut limited = short.clone();
     limited["max_context"] = json!(131072);
@@ -252,8 +252,7 @@ fn a_model_with_no_context_is_planned_at_the_one_its_row_shows() {
                      "largest_context": {"fp16": {"starts": 95000, "fits": 40000}, "fp8": {"starts": 1048576}}}});
     assert_eq!(at_longest(&json!({}), &odd).unwrap()["max-context"], 65536, "the plan's KV format's");
     // the plan at that context: the row's words and the planned context are one number
-    let at =
-        json!({"memory": {"kv": "fp8", "context": 262144, "largest_context": {"fp8": {"starts": 1048576, "fits": 0}}}});
+    let at = json!({"memory": {"kv": "fp8", "context": 1048576, "largest_context": {"fp8": {"starts": 1048576, "fits": 0}}}});
     assert_eq!(at_longest(&e, &at), None, "a context named is kept");
     assert_eq!(at_longest(&json!({}), &at), None, "planned there already");
     assert_eq!(at_longest(&json!({"max-context": 65536}), &short), None, "a recommended setup's context is kept");
@@ -623,7 +622,7 @@ async fn a_failed_context_increase_keeps_the_working_split() {
             }
             assert_eq!(e["gpu-mode"], "split");
             if !e["max-context"].is_null() {
-                assert_eq!(e["max-context"], limit.min(262144));
+                assert_eq!(e["max-context"], if limit == 131072 { 131072 } else { 524288 });
                 return Ok(json!({"memory":{"verdict":"no"}}));
             }
             Ok(json!({"max_context":limit,"memory":{"cards":[{},{}],"verdict":"fits","context":8192,

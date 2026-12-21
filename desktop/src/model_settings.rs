@@ -128,8 +128,8 @@ impl State {
     /// The longest context the preview's plan starts with its KV format, at most the model's limit.
     fn fitted_context(&self) -> Option<u64> {
         let m = &self.editor.plan["memory"];
-        let limit = self.catalog(&self.editor.id)["maxContext"].as_u64().filter(|&n| n > 0).unwrap_or(context::CEILING);
-        Some(context::longest(m, m["kv"].as_str()?, limit.min(context::CEILING))).filter(|&n| n > 0)
+        let limit = self.catalog(&self.editor.id)["maxContext"].as_u64().filter(|&n| n > 0).unwrap_or(u64::MAX);
+        Some(context::longest(m, m["kv"].as_str()?, limit)).filter(|&n| n > 0)
     }
 
     pub fn apply_model_fix(&mut self, changes: &V) {
@@ -548,7 +548,7 @@ mod tests {
             json!({"memory":{"verdict":"ram","context":524288},"entry":{"kv":"int8","max-context":524288}}),
         );
         s.open_model("demo");
-        assert_eq!(s.editor.draft["max-context"], 262144);
+        assert_eq!(s.editor.draft["max-context"], 524288);
         assert_eq!(s.editor.draft["kv"], "int8");
         s.choose_setting("vision", "dynamic");
         assert_eq!(s.editor.draft["vision"], "dynamic");

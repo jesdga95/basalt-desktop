@@ -3,9 +3,6 @@
 //! fix for an entry with no context all take it from here.
 use serde_json::Value;
 
-/// The longest context an entry is given without the person asking for more.
-pub const CEILING: u64 = 262144;
-
 /// The largest power of two at most `n`; 0 for 0.
 pub fn floor_pow2(n: u64) -> u64 {
     if n == 0 {
@@ -33,10 +30,10 @@ mod tests {
         assert_eq!(floor_pow2(325632), 262144);
         assert_eq!(floor_pow2(65536), 65536);
         let m = json!({"largest_context": {"int8": {"starts": 722944, "fits": 325632}, "fp16": {"starts": 100000}}});
-        assert_eq!(longest(&m, "int8", CEILING), 262144, "the cap");
-        assert_eq!(longest(&m, "int8", 1 << 20), 524288, "starts, not fits");
-        assert_eq!(longest(&m, "fp16", CEILING), 65536, "its own KV format's");
-        assert_eq!(longest(&m, "fp8", CEILING), 0, "a format the plan does not name");
-        assert_eq!(longest(&json!({}), "int8", CEILING), 0);
+        assert_eq!(longest(&m, "int8", 262144), 262144, "the limit");
+        assert_eq!(longest(&m, "int8", u64::MAX), 524288, "starts, not fits");
+        assert_eq!(longest(&m, "fp16", u64::MAX), 65536, "its own KV format's");
+        assert_eq!(longest(&m, "fp8", u64::MAX), 0, "a format the plan does not name");
+        assert_eq!(longest(&json!({}), "int8", u64::MAX), 0);
     }
 }
