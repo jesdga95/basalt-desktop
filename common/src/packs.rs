@@ -66,6 +66,43 @@ pub fn native(file: &str) -> bool {
     stem.split('-').any(|t| matches!(t, "NVFP4" | "MXFP8" | "MXFP4" | "FP8" | "F8"))
 }
 
+/// The format tag in a pack's file name: from its first weight format on, with the "UD" before it (UD-IQ1_M, NVFP4-DQ8).
+/// None when the name holds no format.
+pub fn format_tag(file: &str) -> Option<&str> {
+    let name = local_name(file).unwrap_or(file);
+    let stem = name.strip_suffix(".basalt").unwrap_or(name);
+    let (mut at, mut before) = (0, None);
+    for part in stem.split('-') {
+        if format_name(part).is_some() {
+            return Some(&stem[before.unwrap_or(at)..]);
+        }
+        before = part.eq_ignore_ascii_case("UD").then_some(at);
+        at += part.len() + 1;
+    }
+    None
+}
+
+/// The plain name of a weight format: its bits, and NVIDIA for the format that is NVIDIA's own.
+fn format_name(part: &str) -> Option<String> {
+    let part = part.to_ascii_uppercase();
+    match part.as_str() {
+        "NVFP4" => return Some("NVIDIA 4-bit".into()),
+        "MXFP4" => return Some("4-bit".into()),
+        "MXFP8" | "FP8" | "F8" => return Some("8-bit".into()),
+        _ => {}
+    }
+    let rest = part.strip_prefix("IQ").or(part.strip_prefix('Q'))?;
+    let bits = &rest[..rest.bytes().take_while(u8::is_ascii_digit).count()];
+    // "Q8_0" and "Q4", not a word that starts with a Q and a digit
+    let ends = rest[bits.len()..].is_empty() || rest[bits.len()..].starts_with('_');
+    (!bits.is_empty() && ends).then(|| format!("{bits}-bit"))
+}
+
+/// A format tag's plain name, by its first weight format; a tag with none is its own name.
+pub fn tag_name(tag: &str) -> String {
+    tag.split('-').find_map(format_name).unwrap_or_else(|| tag.to_owned())
+}
+
 /// How many versions a catalog model has: its `packs`, or one.
 pub fn count(model: &Value) -> usize {
     names(model).map_or(1, |n| n.len().max(1))
@@ -253,6 +290,53 @@ mod tests {
         let gemma =
             ["Gemma-4-12B-it-F8.basalt", "Gemma-4-26B-A4B-it-NVFP4-F8.basalt", "Gemma-4-31B-it-NVFP4-F8.basalt"];
         assert_eq!(versions(&cat["models"][2], &gemma, |f| f), vec![&gemma[1]]);
+    }
+
+    /// Every pack of the engine's docs/models/models.json (basalt 65d4735031), by model: its tag and its name.
+    #[test]
+    fn every_published_version_has_its_own_name_and_tag() {
+        let models: [&[(&str, &str, &str)]; 13] = [
+            &[
+                ("Qwen3.8-FN-UD-IQ1_S", "UD-IQ1_S", "1-bit"),
+                ("Qwen3.8-FN-UD-IQ1_M", "UD-IQ1_M", "1-bit"),
+                ("Qwen3.8-FN-UD-IQ2_XS", "UD-IQ2_XS", "2-bit"),
+                ("Qwen3.8-FN-UD-IQ3_XXS", "UD-IQ3_XXS", "3-bit"),
+                ("Qwen3.8-FN-UD-IQ4_XS", "UD-IQ4_XS", "4-bit"),
+                ("Qwen3.8-FN-UD-Q4_K_XL", "UD-Q4_K_XL", "4-bit"),
+                ("Qwen3.8-FN-NVFP4-DQ6_K", "NVFP4-DQ6_K", "NVIDIA 4-bit"),
+                ("Qwen3.8-FN-NVFP4-DQ8", "NVFP4-DQ8", "NVIDIA 4-bit"),
+                ("Qwen3.8-FN-UD-Q5_K_XL", "UD-Q5_K_XL", "5-bit"),
+                ("Qwen3.8-FN-UD-Q6_K_XL", "UD-Q6_K_XL", "6-bit"),
+                ("Qwen3.8-FN-Q8_0", "Q8_0", "8-bit"),
+            ],
+            &[
+                ("DeepSeek-V4.1-Flash-1017-UD-IQ1_M", "UD-IQ1_M", "1-bit"),
+                ("DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS", "UD-IQ2_XXS", "2-bit"),
+                ("DeepSeek-V4.1-Flash-1017-NVFP4", "NVFP4", "NVIDIA 4-bit"),
+            ],
+            &[("Qwen3.8-27B-QUASAR-NVFP4", "NVFP4", "NVIDIA 4-bit")],
+            &[("Qwen4-35B-A3B-NVFP4", "NVFP4", "NVIDIA 4-bit"), ("Qwen4-35B-A3B-MXFP8", "MXFP8", "8-bit")],
+            &[("Qwen3.6-35B-A3B-NVFP4", "NVFP4", "NVIDIA 4-bit")],
+            &[("Hy4-flash-NVFP4", "NVFP4", "NVIDIA 4-bit")],
+            &[("Inkling-2-Mini-NVFP4-MX8", "NVFP4-MX8", "NVIDIA 4-bit")],
+            &[("ERNIE-5.5-Flash-Preview-MXFP4", "MXFP4", "4-bit")],
+            &[("Gemma-4-26B-A4B-it-NVFP4-F8", "NVFP4-F8", "NVIDIA 4-bit")],
+            &[("Gemma-4-31B-it-NVFP4-F8", "NVFP4-F8", "NVIDIA 4-bit")],
+            &[("Gemma-4-12B-it-F8", "F8", "8-bit")],
+            &[("Mistral-5-Nano-Preview-MXFP4", "MXFP4", "4-bit")],
+            &[("Muse-Glimmer-1.5-30B-NVFP4", "NVFP4", "NVIDIA 4-bit")],
+        ];
+        for versions in models {
+            let mut seen = std::collections::HashSet::new();
+            for (stem, tag, name) in versions {
+                let file = format!("sub/{stem}.basalt");
+                let got = format_tag(&file).expect(stem).to_owned();
+                assert_eq!((got.as_str(), tag_name(&got).as_str()), (*tag, *name), "{stem}");
+                assert!(seen.insert((tag_name(&got), got)), "{stem}: two versions look the same");
+            }
+        }
+        assert_eq!(format_tag("Model-custom.basalt"), None);
+        assert_eq!(tag_name("STQ-3.250bpw"), "STQ-3.250bpw", "a format the rule does not know is its own name");
     }
 
     #[test]

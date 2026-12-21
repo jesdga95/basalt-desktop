@@ -260,6 +260,29 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
         .into_any_element()
 }
 
+/// The version a row is about, beside the model's name, with the chevron that says there are others: it opens the
+/// picker, as the row does. Before the version is known it is the chevron alone.
+fn version_menu(i: usize, s: &State, r: &Model, versions: usize, cx: &Cx) -> Stateful<Div> {
+    let id = r.id().to_owned();
+    let name = s.row_version(&id).map(|f| s.version_name(&id, f)).unwrap_or_default();
+    let face = row()
+        .flex_none()
+        .h(px(22.))
+        .ml(px(8.))
+        .pl(px(7.))
+        .pr(px(5.))
+        .gap(px(3.))
+        .rounded(px(6.))
+        .text_color(rgb(SOFT))
+        .group_hover("model-row", |d| d.bg(rgb(0x1e1f23)).text_color(rgb(INK)))
+        .when(!name.is_empty(), |d| d.child(div().text_size(px(13.)).line_height(px(19.5)).child(name)))
+        .child(fields_view::chevron())
+        .measure(format!("model-version-{i}"), cx);
+    action(cx, ("model-version", i), face, move |s| s.open_versions(&id))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .tooltip(move |_, cx| cx.new(|_| Tip(format!("{versions} versions").into())).into())
+}
+
 fn row_button(
     cx: &Cx,
     i: usize,
@@ -570,7 +593,22 @@ impl Desktop {
             .measure(format!("model-info-{i}"), cx)
             .min_w_0()
             .flex_1()
-            .child(row().child(ellipsized(r.name().to_owned(), "BasaltMedium", 15., INK)))
+            .child(if versions > 1 {
+                // the name takes its own width, so the version sits beside it; a long one gives way
+                row()
+                    .min_w_0()
+                    .h(px(23.25))
+                    .child(
+                        label(r.name().to_owned(), 15., INK)
+                            .font_family("BasaltMedium")
+                            .line_height(px(23.25))
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(version_menu(i, s, r, versions, cx))
+            } else {
+                row().child(ellipsized(r.name().to_owned(), "BasaltMedium", 15., INK))
+            })
             .child(
                 row()
                     .min_w_0()
@@ -583,25 +621,7 @@ impl Desktop {
                         )
                         .child(label(" · ", 13., SOFT))
                     })
-                    .child(ellipsized(detail, "Geist", 13., SOFT))
-                    .when(versions > 1, |d| {
-                        let here = r.local.map(|p| s.version_name(id, text(&p["file"])));
-                        d.child(label(" · ", 13., SOFT))
-                            .child(icon("stack").flex_none().size(px(13.)).mr(px(5.)).text_color(rgb(ICON)))
-                            .when_some(here, |d, name| d.child(label(name, 13., SOFT).flex_none()))
-                            .child(
-                                label(
-                                    if r.local.is_some() {
-                                        format!(" · {versions} versions")
-                                    } else {
-                                        format!("{versions} versions")
-                                    },
-                                    13.,
-                                    if r.local.is_some() { DIM } else { SOFT },
-                                )
-                                .flex_none(),
-                            )
-                    }),
+                    .child(ellipsized(detail, "Geist", 13., SOFT)),
             );
         let plan = s.plans.answers.get(id);
         let fit = fit_cell(i, s, r, cx);
@@ -640,6 +660,7 @@ impl Desktop {
             .py(px(12.))
             .border_b_1()
             .border_color(rgba(0xffffff10))
+            .group("model-row")
             .measure(format!("model-{i}"), cx);
         body = if wide {
             body.child(main.child(metrics).child(controls))
@@ -666,6 +687,62 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{GREEN, ICON, Page, RED, State, WARN, fit_description, inventory, json, paused_word};
+
+    /// A model with three versions, one with two and a name longer than any row, and one with a single version.
+    fn listed(s: &mut State) {
+        let long = "A model whose name is longer than any row has room for ".repeat(4);
+        let model = |id: &str, name: &str, packs: &[&str]| {
+            json!({"id":id,"name":name,"repo":format!("o/{id}"),"pack":format!("https://huggingface.co/o/{id}"),
+                "input":["text"],"maxContext":262144,"packs":packs})
+        };
+        let fnext = ["Qwen3.8-FN-UD-IQ1_S.basalt", "Qwen3.8-FN-NVFP4-DQ8.basalt", "Qwen3.8-FN-Q8_0.basalt"];
+        s.models = json!({"configured":{},"local":[],"catalog":{"models":[
+            model("fn", "Qwen3.8 Flash-Next", &fnext),
+            model("long", &long, &["L-NVFP4.basalt", "L-MXFP8.basalt"]),
+            model("one", "Gemma", &["Gemma-F8.basalt"])]}});
+        s.cache.insert("models-sort".into(), json!("Name"));
+        for (id, file) in [("fn", fnext[1]), ("long", "L-MXFP8.basalt"), ("one", "Gemma-F8.basalt")] {
+            s.plans.answers.insert(id.into(), json!({"file":file,"memory":{"verdict":"fits","context":262144}}));
+        }
+    }
+    #[gpui::test]
+    fn a_model_with_versions_names_its_own_beside_its_name_and_opens_the_picker(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+        let (view, win) = super::window_tests::window(cx, Page::Models);
+        for width in [1440., 1000.] {
+            win.simulate_resize(size(px(width), px(900.)));
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    listed(&mut ui.s);
+                    ui.s.modal = None;
+                    ui.sync(w, cx)
+                })
+            });
+            win.run_until_parked();
+            // by name: the long one, Gemma, Flash-Next
+            let (long, info) =
+                (win.debug_bounds("model-version-0").unwrap(), win.debug_bounds("model-info-0").unwrap());
+            assert!(long.right() <= info.right() + px(0.5), "{width}: a long name gives way to its version");
+            assert!(win.debug_bounds("model-version-1").is_none(), "{width}: one version, nothing to pick");
+            let (fnext, info) =
+                (win.debug_bounds("model-version-2").unwrap(), win.debug_bounds("model-info-2").unwrap());
+            assert_eq!(fnext.size.height, px(22.), "{width}");
+            assert!(
+                fnext.top() >= info.top() && fnext.bottom() <= info.top() + px(23.5),
+                "{width}: on the name's line"
+            );
+            assert!(fnext.right() < info.right() - px(20.), "{width}: beside the name, not at the column's end");
+            let height = |win: &mut gpui::VisualTestContext, row| win.debug_bounds(row).unwrap().size.height;
+            assert_eq!(height(win, "model-1"), height(win, "model-2"), "{width}: a row with versions is no taller");
+            win.simulate_click(fnext.center(), Default::default());
+            win.run_until_parked();
+            win.update(|_, app| {
+                let s = &view.read(app).s;
+                assert_eq!(s.modal.as_deref(), Some(basalt_desktop::versions::MODAL), "{width}");
+                assert_eq!(s.versions.model, "fn", "{width}");
+            });
+        }
+    }
 
     #[test]
     fn installed_and_available_models_rank_by_fit_and_use_separate_speed_sources() {

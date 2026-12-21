@@ -126,7 +126,7 @@ impl Desktop {
         }
         for (i, r) in rows.iter().enumerate() {
             let on = r.file == s.versions.chosen;
-            let (title, hint) = version_label(&r.file, &all);
+            let (title, tag) = version_label(&r.file, &all);
             let mut tags = Vec::new();
             if r.downloading {
                 tags.push(("Downloading", SOFT));
@@ -182,10 +182,10 @@ impl Desktop {
                         .child(
                             row()
                                 .gap(px(10.))
-                                .child(label(title, 15., INK).font_family("BasaltMedium").line_height(px(22.)))
+                                .child(label(title.clone(), 15., INK).font_family("BasaltMedium").line_height(px(22.)))
                                 .children(tags.into_iter().map(|(t, c)| label(t, 12.5, c))),
                         )
-                        .when(!hint.is_empty(), |d| d.child(label(hint, 13., SOFT).line_height(px(19.)).truncate())),
+                        .when(tag != title, |d| d.child(label(tag, 13., SOFT).line_height(px(19.)).truncate())),
                 )
                 .child(fit.w(px(170.)).flex_none())
                 .child(label(file_size(r.size), 14., SOFT).w(px(70.)).flex_none().text_right());

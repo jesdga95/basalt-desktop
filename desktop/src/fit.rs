@@ -392,13 +392,15 @@ impl State {
         }
         self.reference_speed(id)
     }
-    /// The version a catalog row shows: the one here (the loaded one first), else the one its plan is of, else the
-    /// first setup's.
+    /// The version a catalog row shows: the one here (the loaded one first), else the recommended one, which the row's
+    /// plan or the first setup names, else the one the row's plan is of.
     pub fn row_version(&self, id: &str) -> Option<&str> {
+        let plan = self.plans.answers.get(id);
         self.local_pack(id)
             .and_then(|p| p["file"].as_str())
-            .or_else(|| self.plans.answers.get(id).and_then(|a| a["file"].as_str()))
+            .or_else(|| plan?["recommended"].as_str())
             .or_else(|| list(&self.setup.choices["setups"]).iter().find(|s| s["model"] == id)?["file"].as_str())
+            .or_else(|| plan?["file"].as_str())
             .filter(|f| !f.is_empty())
     }
     /// The community speed of the row's version (its quant as the runs name it); NVFP4's until the version is known.
@@ -423,6 +425,19 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_row_names_the_version_here_then_the_recommended_one() {
+        let mut s = State::default();
+        assert_eq!(s.row_version("m"), None);
+        s.plans.answers.insert("m".into(), json!({"file":"M-Q8_0.basalt","recommended":null}));
+        assert_eq!(s.row_version("m"), Some("M-Q8_0.basalt"));
+        s.setup.choices = json!({"setups":[{"model":"m","file":"M-MXFP8.basalt"}]});
+        assert_eq!(s.row_version("m"), Some("M-MXFP8.basalt"));
+        s.plans.answers.insert("m".into(), json!({"file":"M-Q8_0.basalt","recommended":"M-NVFP4.basalt"}));
+        assert_eq!(s.row_version("m"), Some("M-NVFP4.basalt"));
+        s.models = json!({"local":[{"model":"m","path":"/m","file":"M-UD-IQ1_S.basalt"}]});
+        assert_eq!(s.row_version("m"), Some("M-UD-IQ1_S.basalt"));
+    }
     #[test]
     fn older_managers_cannot_measure_an_ambiguous_file() {
         let mut s = State::default();
