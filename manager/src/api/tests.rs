@@ -23,8 +23,8 @@ fn source_addresses() {
     }
 }
 
-/// A Manager on a loopback port with one paired device; returns its URL, the owner token and the device token.
-pub(crate) async fn serve_for_test(dir: &std::path::Path) -> (String, String, String) {
+/// A Manager's state in `dir` with one paired device, and that device's token.
+pub(crate) fn app_for_test(dir: &std::path::Path) -> (Arc<App>, String) {
     basalt_common::fetch::install_tls_provider();
     let paths = Paths::new(dir.to_path_buf());
     let devices = Devices::load(&paths, "owner-secret".into()).unwrap();
@@ -49,6 +49,12 @@ pub(crate) async fn serve_for_test(dir: &std::path::Path) -> (String, String, St
         hardware: Default::default(),
         removal: Default::default(),
     });
+    (app, device)
+}
+
+/// A Manager on a loopback port with one paired device; returns its URL, the owner token and the device token.
+pub(crate) async fn serve_for_test(dir: &std::path::Path) -> (String, String, String) {
+    let (app, device) = app_for_test(dir);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let router = router(app).into_make_service_with_connect_info::<SocketAddr>();

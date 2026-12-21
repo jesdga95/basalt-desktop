@@ -18,8 +18,9 @@ use crate::runs::{card_key, Speed};
 use basalt_common::context::{self, FLOOR_CONTEXT};
 use basalt_common::packs;
 
-/// Plans asked for at a time (the engine runs them one after another; the packs' stubs come in together).
-const AT_ONCE: usize = 3;
+/// Models, and versions of a model, planned at a time (the engine runs the plans one after another; the packs' stubs come
+/// in together).
+const AT_ONCE: usize = 4;
 /// Positions of KV each decoded token reads in the estimate: a conversation of typical length, not the context the
 /// setup allows.
 const KV_POSITIONS: f64 = 16384.0;
@@ -207,8 +208,8 @@ pub fn short_card(name: &str) -> String {
     name.trim_start_matches("NVIDIA ").trim_start_matches("GeForce ").to_string()
 }
 
-pub fn compatible(m: &Machine) -> impl Iterator<Item = &Gpu> {
-    m.gpus.iter().filter(|g| matches!(g.sm.as_str(), "12.0" | "12.1"))
+pub fn compatible(gpus: &[Gpu]) -> impl Iterator<Item = &Gpu> {
+    gpus.iter().filter(|g| matches!(g.sm.as_str(), "12.0" | "12.1"))
 }
 
 /// The tier a plan puts a model in: the engine's own verdict, with the RAM it needs there (`packs::fit`).
@@ -296,15 +297,71 @@ fn setup_of(
     }
 }
 
-/// Every setup this machine's main card could run, the fastest first. `versions` tells a candidate's versions: each
-/// pack's file name and size in bytes. A pack larger than the card is not planned for a
-/// model whose weights all sit on it, and a model whose pick reads experts from the SSD has no setup. `plan` asks the engine for the plan of a candidate's
-/// version with an entry; every version that passes is planned once on the main card (up to three candidates at a
-/// time), the settings are picked from the plan, and it is planned again only where those differ from what was asked.
-/// The setup is of the version `packs::recommend` picks from those plans (the smallest when none starts). With several
-/// cards, a version is weighed by its plan across them, as its row in the Models list is (`fit::choose_plan`); the setup
-/// itself is for the main card. `gbps` is the
-/// main card's memory bandwidth.
+/// The setup of one model, from its own versions alone. `versions` is each pack's file name and size in bytes. A pack
+/// larger than the card is not planned for a model whose weights all sit on it, and a model whose pick reads experts from
+/// the SSD has no setup. `plan` asks the engine for the plan of a version with an entry; every version that passes is
+/// planned once on the main card, the settings are picked from the plan, and it is planned again only where those differ
+/// from what was asked. The setup is of the version `packs::recommend` picks from those plans (the smallest when none
+/// starts). With several cards, a version is weighed by its plan across them, as its row in the Models list is
+/// (`fit::choose_plan`); the setup itself is for the main card. `gbps` is the main card's memory bandwidth.
+pub async fn setup<P, PF>(
+    c: &Candidate,
+    gpus: &[Gpu],
+    versions: Vec<(String, u64)>,
+    speeds: &[Speed],
+    gbps: Option<f64>,
+    plan: &P,
+) -> Option<Setup>
+where
+    P: Fn(Candidate, String, Value) -> PF,
+    PF: Future<Output = Result<Planned, String>>,
+{
+    let main = compatible(gpus).next()?;
+    let card = main.vram_mib * 1048576;
+    let devices: Vec<String> = compatible(gpus).map(|g| g.index.to_string()).collect();
+    let devices = &devices;
+    // a model whose weights all sit on the card has to fit it. One with experts in RAM is the plan's to judge: its
+    // file can hold a table the start reads from the SSD and never loads
+    let files: Vec<String> =
+        versions.into_iter().filter(|(_, bytes)| c.experts_in_ram || *bytes <= card).map(|(f, _)| f).collect();
+    let several = files.len() > 1;
+    let settled: Vec<_> = stream::iter(files)
+        .map(|file| async move {
+            let (kv, p) = settle(c, main, &file, plan).await?;
+            let mut fit = kv.as_ref().and_then(|_| packs::fit(&p.plan));
+            if let Some((kv, context)) = kv.as_ref().filter(|_| several && devices.len() > 1) {
+                if fit.is_some_and(|f| f.tier != packs::Tier::Card) {
+                    let entry = json!({"gpu": devices[0], "kv": kv, "max-context": context});
+                    let ask = |e| {
+                        let answer = plan(c.clone(), file.clone(), e);
+                        async move { answer.await.map(|p| p.plan) }
+                    };
+                    if let Ok(across) = crate::fit::choose_plan(entry, devices, false, ask, |_| {}).await {
+                        fit = packs::fit(&across).or(fit);
+                    }
+                }
+            }
+            Some((kv, p, fit))
+        })
+        .buffered(AT_ONCE)
+        .collect()
+        .await;
+    let settled: Vec<_> = settled.into_iter().flatten().collect();
+    let list: Vec<packs::Version> =
+        settled.iter().map(|(_, p, fit)| packs::Version { file: &p.file, size: p.bytes, fit: *fit }).collect();
+    // none starts: the smallest says why
+    let pick = packs::recommend(&list).or_else(|| packs::smallest(&list))?;
+    let (kv, at, _) = &settled[pick];
+    // a first setup never reads experts from the SSD
+    if packs::reads_ssd(&at.plan) {
+        return None;
+    }
+    let (kv, context) = kv.clone().unwrap_or_default();
+    Some(setup_of(c, main, &kv, context, at, speeds, gbps))
+}
+
+/// Every setup this machine's main card could run (`setup` of each candidate, a few at a time), the fastest first.
+/// `versions` tells a candidate's versions.
 /// Ranking: speed alone (measured, else estimated), highest first; a setup that does not start comes last. The pick is
 /// the first that starts and whose successor chain has no setup that starts.
 pub async fn setups<S, SF, P, PF>(
@@ -321,9 +378,7 @@ where
     P: Fn(Candidate, String, Value) -> PF,
     PF: Future<Output = Result<Planned, String>>,
 {
-    let Some(main) = compatible(m).next() else { return Vec::new() };
-    let card = main.vram_mib * 1048576;
-    let mut chosen = Vec::new();
+    let Some(main) = compatible(&m.gpus).next() else { return Vec::new() };
     // every model of the catalog, with or without a pack: its name and the model that replaces it
     let info: HashMap<String, (String, Option<String>)> = catalog["models"]
         .as_array()
@@ -337,58 +392,11 @@ where
             ))
         })
         .collect();
-    for c in candidates(catalog) {
-        // a model whose weights all sit on the card has to fit it. One with experts in RAM is the plan's to judge: its
-        // file can hold a table the start reads from the SSD and never loads
-        let held: Vec<String> = versions(c.clone())
-            .await
-            .into_iter()
-            .filter(|(_, bytes)| c.experts_in_ram || *bytes <= card)
-            .map(|(f, _)| f)
-            .collect();
-        if !held.is_empty() {
-            chosen.push((c, held));
-        }
-    }
-    let plan = &plan;
-    let devices: Vec<String> = compatible(m).map(|g| g.index.to_string()).collect();
-    let devices = &devices;
-    let planned: Vec<(usize, Option<Setup>)> = stream::iter(chosen.into_iter().enumerate())
-        .map(|(i, (c, files)): (usize, (Candidate, Vec<String>))| async move {
-            let mut settled = Vec::new();
-            let mut fits = Vec::new();
-            for file in &files {
-                let Some((kv, p)) = settle(&c, main, file, plan).await else { continue };
-                let mut fit = kv.as_ref().and_then(|_| packs::fit(&p.plan));
-                if let Some((kv, context)) = kv.as_ref().filter(|_| files.len() > 1 && devices.len() > 1) {
-                    if fit.is_some_and(|f| f.tier != packs::Tier::Card) {
-                        let entry = json!({"gpu": devices[0], "kv": kv, "max-context": context});
-                        let ask = |e| {
-                            let answer = plan(c.clone(), file.clone(), e);
-                            async move { answer.await.map(|p| p.plan) }
-                        };
-                        if let Ok(across) = crate::fit::choose_plan(entry, devices, false, ask, |_| {}).await {
-                            fit = packs::fit(&across).or(fit);
-                        }
-                    }
-                }
-                settled.push((kv, p));
-                fits.push(fit);
-            }
-            let list: Vec<packs::Version> = settled
-                .iter()
-                .zip(&fits)
-                .map(|((_, p), fit)| packs::Version { file: &p.file, size: p.bytes, fit: *fit })
-                .collect();
-            // none starts: the smallest says why
-            let Some(pick) = packs::recommend(&list).or_else(|| packs::smallest(&list)) else { return (i, None) };
-            let (kv, at) = &settled[pick];
-            // a first setup never reads experts from the SSD
-            if packs::reads_ssd(&at.plan) {
-                return (i, None);
-            }
-            let (kv, context) = kv.clone().unwrap_or_default();
-            (i, Some(setup_of(&c, main, &kv, context, at, speeds, gbps)))
+    let (versions, plan) = (&versions, &plan);
+    let planned: Vec<(usize, Option<Setup>)> = stream::iter(candidates(catalog).into_iter().enumerate())
+        .map(|(i, c)| async move {
+            let versions = versions(c.clone()).await;
+            (i, setup(&c, &m.gpus, versions, speeds, gbps, plan).await)
         })
         .buffered(AT_ONCE)
         .collect()

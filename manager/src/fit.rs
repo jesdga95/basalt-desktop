@@ -101,9 +101,10 @@ pub fn at_longest(entry: &Value, answer: &Value) -> Option<Value> {
 /// Answers by key, each with when it came.
 type Kept<T> = Mutex<HashMap<String, (Instant, T)>>;
 
-/// The plan of `pack` with `entry`'s flags by the engine at `bin` on `cards`, kept while those stay as they are. One
-/// plan runs at a time (`GATE`), the one someone waits for first; the running engine's memory counts as free.
-/// `sample(true)` refreshes the hardware once the gate is held. After planning, only recheck the session.
+/// The plan of `pack` with `entry`'s flags by the engine at `bin` on `cards`, kept while it still answers
+/// (`Cards::reusable`). One plan runs at a time (`GATE`), the one someone waits for first; the running engine's memory
+/// counts as free. `sample(true)` reads the hardware again once the gate is held, when no other plan holds memory. After
+/// planning, only recheck the session.
 pub async fn plan<F, Fut>(
     bin: &Path,
     libs: Option<&Path>,
@@ -124,6 +125,14 @@ where
         return Ok(v);
     }
     let _turn = GATE.turn(urgency).await;
+    // the turn before may have made this plan
+    if urgency != Urgency::Now {
+        let last = sample(false).await?;
+        cards.check_session(&last)?;
+        if let Some(v) = plans().get(&key(&last), &last, urgency) {
+            return Ok(v);
+        }
+    }
     let measured = sample(true).await?;
     cards.check_session(&measured)?;
     let cards = measured;
@@ -167,7 +176,8 @@ where
     };
     let mut v = v;
     cards.describe_restart(&mut v);
-    if v["memory"].is_object() {
+    let refused = v["error"].as_str().is_some_and(|e| e.starts_with("gpu-mode "));
+    if v["memory"].is_object() || v["update"].is_string() || refused {
         plans().put(key, cards, v.clone());
     }
     Ok(v)
@@ -181,10 +191,10 @@ fn cards_now(app: &App) -> Cards {
     cards
 }
 
-/// The cards read again: a new sample while the engine runs (its memory as it is now), else the last one.
+/// The cards read again with `refresh`, else from the last sample, which can count the memory a plan held as it was taken.
 async fn cards_fresh(app: Arc<App>, refresh: bool) -> Result<Cards, String> {
     let initial = cards_now(&app);
-    if !refresh || !initial.engine {
+    if !refresh {
         return Ok(initial);
     }
     let pid = initial.pid;
@@ -194,9 +204,9 @@ async fn cards_fresh(app: Arc<App>, refresh: bool) -> Result<Cards, String> {
         a.hardware.sample(&a.paths.engines(), pid, models.as_deref())
     })
     .await
-    .map_err(|_| "Could not sample the running engine.".to_string())?;
+    .map_err(|_| "Could not read the hardware.".to_string())?;
     initial.check_session(&cards_now(&app))?;
-    let mut cards = Cards::of(Some(&hw), true);
+    let mut cards = Cards::of(Some(&hw), initial.engine);
     cards.pid = pid;
     Ok(cards)
 }
@@ -282,9 +292,18 @@ async fn pack_of(
     Ok(Pack { path, from: "stub", file, bytes: remote.size })
 }
 
+type Experts = (Option<f64>, Option<u64>);
+
 /// What a pack says of its routed experts: the share a token reads (`<arch>.expert_used_count` over `<arch>.expert_count`
-/// in its metadata, None when it states neither) and the bytes of its `experts` section. A stub holds both.
-pub fn experts_read(path: &Path) -> (Option<f64>, Option<u64>) {
+/// in its metadata, None when it states neither) and the bytes of its `experts` section. A stub holds both. Kept by file:
+/// the metadata is megabytes.
+pub fn experts_read(path: &Path) -> Experts {
+    static READ: OnceLock<Mutex<HashMap<String, Experts>>> = OnceLock::new();
+    let kept = READ.get_or_init(Default::default);
+    let key = plans::stamp(path);
+    if let Some(v) = kept.lock().unwrap().get(&key) {
+        return *v;
+    }
     use std::io::{Read, Seek, SeekFrom};
     let read = || -> Option<(Option<f64>, Option<u64>)> {
         let mut f = std::fs::File::open(path).ok()?;
@@ -307,7 +326,9 @@ pub fn experts_read(path: &Path) -> (Option<f64>, Option<u64>) {
             .map(|(count, used)| (used / count).min(1.0));
         Some((share, experts))
     };
-    read().unwrap_or((None, None))
+    let v = read().unwrap_or((None, None));
+    kept.lock().unwrap().insert(key, v);
+    v
 }
 
 /// A catalog model's versions, each with its size in bytes: the published ones (the catalog's `packs`), or when the
@@ -339,14 +360,15 @@ pub async fn plan_catalog(
     id: &str,
     file: &str,
     entry: &Value,
+    urgency: Urgency,
 ) -> Result<crate::recommend::Planned, String> {
     let (_, dir) = install::active(&app.paths).ok_or("no engine installed yet")?;
-    let pack = pack_of(app, id, None, Some(file), None, Urgency::Sweep).await?;
+    let pack = pack_of(app, id, None, Some(file), None, urgency).await?;
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
     let cards = cards_now(app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
-    let plan = plan(&bin, libs.as_deref(), &pack.path, entry, &cards, Urgency::Sweep, fresh).await?;
+    let plan = plan(&bin, libs.as_deref(), &pack.path, entry, &cards, urgency, fresh).await?;
     let (active, expert_section) = experts_read(&pack.path);
     Ok(crate::recommend::Planned { plan, file: pack.file, bytes: pack.bytes, active, expert_section })
 }
@@ -570,6 +592,13 @@ fn first_entry(
 
 /// `POST /m/v1/models/fit`: the engine's plan of the model with the entry, on this server's cards.
 pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Json<Value>, ApiError> {
+    // an explicit entry names its cards
+    let gpus = if b.entry.is_some() { Vec::new() } else { crate::api::gpus().await };
+    fit(&app, &gpus, b).await.map(Json)
+}
+
+/// The answer to `b` on `gpus`. It waits for the plans of its own model alone.
+async fn fit(app: &Arc<App>, gpus: &[crate::hw::Gpu], b: Ask) -> Result<Value, ApiError> {
     let fail = |e: String| ApiError(StatusCode::BAD_GATEWAY, e);
     let (_, dir) =
         install::active(&app.paths).ok_or(ApiError(StatusCode::BAD_REQUEST, "no engine installed yet".into()))?;
@@ -577,21 +606,19 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     let (setup, devices) = match &b.entry {
         Some(_) => (None, Vec::new()),
         None => {
-            let machine = crate::api::probe().await;
-            let devices = crate::recommend::compatible(&machine).map(|g| g.index.to_string()).collect::<Vec<_>>();
-            let setups = crate::api::recommend_for(&app, &machine).await;
-            (setups.into_iter().find(|s| s.model == b.model && s.fit != "no"), devices)
+            let devices = crate::recommend::compatible(gpus).map(|g| g.index.to_string()).collect::<Vec<_>>();
+            (crate::api::setup_for(app, gpus, &b.model).await, devices)
         }
     };
     let recommended = setup.as_ref().map(|s| s.file.clone());
     let preferred = recommended.as_deref();
     let urgency = if b.background { Urgency::Row } else { Urgency::Now };
     let Pack { path: pack, from, file, .. } =
-        pack_of(&app, &b.model, b.pack.as_deref(), b.file.as_deref(), preferred, urgency).await.map_err(fail)?;
+        pack_of(app, &b.model, b.pack.as_deref(), b.file.as_deref(), preferred, urgency).await.map_err(fail)?;
     let (entry, setup) = first_entry(b.entry, setup, &file, devices.first());
     let libs = crate::engine::cuda::ready(&app.paths);
     let bin = crate::engine::source::engine_binary(&dir);
-    let cards = cards_now(&app);
+    let cards = cards_now(app);
     let fresh = |refresh| cards_fresh(app.clone(), refresh);
     let measure = |e| {
         let (bin, libs, pack, cards) = (&bin, libs.as_deref(), &pack, &cards);
@@ -599,13 +626,13 @@ pub async fn route(State(app): State<Arc<App>>, Json(b): Json<Ask>) -> Result<Js
     };
     let log = |line: &str| app.hub.log("manager", &format!("fit of {}: {line}", b.model));
     let mut v = choose_plan(entry.clone(), &devices, setup, measure, log).await.map_err(fail)?;
-    cards.check_session(&cards_now(&app)).map_err(fail)?;
+    cards.check_session(&cards_now(app)).map_err(fail)?;
     v["setup"] = json!(setup && (entry == v["entry"] || v["reduced"].is_object()));
     v["from"] = json!(from);
     v["file"] = json!(file);
     // the version the model's recommended setup is of, whichever this plan is of
     v["recommended"] = json!(recommended);
-    Ok(Json(v))
+    Ok(v)
 }
 
 #[cfg(test)]

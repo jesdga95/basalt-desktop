@@ -555,7 +555,7 @@ async fn plans_once_per_inputs_and_tells_the_engine_what_it_reclaims() {
         "#!/bin/sh\necho \"$*\" >> {}\necho '{{\"memory\": {{\"verdict\": \"fits\"}}, \"error\": \"\"}}'\n",
         log.display()
     );
-    std::fs::write(&bin, script).unwrap();
+    std::fs::write(&bin, &script).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let entry = json!({"kv": "int8"});
     let stopped = Cards { free: vec![(0, 30000)], ..Default::default() };
@@ -572,6 +572,19 @@ async fn plans_once_per_inputs_and_tells_the_engine_what_it_reclaims() {
             + &pack.display().to_string()
             + " --serve --kv int8 --plan-reclaim-mib 0:21504 --gpu-plan"]
     );
+    // what an engine or a model refuses whatever is free is kept as well
+    std::fs::write(
+        &bin,
+        format!("#!/bin/sh\necho x >> {}\necho '{{\"error\": \"gpu-mode peer: no\"}}'\n", log.display()),
+    )
+    .unwrap();
+    let (peer, more) = (json!({"gpu-mode": "peer"}), Cards { available_ram_mib: Some(1), ..stopped.clone() });
+    for cards in [&stopped, &more] {
+        plan(&bin, None, &pack, &peer, cards, Urgency::Row, |_| async { Ok(cards.clone()) }).await.unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().filter(|l| *l == "x").count(), 1);
+    std::fs::write(&bin, &script).unwrap();
+    std::fs::write(&log, &runs).unwrap();
     // stopped: planned once more, without the flag, then kept too
     for _ in 0..2 {
         plan(&bin, None, &pack, &entry, &stopped, Urgency::Row, |_| async { Ok(stopped.clone()) }).await.unwrap();
@@ -613,6 +626,184 @@ fn a_large_ram_change_that_cannot_flip_the_fit_keeps_the_plan() {
     assert!(ram(3000).reusable(&ram(1500), &answer(3500), Urgency::Row), "does not fit before or after");
     assert!(!old.reusable(&now, &answer(7000), Urgency::Row), "the change crosses the need");
     assert!(!old.reusable(&now, &answer(3500), Urgency::Now));
+}
+
+/// Free VRAM moves by a few MiB all the time: a row's plan outlives that, not a change that crosses what it needs.
+#[test]
+fn a_rows_plan_outlives_vram_drift_that_cannot_change_it() {
+    let cards = |free: u64| Cards {
+        free: vec![(3, free), (4, 9000)],
+        available_ram_mib: Some(64000),
+        ram_total_mib: Some(96000),
+        ..Default::default()
+    };
+    let plan = |verdict: &str, used: u64, experts: u64, off: u64| {
+        json!({"error": "", "cards": [{"visible": 0, "smi": 3}], "memory": {"verdict": verdict,
+            "cards": [{"visible": 0, "role": "main", "free": 30000u64 << 20, "used": used << 20, "reserve": 500u64 << 20,
+                       "experts": {"bytes": experts << 20}, "kv": {"bytes": 0, "full": 0}}],
+            "experts": {"total": 100, "bytes": 40000u64 << 20},
+            "host": {"total": 20000u64 << 20, "available": 64000u64 << 20, "experts": off, "expert_bytes": (off * 400) << 20}}})
+    };
+    let keeps = |a: &Value, free: u64| cards(30000).reusable(&cards(free), a, Urgency::Row);
+    let roomy = plan("fits", 20000, 0, 0);
+    assert!(keeps(&roomy, 29940) && keeps(&roomy, 30060));
+    assert!(!keeps(&roomy, 29500) && !keeps(&roomy, 30500), "more than the margin a setup keeps");
+    assert!(!cards(30000).reusable(&cards(29999), &roomy, Urgency::Now), "a dialog's plan is exact");
+    // 40 MiB to spare, and 40 MiB more than the margin
+    let (edge, margin) = (plan("fits", 29460, 0, 0), plan("fits", 29500 - MARGIN_MIB - 40, 0, 0));
+    assert!(keeps(&edge, 29970) && !keeps(&edge, 29950));
+    assert!(keeps(&margin, 29970) && !keeps(&margin, 29950));
+    // caches that grow to the whole context count at their full size
+    let mut pool = roomy.clone();
+    pool["memory"]["cards"][0]["kv"]["full"] = json!(9460u64 << 20);
+    assert!(keeps(&pool, 29970) && !keeps(&pool, 29950));
+    // the experts on a full card make way, until all of them would fit or the rest would not
+    let full = plan("ram", 29500, 9000, 50);
+    assert!(keeps(&full, 29800) && keeps(&full, 30300));
+    assert!(!keeps(&plan("ram", 29500, 9000, 0), 30010), "all of its experts are nearly on the card");
+    assert!(!keeps(&plan("ram", 29500, 300, 50), 29990), "little but the experts it cannot do without");
+    // what does not start stays so with less memory, not with what it lacks
+    let no = plan("no", 29700, 0, 0);
+    assert!(keeps(&no, 29900) && keeps(&no, 30100) && !keeps(&no, 30200));
+    // a card the plan does not use may do what it likes
+    let other = Cards { free: vec![(3, 30000), (4, 2000)], ..cards(30000) };
+    assert!(cards(30000).reusable(&other, &edge, Urgency::Row));
+    // a refusal of the settings does not depend on memory
+    assert!(keeps(&json!({"error": "gpu-mode peer: M runs one card", "memory": null}), 9000));
+}
+
+/// A server with two catalog models of three versions each, all on it, and a stand-in engine that logs every plan. The
+/// plan of a "Held" version does not return until `go` exists.
+#[cfg(unix)]
+struct Bench {
+    dir: tempfile::TempDir,
+    app: Arc<App>,
+    gpus: Vec<crate::hw::Gpu>,
+}
+
+#[cfg(unix)]
+impl Bench {
+    fn new(cards: usize) -> Bench {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p);
+        let paths = crate::settings::Paths::new(dir.path().to_path_buf());
+        let eng = paths.engines().join("v9.0.0");
+        let bin = crate::engine::source::engine_binary(&eng);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let answer = json!({"error": "", "kv": {"supported": ["int8", "fp8"]}, "cards": [], "memory": {"verdict": "ram",
+            "why": "", "kv": "int8", "context": 65536, "cards": [], "host": {"total": 1, "available": 2, "experts": 5,
+            "expert_bytes": 5}, "experts": {"total": 10, "bytes": 10},
+            "largest_context": {"int8": {"starts": 70000, "fits": 0}, "fp8": {"starts": 70000, "fits": 0}}}});
+        let script = format!(
+            "#!/bin/sh\nfor a; do [ \"$prev\" = --model ] && m=\"${{a##*/}}\"; prev=\"$a\"; done\n\
+             case \"$*\" in *--gpu-mode*) r=1;; esac\nshift 3\necho \"$m $*\" >> '{log}'\n\
+             case \"$m\" in Held*) while [ ! -e '{go}' ]; do sleep 0.02; done;; esac\n\
+             if [ \"$r\" ]; then echo '{{\"error\":\"gpu-mode peer: it runs one card\"}}'; else echo '{answer}'; fi\n",
+            log = at("plans").display(),
+            go = at("go").display(),
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let model = |id: &str| {
+            let packs: Vec<String> = ["UD-IQ1_S", "NVFP4", "Q8_0"].iter().map(|q| format!("{id}-{q}.basalt")).collect();
+            json!({"id": id, "name": id, "guide": "m.md", "maxContext": 262144, "expertsInRam": true, "pack": "here",
+                   "packs": packs, "recommend": {"kv": ["int8", "fp8"], "context": 262144}})
+        };
+        std::fs::create_dir_all(eng.join("docs/models")).unwrap();
+        let catalog = json!({"models": [model("Held"), model("Free")]});
+        std::fs::write(eng.join("docs/models/models.json"), catalog.to_string()).unwrap();
+        install::activate(&paths, "v9.0.0").unwrap();
+        std::fs::create_dir_all(at("models")).unwrap();
+        for m in catalog["models"].as_array().unwrap() {
+            for f in m["packs"].as_array().unwrap() {
+                std::fs::write(at("models").join(f.as_str().unwrap()), f.as_str().unwrap()).unwrap();
+            }
+        }
+        let (app, _) = crate::api::tests::app_for_test(dir.path());
+        app.settings.write().unwrap().model_dirs =
+            vec![crate::settings::ModelDir { path: at("models"), writable: true }];
+        *app.speeds.lock().unwrap() = Some((
+            Instant::now(),
+            Arc::new(vec![crate::runs::Speed {
+                model: "x".into(),
+                quant: "x".into(),
+                card: "x".into(),
+                tps: 1,
+                runs: 1,
+            }]),
+        ));
+        let gpu = |index| crate::hw::Gpu { index, name: "RTX".into(), sm: "12.0".into(), vram_mib: 32000, used_mib: 0 };
+        Bench { dir, app, gpus: (0..cards as u32).map(gpu).collect() }
+    }
+
+    async fn ask(&self, model: &str, file: Option<&str>) -> Value {
+        let b = Ask { model: model.into(), pack: None, file: file.map(Into::into), entry: None, background: true };
+        let answer = tokio::time::timeout(Duration::from_secs(60), fit(&self.app, &self.gpus, b)).await;
+        answer.expect("an answer without the held plans").unwrap_or_else(|e| panic!("{}", e.1))
+    }
+
+    /// The plans made so far of the packs whose name starts with `model`.
+    fn plans(&self, model: &str) -> Vec<String> {
+        let log = std::fs::read_to_string(self.dir.path().join("plans")).unwrap_or_default();
+        log.lines().filter(|l| l.starts_with(model)).map(str::to_string).collect()
+    }
+
+    fn go(&self) {
+        std::fs::write(self.dir.path().join("go"), "").unwrap();
+    }
+
+    fn machine(&self) -> crate::hw::Machine {
+        crate::hw::Machine {
+            os: "linux".into(),
+            os_name: String::new(),
+            arch: "x64".into(),
+            glibc: None,
+            cpu: String::new(),
+            cores: 1,
+            ram_mib: 1 << 17,
+            ram_free_mib: 1 << 17,
+            disks: vec![],
+            gpus: self.gpus.clone(),
+            driver: None,
+            cuda: None,
+            problems: vec![],
+        }
+    }
+}
+
+#[cfg(unix)]
+fn each_once(plans: &[String]) {
+    let mut seen = std::collections::HashSet::new();
+    assert!(plans.iter().all(|p| seen.insert(p)), "planned twice: {plans:#?}");
+}
+
+/// A row's answer needs the plans of its own model's versions, each made once, whoever asks: the row, asked for twice at
+/// once, the version picker, and the whole catalog's setups after them.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_waits_for_its_own_model_and_nothing_is_planned_twice() {
+    for cards in [1, 2] {
+        let b = Bench::new(cards);
+        let (first, second) = tokio::join!(b.ask("Free", None), b.ask("Free", None));
+        assert_eq!(first["recommended"], "Free-NVFP4.basalt", "{first}");
+        assert_eq!((&first["file"], &first["setup"]), (&second["file"], &second["setup"]));
+        assert!(b.plans("Held").is_empty(), "no other model was planned");
+        // the setup is planned at the guide's context, then at the one that starts here
+        let planned = b.plans("Free");
+        each_once(&planned);
+        assert_eq!(planned.len(), if cards == 1 { 6 } else { 9 }, "{planned:#?}");
+        assert_eq!(b.ask("Free", Some("Free-NVFP4.basalt")).await["file"], "Free-NVFP4.basalt");
+        assert_eq!(b.plans("Free").len(), planned.len(), "the picker reads the same plans");
+        b.go();
+        let setups = crate::api::recommend_for(&b.app, &b.machine()).await;
+        assert_eq!(setups.iter().map(|s| s.model.as_str()).collect::<Vec<_>>(), ["Held", "Free"]);
+        assert_eq!(setups[1].file, "Free-NVFP4.basalt");
+        assert_eq!(b.plans("Free").len(), planned.len(), "nor does the recommendation plan them again");
+        each_once(&b.plans("Held"));
+        b.ask("Held", None).await;
+        assert_eq!(b.plans("Held").len(), planned.len(), "the row reads the recommendation's plans");
+    }
 }
 
 #[test]
