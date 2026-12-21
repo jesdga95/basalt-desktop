@@ -314,12 +314,14 @@ impl State {
         self.plans.visible = visible;
         self.order_checks();
     }
+    /// The rows on screen first, top to bottom, then the rest as the list places them: the fastest first. Before any
+    /// speed is known, the models here go first, then the ones with the fewest versions to plan.
     fn order_checks(&mut self) {
         let mut queue = std::mem::take(&mut self.plans.queue);
-        queue.make_contiguous().sort_by_key(|id| {
+        queue.make_contiguous().sort_by_cached_key(|id| {
             let position = self.plans.visible.iter().position(|v| v == id);
-            let installed = self.local_pack(id).is_some();
-            (position.is_none(), !installed, position)
+            let speed = std::cmp::Reverse((self.placing_speed(id) * 1000.) as i64);
+            (position.is_none(), position, speed, self.local_pack(id).is_none(), self.version_count(id))
         });
         self.plans.queue = queue;
     }
@@ -606,6 +608,35 @@ mod tests {
         s.plans.started = Some(Instant::now() - MAX_AGE);
         s.plan_models();
         assert_eq!(checks(&s), 5);
+    }
+    /// The first check goes out before the list is drawn: it is of the row the speeds put on top, or, with no speeds yet,
+    /// of a model with one version to plan. The rows on screen then go top to bottom, installed or not.
+    #[test]
+    fn rows_are_checked_in_the_order_they_are_read() {
+        let start = |speeds: V| {
+            let mut s = State::default();
+            s.page = Page::Models;
+            s.cache.insert("/m/v1/speeds".into(), json!({"speeds":speeds}));
+            s.models = json!({"catalog":{"models":[{"id":"many","repo":"a/m","packs":["m-Q8_0.basalt","m-NVFP4.basalt"]},
+                {"id":"one","repo":"a/o"},{"id":"fast","repo":"a/f"},{"id":"here","repo":"a/h"}]},
+                "local":[]});
+            s.plans.inventory_ready = true;
+            s.plans.config_ready = true;
+            s.plan_models();
+            s
+        };
+        assert_eq!(start(json!([])).plans.checking.as_deref(), Some("one"));
+        let mut s =
+            start(json!([{"model":"fast","quant":"NVFP4","tps":300},{"model":"many","quant":"NVFP4","tps":200}]));
+        assert_eq!(s.plans.checking.as_deref(), Some("fast"));
+        s.models["local"] = json!([{"model":"here","path":"/h","file":"h.basalt"}]);
+        s.prioritize_fit(["fast", "one", "here"].map(String::from).to_vec());
+        let mut order = Vec::new();
+        while s.plans.pending {
+            order.push(s.plans.checking.clone().unwrap());
+            reply(&mut s);
+        }
+        assert_eq!(order, ["fast", "one", "here", "many"]);
     }
     #[test]
     fn config_notification_clears_stale_fit_even_if_read_fails() {
