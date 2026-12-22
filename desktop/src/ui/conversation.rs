@@ -1,5 +1,10 @@
 use super::{shell::*, *};
 use basalt_desktop::chat::{edit_key, held};
+/// What a conversation says as a whole: that a step waits for an answer, and how full the context is.
+pub(super) struct Read {
+    waits: bool,
+    usage: Option<basalt_desktop::context_usage::Usage>,
+}
 fn message_action(name: &'static str) -> Div {
     row()
         .size(px(28.))
@@ -184,7 +189,7 @@ impl Desktop {
                 })
             })
     }
-    pub fn turn(&self, salty: bool, i: usize, end: usize, cx: &Cx) -> Div {
+    pub fn turn(&self, salty: bool, i: usize, end: usize, width: f32, cx: &Cx) -> Div {
         let c = self.s.conv(salty);
         let t = &c.turns[i];
         let mine = t["role"] == "user";
@@ -226,13 +231,7 @@ impl Desktop {
                         .when(salty, |d| d.line_height(px(21.7)))
                 } else {
                     let live = c.streaming && i + 1 == c.turns.len();
-                    self.streams[usize::from(salty)].replies.borrow_mut().entry(i).or_default().message(
-                        &content,
-                        &format!("reply-{}-{i}", c.id),
-                        salty,
-                        live,
-                        cx,
-                    )
+                    self.reply_body(salty, i, &content, live, width, cx)
                 })
                 // Keep previous replies and the final line stationary when actions reappear.
                 .when(!mine && !salty && c.streaming, |d| d.child(div().h(px(32.)).flex_none()))
@@ -374,7 +373,11 @@ impl Desktop {
         let s = &self.s;
         let c = s.conv(salty);
         let key = "message";
-        let pending = held(&c.turns);
+        // found by reading the whole conversation
+        let read = self.streams[usize::from(salty)]
+            .read
+            .get("", self.changes, || Read { waits: !held(&c.turns).is_empty(), usage: s.context_usage(salty) });
+        let pending = if read.waits { held(&c.turns) } else { vec![] };
         let empty = c.turns.is_empty();
         let handle = &self.transcripts[usize::from(salty)];
         let width = if salty { panels::panel_width(compact_panel(s, window)) } else { workspace_width(s, window) };
@@ -391,15 +394,15 @@ impl Desktop {
                 .when(salty, |d| d.justify_center().child(self.salty_greeting(cx)))
                 .when(!salty, |d| d.pt(px(height * 0.14 + 12.)).child(self.empty_chat(cx)));
         } else {
+            let column = (width - 2. * inset).clamp(1., 704.);
             messages = messages.child(
                 col()
                     // The scroll range comes from the first layout pass. Wrap text at
                     // its final column width there, before measuring the stack height.
-                    .w(px((width - 2. * inset).clamp(1., 704.)))
-                    .gap(px(if salty { 16. } else { 15. }))
+                    .w(px(column))
                     .flex_none()
                     .measure(if salty { "salty-stack" } else { "chat-stack" }, cx)
-                    .children(self.transcript(salty, cx)),
+                    .child(self.transcript(salty, column, cx).gap(if salty { 16. } else { 15. })),
             );
         }
         let ready = !c.streaming && (!s.field("salty").trim().is_empty() || !c.files.is_empty()) && pending.is_empty();
@@ -489,7 +492,7 @@ impl Desktop {
                         .pr(px(10.))
                         .pb(px(8.))
                         .measure("chat-composer", cx)
-                        .when(!c.streaming && s.context_usage(false).is_some_and(|u| u.nearly_full()), |d| {
+                        .when(!c.streaming && read.usage.is_some_and(|u| u.nearly_full()), |d| {
                             d.child(label(
                                 "Little room left for a reply. Start a new chat or raise the model’s context.",
                                 13.,
@@ -522,7 +525,7 @@ impl Desktop {
                                 .gap(px(8.))
                                 .child(controls)
                                 .child(div().flex_1())
-                                .when_some(s.context_usage(false), |d, usage| d.child(context_ring(usage, false)))
+                                .when_some(read.usage, |d, usage| d.child(context_ring(usage, false)))
                                 .child(composer_submit(cx, false, ready, c.streaming)),
                         ),
                 )

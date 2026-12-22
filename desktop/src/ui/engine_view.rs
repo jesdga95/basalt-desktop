@@ -7,6 +7,7 @@ mod log;
 mod models;
 mod readouts;
 pub(super) use hardware::system;
+pub(super) use log::Log;
 #[cfg(test)]
 pub(super) use models::ModelCopied;
 pub(super) use models::{display_name, model_status, status_color};

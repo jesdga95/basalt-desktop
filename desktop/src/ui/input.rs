@@ -4,8 +4,8 @@ mod layout;
 
 use buffer::Buffer;
 use gpui::{prelude::*, *};
-use layout::{Field, Layout};
-use std::{ops::Range, time::Duration};
+use layout::{DisplayText, Field, Layout};
+use std::{ops::Range, rc::Rc, time::Duration};
 
 #[derive(Clone, Debug)]
 pub enum InputEvent {
@@ -52,6 +52,7 @@ pub struct Input {
     row_limits: (usize, usize),
     line_height: Pixels,
     layout: Option<Layout>,
+    display: Option<Rc<DisplayText>>,
     dragging: bool,
     follow: bool,
     goal: Option<Pixels>,
@@ -83,6 +84,7 @@ impl Input {
             row_limits: (2, 8),
             line_height: px(24.),
             layout: None,
+            display: None,
             dragging: false,
             follow: true,
             goal: None,

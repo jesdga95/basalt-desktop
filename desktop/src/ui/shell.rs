@@ -165,22 +165,27 @@ pub(super) fn diff_line(line: &str) -> Div {
         .bg(rgba(tint))
 }
 
+/// A diff or a command, as one text: lines of a diff have their color.
 pub fn code_block(body: &str) -> Div {
-    col().w_full().bg(rgb(0x121315)).rounded_md().p(px(10.)).font_family("Geist Mono").children(body.lines().map(
-        |line| {
-            label(
-                line.to_owned(),
-                13.,
-                if line.starts_with('+') {
-                    GREEN
-                } else if line.starts_with('-') {
-                    RED
-                } else {
-                    FG
-                },
-            )
-        },
-    ))
+    let mut text = String::with_capacity(body.len());
+    let mut colors = vec![];
+    for (i, line) in body.lines().enumerate() {
+        if i > 0 {
+            text.push('\n');
+        }
+        let start = text.len();
+        text.push_str(line);
+        if let Some(color) = [('+', GREEN), ('-', RED)].iter().find(|(c, _)| line.starts_with(*c)).map(|(_, c)| *c) {
+            colors.push((start..text.len(), HighlightStyle { color: Some(rgb(color).into()), ..Default::default() }));
+        }
+    }
+    div().w_full().bg(rgb(0x121315)).rounded_md().p(px(10.)).when(!text.is_empty(), |d| {
+        d.font_family("Geist Mono")
+            .text_size(px(13.))
+            .line_height(px(19.5))
+            .text_color(rgb(FG))
+            .child(StyledText::new(text).with_highlights(colors))
+    })
 }
 #[cfg(not(target_os = "linux"))]
 pub(super) fn drag() -> Div {

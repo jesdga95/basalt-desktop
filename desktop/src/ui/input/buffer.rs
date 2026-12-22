@@ -16,6 +16,8 @@ pub(super) struct Buffer {
     pub multiline: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// Another number for every change of the text.
+    pub revision: u64,
 }
 
 fn byte_offset(s: &str, units: usize) -> usize {
@@ -71,6 +73,7 @@ impl Buffer {
         self.undo.clear();
         self.redo.clear();
         self.marked = None;
+        self.revision += 1;
         true
     }
 
@@ -154,6 +157,7 @@ impl Buffer {
         let start = range.start;
         let end = start + inserted.len();
         self.current.text.replace_range(range, &inserted);
+        self.revision += 1;
         self.marked = (composing && !inserted.is_empty()).then_some(start..end);
         if let Some(relative) = relative_selection {
             let selected = utf8_range(&inserted, relative);
@@ -169,6 +173,7 @@ impl Buffer {
         let Some(prior) = from.pop() else { return false };
         to.push(std::mem::replace(&mut self.current, prior));
         self.marked = None;
+        self.revision += 1;
         true
     }
 }

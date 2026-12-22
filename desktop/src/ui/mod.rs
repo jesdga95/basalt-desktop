@@ -11,7 +11,10 @@ mod engine_view;
 mod fields_view;
 mod file_image;
 mod fit_view;
+#[cfg(any(test, debug_assertions))]
+mod frames;
 mod input;
+mod kept;
 #[cfg(target_os = "linux")]
 mod linux_frame;
 mod markdown;
@@ -25,12 +28,14 @@ mod picker_view;
 #[cfg(target_os = "macos")]
 mod preview;
 mod replies;
+mod rows;
 mod settings_view;
 mod share_view;
 mod shell;
 mod sidebar;
 mod steps;
 mod streaming;
+mod transcript;
 mod uninstall_view;
 mod welcome;
 use basalt_desktop::{
@@ -53,6 +58,15 @@ pub(crate) struct Desktop {
     thought_clocks: [replies::ThoughtClock; 2],
     streams: [streaming::Stream; 2],
     frame_pending: bool,
+    /// Counts the changes of the state, for what is worked out once per change and drawn many times.
+    changes: u64,
+    tree: kept::Kept<Vec<panels::TreeRow>>,
+    log: kept::Kept<engine_view::Log>,
+    diffs: kept::Kept<changes_panel::Diff>,
+    model_rows: kept::Kept<Vec<model_list::Place>>,
+    model_heights: rows::Heights,
+    /// The staged files, the other changed files and the history.
+    git_heights: [rows::Heights; 3],
     focus: FocusHandle,
     focused_modal: Option<String>,
     sidebar_keys: sidebar::Keys,
@@ -359,6 +373,13 @@ impl Desktop {
             thought_clocks: Default::default(),
             streams: Default::default(),
             frame_pending: false,
+            changes: 0,
+            tree: Default::default(),
+            log: Default::default(),
+            diffs: Default::default(),
+            model_rows: Default::default(),
+            model_heights: Default::default(),
+            git_heights: Default::default(),
             host: None,
             s: State::default(),
             inputs,
@@ -381,7 +402,15 @@ impl Desktop {
         }
     }
     pub(crate) fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
+        #[cfg(any(test, debug_assertions))]
+        let started = Instant::now();
+        self.apply(w, cx);
+        #[cfg(any(test, debug_assertions))]
+        frames::synced(started);
+    }
+    fn apply(&mut self, w: &mut Window, cx: &mut Cx) {
         self.frame_pending = false;
+        self.changes += 1;
         self.observe_streams(cx);
         for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
             clock.observe(&mut self.s, index == 1);
@@ -559,6 +588,8 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        #[cfg(any(test, debug_assertions))]
+        let started = Instant::now();
         #[cfg(target_os = "macos")]
         self.reconcile_preview();
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
@@ -575,7 +606,7 @@ impl Render for Desktop {
         } else {
             body
         };
-        div()
+        let root = div()
             .size_full()
             .track_focus(&self.focus)
             .font_family("Geist")
@@ -585,8 +616,16 @@ impl Render for Desktop {
             .capture_key_up(cx.listener(Self::sidebar_key_up))
             .on_key_down(cx.listener(Self::keyboard))
             .child(body)
-            .children(linux_edges(w))
+            .children(linux_edges(w));
+        #[cfg(any(test, debug_assertions))]
+        let root = frames::probe(started, root);
+        root
     }
+}
+/// Counts work done for a frame, in tests and debug builds.
+fn tally(_what: &'static str, _n: usize) {
+    #[cfg(any(test, debug_assertions))]
+    frames::count(_what, _n);
 }
 /// Linux window whose frame Basalt draws itself (client-side decorations): it gets the Windows caption buttons.
 fn linux_csd(_window: &Window) -> bool {
@@ -647,6 +686,7 @@ fn row() -> Div {
     div().flex().items_center()
 }
 fn label(s: impl Into<SharedString>, size: f32, c: u32) -> Div {
+    tally("labels", 1);
     div().text_size(px(size)).line_height(px(size * 1.5)).text_color(rgb(c)).child(s.into())
 }
 fn card() -> Div {
@@ -733,6 +773,8 @@ mod linux_frame_tests;
 mod parity_scenes;
 #[cfg(test)]
 mod project_tests;
+#[cfg(test)]
+mod scroll_tests;
 #[cfg(test)]
 mod server_page_tests;
 #[cfg(test)]

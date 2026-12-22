@@ -33,11 +33,34 @@ fn filtered(s: &State) -> Vec<(&V, Option<u32>)> {
         })
         .collect()
 }
+/// The lines the log shows: where each is from, its text and its color.
+pub(in super::super) struct Log {
+    lines: Vec<(SharedString, SharedString, u32)>,
+    longest: Option<usize>,
+}
+impl Log {
+    fn new(s: &State) -> Self {
+        let lines: Vec<_> = filtered(s)
+            .into_iter()
+            .map(|(l, level)| {
+                let source = match text(&l["source"]) {
+                    "manager" => "Manager",
+                    "engine" => "Engine",
+                    other => other,
+                };
+                let line = SharedString::from(text(&l["text"]).to_owned());
+                (SharedString::from(source.to_owned()), line, level.unwrap_or(0xc9ccd1))
+            })
+            .collect();
+        let longest = rows::longest(lines.iter().map(|(_, line, _)| line.as_ref()));
+        Self { lines, longest }
+    }
+}
 impl Desktop {
     pub(super) fn log_view(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let paused = s.data("log-paused").is_array();
-        let entries = filtered(s);
+        let entries = self.log.get("", self.changes, || Log::new(s));
         let total = s.data("log-paused").as_array().map_or_else(|| s.logs.len().min(400), Vec::len);
         let search = row()
             .min_w(px(140.))
@@ -84,7 +107,7 @@ impl Desktop {
             .child(pages::selection(s, cx, "log-filter", &["All", "Engine", "Manager", "Warnings", "Errors"]))
             .child(pause)
             .child(copy);
-        let count = entries.len();
+        let count = entries.lines.len();
         let logs = scroll("engine-log")
             .track_scroll(&self.engine_log)
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -97,24 +120,20 @@ impl Desktop {
             .when(count == 0, |d| {
                 d.child(settings_view::empty(if total == 0 { "No log lines yet." } else { "No matching lines." }))
             })
-            .children(entries.into_iter().map(|(l, level)| {
-                let source = text(&l["source"]);
-                let source = match source {
-                    "manager" => "Manager",
-                    "engine" => "Engine",
-                    _ => source,
-                };
-                row()
-                    .flex_none()
-                    .gap(px(16.))
-                    .h(px(24.))
-                    .child(label(source.to_owned(), 12.5, DIM).w(px(74.)).flex_none().truncate())
-                    .child(
-                        label(text(&l["text"]).to_owned(), 12.5, level.unwrap_or(0xc9ccd1))
-                            .whitespace_nowrap()
-                            .flex_none(),
-                    )
-            }));
+            .child({
+                let longest = entries.longest;
+                rows::even(count, 24., move |i, _, _| {
+                    let (source, line, color) = &entries.lines[i];
+                    row()
+                        .flex_none()
+                        .gap(px(16.))
+                        .h(px(24.))
+                        .child(label(source.clone(), 12.5, DIM).w(px(74.)).flex_none().truncate())
+                        .child(label(line.clone(), 12.5, *color).whitespace_nowrap().flex_none())
+                        .into_any_element()
+                })
+                .widest(longest)
+            });
         let foot = row()
             .measure("log-footer", cx)
             .justify_between()

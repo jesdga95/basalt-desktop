@@ -6,6 +6,9 @@ use basalt_desktop::{
     recommendation::inputs,
 };
 
+mod places;
+pub(super) use places::Place;
+
 const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x74777e;
 const ICON: u32 = 0x5f6268;
@@ -406,9 +409,8 @@ impl Desktop {
         if s.tab() == ServerTab::Storage {
             return self.storage_page(cx);
         }
-        let rows = visible_models(s);
-        let ids: Vec<_> = rows.iter().map(|r| r.id().to_owned()).collect();
-        let weak = cx.weak_entity();
+        let rows =
+            self.model_rows.get("", self.changes, || visible_models(s).iter().map(|m| Place::of(m, s)).collect());
         let gpu = s.data("gpu-only") == true;
         let search = row()
             .min_w_0()
@@ -465,19 +467,6 @@ impl Desktop {
             .child(
                 col()
                     .measure("models-list", cx)
-                    .on_children_prepainted(move |bounds, w, app| {
-                        let height = w.viewport_size().height;
-                        let visible = ids
-                            .iter()
-                            .zip(bounds)
-                            .filter(|(id, b)| !id.is_empty() && b.bottom() > px(0.) && b.top() < height)
-                            .map(|(id, _)| id.clone())
-                            .collect();
-                        let weak = weak.clone();
-                        w.defer(app, move |_, app| {
-                            let _ = weak.update(app, |ui, _| ui.s.prioritize_fit(visible));
-                        });
-                    })
                     .flex_none()
                     .min_w_0()
                     .when(rows.is_empty() && !s.models.is_null(), |d| {
@@ -498,7 +487,7 @@ impl Desktop {
                             .measure("models-empty", cx),
                         )
                     })
-                    .children(rows.iter().enumerate().map(|(i, r)| self.model_row(i, r, width, cx))),
+                    .child(self.model_column(rows, width, cx)),
             )
     }
 
@@ -628,6 +617,7 @@ impl Desktop {
     }
 
     fn model_row(&self, i: usize, r: &Model, width: f32, cx: &Cx) -> AnyElement {
+        tally("model rows", 1);
         let s = &self.s;
         let id = r.id();
         let versions = if r.published() { s.version_count(id) } else { 1 };
@@ -832,6 +822,8 @@ mod tests {
     }
 
     /// The page is drawn again on every step of a scroll: what it shows is worked out when its data changes, not then.
+    // entry::PARSED counts in debug builds only
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn scrolling_reads_no_config_and_samples_that_show_nothing_draw_nothing(cx: &mut gpui::TestAppContext) {
         use basalt_desktop::entry::PARSED;
