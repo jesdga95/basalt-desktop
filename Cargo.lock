@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "basalt-common",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-common"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-fake-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-manager"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "axum-server",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "basalt-sign"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "hex",
@@ -9666,7 +9666,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "hex",

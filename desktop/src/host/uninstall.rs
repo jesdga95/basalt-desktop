@@ -392,6 +392,23 @@ mod tests {
         probe.call("GET", "/m/v1/hello", &V::Null).await.is_ok()
     }
 
+    /// The Manager the app starts for this computer is the one bundled in it, so it is as new as the app. Dev builds
+    /// of 0.1.0 are older than every build that carries a higher workspace version.
+    #[tokio::test]
+    async fn the_bundled_local_manager_is_this_build_and_newer_than_the_0_1_0_dev_builds() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (manager, _data) = own_manager(t.path());
+        let (host, _events) = host_with(&p, manager);
+        host.local().await.unwrap();
+        let probe = Remote::new(json!({"host":"127.0.0.1","port":host.local_manager.port})).unwrap();
+        let hello = probe.call("GET", "/m/v1/hello", &V::Null).await.unwrap();
+        host.stop_children().await;
+        let version = semver::Version::parse(text(&hello["version"])).unwrap();
+        assert_eq!(version.to_string(), env!("CARGO_PKG_VERSION"));
+        assert!(version > semver::Version::new(0, 1, 0), "{version}");
+    }
+
     #[tokio::test]
     async fn quitting_ends_the_manager_this_run_started() {
         let t = tempfile::tempdir().unwrap();

@@ -460,6 +460,17 @@ mod tests {
     }
 
     #[test]
+    fn a_dev_build_manager_of_0_1_0_is_older_than_this_build() {
+        let ours = basalt_common::MANAGER_PROTOCOL;
+        let v = |s: &str| Version::parse(s).unwrap();
+        for protocol in [ours, ours - 1] {
+            let h = json!({"product":"basalt-manager","protocol":protocol,"version":"0.1.0"});
+            let plan = plan(&h, VERSION).unwrap();
+            assert_eq!(plan, if protocol == ours { Plan::Update(v("0.1.0")) } else { Plan::UpdateFirst(v("0.1.0")) });
+        }
+    }
+
+    #[test]
     fn a_failed_update_is_final_for_that_manager_and_build_only() {
         let v = |s: &str| Version::parse(s).unwrap();
         let mut u = Upgrades::default();
