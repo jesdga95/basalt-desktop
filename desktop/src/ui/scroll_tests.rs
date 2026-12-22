@@ -2,11 +2,15 @@
 //! no display and no real fonts, so the numbers leave out glyph shaping, the GPU and frame pacing.
 //!
 //! `BASALT_SCROLL_FRAMES=600 cargo test --profile desktop -p basalt-desktop scroll_tests -- --nocapture --test-threads=1`
-//! prints a table; the suite runs a short pass with loose limits.
+//! prints a table; the suite runs a short pass with loose limits on time and close
+//! ones on the work, which does not depend on the machine.
 use super::{Desktop, Page, Panel, ServerTab, V, frames, json, window_tests::window};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{Entity, Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size};
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 const TURNS: usize = 300;
 
@@ -151,7 +155,7 @@ impl Bench<'_, '_> {
         let (mut scrolled, mut changed) = (Samples::default(), Samples::default());
         frames::take();
         for n in 0..wanted {
-            let started = Instant::now();
+            let started = Start::now();
             let drawn = self.win.update(|w, app| {
                 self.view.update(app, |ui, cx| {
                     let drawn = tick(n, ui);
@@ -167,7 +171,7 @@ impl Bench<'_, '_> {
             // a fling, then slow steps of a few pixels
             let step = if n % 40 < 30 { 90. } else { 2.4 };
             let step = if (n / 60) % 2 == 0 { step } else { -step } * away.signum();
-            let started = Instant::now();
+            let started = Start::now();
             self.wheel(step);
             scrolled.add(started);
         }
@@ -177,18 +181,31 @@ impl Bench<'_, '_> {
     }
 }
 
-/// Milliseconds of each frame in whole, then in sync, render, layout and paint, and the most of each counted thing.
+/// How long this thread has run on a processor, which leaves out the waits for one on a busy machine.
+fn on_processor() -> Duration {
+    let read = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+    Duration::from_nanos(read.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or_default())
+}
+
+struct Start(Instant, Duration);
+impl Start {
+    fn now() -> Self {
+        Self(Instant::now(), on_processor())
+    }
+}
+
+/// Milliseconds of each frame in whole, in sync, render, layout and paint, and on the processor, and the most of each counted thing.
 #[derive(Default)]
 struct Samples {
-    times: [Vec<f64>; 5],
+    times: [Vec<f64>; 6],
     most: BTreeMap<&'static str, usize>,
 }
 
 impl Samples {
-    fn add(&mut self, started: Instant) {
-        let total = started.elapsed();
+    fn add(&mut self, started: Start) {
+        let (total, cpu) = (started.0.elapsed(), on_processor().saturating_sub(started.1));
         let (sync, frame, counts) = frames::take();
-        for (all, one) in self.times.iter_mut().zip([total, sync, frame.render, frame.layout, frame.paint]) {
+        for (all, one) in self.times.iter_mut().zip([total, sync, frame.render, frame.layout, frame.paint, cpu]) {
             all.push(one.as_secs_f64() * 1e3);
         }
         for (what, n) in counts {
@@ -207,11 +224,13 @@ impl Samples {
         }
         let at = |i: usize, q: f64| self.times[i][((count - 1) as f64 * q).round() as usize];
         if frames_wanted().is_some() {
-            let [median, p95, p99, worst] = [0.5, 0.95, 0.99, 1.].map(|q| at(0, q));
+            let line = |i| [0.5, 0.95, 0.99, 1.].map(|q| format!("{:7.2}", at(i, q))).join(" ");
             let [sync, render, layout, paint] = [1, 2, 3, 4].map(|i| at(i, 0.5));
             println!(
-                "{name:<34} median {median:7.2}  p95 {p95:7.2}  p99 {p99:7.2}  worst {worst:7.2} | sync {sync:6.2} \
-                 render {render:6.2} layout {layout:6.2} paint {paint:6.2} | {:?}",
+                "{name:<34} median, p95, p99, worst: {} | processor {} | sync {sync:.2} render {render:.2} \
+                 layout {layout:.2} paint {paint:.2} | {:?}",
+                line(0),
+                line(5),
                 self.most
             );
             return;
@@ -247,13 +266,19 @@ fn bench<'a, 'b>(
 
 #[gpui::test]
 fn long_conversation(cx: &mut TestAppContext) {
-    let limits = Limits { median_ms: 5000., counts: &[] };
+    let limits = Limits {
+        median_ms: 400.,
+        counts: &[("rows", 60), ("blocks", 40), ("markdown parses", 4), ("image decodes", 1), ("outlines", 0)],
+    };
     bench(cx, "conversation", Page::Chat, (800., 300.), chat).run(4000., limits, |_, _| false);
 }
 
 #[gpui::test]
 fn conversation_inside_a_huge_code_block(cx: &mut TestAppContext) {
-    let limits = Limits { median_ms: 5000., counts: &[] };
+    let limits = Limits {
+        median_ms: 400.,
+        counts: &[("rows", 60), ("blocks", 40), ("markdown parses", 4), ("image decodes", 1), ("outlines", 0)],
+    };
     bench(cx, "conversation, huge block", Page::Chat, (800., 300.), chat).run(30000., limits, |_, _| false);
 }
 
@@ -271,15 +296,22 @@ fn conversation_while_a_reply_streams(cx: &mut TestAppContext) {
         ui.s.chat.streaming = true;
     });
     let mut text = answer(0);
-    bench.run(4000., Limits { median_ms: 5000., counts: &[] }, move |n, ui| {
-        stream(n, ui, &mut text);
-        true
-    });
+    bench.run(
+        4000.,
+        Limits {
+            median_ms: 400.,
+            counts: &[("rows", 80), ("blocks", 40), ("markdown parses", 4), ("image decodes", 1), ("outlines", 1)],
+        },
+        move |n, ui| {
+            stream(n, ui, &mut text);
+            true
+        },
+    );
 }
 
 #[gpui::test]
 fn models_page_while_fits_arrive(cx: &mut TestAppContext) {
-    let limits = Limits { median_ms: 5000., counts: &[] };
+    let limits = Limits { median_ms: 400., counts: &[("model rows", 40)] };
     bench(cx, "models, fits arriving", Page::Models, (700., 500.), models).run(-1500., limits, |n, ui| {
         if n % 4 == 0 {
             ui.s.plans.answers.insert(format!("m{}", (n / 4) % 80), fit((n / 4) % 80));
@@ -290,7 +322,7 @@ fn models_page_while_fits_arrive(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn engine_log(cx: &mut TestAppContext) {
-    let limits = Limits { median_ms: 5000., counts: &[] };
+    let limits = Limits { median_ms: 400., counts: &[("rows", 60)] };
     bench(cx, "engine log", Page::Engine, (800., 400.), |ui| {
         ui.s.open_tab(ServerTab::Log);
         ui.s.logs = (0..2000).map(log_line).collect();
@@ -305,7 +337,7 @@ fn engine_log(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn file_tree(cx: &mut TestAppContext) {
-    let limits = Limits { median_ms: 5000., counts: &[] };
+    let limits = Limits { median_ms: 400., counts: &[("rows", 120)] };
     bench(cx, "file tree", Page::Chat, (1250., 500.), |ui| {
         chat(ui);
         ui.s.panel = Panel::Files;
@@ -317,7 +349,7 @@ fn file_tree(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn huge_file(cx: &mut TestAppContext) {
-    let limits = Limits { median_ms: 5000., counts: &[] };
+    let limits = Limits { median_ms: 400., counts: &[("input shapings", 0), ("rows", 60)] };
     bench(cx, "file viewer", Page::Chat, (1250., 500.), |ui| {
         chat(ui);
         ui.s.panel = Panel::Files;
@@ -330,7 +362,7 @@ fn huge_file(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn open_diff(cx: &mut TestAppContext) {
-    let limits = Limits { median_ms: 5000., counts: &[] };
+    let limits = Limits { median_ms: 400., counts: &[("rows", 120)] };
     bench(cx, "diff", Page::Chat, (1250., 500.), |ui| {
         chat(ui);
         ui.s.panel = Panel::Changes;
@@ -347,7 +379,7 @@ fn open_diff(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn config_editor(cx: &mut TestAppContext) {
-    let limits = Limits { median_ms: 5000., counts: &[] };
+    let limits = Limits { median_ms: 400., counts: &[("input shapings", 0), ("highlights", 0)] };
     bench(cx, "config editor", Page::Engine, (800., 400.), |ui| {
         ui.s.open_tab(ServerTab::Config);
         let models: Vec<V> = (0..400)
@@ -358,4 +390,94 @@ fn config_editor(cx: &mut TestAppContext) {
         ui.s.fields.insert("settings-draft", text);
     })
     .run(-2000., limits, |_, _| false);
+}
+
+fn chat_with(cx: &mut TestAppContext, turns: Vec<V>) -> (Entity<Desktop>, &mut VisualTestContext) {
+    let (view, win) = window(cx, Page::Chat);
+    win.simulate_resize(size(px(1280.), px(800.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.id = "c".into();
+            ui.s.chat.folder = json!({"id":"work"});
+            ui.s.chat.turns = turns;
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    (view, win)
+}
+
+fn turn_wheel(win: &mut VisualTestContext, at: Point<Pixels>, delta: f32) {
+    win.simulate_mouse_move(at, None, Default::default());
+    let delta = ScrollDelta::Pixels(point(px(0.), px(delta)));
+    win.simulate_event(ScrollWheelEvent { position: at, delta, ..Default::default() });
+}
+
+/// An edited question keeps the focus and takes what is typed while it is scrolled out of the window, and a box
+/// inside a turn is where the reader left it when the turn comes back.
+#[gpui::test]
+fn a_turn_off_screen_keeps_its_focus_and_its_scrolled_box(cx: &mut TestAppContext) {
+    let mut turns = vec![
+        json!({"role":"user","content":"Read it."}),
+        json!({"role":"assistant","content":"","tool_calls":[{"id":"r","function":{"name":"read","arguments":"{\"path\":\"a.rs\"}"}}]}),
+        json!({"role":"tool","tool_call_id":"r","content":code(50, 0)}),
+        json!({"role":"assistant","content":"Done."}),
+    ];
+    turns.extend(
+        (0..20)
+            .flat_map(|n| [json!({"role":"user","content":"Next"}), json!({"role":"assistant","content":answer(n)})]),
+    );
+    let (view, win) = chat_with(cx, turns);
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.cache.insert("work/false/c/1".into(), json!(true));
+            ui.s.cache.insert("work/false/c/1/0".into(), json!(true));
+            ui.s.begin_edit(false, 0);
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    // a chat opens at its end
+    let composer = win.debug_bounds("chat-composer").unwrap();
+    let page = point(composer.center().x, composer.top() - px(30.));
+    turn_wheel(win, page, 100000.);
+    let inside = win.debug_bounds("activity-detail").unwrap().center();
+    turn_wheel(win, inside, -60.);
+    let offset = |win: &mut VisualTestContext| {
+        win.update(|_, app| view.read(app).streams[0].opened("work/false/c/1/0").offset().y)
+    };
+    assert_eq!(offset(win), px(-60.));
+    // past the end of the box, the page scrolls
+    turn_wheel(win, page, -3000.);
+    assert!(win.update(|_, app| view.read(app).transcripts[0].offset().y) < px(-2000.));
+    win.simulate_keystrokes("x");
+    win.update(|_, app| assert_eq!(view.read(app).s.field("edit-message"), "Read it.x"));
+    turn_wheel(win, page, 100000.);
+    assert_eq!(offset(win), px(-60.));
+}
+
+/// Turns that change while they are off screen change the scroll range at once.
+#[gpui::test]
+fn turns_that_change_off_screen_are_measured_again(cx: &mut TestAppContext) {
+    let turns: Vec<_> = (0..20)
+        .flat_map(|n| [json!({"role":"user","content":"Next"}), json!({"role":"assistant","content":answer(n)})])
+        .collect();
+    let (view, win) = chat_with(cx, turns.clone());
+    let range = |win: &mut VisualTestContext| win.update(|_, app| view.read(app).transcripts[0].max_offset().height);
+    let before = range(win);
+    let change = |win: &mut VisualTestContext, content: String| {
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.chat.turns[39] = json!({"role":"assistant","content":content});
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+    };
+    change(win, format!("{}\n\n~~~\n{}~~~\n", answer(19), code(100, 1)));
+    let longer = range(win);
+    // the code, the bar under it and the gap before it
+    assert!(longer - before > px(100. * 20.8) && longer - before < px(100. * 20.8 + 120.), "{before} to {longer}");
+    change(win, answer(19));
+    assert_eq!(range(win), before);
 }
