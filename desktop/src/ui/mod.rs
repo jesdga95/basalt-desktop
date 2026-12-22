@@ -63,6 +63,8 @@ pub(crate) struct Desktop {
     tree: kept::Kept<Vec<panels::TreeRow>>,
     log: kept::Kept<engine_view::Log>,
     diffs: kept::Kept<changes_panel::Diff>,
+    model_rows: kept::Kept<Vec<model_list::Place>>,
+    model_heights: rows::Heights,
     /// The staged files, the other changed files and the history.
     git_heights: [rows::Heights; 3],
     focus: FocusHandle,
@@ -375,6 +377,8 @@ impl Desktop {
             tree: Default::default(),
             log: Default::default(),
             diffs: Default::default(),
+            model_rows: Default::default(),
+            model_heights: Default::default(),
             git_heights: Default::default(),
             host: None,
             s: State::default(),

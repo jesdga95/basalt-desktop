@@ -3,6 +3,7 @@
 use gpui::*;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
+type Report = Box<dyn Fn(Range<usize>, &mut Window, &mut App)>;
 type Build = Box<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 
 #[derive(Clone, Copy)]
@@ -49,6 +50,7 @@ pub(super) struct Rows {
     even: bool,
     widest: Option<usize>,
     build: Build,
+    report: Option<Report>,
     ready: Vec<(usize, AnyElement)>,
 }
 
@@ -82,6 +84,7 @@ fn measured_as(heights: Heights, build: impl Fn(usize, &mut Window, &mut App) ->
         even: false,
         widest: None,
         build: Box::new(build),
+        report: None,
         ready: vec![],
     }
 }
@@ -104,6 +107,11 @@ impl Rows {
     /// Makes the column at least as wide as this row's content, for boxes that scroll sideways.
     pub fn widest(mut self, row: Option<usize>) -> Self {
         self.widest = row;
+        self
+    }
+    /// Calls `report` with the rows on screen each time the column is placed.
+    pub fn on_shown(mut self, report: impl Fn(Range<usize>, &mut Window, &mut App) + 'static) -> Self {
+        self.report = Some(Box::new(report));
         self
     }
     pub fn count(&self) -> usize {
@@ -244,6 +252,9 @@ impl Element for Rows {
             let mut row = self.row(i, space, window, cx).0;
             row.prepaint_at(bounds.origin + point(px(0.), y), window, cx);
             placed.push(row);
+        }
+        if let Some(report) = &self.report {
+            report(shown.clone(), window, cx);
         }
         self.heights.0.borrow_mut().shown = shown;
         if stale {
