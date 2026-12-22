@@ -7,7 +7,7 @@ engine in `tools/fake-engine/` runs only during tests.
 
 ## Prerequisites
 
-- Rust stable through rustup (`cargo`, `rustfmt`, `clippy`).
+- The latest Rust stable through rustup (`cargo`, `rustfmt`, `clippy`): GPUI supports no older one, so run `rustup update stable` first.
 - `cargo xtask stage` (so also `build`, `run` and `dist`) builds every Manager the bundle needs from the current tree
   and fails early, naming the install commands, if a tool is missing. The static Linux x64 Manager is built on every
   host. On Linux x64, install the target (`rustup target add x86_64-unknown-linux-musl`); the C dependencies compile
@@ -18,10 +18,13 @@ engine in `tools/fake-engine/` runs only during tests.
   `brew install zig cmake && cargo install cargo-zigbuild && rustup target add x86_64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin`
 - Windows requires Visual Studio Build Tools with MSVC, the Windows SDK, CMake and NASM.
   On x64, setting `AWS_LC_SYS_PREBUILT_NASM=1` uses the pinned dependency's prebuilt objects if NASM is absent.
-- macOS requires Xcode command line tools. Interactive HTML previews use the system WebKit
+- macOS requires Xcode command line tools. GPUI's build script runs `cargo metadata`, which needs the network once and can
+  wait for another Cargo's package lock: if a build stands still at `gpui_platform_apple`, stop it and run it again.
+  Interactive HTML previews use the system WebKit
   on macOS. Other platforms show HTML source. Benchmark cards render and export natively
   on all three platforms using the bundled fonts and artwork.
-- Linux requires the GPUI development libraries listed in CI. Packaging also needs the static keyboard libraries:
+- Linux requires the GPUI development libraries listed in CI. Fontconfig is loaded when the app runs, not linked
+  (`RUST_FONTCONFIG_DLOPEN` in `.cargo/config.toml`). Packaging also needs the static keyboard libraries:
   `scripts/xkb-static.sh DIR` (meson >= 1.4, ninja and bison) builds pinned libxkbcommon and libxcb-xkb archives, and
   `BASALT_XKB_STATIC=DIR` links them in place of the shared libraries, which a stock desktop install lacks.
 
