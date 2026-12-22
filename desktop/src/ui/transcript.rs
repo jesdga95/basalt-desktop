@@ -16,34 +16,6 @@ pub(super) struct Outline {
     heights: rows::Heights,
 }
 
-/// Text long enough that reading all of it on every token of a reply would cost more than drawing it.
-const LONG: usize = 256;
-
-/// Adds what tells `v` from another value. Long text goes in by where it is held, its length and its ends: a turn that
-/// arrives again is a new string.
-fn mark(v: &V, state: &mut DefaultHasher) {
-    match v {
-        V::String(s) if s.len() > LONG => {
-            let b = s.as_bytes();
-            (b.as_ptr() as usize, b.len(), &b[..LONG / 2], &b[b.len() - LONG / 2..]).hash(state)
-        }
-        V::String(s) => s.hash(state),
-        V::Array(items) => {
-            items.len().hash(state);
-            items.iter().for_each(|v| mark(v, state));
-        }
-        V::Object(fields) => {
-            for (key, v) in fields {
-                key.hash(state);
-                mark(v, state);
-            }
-        }
-        V::Number(n) => n.hash(state),
-        V::Bool(on) => on.hash(state),
-        V::Null => 0_u8.hash(state),
-    }
-}
-
 impl Desktop {
     pub(super) fn transcript(&self, salty: bool, width: f32, cx: &Cx) -> rows::Rows {
         let c = self.s.conv(salty);
@@ -61,7 +33,7 @@ impl Desktop {
                 .map(|range| {
                     let mut state = DefaultHasher::new();
                     (chat, range.start, c.edit.filter(|i| range.contains(i))).hash(&mut state);
-                    c.turns[range.clone()].iter().for_each(|t| mark(t, &mut state));
+                    c.turns[range.clone()].iter().for_each(|t| kept::mark(t, &mut state));
                     state.finish()
                 })
                 .collect();

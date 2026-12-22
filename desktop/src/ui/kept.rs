@@ -1,5 +1,11 @@
 //! Values worked out from the state once and drawn many times.
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use serde_json::Value as V;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+};
 
 /// The latest value of each name, with the mark of what it was worked out from.
 pub(super) struct Kept<T>(RefCell<HashMap<String, (u64, Rc<T>)>>);
@@ -26,6 +32,41 @@ impl<T> Kept<T> {
         held.insert(name.to_owned(), (mark, value.clone()));
         value
     }
+}
+
+/// Text long enough that reading all of it on every token of a reply would cost more than drawing it.
+const LONG: usize = 256;
+
+/// Adds what tells `v` from another value. Long text goes in by where it is held, its length and its ends: a turn that
+/// arrives again is a new string.
+pub(super) fn mark(v: &V, state: &mut DefaultHasher) {
+    match v {
+        V::String(s) if s.len() > LONG => {
+            let b = s.as_bytes();
+            (b.as_ptr() as usize, b.len(), &b[..LONG / 2], &b[b.len() - LONG / 2..]).hash(state)
+        }
+        V::String(s) => s.hash(state),
+        V::Array(items) => {
+            items.len().hash(state);
+            items.iter().for_each(|v| mark(v, state));
+        }
+        V::Object(fields) => {
+            for (key, v) in fields {
+                key.hash(state);
+                mark(v, state);
+            }
+        }
+        V::Number(n) => n.hash(state),
+        V::Bool(on) => on.hash(state),
+        V::Null => 0_u8.hash(state),
+    }
+}
+
+/// What tells `v` from another value, as one number.
+pub(super) fn fingerprint(v: &V) -> u64 {
+    let mut state = DefaultHasher::new();
+    mark(v, &mut state);
+    state.finish()
 }
 
 #[cfg(test)]

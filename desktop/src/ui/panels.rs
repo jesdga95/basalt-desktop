@@ -105,7 +105,7 @@ impl Desktop {
                     });
                 (h, self.files(width, cx))
             }
-            Panel::Changes => (self.git_header(header, cx), self.changes(cx)),
+            Panel::Changes => (self.git_header(header, cx), self.changes(width, cx)),
             Panel::Closed => unreachable!(),
         };
         col().measure("panel", cx).w(px(width)).h_full().min_h_0().flex_none().bg(rgb(SIDE)).child(header).child(body)

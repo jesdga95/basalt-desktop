@@ -205,8 +205,20 @@ impl Desktop {
     }
 }
 
+const DIFF_LINE: f32 = 21.25;
 fn git_line(line: &str) -> Div {
-    diff_line(line).h(px(21.25)).whitespace_nowrap()
+    diff_line(line).h(px(DIFF_LINE)).whitespace_nowrap()
+}
+/// The lines of a diff that the panel shows.
+pub(super) struct Diff {
+    rows: Vec<String>,
+    longest: Option<usize>,
+}
+impl Diff {
+    fn new(source: &str) -> Self {
+        let rows: Vec<_> = diff_rows(source).map(str::to_owned).collect();
+        Self { longest: rows::longest(rows.iter().map(String::as_str)), rows }
+    }
 }
 
 fn age(when: i64, now: i64) -> String {
@@ -230,8 +242,9 @@ fn age(when: i64, now: i64) -> String {
             .map_or_else(|| "Unknown date".to_owned(), |date| date.format("%b %-d, %Y").to_string())
     }
 }
+const BODY_INSET: f32 = 10.;
 fn body_scroll(id: &'static str) -> Stateful<Div> {
-    scroll(id).px(px(10.)).pb(px(12.))
+    scroll(id).px(px(BODY_INSET)).pb(px(12.))
 }
 fn git_card() -> Div {
     col().flex_none().min_w_0().bg(rgb(CARD)).rounded(px(8.)).overflow_hidden()
@@ -366,17 +379,96 @@ impl Desktop {
             } else if let Some(error) = v["error"].as_str() {
                 diff = diff.child(git_line(&format!("@@ {error}")));
             } else {
-                let mut lines = diff_rows(text(&v["diff"])).peekable();
-                diff = if lines.peek().is_none() {
+                let lines = self.diffs.get(&key, kept::fingerprint(&v["diff"]), || Diff::new(text(&v["diff"])));
+                diff = if lines.rows.is_empty() {
                     diff.child(git_line("No difference"))
                 } else {
-                    diff.children(lines.map(git_line))
+                    let (count, longest) = (lines.rows.len(), lines.longest);
+                    diff.child(
+                        rows::even(count, DIFF_LINE, move |i, _, _| git_line(&lines.rows[i]).into_any_element())
+                            .widest(longest),
+                    )
                 };
             }
             d.child(diff)
         })
     }
-    fn git_history(&self, cx: &Cx) -> Stateful<Div> {
+    fn commit_card(&self, i: usize, c: &V, cx: &Cx) -> Div {
+        let s = &self.s;
+        let now = Local::now().timestamp();
+        let hash = text(&c["hash"]).to_owned();
+        let open = s.field("hash") == hash;
+        let meta = row()
+            .gap(px(8.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(label(text(&c["short"]).to_owned(), 12., SOFT).font_family("Geist Mono").flex_none())
+            .child(label(text(&c["author"]).to_owned(), 12.5, DIM).line_height(px(19.375)).truncate())
+            .child(label(age(c["when"].as_i64().unwrap_or(0), now), 12.5, DIM).line_height(px(19.375)).flex_none())
+            .when(c["unpushed"] == true, |d| {
+                d.child(
+                    label("Not pushed", 12.5, WARN).line_height(px(19.375)).flex_grow().flex_shrink_0().text_right(),
+                )
+            });
+        let top = col()
+            .when(i == 0, |d| d.measure("git-revision", cx))
+            .w_full()
+            .gap(px(2.))
+            .py(px(10.))
+            .px(px(12.))
+            .hover(|d| d.bg(rgb(RAISED)))
+            .when(open, |d| d.bg(rgb(RAISED)))
+            .child(row().w_full().min_w_0().child(
+                label(text(&c["subject"]).to_owned(), 14., INK).min_w_0().flex_1().line_height(px(21.7)).truncate(),
+            ))
+            .child(meta);
+        let mut card = git_card().child(action(cx, ("revision", i), top, move |s| s.revision(&hash)));
+        if open {
+            let revision = s.data("revision");
+            let files = list(&revision["files"]);
+            let mut detail = col().pt(px(4.)).px(px(8.)).pb(px(8.)).gap(px(6.));
+            if let Some(message) = c["body"].as_str().filter(|v| !v.is_empty()) {
+                detail = detail.child(
+                    label(message.to_owned(), 13., SOFT).line_height(px(20.15)).pt(px(4.)).px(px(4.)).pb(px(2.)),
+                );
+            }
+            if files.is_empty() {
+                let loading = revision.is_null();
+                detail = detail.child(
+                    row()
+                        .p(px(4.))
+                        .gap(px(6.))
+                        .when(loading, |d| d.child(steps::spinner(self.started.elapsed().as_secs_f32())))
+                        .child(label(if loading { "Reading the commit" } else { "No files of this folder" }, 13., DIM)),
+                );
+            } else {
+                detail = detail
+                    .children(files.iter().enumerate().map(|(i, f)| self.changed_file(s.field("hash"), f, i == 0, cx)));
+            }
+            let copy = s.field("hash").to_owned();
+            let from = copy.clone();
+            let actions = row()
+                .gap(px(4.))
+                .child(
+                    glyph("copy", false, CARD)
+                        .id(("copy-hash", i))
+                        .tooltip(tip("Copy the hash"))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            ui.copy_text(copy.clone(), "Copied the hash", cx);
+                        })),
+                )
+                .when(i == 0 && (c["unpushed"] == true || s.data("git")["remote"] == false), |d| {
+                    d.child(action(cx, "Undo commit", link("undo", "Undo commit"), State::ask_undo))
+                })
+                .child(action(cx, ("branch-from", i), link("branch", "Branch from here"), move |s| {
+                    s.new_branch(Some(&from))
+                }));
+            card = card.child(detail.child(actions));
+        }
+        card
+    }
+    fn git_history(&self, width: f32, cx: &Cx) -> Stateful<Div> {
         let s = &self.s;
         let h = s.data("history");
         let mut body = body_scroll("git-history");
@@ -390,91 +482,15 @@ impl Desktop {
             let head = s.data("git")["head"] == true;
             return body.child(self.git_empty(if head { "Reading the history" } else { "No commits yet" }, head, cx));
         }
-        let now = Local::now().timestamp();
-        for (i, c) in commits.iter().enumerate() {
-            let hash = text(&c["hash"]).to_owned();
-            let open = s.field("hash") == hash;
-            let meta = row()
-                .gap(px(8.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(label(text(&c["short"]).to_owned(), 12., SOFT).font_family("Geist Mono").flex_none())
-                .child(label(text(&c["author"]).to_owned(), 12.5, DIM).line_height(px(19.375)).truncate())
-                .child(label(age(c["when"].as_i64().unwrap_or(0), now), 12.5, DIM).line_height(px(19.375)).flex_none())
-                .when(c["unpushed"] == true, |d| {
-                    d.child(
-                        label("Not pushed", 12.5, WARN)
-                            .line_height(px(19.375))
-                            .flex_grow()
-                            .flex_shrink_0()
-                            .text_right(),
-                    )
-                });
-            let top = col()
-                .when(i == 0, |d| d.measure("git-revision", cx))
-                .w_full()
-                .gap(px(2.))
-                .py(px(10.))
-                .px(px(12.))
-                .hover(|d| d.bg(rgb(RAISED)))
-                .when(open, |d| d.bg(rgb(RAISED)))
-                .child(row().w_full().min_w_0().child(
-                    label(text(&c["subject"]).to_owned(), 14., INK).min_w_0().flex_1().line_height(px(21.7)).truncate(),
-                ))
-                .child(meta);
-            let mut card = git_card()
-                .when(i > 0, |d| d.mt(px(6.)))
-                .child(action(cx, ("revision", i), top, move |s| s.revision(&hash)));
-            if open {
-                let revision = s.data("revision");
-                let files = list(&revision["files"]);
-                let mut detail = col().pt(px(4.)).px(px(8.)).pb(px(8.)).gap(px(6.));
-                if let Some(message) = c["body"].as_str().filter(|v| !v.is_empty()) {
-                    detail = detail.child(
-                        label(message.to_owned(), 13., SOFT).line_height(px(20.15)).pt(px(4.)).px(px(4.)).pb(px(2.)),
-                    );
-                }
-                if files.is_empty() {
-                    let loading = revision.is_null();
-                    detail = detail.child(
-                        row()
-                            .p(px(4.))
-                            .gap(px(6.))
-                            .when(loading, |d| d.child(steps::spinner(self.started.elapsed().as_secs_f32())))
-                            .child(label(
-                                if loading { "Reading the commit" } else { "No files of this folder" },
-                                13.,
-                                DIM,
-                            )),
-                    );
-                } else {
-                    detail = detail.children(
-                        files.iter().enumerate().map(|(i, f)| self.changed_file(s.field("hash"), f, i == 0, cx)),
-                    );
-                }
-                let copy = s.field("hash").to_owned();
-                let from = copy.clone();
-                let actions = row()
-                    .gap(px(4.))
-                    .child(
-                        glyph("copy", false, CARD)
-                            .id(("copy-hash", i))
-                            .tooltip(tip("Copy the hash"))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.copy_text(copy.clone(), "Copied the hash", cx);
-                            })),
-                    )
-                    .when(i == 0 && (c["unpushed"] == true || s.data("git")["remote"] == false), |d| {
-                        d.child(action(cx, "Undo commit", link("undo", "Undo commit"), State::ask_undo))
-                    })
-                    .child(action(cx, ("branch-from", i), link("branch", "Branch from here"), move |s| {
-                        s.new_branch(Some(&from))
-                    }));
-                card = card.child(detail.child(actions));
-            }
-            body = body.child(card);
-        }
+        // what an open commit shows can change while it is off screen
+        let open = |c: &V| if s.field("hash") == text(&c["hash"]) { self.changes } else { 0 };
+        let keys: Vec<_> = commits.iter().map(open).collect();
+        let build =
+            cx.processor(|ui: &mut Desktop, i: usize, _, cx| match list(&ui.s.data("history")["commits"]).get(i) {
+                Some(c) => ui.commit_card(i, c, cx).into_any_element(),
+                None => Empty.into_any_element(),
+            });
+        body = body.child(rows::measured(&self.git_heights[2], width, keys.into_iter(), build).gap(6.));
         body.when(h["more"] == true, |d| {
             d.child(
                 row()
@@ -546,10 +562,30 @@ impl Desktop {
             },
         )
     }
-    pub fn changes(&self, cx: &Cx) -> Div {
+    /// The cards of one side's files; the first of them may be the first of the panel.
+    fn changed_files(&self, side: &'static str, files: &[V], width: f32, leads: bool, cx: &Cx) -> rows::Rows {
+        let keys: Vec<_> = files
+            .iter()
+            .map(|f| {
+                let path = text(&f["path"]);
+                if self.s.diff_open(side, path) {
+                    1 + kept::fingerprint(self.s.data(&diff_key(side, path))) / 2
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let build = cx.processor(move |ui: &mut Desktop, i: usize, _, cx| match list(&ui.s.data("git")[side]).get(i) {
+            Some(f) => ui.changed_file(side, f, i == 0 && leads, cx).into_any_element(),
+            None => Empty.into_any_element(),
+        });
+        rows::measured(&self.git_heights[usize::from(side == "unstaged")], width, keys.into_iter(), build).gap(6.)
+    }
+    pub fn changes(&self, width: f32, cx: &Cx) -> Div {
         let s = &self.s;
         let g = s.data("git");
         let container = col().flex_1().min_h_0().min_w_0();
+        let width = width - 2. * BODY_INSET;
         let mut body = body_scroll("git-panel");
         if s.chat.folder.is_null() {
             return container.child(body.child(self.git_empty("Pick the chat's folder first", false, cx)));
@@ -567,7 +603,7 @@ impl Desktop {
         }
         let changes = &s.project.changes;
         if changes.history {
-            return container.child(self.git_history(cx));
+            return container.child(self.git_history(width, cx));
         }
         let staged = list(&g["staged"]).len();
         let dirty = staged > 0 || !list(&g["unstaged"]).is_empty();
@@ -609,13 +645,7 @@ impl Desktop {
                             .child(label(files.len().to_string(), 13., DIM).flex_1())
                             .child(actions),
                     )
-                    .child(
-                        col().flex_none().gap(px(6.)).children(
-                            files.iter().enumerate().map(|(i, f)| {
-                                self.changed_file(side, f, i == 0 && (side == "staged" || staged == 0), cx)
-                            }),
-                        ),
-                    );
+                    .child(self.changed_files(side, files, width, side == "staged" || staged == 0, cx));
             }
         } else if changes.committed.is_some() || (number(&g["ahead"]) > 0. && g["remote"] == true) {
             if let Some((hash, message)) = &changes.committed {
