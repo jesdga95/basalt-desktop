@@ -6,7 +6,7 @@
 //! ones on the work, which does not depend on the machine.
 use super::{Desktop, Page, Panel, ServerTab, V, frames, json, window_tests::window};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use gpui::{Entity, Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Entity, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -140,7 +140,7 @@ fn frames_wanted() -> Option<usize> {
 
 impl Bench<'_, '_> {
     fn wheel(&mut self, delta: f32) {
-        self.win.simulate_event(ScrollWheelEvent {
+        self.win.simulate_event(ScrollEvent {
             position: self.at,
             delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()
@@ -410,12 +410,13 @@ fn chat_with(cx: &mut TestAppContext, turns: Vec<V>) -> (Entity<Desktop>, &mut V
 fn turn_wheel(win: &mut VisualTestContext, at: Point<Pixels>, delta: f32) {
     win.simulate_mouse_move(at, None, Default::default());
     let delta = ScrollDelta::Pixels(point(px(0.), px(delta)));
-    win.simulate_event(ScrollWheelEvent { position: at, delta, ..Default::default() });
+    win.simulate_event(ScrollEvent { position: at, delta, ..Default::default() });
 }
 
 /// An edited question keeps the focus and takes what is typed while it is scrolled out of the window, and a box
 /// inside a turn is where the reader left it when the turn comes back.
 #[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "GPUI records element bounds only in debug builds")]
 fn a_turn_off_screen_keeps_its_focus_and_its_scrolled_box(cx: &mut TestAppContext) {
     let mut turns = vec![
         json!({"role":"user","content":"Read it."}),
@@ -463,7 +464,7 @@ fn turns_that_change_off_screen_are_measured_again(cx: &mut TestAppContext) {
         .flat_map(|n| [json!({"role":"user","content":"Next"}), json!({"role":"assistant","content":answer(n)})])
         .collect();
     let (view, win) = chat_with(cx, turns.clone());
-    let range = |win: &mut VisualTestContext| win.update(|_, app| view.read(app).transcripts[0].max_offset().height);
+    let range = |win: &mut VisualTestContext| win.update(|_, app| view.read(app).transcripts[0].max_offset().y);
     let before = range(win);
     let change = |win: &mut VisualTestContext, content: String| {
         win.update(|w, app| {

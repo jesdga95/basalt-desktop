@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/source"
-cp -R Cargo.toml Cargo.lock common manager third_party "$work/source/"
+cp -R Cargo.toml Cargo.lock common manager "$work/source/"
 sed -i 's/^members = .*/members = ["common", "manager"]/' "$work/source/Cargo.toml"
 sed -i 's/^version.workspace = true/version = "0.0.1"/' "$work/source/manager/Cargo.toml"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"

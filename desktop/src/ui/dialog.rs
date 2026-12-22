@@ -26,7 +26,7 @@ pub(super) fn dialog_layer(card: Div) -> Div {
         .occlude()
         .justify_center()
         .bg(rgba(0x070708b8))
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(card)
 }
 

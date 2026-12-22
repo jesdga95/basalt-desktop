@@ -208,7 +208,7 @@ fn log_footer_stays_at_the_bottom_when_salty_toggles(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn wheel_over_log_does_not_move_the_engine_page(cx: &mut TestAppContext) {
-    use gpui::{ScrollDelta, ScrollWheelEvent};
+    use gpui::{ScrollDelta, ScrollEvent};
     let (view, win) = window(cx, Page::Engine);
     win.simulate_resize(size(px(970.), px(480.)));
     win.update(|w, app| {
@@ -225,7 +225,7 @@ fn wheel_over_log_does_not_move_the_engine_page(cx: &mut TestAppContext) {
     let wheel = |win: &mut VisualTestContext, x, y, dx, dy| {
         let position = point(px(x), px(y));
         win.simulate_mouse_move(position, None, Default::default());
-        win.simulate_event(ScrollWheelEvent {
+        win.simulate_event(ScrollEvent {
             position,
             delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
             ..Default::default()
@@ -250,7 +250,7 @@ fn wheel_over_log_does_not_move_the_engine_page(cx: &mut TestAppContext) {
                 assert_eq!(handle.offset().y, px(-40.));
             }
             if dx < 0. {
-                assert!(handle.offset().x < px(0.));
+                assert_eq!(handle.offset(), point(px(-60.), px(-40.)), "long lines are reached sideways");
             }
         });
     }

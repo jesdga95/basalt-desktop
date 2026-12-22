@@ -157,13 +157,6 @@ pub(super) fn longest<'a>(lines: impl Iterator<Item = &'a str>) -> Option<usize>
     lines.enumerate().max_by_key(|(_, line)| width(line)).map(|(i, _)| i)
 }
 
-impl IntoElement for Rows {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Rows {
     type RequestLayoutState = ();
     type PrepaintState = Vec<AnyElement>;
@@ -333,7 +326,7 @@ mod tests {
             rows
         };
         cx.run_until_parked();
-        let height = |cx: &mut VisualTestContext| page.update(cx, |p, _| p.scroll.max_offset().height);
+        let height = |cx: &mut VisualTestContext| page.update(cx, |p, _| p.scroll.max_offset().y);
         let total: f32 = (0..100).map(|i| 12. + (i % 3) as f32).sum::<f32>() + 99. * 5.;
         assert_eq!(height(cx), px(total - 100.));
         assert_eq!(taken(cx), [0, 1, 2, 3, 4, 5]);

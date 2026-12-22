@@ -3,9 +3,8 @@
 //! caption areas (double-click maximizes or restores, right-click opens the window menu) and resizes it from
 //! thin bands along the free edges. With server-side decorations (X11, KDE) nothing extra is drawn.
 use super::*;
-use gpui::{CursorStyle, Decorations, ResizeEdge, Tiling, WindowControlArea, WindowDecorations};
+use gpui::{CursorStyle, Decorations, ResizeEdge, Tiling, WindowControlArea};
 use std::cell::Cell;
-use wayland_client::{Connection, Dispatch, QueueHandle, globals, protocol::wl_registry::WlRegistry};
 
 /// Resize band along each free edge, and the square at each free corner.
 pub(super) const EDGE: f32 = 5.;
@@ -27,37 +26,6 @@ thread_local! {
     static DRAG_ARMED: Cell<bool> = const { Cell::new(false) };
     /// Caption button under the left press: it acts on release over the same button.
     static PRESSED: Cell<Option<WindowControlArea>> = const { Cell::new(None) };
-}
-
-/// The frame to ask for at open. A Wayland compositor without the xdg-decoration protocol (GNOME) never draws one,
-/// so Basalt draws its own; compositors with it, and X11 window managers, draw theirs. GPUI cannot tell the two
-/// Wayland cases apart: it reports whatever was requested when the protocol is missing.
-pub(super) fn requested() -> WindowDecorations {
-    if gpui::guess_compositor() == "Wayland" && !wayland_has_decoration_protocol() {
-        WindowDecorations::Client
-    } else {
-        WindowDecorations::Server
-    }
-}
-
-struct Registry;
-impl Dispatch<WlRegistry, globals::GlobalListContents> for Registry {
-    fn event(
-        _: &mut Self,
-        _: &WlRegistry,
-        _: <WlRegistry as wayland_client::Proxy>::Event,
-        _: &globals::GlobalListContents,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-/// Whether the compositor offers `zxdg_decoration_manager_v1`; false when it cannot be asked.
-fn wayland_has_decoration_protocol() -> bool {
-    let Ok(connection) = Connection::connect_to_env() else { return false };
-    let Ok((list, _queue)) = globals::registry_queue_init::<Registry>(&connection) else { return false };
-    list.contents().with_list(|globals| globals.iter().any(|g| g.interface == "zxdg_decoration_manager_v1"))
 }
 
 /// The tiled edges when the app draws its own frame; None when the compositor draws it.

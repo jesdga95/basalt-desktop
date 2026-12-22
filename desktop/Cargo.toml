@@ -9,10 +9,10 @@ publish = false
 
 [dependencies]
 basalt-common = { path = "../common" }
-gpui = { version = "0.2.2", features = ["runtime_shaders", "font-kit"] }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["ico", "bmp"] }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
-lyon_tessellation = "1.0"
 serde_json = "1"
 async-channel = "2"
 urlencoding = "2"
@@ -53,7 +53,7 @@ sha2 = "0.11"
 embed-resource = "3.0.12"
 
 [dev-dependencies]
-gpui = { version = "0.2.2", features = ["test-support"] }
+gpui = { version = "0.3.0", features = ["test-support"] }
 http = "1"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 
@@ -72,7 +72,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSG
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
-wayland-client = "0.31"
 # The Secret Service client and executor GPUI already builds on Linux (D-Bus in Rust, no libsecret or libdbus).
 oo7 = { version = "0.5", default-features = false, features = ["async-std", "native_crypto"] }
 async-io = "2"

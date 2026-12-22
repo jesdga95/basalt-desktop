@@ -52,6 +52,7 @@ fn focus_shadow() -> Vec<BoxShadow> {
         offset: Default::default(),
         blur_radius: px(0.),
         spread_radius: px(2.),
+        inset: false,
     }]
 }
 fn tab_stop(button: Stateful<Div>, keyboard: bool) -> Stateful<Div> {
@@ -301,7 +302,7 @@ impl Desktop {
                 d.child(
                     div().absolute().top(px(DOTS_TOP + DOTS + 4.)).right(px(4.)).child(deferred(
                         anchored()
-                            .anchor(Corner::TopRight)
+                            .anchor(Anchor::TopRight)
                             .snap_to_window_with_margin(Edges { bottom: px(11.6), ..Default::default() })
                             .child(self.history_menu(cx)),
                     )),
@@ -523,15 +524,16 @@ impl Desktop {
                         offset: point(px(0.), px(12.)),
                         blur_radius: px(28.),
                         spread_radius: px(0.),
+                        inset: false,
                     }]),
             )
     }
-    pub(super) fn sync_sidebar(&mut self, w: &mut Window) {
+    pub(super) fn sync_sidebar(&mut self, w: &mut Window, cx: &mut Cx) {
         let keys = &mut self.sidebar_keys;
         if self.s.menu && !keys.server_open {
             keys.index =
                 list(&self.s.machines).iter().position(|m| m["id"] == self.s.machine["id"]).unwrap_or_default();
-            keys.machine.focus(w);
+            keys.machine.focus(w, cx);
             keys.server_scroll.scroll_to_item(keys.index + 1);
         }
         keys.server_open = self.s.menu;
@@ -539,10 +541,10 @@ impl Desktop {
             match self.s.modal.as_deref() {
                 Some("chat-options") => {
                     keys.index = 0;
-                    self.focus.focus(w);
+                    self.focus.focus(w, cx);
                 }
-                Some("delete-chat" | "bench-confirm" | "bench-failed" | "switch") => keys.confirm.focus(w),
-                Some("bench-running" | "engine-confirm") => keys.cancel.focus(w),
+                Some("delete-chat" | "bench-confirm" | "bench-failed" | "switch") => keys.confirm.focus(w, cx),
+                Some("bench-running" | "engine-confirm") => keys.cancel.focus(w, cx),
                 _ => (),
             }
         }
@@ -550,7 +552,7 @@ impl Desktop {
             keys.hovered = None;
         }
     }
-    pub(super) fn dialog_tab(&mut self, reverse: bool, w: &mut Window, cx: &Cx) {
+    pub(super) fn dialog_tab(&mut self, reverse: bool, w: &mut Window, cx: &mut Cx) {
         let k = &mut self.sidebar_keys;
         k.keyboard = true;
         let mut controls = Vec::new();
@@ -564,7 +566,7 @@ impl Desktop {
         }
         let n = controls.len();
         let index = controls.iter().position(|h| h.is_focused(w)).unwrap_or(0);
-        controls[(index + if reverse { n - 1 } else { 1 }) % n].focus(w);
+        controls[(index + if reverse { n - 1 } else { 1 }) % n].focus(w, cx);
     }
     pub(super) fn mouse_sidebar(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Cx) {
         self.sidebar_keys.consumed_key = None;
@@ -655,7 +657,7 @@ impl Desktop {
                 "end" => last,
                 "escape" => {
                     s.menu = false;
-                    k.machine.focus(w);
+                    k.machine.focus(w, cx);
                     return true;
                 }
                 "enter" | "space" => {
@@ -665,9 +667,9 @@ impl Desktop {
                 "tab" => {
                     s.menu = false;
                     if shift {
-                        w.focus_prev()
+                        w.focus_prev(cx)
                     } else {
-                        w.focus_next()
+                        w.focus_next(cx)
                     }
                     return true;
                 }
@@ -685,9 +687,9 @@ impl Desktop {
         if key == "tab" {
             k.keyboard = true;
             if shift {
-                w.focus_prev()
+                w.focus_prev(cx)
             } else {
-                w.focus_next()
+                w.focus_next(cx)
             }
             return true;
         }

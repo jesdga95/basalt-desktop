@@ -221,10 +221,10 @@ impl Desktop {
             .w_full()
             .max_w(px(936.))
             .flex_none()
-            .when(fill, |d| d.flex_grow())
+            .when(fill, |d| d.flex_grow_1())
             .gap(px(24.))
             .child(header(s, width, cx))
-            .child(body.w_full().flex_none().when(fill, |d| d.flex_grow()));
+            .child(body.w_full().flex_none().when(fill, |d| d.flex_grow_1()));
         col()
             .relative()
             .overflow_hidden()

@@ -118,11 +118,12 @@ impl Select {
                     offset: point(px(0.), px(12.)),
                     blur_radius: px(28.),
                     spread_radius: px(0.),
+                    inset: false,
                 }])
                 .occlude()
                 .id(SharedString::from(format!("menu-{key}")))
                 .overflow_y_scroll()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(cx.listener(move |ui, _, w, cx| {
                     if ui.s.data("field-menu") == key {
                         ui.s.cache.remove("field-menu");
@@ -146,7 +147,7 @@ impl Select {
                     .debug_selector(move || name.to_string()),
                 );
             }
-            let anchor = if compact { Corner::TopRight } else { Corner::TopLeft };
+            let anchor = if compact { Anchor::TopRight } else { Anchor::TopLeft };
             root = root.child(
                 div()
                     .absolute()

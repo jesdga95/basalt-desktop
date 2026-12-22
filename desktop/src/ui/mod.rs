@@ -168,7 +168,7 @@ impl Desktop {
     }
     pub(crate) fn build(window: &mut Window, cx: &mut Cx) -> Self {
         let focus = cx.focus_handle();
-        focus.focus(window);
+        focus.focus(window, cx);
         let mut inputs = HashMap::new();
         for &(key, hint) in FIELDS {
             let field = cx.new(|cx| {
@@ -268,7 +268,7 @@ impl Desktop {
                                 && let Some(rev) = ui.s.queue_model_preview()
                             {
                                 cx.spawn_in(w, async move |this, cx| {
-                                    Timer::after(std::time::Duration::from_millis(250)).await;
+                                    cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                                     let _ = this.update_in(cx, |ui, w, cx| {
                                         ui.s.preview_if_current(rev);
                                         ui.sync(w, cx)
@@ -428,7 +428,7 @@ impl Desktop {
                 e.update(cx, |i, cx| i.set_text(val, cx));
             }
         }
-        self.sync_sidebar(w);
+        self.sync_sidebar(w, cx);
         if self.focused_modal != self.s.modal {
             self.focused_modal = self.s.modal.clone();
             if self.s.focus.is_none()
@@ -445,13 +445,13 @@ impl Desktop {
                     )
                 )
             {
-                self.focus.focus(w)
+                self.focus.focus(w, cx)
             }
         }
         if let Some(k) = self.s.focus.take()
             && let Some(e) = self.inputs.get(k)
         {
-            e.focus_handle(cx).focus(w);
+            e.focus_handle(cx).focus(w, cx);
             if matches!(k, "rename" | "agent-rounds") {
                 e.update(cx, |i, cx| i.select_all(cx));
             }
@@ -462,7 +462,7 @@ impl Desktop {
                 self.preview_timer = Some((
                     t,
                     cx.spawn(async move |this, cx| {
-                        Timer::after(std::time::Duration::from_millis(600)).await;
+                        cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
                         let _ = this.update(cx, |_, cx| cx.notify());
                     }),
                 ));
@@ -475,7 +475,7 @@ impl Desktop {
         } else if self.bench_clock.is_none() {
             self.bench_clock = Some(cx.spawn(async move |this, cx| {
                 loop {
-                    Timer::after(std::time::Duration::from_millis(200)).await;
+                    cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
                     if this.update(cx, |_, cx| cx.notify()).is_err() {
                         break;
                     }
@@ -486,7 +486,7 @@ impl Desktop {
             self.recheck = None;
         } else if self.recheck.is_none() {
             self.recheck = Some(cx.spawn_in(w, async move |this, cx| {
-                Timer::after(std::time::Duration::from_secs(5)).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
                 let _ = this.update_in(cx, |ui, w, cx| {
                     ui.s.recheck();
                     ui.sync(w, cx)
@@ -713,8 +713,11 @@ pub(crate) fn launch(
     activate: bool,
     build: impl FnOnce(&mut Window, &mut Cx) -> Desktop + 'static,
 ) {
-    Application::new().with_assets(Icons).run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(Icons).run(move |cx: &mut App| {
         input::bindings(cx);
+        cx.set_cursor_hide_mode(CursorHideMode::Never);
+        // Colour-fringed (subpixel) text is the default on Windows and Linux; Basalt is drawn in greyscale everywhere.
+        cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
 
         cx.text_system()
             .add_fonts(vec![
@@ -726,20 +729,23 @@ pub(crate) fn launch(
             ])
             .expect("Embedded Geist fonts");
 
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
             }
         })
         .detach();
         let bounds = Bounds::centered(None, dimensions, cx);
-        cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(960.), px(640.))),
                 titlebar: Some(main_titlebar()),
+                // Battery saving modes would otherwise halve the frame rate; the display's own rate is the limit.
+                low_power_frame_interval: None,
+                // Compositors draw the frame where they can; GPUI reports a client frame where they cannot (GNOME).
                 #[cfg(target_os = "linux")]
-                window_decorations: Some(linux_frame::requested()),
+                window_decorations: Some(WindowDecorations::Server),
                 // The Wayland app_id and X11 WM_CLASS, which docks match to com.basaltllm.desktop.desktop for the
                 // name and icon. It is the macOS bundle identifier too.
                 #[cfg(target_os = "linux")]
@@ -747,11 +753,14 @@ pub(crate) fn launch(
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| build(window, cx)),
-        )
-        .expect("Could not open Basalt");
-        if activate {
-            cx.activate(true);
-        }
+        );
+        cx.spawn(async move |cx| {
+            window.await.expect("Could not open Basalt");
+            if activate {
+                cx.update(|cx| cx.activate(true));
+            }
+        })
+        .detach();
     });
 }
 struct Icons;

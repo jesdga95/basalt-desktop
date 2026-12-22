@@ -546,7 +546,17 @@ impl Desktop {
             .child(messages)
             .child(composer)
             .when(!salty, |d| {
-                d.on_drop(cx.listener(|ui, paths: &ExternalPaths, w, cx| {
+                // GPUI finds nothing under the pointer after a key press until the mouse moves, and a file dragged in
+                // from another app does not count as a move: without one of our own the drop would be lost.
+                d.on_drag_move::<ExternalPaths>(|drag, w, cx| {
+                    if w.last_input_was_keyboard() {
+                        let moved = PlatformInput::MouseMove(drag.event.clone());
+                        w.defer(cx, |w, cx| {
+                            w.dispatch_event(moved, cx);
+                        })
+                    }
+                })
+                .on_drop(cx.listener(|ui, paths: &ExternalPaths, w, cx| {
                     if ui.s.modal.is_some() {
                         return;
                     }

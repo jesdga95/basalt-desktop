@@ -2,9 +2,7 @@
 //! buttons (Snap Layouts, double-click to maximize, drag, Aero Snap). Linux windows with client-side decorations
 //! draw the same strip and buttons; `linux_frame` gives them their behaviour.
 //!
-//! Every marked area also occludes: the window's root tracks focus and calls `prevent_default` on any mouse
-//! down it can see, and GPUI then swallows `WM_NCLBUTTONDOWN` instead of letting Windows start the drag or
-//! press the caption button.
+//! Every marked area also occludes, so nothing behind it can take the press from Windows.
 use super::*;
 use gpui::WindowControlArea;
 

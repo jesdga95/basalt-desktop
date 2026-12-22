@@ -168,6 +168,52 @@ fn markdown_and_code_render_without_applying_a_suggestion(cx: &mut TestAppContex
     });
 }
 
+/// Puts the caret in the composer of a chat on a folder.
+fn compose(view: &Entity<super::Desktop>, cx: &mut VisualTestContext) {
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.folder = json!({"path":"/work/demo","name":"demo"});
+            ui.s.focus = Some("message");
+            ui.sync(w, cx)
+        })
+    });
+}
+
+#[gpui::test]
+fn a_file_dropped_right_after_typing_is_attached(cx: &mut TestAppContext) {
+    use gpui::{ExternalPaths, FileDropEvent};
+    let (view, cx) = window(cx, Page::Chat);
+    compose(&view, cx);
+    cx.simulate_keystrokes("h i");
+    let position = cx.debug_bounds("chat-input").unwrap().center();
+    cx.simulate_event(FileDropEvent::Entered { position, paths: ExternalPaths(vec!["/work/notes.txt".into()].into()) });
+    cx.simulate_event(FileDropEvent::Pending { position });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.field("message"), "hi");
+        assert!(s.outbox.iter().any(|r| r["args"][1] == "/a/v1/fs/read?path=%2Fwork%2Fnotes.txt"));
+    });
+}
+
+#[gpui::test]
+fn paste_takes_the_image_when_its_file_path_is_copied_with_it(cx: &mut TestAppContext) {
+    use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat};
+    let (view, cx) = window(cx, Page::Chat);
+    compose(&view, cx);
+    cx.update(|_, app| {
+        let path = ClipboardEntry::ExternalPaths(ExternalPaths(vec!["/tmp/shot.png".into()].into()));
+        let image = ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, b"pixels".to_vec()));
+        app.write_to_clipboard(ClipboardItem { entries: vec![path, image] });
+    });
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.field("message"), "");
+        assert!(s.outbox.iter().any(|r| r["args"][2]["name"] == "pasted image"));
+    });
+}
+
 #[gpui::test]
 fn paste_image_in_composer_keeps_draft_text(cx: &mut TestAppContext) {
     use base64::{Engine, engine::general_purpose::STANDARD};

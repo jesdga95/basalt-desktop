@@ -74,7 +74,7 @@ fn config_bar(s: &State, cx: &Cx) -> Div {
             checks = std::mem::replace(&mut checks, div()).child(item.id(title).cursor_pointer().on_click(
                 cx.listener(move |ui, _, w, cx| {
                     let input = &ui.inputs["settings-draft"];
-                    input.read(cx).focus_handle(cx).focus(w);
+                    input.read(cx).focus_handle(cx).focus(w, cx);
                     input.update(cx, |i, cx| i.jump_to_line(line, cx));
                 }),
             ));
@@ -157,7 +157,7 @@ impl Desktop {
     pub(crate) fn settings_edited(&mut self, w: &mut Window, cx: &mut Cx) {
         let rev = self.s.settings_revision();
         cx.spawn_in(w, async move |this, cx| {
-            Timer::after(std::time::Duration::from_millis(150)).await;
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             let valid = this.update_in(cx, |ui, w, cx| {
                 if !ui.s.shows_config() || ui.s.data("settings-revision") != rev {
                     return false;
@@ -169,7 +169,7 @@ impl Desktop {
             if !matches!(valid, Ok(true)) {
                 return;
             }
-            Timer::after(std::time::Duration::from_millis(650)).await;
+            cx.background_executor().timer(std::time::Duration::from_millis(650)).await;
             let _ = this.update_in(cx, |ui, w, cx| {
                 if ui.s.data("settings-revision") == rev && ui.s.shows_config() {
                     ui.s.check_settings_revision(rev);
@@ -200,7 +200,14 @@ impl Desktop {
                     run.font = font("Geist Mono");
                     run.color = rgb(if i + 1 == error { RED } else { DIM }).into();
                     let n = window.text_system().shape_line(number, px(13.5), &[run], None);
-                    let _ = n.paint(point(bounds.right() - px(10.) - n.width, y), px(23.), window, cx);
+                    let _ = n.paint(
+                        point(bounds.right() - px(10.) - n.width, y),
+                        px(23.),
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
                 }
             },
         )

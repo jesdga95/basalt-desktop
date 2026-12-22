@@ -68,10 +68,10 @@ fn main() {
                 (event["x"].as_f64().unwrap(), event["y"].as_f64().unwrap())
             };
             let height = height.parse::<f64>().unwrap();
-            cx.spawn(async move |_, _| {
-                gpui::Timer::after(std::time::Duration::from_millis(120)).await;
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
                 let win = mouse(x, y, height, false);
-                gpui::Timer::after(std::time::Duration::from_millis(80)).await;
+                cx.background_executor().timer(std::time::Duration::from_millis(80)).await;
                 display(&win);
             })
             .detach();
@@ -110,9 +110,9 @@ fn main() {
             });
             // Ask AppKit to present later frames even if the test window is occluded.
             let height = height.parse::<f64>().unwrap();
-            cx.spawn(async move |_, _| {
+            cx.spawn(async move |_, cx| {
                 for _ in 0..15 {
-                    gpui::Timer::after(std::time::Duration::from_millis(300)).await;
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                     if CARD_READY.load(std::sync::atomic::Ordering::Relaxed)
                         && let Some((x, y)) = switch.take()
                     {

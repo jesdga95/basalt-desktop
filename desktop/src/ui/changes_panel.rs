@@ -407,7 +407,7 @@ impl Desktop {
             .child(label(age(c["when"].as_i64().unwrap_or(0), now), 12.5, DIM).line_height(px(19.375)).flex_none())
             .when(c["unpushed"] == true, |d| {
                 d.child(
-                    label("Not pushed", 12.5, WARN).line_height(px(19.375)).flex_grow().flex_shrink_0().text_right(),
+                    label("Not pushed", 12.5, WARN).line_height(px(19.375)).flex_grow_1().flex_shrink_0().text_right(),
                 )
             });
         let top = col()
