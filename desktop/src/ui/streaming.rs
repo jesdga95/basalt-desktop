@@ -18,6 +18,7 @@ pub(super) struct Stream {
     layout: Cell<(Size<Pixels>, bool, usize)>,
     len: usize,
     pub(super) replies: RefCell<HashMap<usize, markdown::Parsed>>,
+    pub(super) read: kept::Kept<conversation::Read>,
     pub(super) outline: RefCell<transcript::Outline>,
     /// Where the boxes inside the turns are scrolled to: a turn off screen is not drawn, and would lose it.
     boxes: RefCell<HashMap<String, ScrollHandle>>,

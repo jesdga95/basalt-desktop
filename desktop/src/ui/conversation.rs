@@ -1,5 +1,10 @@
 use super::{shell::*, *};
 use basalt_desktop::chat::{edit_key, held};
+/// What a conversation says as a whole: that a step waits for an answer, and how full the context is.
+pub(super) struct Read {
+    waits: bool,
+    usage: Option<basalt_desktop::context_usage::Usage>,
+}
 fn message_action(name: &'static str) -> Div {
     row()
         .size(px(28.))
@@ -368,7 +373,11 @@ impl Desktop {
         let s = &self.s;
         let c = s.conv(salty);
         let key = "message";
-        let pending = held(&c.turns);
+        // found by reading the whole conversation
+        let read = self.streams[usize::from(salty)]
+            .read
+            .get("", self.changes, || Read { waits: !held(&c.turns).is_empty(), usage: s.context_usage(salty) });
+        let pending = if read.waits { held(&c.turns) } else { vec![] };
         let empty = c.turns.is_empty();
         let handle = &self.transcripts[usize::from(salty)];
         let width = if salty { panels::panel_width(compact_panel(s, window)) } else { workspace_width(s, window) };
@@ -483,7 +492,7 @@ impl Desktop {
                         .pr(px(10.))
                         .pb(px(8.))
                         .measure("chat-composer", cx)
-                        .when(!c.streaming && s.context_usage(false).is_some_and(|u| u.nearly_full()), |d| {
+                        .when(!c.streaming && read.usage.is_some_and(|u| u.nearly_full()), |d| {
                             d.child(label(
                                 "Little room left for a reply. Start a new chat or raise the model’s context.",
                                 13.,
@@ -516,7 +525,7 @@ impl Desktop {
                                 .gap(px(8.))
                                 .child(controls)
                                 .child(div().flex_1())
-                                .when_some(s.context_usage(false), |d, usage| d.child(context_ring(usage, false)))
+                                .when_some(read.usage, |d, usage| d.child(context_ring(usage, false)))
                                 .child(composer_submit(cx, false, ready, c.streaming)),
                         ),
                 )
