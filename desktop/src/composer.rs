@@ -309,15 +309,39 @@ mod tests {
         use basalt_common::attach::{IMAGE_MAX, QUESTION_MAX};
         let mut s = ready();
         let image = vec![1u8; IMAGE_MAX as usize];
+        let paste = |s: &mut State, bytes: &[u8]| {
+            s.paste_image(bytes);
+            if let Some(req) = s.outbox.pop() {
+                let raw = req["args"][2]["base64"].clone();
+                s.receive(
+                    json!({"id":req["id"],"reply":{"ok":true,"value":{"name":"p","mime":"image/png","base64":raw}}}),
+                );
+            }
+        };
         for _ in 0..QUESTION_MAX / IMAGE_MAX {
-            s.paste_image("image/png", &image);
+            paste(&mut s, &image);
             assert!(s.error.is_empty());
         }
-        s.paste_image("image/png", b"abc");
+        paste(&mut s, b"abc");
         assert_eq!(s.chat.files.len() as u64, QUESTION_MAX / IMAGE_MAX);
         assert_eq!(s.error, "A question takes files up to 40 MB together.");
-        s.paste_image("image/png", &vec![1u8; IMAGE_MAX as usize + 1]);
+        paste(&mut s, &vec![1u8; IMAGE_MAX as usize + 1]);
         assert_eq!(s.error, "Images up to 10 MB go with a question.");
+    }
+
+    #[test]
+    fn a_refused_image_leaves_the_words_and_the_other_files() {
+        let mut s = ready();
+        s.chat.files.push(json!({"name":"a.png","size":3,"image":"data:image/png;base64,AAAA"}));
+        s.fields.insert("message", "words".into());
+        s.paste_image(b"abc");
+        let req = s.outbox.pop().unwrap();
+        s.receive(
+            json!({"id":req["id"],"reply":{"ok":false,"error":"pasted image is not an image that can be sent."}}),
+        );
+        assert_eq!(s.error, "pasted image is not an image that can be sent.");
+        assert_eq!(s.field("message"), "words");
+        assert_eq!((s.chat.files.len(), s.chat.reading_files), (1, 0));
     }
 
     #[test]

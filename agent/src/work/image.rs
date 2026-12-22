@@ -1,9 +1,13 @@
 //! Looking at an image of the folder: decoded, scaled down to a size a model reads well, and encoded as a data URL for
 //! the vision input. PNG, JPEG, GIF (the first frame) and WebP are read as they are; SVG is drawn first. The engine's
 //! vision path takes none of SVG, so a drawing goes to it as a PNG.
+//!
+//! An image attached to a question goes through `attachable`: the engine reads only JPEG, PNG, BMP and GIF, so any
+//! other kind is converted at its own pixel size, and the kind is told by the bytes.
 use std::io::Cursor;
 use std::path::Path;
 
+use basalt_common::attach::IMAGE_MAX;
 use base64::Engine;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use serde::Serialize;
@@ -14,6 +18,9 @@ use super::fs;
 pub const MAX_SIDE: u32 = 1568;
 const JPEG_QUALITY: u8 = 85;
 const KINDS: &str = "png, jpg, gif, webp and svg";
+/// The most pixels an image may have to be decoded: a small file can declare a picture of many gigabytes.
+pub const MAX_PIXELS: u64 = 64_000_000;
+const WORKS: &str = "PNG, JPEG, GIF, BMP, WebP, SVG, ICO and TIFF";
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Viewed {
@@ -39,6 +46,13 @@ fn raster(bytes: &[u8], rel: &str) -> Result<(DynamicImage, ImageFormat), String
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| format!("{rel}: {e}"))?;
     let format = reader.format().ok_or_else(|| format!("{rel} is not an image I can read ({KINDS})"))?;
     let mut dec = reader.into_decoder().map_err(|e| format!("{rel} is not a readable image: {e}"))?;
+    let (w, h) = dec.dimensions();
+    if w as u64 * h as u64 > MAX_PIXELS {
+        return Err(format!(
+            "{rel} has {w} by {h} pixels, more than the {} million this reads",
+            MAX_PIXELS / 1_000_000
+        ));
+    }
     let turn = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(dec).map_err(|e| format!("{rel} is not a readable image: {e}"))?;
     img.apply_orientation(turn);
@@ -67,6 +81,71 @@ fn draw_svg(bytes: &[u8], rel: &str) -> Result<DynamicImage, String> {
         })
         .collect();
     image::RgbaImage::from_raw(w, h, rgba).map(DynamicImage::ImageRgba8).ok_or_else(|| format!("{rel}: drawing failed"))
+}
+
+/// An image as attached to a question: its type and bytes.
+#[derive(Debug, PartialEq)]
+pub struct Attached {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+fn unreadable(name: &str) -> String {
+    format!("{name} is not an image that can be sent: {WORKS} images work.")
+}
+
+/// SVG has no signature: it is text with an svg element near its start.
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    head.contains("<svg")
+}
+
+/// A converted picture as PNG (straight, so transparency stays), or as JPEG when it has none and PNG is too big.
+fn encode(img: DynamicImage, name: &str) -> Result<Attached, String> {
+    let rgba = img.to_rgba8();
+    let alpha = rgba.pixels().any(|p| p.0[3] < 255);
+    let mut out = Cursor::new(Vec::new());
+    let png = if alpha { DynamicImage::ImageRgba8(rgba) } else { DynamicImage::ImageRgb8(img.to_rgb8()) };
+    png.write_to(&mut out, ImageFormat::Png).map_err(|e| format!("{name}: {e}"))?;
+    let mut bytes = out.into_inner();
+    let mut mime = "image/png";
+    if bytes.len() as u64 > IMAGE_MAX && !alpha {
+        let mut out = Cursor::new(Vec::new());
+        png.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY))
+            .map_err(|e| format!("{name}: {e}"))?;
+        bytes = out.into_inner();
+        mime = "image/jpeg";
+    }
+    if bytes.len() as u64 > IMAGE_MAX {
+        return Err(format!("{name} is over {} MB once converted: attach a smaller image.", IMAGE_MAX >> 20));
+    }
+    Ok(Attached { mime, bytes })
+}
+
+/// The image to send for the file `bytes` named `name`, told by the bytes and not by the name. JPEG, PNG, BMP and GIF,
+/// which the engine reads, go as they are; WebP, ICO, TIFF and SVG are converted at their own pixel size (an SVG is
+/// drawn), and anything else the engine cannot read is refused. A file that is no image is `None` unless `claimed`,
+/// the person's word that it is one, in which case it is refused as broken.
+pub fn attachable(name: &str, bytes: &[u8], claimed: bool) -> Result<Option<Attached>, String> {
+    let guessed =
+        ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| format!("{name}: {e}"))?.format();
+    let mime = match guessed {
+        Some(ImageFormat::Png) => "image/png",
+        Some(ImageFormat::Jpeg) => "image/jpeg",
+        Some(ImageFormat::Gif) => "image/gif",
+        Some(ImageFormat::Bmp) => "image/bmp",
+        Some(ImageFormat::WebP | ImageFormat::Ico | ImageFormat::Tiff) => {
+            return raster(bytes, name).map_err(|_| unreadable(name)).and_then(|(img, _)| encode(img, name)).map(Some)
+        }
+        Some(_) => return Err(unreadable(name)),
+        None if looks_like_svg(bytes) => {
+            return draw_svg(bytes, name).map_err(|_| unreadable(name)).and_then(|img| encode(img, name)).map(Some)
+        }
+        None if claimed => return Err(unreadable(name)),
+        None => return Ok(None),
+    };
+    raster(bytes, name).map_err(|_| unreadable(name))?;
+    Ok(Some(Attached { mime, bytes: bytes.to_vec() }))
 }
 
 /// The image at `rel` in `root`, ready to send. Refuses other kinds of file with the kinds it does read.
@@ -123,6 +202,94 @@ mod tests {
         let data = base64::engine::general_purpose::STANDARD.decode(url.split_once(',').unwrap().1).unwrap();
         let i = image::load_from_memory(&data).unwrap();
         (i.width(), i.height())
+    }
+
+    fn encoded(img: DynamicImage, format: ImageFormat) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    fn noise(w: u32, h: u32) -> DynamicImage {
+        let mut x = 12345u32;
+        DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |_, _| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            image::Rgb([(x >> 8) as u8, (x >> 16) as u8, (x >> 24) as u8])
+        }))
+    }
+
+    #[test]
+    fn what_the_engine_reads_is_attached_byte_for_byte_and_the_rest_is_converted_by_its_bytes() {
+        let big = image::RgbaImage::from_pixel(3136, 1000, image::Rgba([9, 8, 7, 255]));
+        let jpeg = encoded(noise(64, 48), ImageFormat::Jpeg);
+        let png = encoded(DynamicImage::ImageRgba8(big), ImageFormat::Png);
+        for (bytes, mime) in [(&jpeg, "image/jpeg"), (&png, "image/png")] {
+            // whatever the name says, the bytes are what counts, and they stay as they are, at full size
+            let a = attachable("pic.webp", bytes, true).unwrap().unwrap();
+            assert_eq!((a.mime, &a.bytes), (mime, bytes));
+        }
+        let bmp = encoded(noise(8, 8), ImageFormat::Bmp);
+        assert_eq!(attachable("x.txt", &bmp, false).unwrap().unwrap().bytes, bmp);
+        let gif = encoded(noise(8, 8), ImageFormat::Gif);
+        assert_eq!(attachable("x", &gif, false).unwrap().unwrap().mime, "image/gif");
+
+        // a WebP with the name of a PNG, a TIFF and an ICO come out as PNG at their own size
+        let webp = encoded(
+            DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(3136, 1000, image::Rgba([1, 2, 3, 255]))),
+            ImageFormat::WebP,
+        );
+        let tiff = encoded(noise(40, 30), ImageFormat::Tiff);
+        let ico = encoded(DynamicImage::ImageRgba8(noise(32, 32).to_rgba8()), ImageFormat::Ico);
+        for (bytes, size) in [(webp, (3136, 1000)), (tiff, (40, 30)), (ico, (32, 32))] {
+            let a = attachable("shot.png", &bytes, true).unwrap_or_else(|e| panic!("{size:?}: {e}")).unwrap();
+            assert_eq!(a.mime, "image/png");
+            let got = image::load_from_memory(&a.bytes).unwrap();
+            assert_eq!((got.width(), got.height()), size);
+        }
+    }
+
+    #[test]
+    fn a_converted_image_keeps_its_transparency_and_its_turn() {
+        let mut img = image::RgbaImage::from_pixel(4, 2, image::Rgba([200, 0, 0, 255]));
+        img.put_pixel(0, 0, image::Rgba([0, 200, 0, 0]));
+        let webp = encoded(DynamicImage::ImageRgba8(img), ImageFormat::WebP);
+        let a = attachable("t.webp", &webp, true).unwrap().unwrap();
+        let got = image::load_from_memory(&a.bytes).unwrap().to_rgba8();
+        assert_eq!(got.get_pixel(0, 0).0[3], 0);
+        assert_eq!(got.get_pixel(1, 0).0, [200, 0, 0, 255]);
+    }
+
+    #[test]
+    fn an_svg_is_drawn_for_attaching_and_a_picture_too_big_as_png_goes_as_jpeg() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="#c00"/></svg>"##;
+        let a = attachable("a.dat", svg, false).unwrap().unwrap();
+        assert_eq!(a.mime, "image/png");
+        assert_eq!(image::load_from_memory(&a.bytes).unwrap().width(), 300);
+        // noise does not compress: as PNG it is over the limit, as JPEG it is not
+        let tiff = encoded(noise(2000, 2000), ImageFormat::Tiff);
+        let a = attachable("photo.tif", &tiff, true).unwrap().unwrap();
+        assert_eq!(a.mime, "image/jpeg");
+        assert!(a.bytes.len() as u64 <= IMAGE_MAX);
+        assert_eq!(image::load_from_memory(&a.bytes).unwrap().width(), 2000);
+    }
+
+    #[test]
+    fn what_cannot_be_converted_or_read_is_refused_in_a_sentence_and_text_is_left_alone() {
+        let avif = b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf".to_vec();
+        let wanted =
+            "x.avif is not an image that can be sent: PNG, JPEG, GIF, BMP, WebP, SVG, ICO and TIFF images work.";
+        assert_eq!(attachable("x.avif", &avif, true).unwrap_err(), wanted);
+        let mut broken = encoded(noise(50, 50), ImageFormat::WebP);
+        broken.truncate(broken.len() / 2);
+        assert_eq!(attachable("x.avif", &broken, true).unwrap_err(), wanted);
+        assert!(attachable("x.png", b"not a png", true).is_err());
+        assert!(attachable("x.svg", b"<svg", true).is_err());
+        assert_eq!(attachable("notes.txt", b"hello", false), Ok(None));
+        // a decompression bomb: a few bytes that declare far more pixels than are read
+        let mut bomb = encoded(noise(8, 8), ImageFormat::Png);
+        let at = bomb.windows(4).position(|w| w == b"IHDR").unwrap() + 4;
+        bomb[at..at + 8].copy_from_slice(&[0, 0, 0x40, 0, 0, 0, 0x40, 0]);
+        assert!(attachable("bomb.png", &bomb, true).is_err());
     }
 
     #[test]

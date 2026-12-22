@@ -26,20 +26,39 @@ fn attachment(v: &V) -> Result<V, String> {
     }
 }
 impl State {
-    pub fn paste_image(&mut self, mime: &str, data: &[u8]) {
+    /// A pasted image of any kind: the agent converts one the engine cannot read, and tells it by its bytes.
+    pub fn paste_image(&mut self, data: &[u8]) {
         if data.len() as u64 > IMAGE_MAX {
             self.error = format!("Images up to {} MB go with a question.", IMAGE_MAX >> 20);
             return;
         }
-        let raw = STANDARD.encode(data);
-        self.add_attachment(
-            json!({"name":"pasted image","size":data.len(),"image":format!("data:{mime};base64,{raw}")}),
-        );
+        self.convert_image("pasted image", STANDARD.encode(data));
+    }
+    fn reads_images(&self) -> bool {
+        self.model_images(self.chat_model()).unwrap_or(self.server["health"]["images"] != false)
+    }
+    /// The image through the agent, which refuses what the engine cannot read and cannot be converted.
+    fn convert_image(&mut self, name: &str, raw: String) {
+        if !self.reads_images() {
+            self.error = "The loaded model does not read images.".into();
+            return;
+        }
+        let generation = self.chat.generation;
+        self.chat.reading_files += 1;
+        let body = json!({"name":name,"base64":raw});
+        self.request("agent:request", json!(["POST", "/a/v1/attach", body]), move |s, r| {
+            if s.chat.generation != generation {
+                return;
+            }
+            s.chat.reading_files -= 1;
+            match r.and_then(|v| attachment(&v)) {
+                Ok(file) => s.add_attachment(file),
+                Err(e) => s.error = e,
+            }
+        });
     }
     fn add_attachment(&mut self, file: V) {
-        if file["image"].is_string()
-            && !self.model_images(self.chat_model()).unwrap_or(self.server["health"]["images"] != false)
-        {
+        if file["image"].is_string() && !self.reads_images() {
             self.error = "The loaded model does not read images.".into();
             return;
         }
@@ -81,7 +100,9 @@ impl State {
             let body = text(&v["text"]);
             Ok(json!({"name":name,"size":body.len(),"text":body}))
         } else if let Some(bytes) = v["base64"].as_str() {
-            attachment(&json!({"name":name,"mime":v["mime"],"base64":bytes}))
+            let (name, bytes) = (name.to_owned(), bytes.to_owned());
+            self.convert_image(&name, bytes);
+            return;
         } else if let Some(body) = v["text"].as_str() {
             Ok(json!({"name":name,"size":body.len(),"text":body}))
         } else {
@@ -112,11 +133,14 @@ mod tests {
     fn image_permissions_and_text_limits_apply_before_sending() {
         let mut s = State::default();
         s.server = json!({"health":{"images":false}});
-        s.paste_image("image/png", b"abc");
-        assert!(s.chat.files.is_empty());
+        s.paste_image(b"abc");
+        assert!(s.chat.files.is_empty() && s.outbox.is_empty());
         assert!(s.error.contains("images"));
         s.server["health"]["images"] = json!(true);
-        s.paste_image("image/png", b"abc");
+        s.paste_image(b"abc");
+        let req = s.outbox.pop().unwrap();
+        assert_eq!(req["args"], json!(["POST", "/a/v1/attach", {"name":"pasted image","base64":"YWJj"}]));
+        s.receive(json!({"id":req["id"],"reply":{"ok":true,"value":{"name":"pasted image","mime":"image/png","base64":"YWJj"}}}));
         assert_eq!(s.chat.files[0]["image"], "data:image/png;base64,YWJj");
         let data = STANDARD.encode(vec![b'x'; 256 * 1024 + 1]);
         assert!(attachment(&json!({"name":"big.txt","base64":data})).is_err());

@@ -185,6 +185,15 @@ fn paste_image_in_composer_keeps_draft_text(cx: &mut TestAppContext) {
         })
     });
     cx.simulate_keystrokes(if cfg!(target_os = "macos") { "h i cmd-v" } else { "h i ctrl-v" });
+    // the agent answers the pasted image as it would for a file
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            let req = ui.s.outbox.iter().find(|r| r["args"][1] == "/a/v1/attach").cloned().unwrap();
+            let raw = req["args"][2]["base64"].clone();
+            ui.s.receive(json!({"id":req["id"],"reply":{"ok":true,"value":{"name":"pasted image","mime":"image/png","base64":raw}}}));
+            ui.sync(w, cx)
+        })
+    });
     cx.update(|_, app| {
         let s = &view.read(app).s;
         assert_eq!(s.field("message"), "hi");
