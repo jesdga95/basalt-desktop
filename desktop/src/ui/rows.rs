@@ -45,6 +45,9 @@ pub(super) struct Rows {
     gap: Pixels,
     keep: Option<usize>,
     all: bool,
+    /// Every row has the height it was given, and is not measured.
+    even: bool,
+    widest: Option<usize>,
     build: Build,
     ready: Vec<(usize, AnyElement)>,
 }
@@ -57,7 +60,30 @@ pub(super) fn measured(
     build: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> Rows {
     heights.0.borrow_mut().update(px(width), keys);
-    Rows { heights: heights.clone(), gap: px(0.), keep: None, all: false, build: Box::new(build), ready: vec![] }
+    measured_as(heights.clone(), build)
+}
+
+/// `count` rows that are all `height` tall.
+pub(super) fn even(
+    count: usize,
+    height: f32,
+    build: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+) -> Rows {
+    let rows = vec![Row { key: 0, height: Some(px(height)) }; count];
+    let heights = Heights(Rc::new(RefCell::new(Measured { rows, ..Default::default() })));
+    Rows { even: true, ..measured_as(heights, build) }
+}
+fn measured_as(heights: Heights, build: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static) -> Rows {
+    Rows {
+        heights,
+        gap: px(0.),
+        keep: None,
+        all: false,
+        even: false,
+        widest: None,
+        build: Box::new(build),
+        ready: vec![],
+    }
 }
 
 impl Rows {
@@ -73,6 +99,11 @@ impl Rows {
     /// Builds every row, on screen or not.
     pub fn all(mut self, all: bool) -> Self {
         self.all = all;
+        self
+    }
+    /// Makes the column at least as wide as this row's content, for boxes that scroll sideways.
+    pub fn widest(mut self, row: Option<usize>) -> Self {
+        self.widest = row;
         self
     }
     pub fn count(&self) -> usize {
@@ -112,6 +143,12 @@ impl Rows {
     }
 }
 
+/// The line that is widest in a monospaced font, where a character outside Latin text takes up to two columns.
+pub(super) fn longest<'a>(lines: impl Iterator<Item = &'a str>) -> Option<usize> {
+    let width = |line: &str| line.chars().map(|c| if c < '\u{1100}' { 1 } else { 2 }).sum::<usize>();
+    lines.enumerate().max_by_key(|(_, line)| width(line)).map(|(i, _)| i)
+}
+
 impl IntoElement for Rows {
     type Element = Self;
     fn into_element(self) -> Self {
@@ -146,7 +183,7 @@ impl Element for Rows {
         for i in 0..count {
             let known = self.heights.0.borrow().rows[i].height;
             let on_screen = shown.contains(&i);
-            height += if let Some(height) = known.filter(|_| !on_screen) {
+            height += if let Some(height) = known.filter(|_| self.even || !on_screen) {
                 height
             } else {
                 let (row, size) = self.row(i, self.space(width), window, cx);
@@ -158,7 +195,11 @@ impl Element for Rows {
             };
         }
         let size = Size { width: relative(1.).into(), height: height.into() };
-        let style = Style { size, flex_shrink: 0., ..Default::default() };
+        let mut style = Style { size, flex_shrink: 0., ..Default::default() };
+        if let Some(i) = self.widest.filter(|i| *i < count) {
+            let space = Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MinContent };
+            style.min_size.width = self.row(i, space, window, cx).1.width.into();
+        }
         (window.request_layout(style, [], cx), ())
     }
 
@@ -185,8 +226,9 @@ impl Element for Rows {
                 Some(row) => row,
                 None => {
                     let (row, size) = self.row(i, space, window, cx);
-                    let known = self.heights.0.borrow_mut().rows[i].height.replace(size.height);
-                    stale |= known != Some(size.height);
+                    let height = if self.even { self.height(i) } else { size.height };
+                    let known = self.heights.0.borrow_mut().rows[i].height.replace(height);
+                    stale |= !self.even && known != Some(size.height);
                     row
                 }
             };

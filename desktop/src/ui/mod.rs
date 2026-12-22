@@ -14,6 +14,7 @@ mod fit_view;
 #[cfg(any(test, debug_assertions))]
 mod frames;
 mod input;
+mod kept;
 #[cfg(target_os = "linux")]
 mod linux_frame;
 mod markdown;
@@ -59,6 +60,8 @@ pub(crate) struct Desktop {
     frame_pending: bool,
     /// Counts the changes of the state, for what is worked out once per change and drawn many times.
     changes: u64,
+    tree: kept::Kept<Vec<panels::TreeRow>>,
+    log: kept::Kept<engine_view::Log>,
     focus: FocusHandle,
     focused_modal: Option<String>,
     sidebar_keys: sidebar::Keys,
@@ -366,6 +369,8 @@ impl Desktop {
             streams: Default::default(),
             frame_pending: false,
             changes: 0,
+            tree: Default::default(),
+            log: Default::default(),
             host: None,
             s: State::default(),
             inputs,
