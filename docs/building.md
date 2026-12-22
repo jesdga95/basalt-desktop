@@ -126,7 +126,7 @@ For a self-updating installation, run the following after `cargo xtask dist` on 
 This requires the .NET 10 SDK, Bash and Python 3 on the build machine. End users do not need the SDK.
 
 ```sh
-dotnet tool install --global vpk --version 1.2.161
+dotnet tool install --global vpk --version 1.3.39-g8d2844f
 scripts/package-updates.sh
 ```
 
