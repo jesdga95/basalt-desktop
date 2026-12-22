@@ -104,7 +104,7 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
             rest.find("?>").map(|i| i + 2)
         } else if rest.starts_with("<!--") {
             rest.find("-->").map(|i| i + 3)
-        } else if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case("<!doctype") {
+        } else if rest.get(..9).is_some_and(|t| t.eq_ignore_ascii_case("<!doctype")) {
             // a doctype may hold an internal subset in brackets, with `>` inside
             let open = rest.find('[');
             let close = rest.find('>');
@@ -347,6 +347,27 @@ mod tests {
         assert!(attachable("notes.png", b"BMW service notes", true).is_err());
         // a text file that is a broken kind of image is text as well
         assert_eq!(attachable("a.txt", &encoded(noise(9, 9), ImageFormat::WebP)[..30], false), Ok(None));
+    }
+
+    #[test]
+    fn text_in_any_script_and_very_short_text_is_left_alone() {
+        let mut texts = vec![
+            "Привет мир",
+            "Привет, мир! Как дела?",
+            "¡Qué día más bonito, señor!",
+            "你好，世界，这是一个文本文件",
+            "🎉🎉🎉 party 🎉",
+            "<!é<!é<!é",
+            "<?é<?é<?é",
+        ];
+        let short: Vec<String> = (0..=10).map(|n| "é".repeat(n / 2) + &"a".repeat(n % 2)).collect();
+        texts.extend(short.iter().map(|s| s.as_str()));
+        for t in texts {
+            assert_eq!(attachable("t.txt", t.as_bytes(), false), Ok(None), "{t}");
+            assert!(attachable("t.png", t.as_bytes(), true).is_err(), "{t}");
+        }
+        // a document that starts with a doctype-like text cut inside a letter
+        assert_eq!(attachable("t.txt", "<!doctyp".as_bytes(), false), Ok(None));
     }
 
     #[test]

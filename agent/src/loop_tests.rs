@@ -795,6 +795,7 @@ async fn attached_images_are_converted_by_their_bytes_and_the_unreadable_are_ref
         ("broken.png", &webp[..20]),
         ("x.avif", b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf"),
         ("notes.txt", b"hello"),
+        ("privet.txt", "Привет мир".as_bytes()),
     ] {
         std::fs::write(files.path().join(name), bytes).unwrap();
     }
@@ -820,6 +821,8 @@ async fn attached_images_are_converted_by_their_bytes_and_the_unreadable_are_ref
     let v: Value = read("d.svg").await.unwrap().json().await.unwrap();
     assert_eq!(v["mime"], "image/png");
     assert_eq!(image::load_from_memory(&bytes_of(&v)).unwrap().width(), 40);
+    let v: Value = read("privet.txt").await.unwrap().json().await.unwrap();
+    assert_eq!((v["mime"].as_str(), bytes_of(&v)), (Some(""), "Привет мир".as_bytes().to_vec()));
     let v: Value = read("notes.txt").await.unwrap().json().await.unwrap();
     assert_eq!((v["mime"].as_str(), bytes_of(&v)), (Some(""), b"hello".to_vec()));
     for name in ["broken.png", "x.avif"] {
