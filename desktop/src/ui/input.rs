@@ -352,13 +352,19 @@ impl Render for Input {
                     return;
                 }
                 let Some(item) = cx.read_from_clipboard() else { return };
-                if let Some(value) = item.text() {
+                // An image can come with the path of its file, which `text` would return.
+                let typed = item.entries().iter().any(|e| matches!(e, ClipboardEntry::String(_)));
+                let image = item.entries().iter().find_map(|e| match e {
+                    ClipboardEntry::Image(image) if !typed => Some(image.clone()),
+                    _ => None,
+                });
+                if let Some(image) = image {
+                    cx.emit(InputEvent::PasteImage(image));
+                } else if let Some(value) = item.text() {
                     if input.replace_on_paste {
                         input.buffer.select(0..input.text().len());
                     }
                     input.insert(&value, cx)
-                } else if let Some(ClipboardEntry::Image(image)) = item.entries().first() {
-                    cx.emit(InputEvent::PasteImage(image.clone()));
                 }
             }))
             .on_action(cx.listener(|input, _: &SelectAll, _, cx| {
