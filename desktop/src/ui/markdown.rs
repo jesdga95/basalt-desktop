@@ -369,6 +369,7 @@ fn blocks(source: &str) -> Vec<Block> {
 // A blank line inside an unfinished list or code fence is still part of that
 // block. Use the parser's top-level boundaries instead of matching delimiters.
 fn parse_into(source: &str, out: &mut Vec<Block>) -> (usize, usize) {
+    tally("markdown parses", 1);
     let mut settled = (0, out.len());
     let mut depth = 0usize;
     let mut fmt = Format::default();
@@ -603,6 +604,7 @@ fn render(content: Vec<Block>, turn: &str, compact: bool, cx: &Cx) -> Div {
     let mixed = compact && content.iter().any(|b| matches!(b,Block::Text(p) if !p.inline_code.is_empty()));
     col().w_full().min_w_0().gap(px(if mixed { 12. } else { 8. })).children(content.into_iter().enumerate().map(
         |(i, b)| {
+            tally("blocks", 1);
             let id = format!("{turn}-{i}");
             match b {
                 Block::Text(p) => p.view(id, compact),

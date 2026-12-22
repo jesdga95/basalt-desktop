@@ -2,6 +2,7 @@ use super::*;
 
 // Keep runs in UTF-8 byte offsets so shaping, selection and IME use the same indices.
 pub(crate) fn highlight(value: &str, base: TextRun) -> Vec<TextRun> {
+    tally("highlights", 1);
     let mut runs = Vec::new();
     let mut i = 0;
     let b = value.as_bytes();

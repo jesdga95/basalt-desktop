@@ -11,6 +11,8 @@ mod engine_view;
 mod fields_view;
 mod file_image;
 mod fit_view;
+#[cfg(any(test, debug_assertions))]
+mod frames;
 mod input;
 #[cfg(target_os = "linux")]
 mod linux_frame;
@@ -381,6 +383,13 @@ impl Desktop {
         }
     }
     pub(crate) fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
+        #[cfg(any(test, debug_assertions))]
+        let started = Instant::now();
+        self.apply(w, cx);
+        #[cfg(any(test, debug_assertions))]
+        frames::synced(started);
+    }
+    fn apply(&mut self, w: &mut Window, cx: &mut Cx) {
         self.frame_pending = false;
         self.observe_streams(cx);
         for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
@@ -559,6 +568,8 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        #[cfg(any(test, debug_assertions))]
+        let started = Instant::now();
         #[cfg(target_os = "macos")]
         self.reconcile_preview();
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
@@ -575,7 +586,7 @@ impl Render for Desktop {
         } else {
             body
         };
-        div()
+        let root = div()
             .size_full()
             .track_focus(&self.focus)
             .font_family("Geist")
@@ -585,8 +596,16 @@ impl Render for Desktop {
             .capture_key_up(cx.listener(Self::sidebar_key_up))
             .on_key_down(cx.listener(Self::keyboard))
             .child(body)
-            .children(linux_edges(w))
+            .children(linux_edges(w));
+        #[cfg(any(test, debug_assertions))]
+        let root = frames::probe(started, root);
+        root
     }
+}
+/// Counts work done for a frame, in tests and debug builds.
+fn tally(_what: &'static str, _n: usize) {
+    #[cfg(any(test, debug_assertions))]
+    frames::count(_what, _n);
 }
 /// Linux window whose frame Basalt draws itself (client-side decorations): it gets the Windows caption buttons.
 fn linux_csd(_window: &Window) -> bool {
@@ -647,6 +666,7 @@ fn row() -> Div {
     div().flex().items_center()
 }
 fn label(s: impl Into<SharedString>, size: f32, c: u32) -> Div {
+    tally("labels", 1);
     div().text_size(px(size)).line_height(px(size * 1.5)).text_color(rgb(c)).child(s.into())
 }
 fn card() -> Div {
@@ -733,6 +753,8 @@ mod linux_frame_tests;
 mod parity_scenes;
 #[cfg(test)]
 mod project_tests;
+#[cfg(test)]
+mod scroll_tests;
 #[cfg(test)]
 mod server_page_tests;
 #[cfg(test)]

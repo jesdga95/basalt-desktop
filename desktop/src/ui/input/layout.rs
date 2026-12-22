@@ -213,6 +213,7 @@ impl DisplayText {
     }
 
     fn shape(&self, width: Pixels, window: &Window) -> Vec<WrappedLine> {
+        super::super::tally("input shapings", 1);
         let wrap = (self.multiline && !self.source).then_some((width - CARET).max(self.size));
         let mut lines = window
             .text_system()

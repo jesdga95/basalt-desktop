@@ -79,6 +79,8 @@ Run commands from the workspace root. `cargo xtask stage` rebuilds the host Agen
 (on every host) and, on a Mac, both Mac Managers, then rewrites the manifest from the files. A Manager that
 needs another platform (the Mac Managers on Linux, the Windows one elsewhere) is kept as staged. `cargo xtask build`
 stages and builds the debug desktop. `cargo xtask run` also launches it.
+With `BASALT_FRAME_TIMES` set, a debug desktop prints once a second how many frames it drew, the UI thread's work per
+frame and the time between frames; `CARGO_PROFILE_DEV_OPT_LEVEL=2` builds one fast enough for the times to mean something.
 The executable is in `target/debug/` with a `Basalt.app` bundle on macOS.
 
 Staging records which sources each Manager was built from (`desktop/bundle/sources.json`). `build`, `run` and `dist`

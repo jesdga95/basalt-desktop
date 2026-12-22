@@ -6,6 +6,7 @@ pub(super) const THUMBNAIL_FIT: ObjectFit = ObjectFit::Contain;
 pub(super) fn image_data(url: &str) -> Option<Arc<Image>> {
     let (mime, bytes) = url.strip_prefix("data:")?.split_once(";base64,")?;
     let format = ImageFormat::from_mime_type(mime)?;
+    tally("image decodes", 1);
     let data = STANDARD.decode(bytes).ok()?;
     Some(Arc::new(Image::from_bytes(format, data)))
 }

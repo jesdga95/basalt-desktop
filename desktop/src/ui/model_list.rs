@@ -628,6 +628,7 @@ impl Desktop {
     }
 
     fn model_row(&self, i: usize, r: &Model, width: f32, cx: &Cx) -> AnyElement {
+        tally("model rows", 1);
         let s = &self.s;
         let id = r.id();
         let versions = if r.published() { s.version_count(id) } else { 1 };
@@ -832,6 +833,8 @@ mod tests {
     }
 
     /// The page is drawn again on every step of a scroll: what it shows is worked out when its data changes, not then.
+    // entry::PARSED counts in debug builds only
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn scrolling_reads_no_config_and_samples_that_show_nothing_draw_nothing(cx: &mut gpui::TestAppContext) {
         use basalt_desktop::entry::PARSED;
