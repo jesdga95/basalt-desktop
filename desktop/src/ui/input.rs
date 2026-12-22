@@ -20,16 +20,22 @@ pub enum InputEvent {
 
 actions!(basalt_input, [Copy, Cut, Paste, SelectAll, Undo, Redo, CharacterPalette]);
 
+/// A shortcut with the platform's main modifier: Command on macOS, Control elsewhere.
+macro_rules! primary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
+    };
+}
+
 pub fn bindings(cx: &mut App) {
     let context = Some("BasaltInput");
-    let cmd = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
     cx.bind_keys([
-        KeyBinding::new(&format!("{cmd}-a"), SelectAll, context),
-        KeyBinding::new(&format!("{cmd}-x"), Cut, context),
-        KeyBinding::new(&format!("{cmd}-c"), Copy, context),
-        KeyBinding::new(&format!("{cmd}-v"), Paste, context),
-        KeyBinding::new(&format!("{cmd}-z"), Undo, context),
-        KeyBinding::new(&format!("{cmd}-shift-z"), Redo, context),
+        KeyBinding::new(primary!("a"), SelectAll, context),
+        KeyBinding::new(primary!("x"), Cut, context),
+        KeyBinding::new(primary!("c"), Copy, context),
+        KeyBinding::new(primary!("v"), Paste, context),
+        KeyBinding::new(primary!("z"), Undo, context),
+        KeyBinding::new(primary!("shift-z"), Redo, context),
         KeyBinding::new("ctrl-cmd-space", CharacterPalette, context),
     ]);
     #[cfg(not(target_os = "macos"))]
@@ -219,7 +225,7 @@ impl Input {
     }
 
     fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(w);
+        self.focus.focus(w, cx);
         let index = self.hit(e.position);
         self.dragging = true;
         match e.click_count {
@@ -231,7 +237,7 @@ impl Input {
         cx.stop_propagation();
     }
 
-    fn scroll(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(l) = &mut self.layout
             && l.scroll_by(e.delta.pixel_delta(self.line_height))
         {
@@ -303,7 +309,7 @@ impl Input {
             self.caret_visible = true;
         } else if self.blink.is_none() {
             self.blink = Some(cx.spawn_in(window, async move |this, cx| {
-                Timer::after(Duration::from_millis(530)).await;
+                cx.background_executor().timer(Duration::from_millis(530)).await;
                 let _ = this.update_in(cx, |input, w, cx| {
                     input.blink = None;
                     if input.focus.is_focused(w) && w.is_window_active() {
@@ -366,7 +372,7 @@ impl Render for Input {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_up(MouseButton::Left, cx.listener(|input, _, _, _| input.dragging = false))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|input, _, _, _| input.dragging = false))
-            .on_scroll_wheel(cx.listener(Self::scroll))
+            .on_scroll(cx.listener(Self::scroll))
             .child(Field(cx.entity()))
     }
 }

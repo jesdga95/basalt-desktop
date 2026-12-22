@@ -1,12 +1,12 @@
 use super::{Desktop, Page, Panel, V, json, parity_scenes::long_chat, window_tests::window};
-use gpui::{Entity, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
 use std::time::Duration;
 
 fn wheel(win: &mut VisualTestContext, delta: f32) {
     let position = win.debug_bounds("chat-composer").unwrap().center();
     let position = point(position.x, px(200.));
     win.simulate_mouse_move(position, None, Default::default());
-    win.simulate_event(ScrollWheelEvent {
+    win.simulate_event(ScrollEvent {
         position,
         delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
         ..Default::default()

@@ -36,6 +36,3 @@ codegen-units = 16
 lto = false
 panic = "unwind"
 
-# xattr 0.2.3 uses libc::ENOATTR, which libc no longer defines on Linux. See third_party/xattr-0.2.3/BASALT.md.
-[patch.crates-io]
-xattr = { path = "third_party/xattr-0.2.3" }

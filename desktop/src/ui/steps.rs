@@ -1,6 +1,5 @@
 use super::shell::WARN;
 use super::*;
-use lyon_tessellation::{LineCap, LineJoin};
 
 const HEX: [(f32, f32); 6] = [(5., 0.3), (9.5, 2.9), (9.5, 8.1), (5., 10.7), (0.5, 8.1), (0.5, 2.9)];
 
@@ -15,7 +14,7 @@ enum Mark {
 
 pub(crate) fn stroke(window: &mut Window, points: &[Point<Pixels>], width: f32, color: Rgba, closed: bool) {
     let style =
-        StrokeOptions::default().with_line_width(width).with_line_cap(LineCap::Round).with_line_join(LineJoin::Round);
+        StrokeOptions { line_width: width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
     let mut path = PathBuilder::default().with_style(PathStyle::Stroke(style));
     path.move_to(points[0]);
     for &p in &points[1..] {

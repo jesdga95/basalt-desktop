@@ -58,7 +58,7 @@ fn fitted(value: String, family: &'static str, size: f32, color: u32, cut: Cut) 
             shape(cut_to_fit(&line.text, &cut, bounds.size.width - dots, &line).into())
         },
         |bounds, line, window, cx| {
-            let _ = line.paint(bounds.origin, bounds.size.height, window, cx);
+            let _ = line.paint(bounds.origin, bounds.size.height, TextAlign::Left, None, window, cx);
         },
     )
     .min_w_0()

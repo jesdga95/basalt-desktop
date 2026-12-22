@@ -79,7 +79,7 @@ impl Stream {
         // Respect the reader's scroll position. A composer edit by itself should
         // leave a finished conversation in place.
         if (old != viewport || turns != self.len || live || was_live)
-            && handle.max_offset().height + handle.offset().y <= px(1.)
+            && handle.max_offset().y + handle.offset().y <= px(1.)
         {
             handle.scroll_to_bottom();
         }
@@ -112,7 +112,7 @@ impl Desktop {
             && (event["chat"] == self.s.chat.id || event["chat"] == self.s.salty.id);
         if event["type"] == "log"
             && self.s.data("log-paused").is_null()
-            && self.engine_log.max_offset().height + self.engine_log.offset().y < px(30.)
+            && self.engine_log.max_offset().y + self.engine_log.offset().y < px(30.)
         {
             self.engine_log.scroll_to_bottom();
         }

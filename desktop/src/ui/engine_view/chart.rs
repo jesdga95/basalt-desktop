@@ -43,7 +43,7 @@ pub(super) fn plot(s: &State, index: usize, seconds: i64, suffix: &'static str, 
                 w.text_system().shape_line(word.into(), px(12.), &[run], None)
             };
             let paint = |word: String, x, y, w: &mut Window, cx: &mut App, color| {
-                let _ = shape(word, w, color).paint(point(x, y), px(17.), w, cx);
+                let _ = shape(word, w, color).paint(point(x, y), px(17.), TextAlign::Left, None, w, cx);
             };
             for i in 0..=4 {
                 let y = bottom - height * (i as f32 / 4.);
@@ -106,7 +106,7 @@ pub(super) fn plot(s: &State, index: usize, seconds: i64, suffix: &'static str, 
                     if spot.x + pad + tip_width <= right { spot.x + pad } else { (spot.x - pad - tip_width).max(left) };
                 let y = if spot.y < top + px(40.) { bottom - px(28.) } else { top };
                 w.paint_quad(fill(Bounds::new(point(x, y), size(tip_width, px(25.))), rgb(HOVER)).corner_radii(px(5.)));
-                let _ = line.paint(point(x + pad, y + px(4.)), px(17.), w, cx);
+                let _ = line.paint(point(x + pad, y + px(4.)), px(17.), TextAlign::Left, None, w, cx);
             }
             w.paint_quad(
                 fill(Bounds::new(spot - point(px(3.), px(3.)), size(px(6.), px(6.))), rgb(ACCENT)).corner_radii(px(3.)),

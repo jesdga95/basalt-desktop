@@ -435,7 +435,7 @@ impl Desktop {
                     .cursor_text()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|ui, _, w, cx| ui.inputs["search"].focus_handle(cx).focus(w)),
+                        cx.listener(|ui, _, w, cx| ui.inputs["search"].focus_handle(cx).focus(w, cx)),
                     )
                     .child(self.inputs["search"].clone()),
             );
@@ -827,7 +827,7 @@ mod tests {
     #[gpui::test]
     fn scrolling_reads_no_config_and_samples_that_show_nothing_draw_nothing(cx: &mut gpui::TestAppContext) {
         use basalt_desktop::entry::PARSED;
-        use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+        use gpui::{ScrollDelta, ScrollEvent, point, px};
         use std::{cell::Cell, rc::Rc};
         let (view, win) = super::window_tests::window(cx, Page::Models);
         let frame = |tokens: u64, model: &str| {
@@ -851,7 +851,7 @@ mod tests {
         win.run_until_parked();
         PARSED.with(|n| n.set(0));
         for _ in 0..20 {
-            win.simulate_event(ScrollWheelEvent {
+            win.simulate_event(ScrollEvent {
                 position: point(px(800.), px(500.)),
                 delta: ScrollDelta::Pixels(point(px(0.), px(-3.))),
                 ..Default::default()

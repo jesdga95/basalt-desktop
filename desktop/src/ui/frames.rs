@@ -85,13 +85,6 @@ pub(super) fn probe(started: Instant, child: impl IntoElement) -> Probe {
     Probe { started, child: child.into_any_element() }
 }
 
-impl IntoElement for Probe {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Probe {
     type RequestLayoutState = Instant;
     type PrepaintState = ();

@@ -91,7 +91,7 @@ fn cross(job: &Job, target: &Path) -> Result<PathBuf> {
 fn source_digest() -> Result<String> {
     let out = Command::new("git")
         .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"])
-        .args(["manager", "common", "third_party", "Cargo.toml", "Cargo.lock"])
+        .args(["manager", "common", "Cargo.toml", "Cargo.lock"])
         .output()
         .context("Starting git")?;
     ensure!(out.status.success(), "git ls-files failed");

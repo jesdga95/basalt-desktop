@@ -265,7 +265,7 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
         .flex_initial()
         .w_full()
         .max_h(px(300.))
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .when(models.is_empty(), |d| d.child(fact("No model loaded", SOFT).p(px(10.))))
         .children(models.into_iter().enumerate().map(|(i, m)| {
             let op = |key, title| operation(cx, i, &m.id, key, title);
@@ -299,7 +299,7 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
         }));
     let menu = overlays::popover(div().child(items), cx).w(px(344.)).measure("engine-model-menu", cx);
     root.child(div().absolute().top(px(31.)).right_0().child(deferred(
-        anchored().anchor(Corner::TopRight).snap_to_window_with_margin(Edges::all(px(8.))).child(menu),
+        anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(Edges::all(px(8.))).child(menu),
     )))
 }
 

@@ -167,8 +167,14 @@ impl Layout {
                 let mut run = window.text_style().to_run(value.len());
                 run.color = rgb(0x74777e).into();
                 let number = window.text_system().shape_line(value, px(input.font_size), &[run], None);
-                let _ =
-                    number.paint(point(self.bounds.left() - px(14.) - number.width, pos.y), self.height, window, cx);
+                let _ = number.paint(
+                    point(self.bounds.left() - px(14.) - number.width, pos.y),
+                    self.height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             }
             if pos.y + height >= self.bounds.top()
                 && let Err(e) = line.paint(pos, self.height, TextAlign::Left, None, window, cx)
@@ -337,13 +343,6 @@ fn wrap_source(line: &WrappedLine, width: Pixels) -> WrappedLineLayout {
     layout
 }
 
-impl IntoElement for Field {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Field {
     type RequestLayoutState = Rc<DisplayText>;
     type PrepaintState = Option<Layout>;
@@ -464,7 +463,7 @@ mod tests {
     fn empty_paragraphs_preserve_newline_offsets_and_scrolled_ime_coordinates() {
         let bounds = Bounds::new(point(px(10.), px(20.)), size(px(180.), LINE * 2));
         let mut layout = Layout::new(
-            Rc::new(Shaped::new(vec![WrappedLine::default(); 4], px(180.))),
+            Rc::new(Shaped::new((0..4).map(|_| WrappedLine::default()).collect(), px(180.))),
             bounds,
             Point::default(),
             LINE,

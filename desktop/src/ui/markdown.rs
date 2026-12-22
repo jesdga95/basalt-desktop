@@ -235,12 +235,6 @@ impl InlineParagraph {
     }
 }
 
-impl IntoElement for InlineParagraph {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl Element for InlineParagraph {
     type RequestLayoutState = Arc<Vec<InlineGlyph>>;
     type PrepaintState = Vec<AnyElement>;

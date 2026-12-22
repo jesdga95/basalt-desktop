@@ -110,7 +110,7 @@ impl Desktop {
         let count = entries.lines.len();
         let logs = scroll("engine-log")
             .track_scroll(&self.engine_log)
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .overflow_x_scroll()
             .flex_shrink_0()
             .flex_basis(auto())

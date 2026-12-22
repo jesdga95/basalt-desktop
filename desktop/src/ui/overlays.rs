@@ -123,6 +123,7 @@ pub fn popover(content: Div, cx: &Cx) -> Div {
             offset: point(px(0.), px(12.)),
             blur_radius: px(40.),
             spread_radius: px(0.),
+            inset: false,
         }])
         .p(px(6.))
         .occlude()

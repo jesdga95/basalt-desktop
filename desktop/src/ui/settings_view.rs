@@ -73,7 +73,7 @@ impl Desktop {
         }
         self.settings_clock = Some(cx.spawn_in(w, async move |this, cx| {
             loop {
-                Timer::after(std::time::Duration::from_secs(2)).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                 if this
                     .update_in(cx, |ui, w, cx| {
                         ui.s.refresh_settings_storage();
