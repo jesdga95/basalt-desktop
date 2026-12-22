@@ -716,6 +716,8 @@ pub(crate) fn launch(
     gpui_platform::application().with_assets(Icons).run(move |cx: &mut App| {
         input::bindings(cx);
         cx.set_cursor_hide_mode(CursorHideMode::Never);
+        // Colour-fringed (subpixel) text is the default on Windows and Linux; Basalt is drawn in greyscale everywhere.
+        cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
 
         cx.text_system()
             .add_fonts(vec![
@@ -741,8 +743,9 @@ pub(crate) fn launch(
                 titlebar: Some(main_titlebar()),
                 // Battery saving modes would otherwise halve the frame rate; the display's own rate is the limit.
                 low_power_frame_interval: None,
+                // Compositors draw the frame where they can; GPUI reports a client frame where they cannot (GNOME).
                 #[cfg(target_os = "linux")]
-                window_decorations: Some(linux_frame::requested()),
+                window_decorations: Some(WindowDecorations::Server),
                 // The Wayland app_id and X11 WM_CLASS, which docks match to com.basaltllm.desktop.desktop for the
                 // name and icon. It is the macOS bundle identifier too.
                 #[cfg(target_os = "linux")]

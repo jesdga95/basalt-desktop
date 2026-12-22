@@ -891,7 +891,6 @@ dependencies = [
  "unicode-segmentation",
  "urlencoding",
  "velopack",
- "wayland-client",
  "windows-sys 0.61.2",
  "wry",
 ]
