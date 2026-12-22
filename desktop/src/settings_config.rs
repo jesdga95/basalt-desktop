@@ -2,7 +2,98 @@
 use crate::state::*;
 use serde_json::{Value, json};
 
+/// Shown when the file changed on disk under an edit in the Settings editor. Discard loads the new version.
+pub(crate) const CHANGED_UNDER_EDITOR: &str =
+    "The server config changed on disk; your edits are kept, and Discard loads the new version.";
+
+/// The body of a config write: the text, and the revision of the file it was made from when the Manager gave one (an
+/// older Manager gives none, and ignores a field it does not know).
+pub(crate) fn config_body(text: &str, revision: &Value) -> Value {
+    let mut body = json!({"text": text});
+    if revision.is_string() {
+        body["revision"] = revision.clone();
+    }
+    body
+}
+
+/// The Manager refused a write because the file is no longer the revision it was made from.
+pub(crate) fn config_changed(error: &str) -> bool {
+    error == basalt_common::CONFIG_CHANGED
+}
+
+/// Makes the change again on the config text it is given.
+pub(crate) type Remake = std::rc::Rc<dyn Fn(&State, &str) -> Result<String, String>>;
+/// What runs once the write went through: the text written and the Manager's reply.
+type Written = Box<dyn FnOnce(&mut State, String, &Value)>;
+
 impl State {
+    /// Write one change to the config. `draft` is the change made on the config of `revision`; `make` makes it again on
+    /// any other text. A write the Manager refuses because the file changed meanwhile reads the file and writes the
+    /// change made on that, once; `done` runs with the text and the reply of the write that went through, `failed`
+    /// when it did not (the error is in `error`).
+    pub(crate) fn put_change(
+        &mut self,
+        revision: Value,
+        draft: String,
+        make: Remake,
+        done: impl FnOnce(&mut State, String, &Value) + 'static,
+    ) {
+        self.put_change_or(revision, draft, make, done, |_| {});
+    }
+
+    pub(crate) fn put_change_or(
+        &mut self,
+        revision: Value,
+        draft: String,
+        make: Remake,
+        done: impl FnOnce(&mut State, String, &Value) + 'static,
+        failed: impl FnOnce(&mut State) + 'static,
+    ) {
+        self.put_once(revision, draft, make, Box::new(done), Box::new(failed), true);
+    }
+
+    fn put_once(
+        &mut self,
+        revision: Value,
+        draft: String,
+        make: Remake,
+        done: Written,
+        failed: Box<dyn FnOnce(&mut State)>,
+        retry: bool,
+    ) {
+        let args = json!(["PUT", "/m/v1/config", config_body(&draft, &revision)]);
+        self.request("manager:request", args, move |s, result| match result {
+            Ok(reply) => done(s, draft, &reply),
+            Err(e) if retry && config_changed(&e) => {
+                s.request("manager:request", json!(["GET", "/m/v1/config"]), move |s, result| match result {
+                    Ok(config) => {
+                        s.accept_config(config.clone());
+                        match make(s, text(&config["text"])) {
+                            Ok(draft) => s.put_once(config["revision"].clone(), draft, make, done, failed, false),
+                            Err(e) => {
+                                s.error = e;
+                                failed(s);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        s.error = e;
+                        failed(s);
+                    }
+                });
+            }
+            Err(e) => {
+                if config_changed(&e) {
+                    s.refresh_config();
+                    s.error = "The config file changed on disk again, so nothing was saved. Try once more.".into();
+                } else {
+                    s.error = e;
+                }
+                failed(s);
+            }
+        });
+    }
+
     // Manager notifications and the save response can arrive in either order.
     // A read started before a confirmed write must never restore the old file.
     pub(crate) fn refresh_config(&mut self) {
@@ -33,10 +124,11 @@ impl State {
         });
     }
 
-    pub(crate) fn config_written(&mut self, source: String) {
+    pub(crate) fn config_written(&mut self, source: String, reply: &Value) {
         self.config_read_generation += 1;
         let mut config = self.config.clone();
         config["text"] = Value::String(source);
+        config["revision"] = reply["revision"].clone();
         config["valid"] = json!(true);
         config["problems"] = json!([]);
         self.accept_config(config);
@@ -53,7 +145,7 @@ impl State {
         if draft == base || draft == saved {
             self.discard_settings_draft();
         } else if self.shows_config() && base != saved {
-            self.error = "The server config changed. Copy your edits before discarding this draft to reload.".into();
+            self.error = CHANGED_UNDER_EDITOR.into();
         }
     }
 
@@ -152,7 +244,7 @@ impl State {
     pub fn save_settings_draft(&mut self) {
         if self.can_save_settings() {
             self.write_config(
-                json!(["PUT","/m/v1/config",{"text":self.field("settings-draft")}]),
+                json!(["PUT", "/m/v1/config", config_body(self.field("settings-draft"), &self.config["revision"])]),
                 self.server["state"] == "running",
             );
         }
@@ -314,5 +406,36 @@ mod tests {
         assert_eq!(s.outbox[0]["args"][1], "/m/v1/config/check");
         edit(&mut s, "settings-keep", "5");
         assert_eq!(s.outbox[1]["args"], json!(["PATCH","/m/v1/settings",{"engine_keep":5}]));
+    }
+
+    #[test]
+    fn a_save_names_the_revision_it_was_made_from_and_a_refusal_keeps_the_edit() {
+        let mut s = State::default();
+        s.page = Page::Engine;
+        s.server_tab = ServerTab::Config;
+        s.config = json!({"text":"{}","revision":"r1"});
+        s.discard_settings_draft();
+        let draft = r#"{"models":[]}"#;
+        s.fields.insert("settings-draft", draft.into());
+        s.validate_settings_draft();
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":true}}}));
+        s.save_settings_draft();
+        let put = s.outbox.last().unwrap().clone();
+        assert_eq!(put["args"], json!(["PUT","/m/v1/config",{"text":draft,"revision":"r1"}]));
+        // the file was saved by hand while the editor was open
+        s.receive(json!({"id":put["id"],"reply":{"ok":false,"error":basalt_common::CONFIG_CHANGED}}));
+        assert_eq!(
+            s.error,
+            "The server config changed on disk; your edits are kept, and Discard loads the new version."
+        );
+        assert_eq!(s.field("settings-draft"), draft);
+        let read = s.outbox.last().unwrap().clone();
+        assert_eq!(read["args"], json!(["GET", "/m/v1/config"]));
+        s.receive(json!({"id":read["id"],"reply":{"ok":true,"value":{"text":"{\"version\":2}","revision":"r2"}}}));
+        assert_eq!(s.field("settings-draft"), draft, "the edit is kept");
+        assert!(!s.can_save_settings(), "and is not saved over the new file");
+        assert!(s.error.contains("server config changed"));
+        s.discard_settings_draft();
+        assert_eq!(s.field("settings-draft"), "{\"version\":2}", "Discard loads the new version");
     }
 }

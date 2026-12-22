@@ -67,9 +67,10 @@ impl Stat {
     }
 }
 
-pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
-    let f = &s.frame;
-    let (writing, reading) = rates(f);
+/// What sits under the Writing rate. The engine's best is the fastest finished reply of some length, a single
+/// request's own rate; the live rate is the last seconds summed over the pool, and the last reply may be a short
+/// one. Either can pass it, and then it is no longer the best of anything shown, so it is left out.
+fn writing_detail(f: &V, writing: f64) -> String {
     let best = number(&f["best"]["decode"]["tok_s"]);
     let mut dec = if writing <= 0. {
         "No reply yet"
@@ -79,9 +80,16 @@ pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
         "Last reply"
     }
     .to_owned();
-    if best > 0. && writing > 0. {
+    if best > 0. && writing > 0. && writing <= best {
         dec.push_str(&format!(" · best {}", short(best)));
     }
+    dec
+}
+
+pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
+    let f = &s.frame;
+    let (writing, reading) = rates(f);
+    let dec = writing_detail(f, writing);
     let reqs = list(&f["requests"]);
     let prompt = reqs
         .iter()
@@ -374,8 +382,19 @@ pub(crate) fn slot_info(s: &State) -> (String, Div) {
 }
 #[cfg(test)]
 mod tests {
-    use super::{cells, grouped, short};
+    use super::{cells, grouped, short, writing_detail};
     use serde_json::json;
+    #[test]
+    fn best_is_named_only_beside_a_writing_rate_it_has_not_been_passed_by() {
+        let frame = |live: f64| json!({"live":{"state":"generating","tok_s":live},"best":{"decode":{"tok_s":44.0}}});
+        assert_eq!(writing_detail(&frame(40.), 40.), "Writing now · best 44");
+        assert_eq!(writing_detail(&frame(44.), 44.), "Writing now · best 44");
+        assert_eq!(writing_detail(&frame(52.), 52.), "Writing now");
+        let idle = json!({"live":{"state":"idle"},"best":{"decode":{"tok_s":44.0}}});
+        assert_eq!(writing_detail(&idle, 120.), "Last reply");
+        assert_eq!(writing_detail(&idle, 30.), "Last reply · best 44");
+        assert_eq!(writing_detail(&idle, 0.), "No reply yet");
+    }
     #[test]
     fn rates_are_compact_and_request_counts_are_grouped() {
         assert_eq!(short(7680.), "7.68K");

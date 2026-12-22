@@ -49,6 +49,11 @@ case "$4" in fixture:/fixture/bin/upgrade-*) ;; *) exit 10;; esac
 
 /// Run the app against the fake Manager in `mode`, returning the fixture folder with its request log.
 fn run(mode: &str, protocol: u32, fail: bool) -> tempfile::TempDir {
+    run_as(mode, protocol, "0.0.1", fail)
+}
+
+/// The same, with the fake Manager answering as `version` until it is replaced.
+fn run_as(mode: &str, protocol: u32, version: &str, fail: bool) -> tempfile::TempDir {
     let fixture = tempfile::tempdir().unwrap();
     let dir = fixture.path();
     for (name, script) in [("ssh", SSH), ("scp", SCP)] {
@@ -63,6 +68,7 @@ fn run(mode: &str, protocol: u32, fail: bool) -> tempfile::TempDir {
         .env("SELF", std::env::current_exe().unwrap())
         .env("BASALT_TEST_MODE", mode)
         .env("BASALT_TEST_PROTOCOL", protocol.to_string())
+        .env("BASALT_TEST_VERSION", version)
         .args(["--exact", "manager_update_child", "--ignored", "--nocapture"]);
     if fail {
         child.env("BASALT_TEST_FAIL", "1");
@@ -131,6 +137,17 @@ fn the_same_protocol_updates_beside_the_connection() {
 }
 
 #[test]
+fn a_dev_build_0_1_0_manager_is_replaced_over_ssh_whatever_its_protocol() {
+    for (mode, protocol) in
+        [("beside", basalt_common::MANAGER_PROTOCOL), ("first", basalt_common::MANAGER_PROTOCOL - 1)]
+    {
+        let dir = run_as(mode, protocol, "0.1.0", false);
+        let log = requests(dir.path());
+        assert_eq!(log.iter().filter(|l| *l == "upgrade").count(), 1, "{mode}: {log:?}");
+    }
+}
+
+#[test]
 fn a_failed_update_keeps_the_working_manager_and_is_tried_once() {
     let dir = run("beside-failed", basalt_common::MANAGER_PROTOCOL, true);
     let log = requests(dir.path());
@@ -158,8 +175,8 @@ async fn manager_update_tunnel() {
     }
 }
 
-/// A Manager that answers as `protocol` and 0.0.1 until the fixture upgrade ran, then as this build.
-async fn fake_manager(dir: PathBuf, protocol: u64) -> (u16, String) {
+/// A Manager that answers as `protocol` and `version` until the fixture upgrade ran, then as this build.
+async fn fake_manager(dir: PathBuf, protocol: u64, version: String) -> (u16, String) {
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let der = cert.der().clone();
@@ -179,7 +196,7 @@ async fn fake_manager(dir: PathBuf, protocol: u64) -> (u16, String) {
     tokio::spawn(async move {
         loop {
             let (sock, _) = listener.accept().await.unwrap();
-            let (acceptor, dir) = (acceptor.clone(), dir.clone());
+            let (acceptor, dir, version) = (acceptor.clone(), dir.clone(), version.clone());
             tokio::spawn(async move {
                 let Ok(mut tls) = acceptor.accept(sock).await else { return };
                 let mut head = Vec::new();
@@ -193,7 +210,7 @@ async fn fake_manager(dir: PathBuf, protocol: u64) -> (u16, String) {
                 let head = String::from_utf8_lossy(&head).into_owned();
                 let mut words = head.split_whitespace();
                 let line = format!("{} {}", words.next().unwrap_or(""), words.next().unwrap_or(""));
-                let body = answer(&dir, &line, protocol);
+                let body = answer(&dir, &line, protocol, &version);
                 if line == "GET /m/v1/stream" {
                     let key = head
                         .lines()
@@ -225,14 +242,14 @@ async fn fake_manager(dir: PathBuf, protocol: u64) -> (u16, String) {
 }
 
 /// Log one request and answer it as the fake Manager.
-fn answer(dir: &Path, line: &str, protocol: u64) -> String {
+fn answer(dir: &Path, line: &str, protocol: u64, old: &str) -> String {
     let upgraded = dir.join("upgraded").exists();
     let mut log = fs::OpenOptions::new().create(true).append(true).open(dir.join("requests")).unwrap();
     log.write_all(format!("{line}\n").as_bytes()).unwrap();
     match line {
         "GET /m/v1/hello" => {
             let ours = u64::from(basalt_common::MANAGER_PROTOCOL);
-            let (protocol, version) = if upgraded { (ours, VERSION) } else { (protocol, "0.0.1") };
+            let (protocol, version) = if upgraded { (ours, VERSION) } else { (protocol, old) };
             json!({"product":"basalt-manager","protocol":protocol,"version":version,"os":"linux","arch":"x64"})
         }
         "GET /m/v1/server" if dir.join("running").exists() => json!({"state":"running","pid":42}),
@@ -291,8 +308,9 @@ fn manager_update_child() {
     let dir = PathBuf::from(path);
     let mode = std::env::var("BASALT_TEST_MODE").unwrap();
     let protocol: u64 = std::env::var("BASALT_TEST_PROTOCOL").unwrap().parse().unwrap();
+    let version = std::env::var("BASALT_TEST_VERSION").unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let (port, fingerprint) = rt.block_on(fake_manager(dir.clone(), protocol));
+    let (port, fingerprint) = rt.block_on(fake_manager(dir.clone(), protocol, version));
     fs::write(dir.join("port"), port.to_string()).unwrap();
     fs::write(dir.join("fingerprint"), &fingerprint).unwrap();
     let session = Session::start(dir.clone(), Box::<Memory>::default()).unwrap();

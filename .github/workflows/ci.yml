@@ -176,7 +176,7 @@ jobs:
       - name: Build update package and installer
         shell: bash
         run: |
-          dotnet tool install --global vpk --version 1.2.161
+          dotnet tool install --global vpk --version 1.3.39-g8d2844f
           scripts/package-updates.sh
       - name: Apply the Linux package and compare the resulting AppImage
         if: runner.os == 'Linux'

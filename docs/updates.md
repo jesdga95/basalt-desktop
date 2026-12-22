@@ -119,7 +119,7 @@ Releases are not code signed for the operating system, so the manifest signature
 3. Protect main, version tags and the GitHub `release` environment. Limit deployments to release tags, require
    review, and store the complete unencrypted private key as the secret `BASALT_SIGN_KEY`. Never put
    this key in a build job, fork or artifact. Enable both workflows and check all three platforms on main first.
-4. Push a stable tag such as `v0.1.0` that points at a commit on main and matches the version of all three workspace
+4. Push a stable tag `vX.Y.Z` that points at a commit on main and matches the version of all three workspace
    packages. The release workflow runs the CI builds, then checks that the three installers and three full update
    packages are present and nothing else. It builds `release.json`, signs it and verifies `release.json.minisig`
    against `keys/release.pub`. A missing or mismatched secret fails the job. The release is created as a draft with

@@ -462,6 +462,7 @@ impl State {
             if s.modal.as_deref() != Some("model-settings") || !s.editor.saving {
                 return;
             }
+            let revision = r.as_ref().map(|v| v["revision"].clone()).unwrap_or_default();
             let draft = r.and_then(|v| s.editor.merge(v["text"].as_str().ok_or("The config could not be read.")?));
             let source = match draft {
                 Ok(t) => t,
@@ -477,15 +478,13 @@ impl State {
                 s.error = "The engine state changed. Reopen settings before saving.".into();
                 return;
             }
-            s.request("manager:request", json!(["PUT","/m/v1/config",{"text":source}]), move |s, r| {
+            let make: crate::server::settings_config::Remake =
+                std::rc::Rc::new(|s: &State, source: &str| s.editor.merge(source));
+            let done = move |s: &mut State, source: String, reply: &V| {
                 s.editor.saving = false;
-                if let Err(e) = r {
-                    s.error = e;
-                    return;
-                }
                 s.stop_plans();
                 s.modal = None;
-                s.config_written(source);
+                s.config_written(source, reply);
                 s.plans.answers.remove(&s.editor.id);
                 s.editor = Default::default();
                 s.notice = "Saved model settings.".into();
@@ -493,7 +492,8 @@ impl State {
                 if restart {
                     s.restart_engine();
                 }
-            });
+            };
+            s.put_change_or(revision, source, make, done, |s| s.editor.saving = false);
         });
     }
 }
@@ -773,5 +773,28 @@ mod tests {
             "largest_context":{"int8":{"starts":100000}}}}),
         );
         assert_eq!(s.field("model-context"), "16384");
+    }
+    #[test]
+    fn model_settings_refused_for_a_changed_file_are_made_again_on_the_file_as_it_is_now() {
+        let mut s = editor();
+        s.choose_setting("kv", "int8");
+        s.save_model();
+        let current = s.config["text"].clone();
+        reply(&mut s, json!({"text":current,"revision":"r1"}));
+        let put = s.outbox.last().unwrap().clone();
+        assert_eq!(put["args"][2]["revision"], "r1");
+        s.receive(json!({"id":put["id"],"reply":{"ok":false,"error":basalt_common::CONFIG_CHANGED}}));
+        assert!(s.editor.saving && s.error.is_empty());
+        let read = s.outbox.last().unwrap().clone();
+        assert_eq!(read["args"], json!(["GET", "/m/v1/config"]));
+        let fresh = json!({"threads":6,"models":[s.editor.original.clone()]});
+        s.receive(json!({"id":read["id"],"reply":{"ok":true,"value":{"text":fresh.to_string(),"revision":"r2"}}}));
+        let again = s.outbox.last().unwrap().clone();
+        assert_eq!((&again["args"][0], &again["args"][2]["revision"]), (&json!("PUT"), &json!("r2")));
+        let saved = config(text(&again["args"][2]["text"])).unwrap();
+        assert_eq!((saved["threads"].clone(), saved["models"][0]["kv"].clone()), (6.into(), "int8".into()));
+        reply(&mut s, json!({"kept":"1","revision":"r3"}));
+        assert!(!s.editor.saving);
+        assert_eq!(s.notice, "Saved model settings.");
     }
 }

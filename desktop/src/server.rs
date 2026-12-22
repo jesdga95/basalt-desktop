@@ -2,7 +2,7 @@ use crate::state::*;
 use serde_json::json;
 
 #[path = "settings_config.rs"]
-mod settings_config;
+pub(crate) mod settings_config;
 impl State {
     pub fn refresh_models(&mut self) {
         self.stop_plans();
@@ -207,7 +207,9 @@ impl State {
             self.error = "Check the current config before saving.".into();
             return;
         }
-        let args = json!(["PUT","/m/v1/config",{"text":self.field("config")}]);
+        // written over the file the diff on screen was against
+        let body = crate::server::settings_config::config_body(self.field("config"), &self.data("check")["revision"]);
+        let args = json!(["PUT", "/m/v1/config", body]);
         self.write_config(args, self.server["state"] == "running");
     }
     pub(crate) fn restart_engine(&mut self) {
@@ -233,10 +235,17 @@ impl State {
         self.error.clear();
         self.request("manager:request", args, move |s, r| {
             s.cache.remove("config-busy");
-            if let Err(e) = r {
-                s.error = e;
-                return;
-            }
+            let reply = match r {
+                Ok(reply) => reply,
+                Err(e) => {
+                    if crate::server::settings_config::config_changed(&e) {
+                        s.config_refused(modal.as_deref());
+                    } else {
+                        s.error = e;
+                    }
+                    return;
+                }
+            };
             s.invalidate_fit(false);
             if s.modal == modal {
                 s.modal = None;
@@ -245,7 +254,7 @@ impl State {
                 if modal.as_deref() == Some("rollback") { "Restored the saved config." } else { "Config saved." }
                     .into();
             if let Some(source) = submitted {
-                s.config_written(source);
+                s.config_written(source, &reply);
             }
             s.cache.remove("settings-viewing");
             s.refresh_config();
@@ -254,6 +263,28 @@ impl State {
                 s.restart_engine()
             }
         });
+    }
+    /// A save or rollback the Manager refused because the file changed on disk since it was read. Nothing is lost: the
+    /// edit stays where it is, and the file is read again so the next check or save is of what is there now.
+    fn config_refused(&mut self, modal: Option<&str>) {
+        self.refresh_config();
+        match modal {
+            Some("config-review") => {
+                self.cache.insert(
+                    "check".into(),
+                    json!({"error":"The config file changed on disk, so nothing was saved; Try again checks your edit against the new file."}),
+                );
+                self.cache.remove("checked-text");
+            }
+            Some("rollback") => {
+                self.modal = None;
+                self.error =
+                    "The config file changed on disk, so nothing was restored. Check the changes and try again.".into();
+                let id = text(self.data("rollback-id")).to_owned();
+                self.view_save(&id);
+            }
+            _ => self.error = crate::server::settings_config::CHANGED_UNDER_EDITOR.into(),
+        }
     }
     pub fn view_save(&mut self, id: &str) {
         if !self.shows_config() || id.is_empty() {
@@ -288,7 +319,11 @@ impl State {
         {
             return;
         }
-        self.write_config(json!(["POST","/m/v1/config/rollback",{"id":id}]), false);
+        let mut body = json!({"id":id});
+        if self.data("saved")["revision"].is_string() {
+            body["revision"] = self.data("saved")["revision"].clone();
+        }
+        self.write_config(json!(["POST", "/m/v1/config/rollback", body]), false);
     }
 }
 #[cfg(test)]
@@ -380,5 +415,45 @@ mod tests {
         s.receive(json!({"id":stop["id"],"reply":{"ok":false,"error":"busy"}}));
         assert!(s.error.contains("busy"));
         assert!(s.outbox.iter().all(|v| v["args"][1] != "/m/v1/server/start"));
+    }
+    #[test]
+    fn a_refused_save_from_the_review_keeps_the_edit_and_offers_a_check_against_the_new_file() {
+        let mut s = State::default();
+        s.config = json!({"text":"{}","revision":"r1"});
+        s.edit_config("{\"models\":[]}".into());
+        s.check_config();
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"valid":true,"diff":"+x","revision":"r7"}}}));
+        s.save_config();
+        let put = s.outbox.last().unwrap().clone();
+        assert_eq!(put["args"][2], json!({"text":"{\"models\":[]}","revision":"r7"}), "the file the diff was against");
+        s.receive(json!({"id":put["id"],"reply":{"ok":false,"error":basalt_common::CONFIG_CHANGED}}));
+        assert_eq!(s.field("config"), "{\"models\":[]}");
+        assert_eq!(s.modal.as_deref(), Some("config-review"));
+        assert_eq!(
+            s.data("check")["error"],
+            "The config file changed on disk, so nothing was saved; Try again checks your edit against the new file."
+        );
+        assert!(!s.can_save_config());
+        s.check_config();
+        assert_eq!(s.outbox.last().unwrap()["args"][1], "/m/v1/config/check");
+    }
+    #[test]
+    fn a_refused_rollback_closes_its_question_and_shows_the_saved_version_against_the_new_file() {
+        let mut s = State::default();
+        s.page = Page::Engine;
+        s.server_tab = ServerTab::Config;
+        s.view_save("2");
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"id":"2","diff":"newer","revision":"r1"}}}));
+        s.ask_rollback();
+        s.rollback();
+        let post = s.outbox.last().unwrap().clone();
+        assert_eq!(post["args"], json!(["POST","/m/v1/config/rollback",{"id":"2","revision":"r1"}]));
+        s.receive(json!({"id":post["id"],"reply":{"ok":false,"error":basalt_common::CONFIG_CHANGED}}));
+        assert!(s.modal.is_none());
+        assert_eq!(
+            s.error,
+            "The config file changed on disk, so nothing was restored. Check the changes and try again."
+        );
+        assert!(s.outbox.iter().any(|q| q["args"] == json!(["GET", "/m/v1/config/history/2"])));
     }
 }

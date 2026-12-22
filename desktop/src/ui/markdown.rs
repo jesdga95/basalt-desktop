@@ -107,6 +107,22 @@ struct InlineGlyph {
     break_after: bool,
     space: bool,
     newline: bool,
+    /// Closing punctuation never starts a row: it goes with the text before it.
+    closing: bool,
+}
+
+/// Punctuation that closes what came before it: line breaking forbids a row to begin with it.
+fn closing(cluster: &str) -> bool {
+    use unicode_linebreak::{BreakClass, break_property};
+    cluster.chars().next().is_some_and(|c| {
+        matches!(
+            break_property(c as u32),
+            BreakClass::ClosePunctuation
+                | BreakClass::CloseParenthesis
+                | BreakClass::Exclamation
+                | BreakClass::InfixSeparator
+        )
+    })
 }
 
 fn rows(glyphs: &[InlineGlyph], width: Pixels) -> Vec<Range<usize>> {
@@ -125,7 +141,10 @@ fn rows(glyphs: &[InlineGlyph], width: Pixels) -> Vec<Range<usize>> {
             continue;
         }
         if !glyph.space && next > start && x + glyph.width > width {
-            let end = boundary.take().unwrap_or(next);
+            let mut end = boundary.take().unwrap_or(next);
+            while end > start + 1 && glyphs.get(end).is_some_and(|g| g.closing) {
+                end -= 1;
+            }
             rows.push(start..end);
             start = end;
             next = end;
@@ -164,6 +183,7 @@ impl InlineParagraph {
                     break_after: true,
                     space: false,
                     newline: true,
+                    closing: false,
                 });
                 offset = end;
                 continue;
@@ -202,6 +222,7 @@ impl InlineParagraph {
                     break_after,
                     space: cluster == " ",
                     newline: cluster == "\n",
+                    closing: closing(cluster),
                 });
             }
             offset = end;
@@ -632,6 +653,32 @@ mod tests {
     }
 
     #[test]
+    fn closing_punctuation_stays_with_the_code_before_it_when_a_row_breaks_there() {
+        let glyph = |bytes: std::ops::Range<usize>, width: f32, closing: bool| InlineGlyph {
+            bytes,
+            run: 0,
+            width: px(width),
+            break_after: false,
+            space: false,
+            newline: false,
+            closing,
+        };
+        // "abc" fills a 30 px row; ")" and "." would start the next one alone
+        let glyphs = vec![
+            glyph(0..1, 10., false),
+            glyph(1..2, 10., false),
+            glyph(2..3, 10., false),
+            glyph(3..4, 5., true),
+            glyph(4..5, 5., true),
+        ];
+        assert_eq!(rows(&glyphs, px(30.)), [0..2, 2..5]);
+        // text without closing punctuation breaks where it did
+        let glyphs =
+            vec![glyph(0..1, 10., false), glyph(1..2, 10., false), glyph(2..3, 10., false), glyph(3..4, 10., false)];
+        assert_eq!(rows(&glyphs, px(30.)), [0..3, 3..4]);
+    }
+
+    #[test]
     fn mixed_paragraph_ranges_keep_code_and_links_separate() {
         let data = blocks("Use `peer` and [`split`](https://example.org).");
         let Block::Text(p) = &data[0] else { panic!() };
@@ -652,6 +699,7 @@ mod tests {
                 break_after: c == ' ',
                 space: c == ' ',
                 newline: c == '\n',
+                closing: false,
             })
             .collect::<Vec<_>>();
         assert_eq!(rows(&glyphs, px(15.)), [0..3, 3..6, 6..7, 8..9]);

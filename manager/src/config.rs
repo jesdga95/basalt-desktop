@@ -5,7 +5,30 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
+use sha2::{Digest, Sha256};
+
 use basalt_common::util::write_atomic;
+
+/// Whoever writes the config file holds this while it checks a revision and writes, so the two are one step.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn writing() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The revision of a config file: a hash of its exact bytes, so a change by hand, of one space too, is another revision.
+/// A file that is not there reads as the starting config and has that text's revision.
+pub fn revision(text: &str) -> String {
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Why a write did not happen.
+#[derive(Debug)]
+pub enum WriteError {
+    Problems(Vec<Problem>),
+    /// The file is no longer the revision the write was based on.
+    Changed,
+}
 
 /// The engine's own JSON with line comments: `//` outside a string runs to the end of the line.
 pub fn strip_comments(text: &str) -> String {
@@ -115,16 +138,50 @@ impl Store {
         }
     }
 
-    /// Check and write `text`; the current file goes to history first. Refuses a text with problems.
-    pub fn write(&self, text: &str, schema: Option<&Value>) -> Result<String, Vec<Problem>> {
+    /// The file's text and its revision, from one read.
+    pub fn read_revision(&self) -> Result<(String, String), String> {
+        let text = self.read()?;
+        let revision = revision(&text);
+        Ok((text, revision))
+    }
+
+    /// Check and write `text`; the current file goes to history first. Refuses a text with problems, and a text based
+    /// on a revision that is no longer the file's. `base` is None only for a caller that cannot name one (an older
+    /// Desktop, whose protocol did not): it writes over whatever is there, as it always did.
+    pub fn write(&self, text: &str, schema: Option<&Value>, base: Option<&str>) -> Result<String, WriteError> {
         let problems = check(text, schema, &self.dir());
         if !problems.is_empty() {
-            return Err(problems);
+            return Err(WriteError::Problems(problems));
         }
-        let io = |m: String| vec![Problem { at: "file".into(), message: m }];
+        let io = |m: String| WriteError::Problems(vec![Problem { at: "file".into(), message: m }]);
+        let _one_at_a_time = writing();
+        if let Some(base) = base {
+            if base != self.read_revision().map_err(io)?.1 {
+                return Err(WriteError::Changed);
+            }
+        }
         let id = self.keep_current().map_err(io)?;
         write_atomic(&self.path, text.as_bytes()).map_err(io)?;
         Ok(id)
+    }
+
+    /// Make a change to the file as it is: `make` is given the text and the new text comes back. A write that finds the
+    /// file changed meanwhile (by hand, or by another writer) reads it again and makes the change on that, a few times.
+    pub fn change(
+        &self,
+        schema: Option<&Value>,
+        make: impl Fn(&str) -> Result<String, String>,
+    ) -> Result<String, WriteError> {
+        let problem = |at: &str, m: String| WriteError::Problems(vec![Problem { at: at.into(), message: m }]);
+        for _ in 0..3 {
+            let (current, base) = self.read_revision().map_err(|m| problem("file", m))?;
+            let text = make(&current).map_err(|m| problem("", m))?;
+            match self.write(&text, schema, Some(&base)) {
+                Err(WriteError::Changed) => continue,
+                done => return done,
+            }
+        }
+        Err(WriteError::Changed)
     }
 
     /// Copy the current file into history; returns its id (the time in milliseconds), or "" when there is no file.
@@ -169,9 +226,10 @@ impl Store {
     }
 
     /// Restore a kept version. The file it replaces is kept too, so a rollback can be rolled back.
-    pub fn rollback(&self, id: &str, schema: Option<&Value>) -> Result<String, Vec<Problem>> {
-        let text = self.version(id).map_err(|m| vec![Problem { at: "history".into(), message: m }])?;
-        self.write(&text, schema)
+    pub fn rollback(&self, id: &str, schema: Option<&Value>, base: Option<&str>) -> Result<String, WriteError> {
+        let text =
+            self.version(id).map_err(|m| WriteError::Problems(vec![Problem { at: "history".into(), message: m }]))?;
+        self.write(&text, schema, base)
     }
 }
 
@@ -215,17 +273,73 @@ mod tests {
         let store = Store::new(dir.path().join("basalt_config.json"), dir.path().join("hist"));
         assert_eq!(store.read().unwrap(), EMPTY);
         let first = "{\"models\": [], \"version\": 2} // mine\n";
-        assert_eq!(store.write(first, Some(&schema())).unwrap(), "");
+        assert_eq!(store.write(first, Some(&schema()), None).unwrap(), "");
         let second = "{\"models\": [], \"version\": 2, \"server\": {\"port\": 18080}}\n";
-        let id = store.write(second, Some(&schema())).unwrap();
+        let id = store.write(second, Some(&schema()), None).unwrap();
         assert_eq!(store.read().unwrap(), second);
         assert_eq!(store.version(&id).unwrap(), first);
         assert!(diff(first, second).contains("+{\"models\": [], \"version\": 2, \"server\""));
-        store.rollback(&id, Some(&schema())).unwrap();
+        store.rollback(&id, Some(&schema()), None).unwrap();
         assert_eq!(store.read().unwrap(), first, "rollback restores the text byte for byte");
         assert_eq!(store.history().len(), 2);
-        assert!(store.write("{\"bad\": 1}", Some(&schema())).is_err());
+        assert!(store.write("{\"bad\": 1}", Some(&schema()), None).is_err());
         assert_eq!(store.read().unwrap(), first, "a refused write leaves the file alone");
         assert!(store.version("../x").is_err());
+    }
+
+    #[test]
+    fn a_write_names_the_revision_it_is_based_on_and_a_hand_edit_is_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("basalt_config.json"), dir.path().join("hist"));
+        let (text, start) = store.read_revision().unwrap();
+        assert_eq!(text, EMPTY);
+        assert_eq!(start, revision(EMPTY), "no file reads as the starting config");
+        let mine = "{\"models\": []}\n";
+        store.write(mine, Some(&schema()), Some(&start)).unwrap();
+        let (_, saved) = store.read_revision().unwrap();
+        assert_eq!(saved, revision(mine));
+        // the same JSON with one space more is another revision
+        std::fs::write(&store.path, "{\"models\": []} \n").unwrap();
+        assert_ne!(store.read_revision().unwrap().1, saved);
+        let refused = store.write("{\"models\": [], \"version\": 2}\n", Some(&schema()), Some(&saved));
+        assert!(matches!(refused, Err(WriteError::Changed)));
+        assert_eq!(std::fs::read_to_string(&store.path).unwrap(), "{\"models\": []} \n");
+        assert!(store.history().is_empty(), "a refused write keeps nothing");
+        // written on what is there now, it goes through and keeps the hand edit in history
+        let (_, now) = store.read_revision().unwrap();
+        store.write("{\"models\": [], \"version\": 2}\n", Some(&schema()), Some(&now)).unwrap();
+        assert_eq!(store.history().len(), 1);
+        let (_, after) = store.read_revision().unwrap();
+        std::fs::write(&store.path, "{\"models\": [], \"by\": \"hand\"}\n").unwrap();
+        let refused = store.rollback(&store.history()[0].id, Some(&schema()), Some(&after));
+        assert!(matches!(refused, Err(WriteError::Changed)));
+    }
+
+    #[test]
+    fn a_manager_side_change_is_made_again_on_the_file_a_hand_edit_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("basalt_config.json"), dir.path().join("hist"));
+        std::fs::write(&store.path, "{\"models\": []}\n").unwrap();
+        let tries = std::cell::Cell::new(0);
+        let wrote = store.change(Some(&schema()), |current| {
+            tries.set(tries.get() + 1);
+            if tries.get() == 1 {
+                // the user saves the file by hand while the change is being made
+                std::fs::write(&store.path, "{\"models\": [], \"server\": {\"port\": 18080}}\n").unwrap();
+            }
+            let mut value: Value = serde_json::from_str(current).unwrap();
+            value["version"] = serde_json::json!(2);
+            Ok(serde_json::to_string(&value).unwrap() + "\n")
+        });
+        assert!(wrote.is_ok(), "{wrote:?}");
+        assert_eq!(tries.get(), 2);
+        let now: Value = serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap();
+        assert_eq!((now["version"].clone(), now["server"]["port"].clone()), (2.into(), 18080.into()));
+        // a file that never settles is refused rather than written over
+        let busy = store.change(Some(&schema()), |current| {
+            std::fs::write(&store.path, format!("{current} ")).unwrap();
+            Ok(current.to_owned())
+        });
+        assert!(matches!(busy, Err(WriteError::Changed)));
     }
 }

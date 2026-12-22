@@ -155,6 +155,25 @@ pub(crate) fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
 fn of_file(of: &Value, pack: &Value) -> bool {
     of["file"].is_null() || of["file"] == pack["file"]
 }
+/// The entry of the config `source` that loads the pack at `path`.
+pub(crate) fn entry_of(source: &str, path: &str) -> Option<Value> {
+    config(source).ok()?.get("models")?.as_array()?.iter().find(|v| v["model"] == path).cloned()
+}
+/// Adds the pack to any config text with the settings its first entry got, as long as nobody added it meanwhile.
+pub(crate) fn remake_pack(file: &Value, added: &Value, name: &str) -> crate::server::settings_config::Remake {
+    let mut file = file.clone();
+    let mut settings = added.as_object().cloned().unwrap_or_default();
+    settings.remove("alias");
+    settings.remove("model");
+    file["entry"] = Value::Object(settings);
+    let (path, name) = (text(&file["path"]).to_owned(), name.to_owned());
+    std::rc::Rc::new(move |s: &State, source: &str| {
+        if entry_of(source, &path).is_some() {
+            return Err(format!("{name} is already in the config."));
+        }
+        s.new_pack_draft(source, &file)
+    })
+}
 impl State {
     /// This pack's plan: the one just asked for it, else its row's when that is of this file. A model's versions share
     /// one row, and a plan of another version holds that version's own context and settings.
@@ -271,25 +290,25 @@ impl State {
             }
         };
         self.modal = None;
-        let path = text(&file["path"]);
-        let entry =
-            |source: &str| config(source).ok()?.get("models")?.as_array()?.iter().find(|v| v["model"] == path).cloned();
+        let path = text(&file["path"]).to_owned();
         let name = text(&file["name"]).to_owned();
-        if entry(source).is_some() {
+        if entry_of(source, &path).is_some() {
             self.accept_config(cfg.clone());
             self.notice = format!("{name} is already in the config.");
             self.inventory();
             return;
         }
-        let Some(added) = entry(&draft) else {
+        let Some(added) = entry_of(&draft, &path) else {
             self.error = "The pack could not be added.".into();
             return;
         };
-        let alias = text(&added["alias"]).to_owned();
         let context = crate::fit::context(crate::state::number(&added["max-context"]));
-        self.call("manager:request", json!(["PUT","/m/v1/config",{"text":draft}]), move |s, _| {
+        let make = remake_pack(file, &added, &name);
+        self.put_change(cfg["revision"].clone(), draft, make, move |s, draft, reply| {
+            // the alias of the entry as written: another entry may have taken the one it was first given
+            let alias = entry_of(&draft, &path).map(|e| text(&e["alias"]).to_owned()).unwrap_or_default();
             s.notice = format!("Added {name} as {alias} with {context} context.");
-            s.config_written(draft);
+            s.config_written(draft, reply);
             s.refresh_config();
             s.inventory();
         });
@@ -512,5 +531,42 @@ mod tests {
         planned(&mut s);
         assert_eq!(count(&s, "PUT", "/m/v1/config"), 0);
         assert_eq!(s.notice, "Gemma is already in the config.");
+    }
+    #[test]
+    fn a_pack_or_version_written_while_the_file_changed_is_written_again_to_the_file_as_it_is_now() {
+        let refuse = |s: &mut State| {
+            let id = s.outbox.last().unwrap()["id"].clone();
+            s.receive(json!({"id":id,"reply":{"ok":false,"error":basalt_common::CONFIG_CHANGED}}));
+            let read = s.outbox.last().unwrap().clone();
+            assert_eq!(read["args"], json!(["GET", "/m/v1/config"]));
+            let by_hand = r#"{"engine":{"port":9},"models":[{"alias":"fn","model":"/m/FN-Q1.basalt","kv":"fp16"}]}"#;
+            s.receive(json!({"id":read["id"],"reply":{"ok":true,"value":{"text":by_hand,"revision":"r2"}}}));
+            let put = s.outbox.last().unwrap().clone();
+            assert_eq!((&put["args"][0], &put["args"][2]["revision"]), (&json!("PUT"), &json!("r2")));
+            parse(text(&put["args"][2]["text"])).unwrap()
+        };
+        // a pack picked for the config: the entry the plan gave goes into the file as it is now
+        let (mut s, _, two) = two_versions();
+        s.config["revision"] = json!("r1");
+        s.register_pack(&s.config.clone(), &two);
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":{"file":"FN-Q8.basalt","from":"here",
+            "memory":{"verdict":"ram","context":32768},"entry":{"max-context":32768}}}}));
+        assert_eq!(s.outbox.last().unwrap()["args"][2]["revision"], "r1");
+        let cfg = refuse(&mut s);
+        assert_eq!(cfg["engine"]["port"], 9);
+        assert_eq!(cfg["models"][1], json!({"alias":"fn-2","model":"/m/FN-Q8.basalt","max-context":32768}));
+        // another version of a model that is in the config: its entry is pointed at the pack, whatever else changed
+        let (mut s, _, two) = two_versions();
+        s.config =
+            json!({"text":r#"{"models":[{"alias":"fn","model":"/m/FN-Q1.basalt","kv":"int8"}]}"#,"revision":"r1"});
+        s.use_version(&two);
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"memory":{"verdict":"fits","context":262144}}}));
+        assert_eq!(s.outbox.last().unwrap()["args"][2]["revision"], "r1");
+        let cfg = refuse(&mut s);
+        assert_eq!(cfg["engine"]["port"], 9);
+        assert_eq!(cfg["models"][0]["model"], "/m/FN-Q8.basalt");
+        assert_eq!(cfg["models"][0]["kv"], "fp16", "settings by hand stay");
     }
 }
