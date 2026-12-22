@@ -10,6 +10,12 @@ pub(super) fn image_data(url: &str) -> Option<Arc<Image>> {
     let data = STANDARD.decode(bytes).ok()?;
     Some(Arc::new(Image::from_bytes(format, data)))
 }
+/// The attached picture `url` holds, decoded once while it is drawn.
+fn attached(url: &V) -> Option<Arc<Image>> {
+    thread_local!(static IMAGES: kept::Kept<Option<Arc<Image>>> = Default::default());
+    let mark = kept::fingerprint(url);
+    IMAGES.with(|images| (*images.get(&mark.to_string(), mark, || image_data(text(url)))).clone())
+}
 pub fn size(n: f64) -> String {
     if n < 1024. {
         format!("{n} B")
@@ -21,7 +27,7 @@ pub fn size(n: f64) -> String {
 }
 pub fn picture(id: String, file: &V, cx: &Cx) -> Div {
     let name = text(&file["name"]).to_owned();
-    let Some(image) = image_data(text(&file["image"])) else {
+    let Some(image) = attached(&file["image"]) else {
         return label(format!("No preview available for {name}."), 13., SOFT);
     };
     let shot = img(image).object_fit(ObjectFit::Contain).w(px(190.)).h(px(125.)).rounded_md();
@@ -34,7 +40,7 @@ pub fn picture(id: String, file: &V, cx: &Cx) -> Div {
 pub fn preview(s: &State) -> (String, Div) {
     let f = s.data("picture");
     let name = text(&f["name"]).to_owned();
-    let Some(image) = image_data(text(&f["image"])) else {
+    let Some(image) = attached(&f["image"]) else {
         return (name, label("The image could not be read.", 14., RED));
     };
     let body = col().gap(px(8.)).child(img(image.clone()).object_fit(ObjectFit::Contain).w_full().h(px(420.))).child(
@@ -68,7 +74,7 @@ pub fn draft(files: &[V], salty: bool, cx: &Cx) -> Div {
     let section = if salty { "salty-attachments" } else { "chat-attachments" };
     let list = row().flex_wrap().gap(px(6.)).mb(px(8.)).measure(section, cx);
     list.children(files.iter().enumerate().map(|(i, f)| {
-        let thumb = if let Some(image) = image_data(text(&f["image"])) {
+        let thumb = if let Some(image) = attached(&f["image"]) {
             img(image)
                 .size(px(28.))
                 .flex_none()
