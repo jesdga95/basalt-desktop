@@ -45,6 +45,8 @@ pub struct App {
     pub name: String,
     pub token: String,
     docs: tokio::sync::Mutex<()>,
+    /// What the pictures of one chat may hold as sent; a test sets it low.
+    pub pictures_max: std::sync::atomic::AtomicUsize,
 }
 
 impl App {
@@ -65,6 +67,7 @@ impl App {
             name,
             token,
             docs: tokio::sync::Mutex::new(()),
+            pictures_max: basalt_common::attach::CHAT_PICTURES_MAX.into(),
         }))
     }
 

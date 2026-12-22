@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio_stream::wrappers::BroadcastStream;
 
-use basalt_common::attach::{CHAT_PICTURES_MAX, ENGINE_BODY_MAX, SEND_BODY_MAX};
+use basalt_common::attach::{ENGINE_BODY_MAX, SEND_BODY_MAX};
 
 use crate::agents::{self, Agent};
 use crate::app::{App, Sess};
@@ -320,7 +320,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
         return Err(Bad(StatusCode::CONFLICT, "a reply is already running in this chat".into()));
     }
     let kept = s.turns.read(|t| pictures(&t[..b.from.unwrap_or(t.len()).min(t.len())]));
-    if kept + pictures(&[json!({"files": b.files})]) > CHAT_PICTURES_MAX {
+    if kept + pictures(&[json!({"files": b.files})]) > app.pictures_max.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(Bad(
             StatusCode::PAYLOAD_TOO_LARGE,
             "This chat holds too many pictures to send together. Start a new chat for this question.".into(),

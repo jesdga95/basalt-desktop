@@ -714,6 +714,142 @@ async fn a_question_with_big_pictures_is_accepted_and_one_with_too_much_is_refus
     assert_eq!(r.json::<Value>().await.unwrap()["error"], basalt_common::attach::too_much());
 }
 
+/// A chat's pictures are sent again with every question: past what the engine takes they are refused before the
+/// question is saved, so the chat stays as it was.
+#[tokio::test]
+async fn a_chat_whose_pictures_would_pass_the_engines_limit_refuses_the_question_and_stays_as_it_was() {
+    basalt_common::fetch::install_tls_provider();
+    let (ep, _script) = fake_model(vec![&text_reply("Seen.")]).await;
+    let data = tempfile::tempdir().unwrap();
+    let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+    app.pictures_max.store(5000, std::sync::atomic::Ordering::Relaxed);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(l, crate::api::router(app.clone()))));
+    let c = reqwest::Client::new();
+    let call = |m: reqwest::Method, p: &str| c.request(m, format!("{base}{p}")).bearer_auth("tok");
+    let made: Value =
+        call(reqwest::Method::POST, "/a/v1/chats").json(&json!({})).send().await.unwrap().json().await.unwrap();
+    let id = made["id"].as_str().unwrap().to_string();
+    let send = format!("/a/v1/chats/{id}/send");
+    let picture = json!({"name": "a.png", "size": 10, "image": format!("data:image/png;base64,{}", "A".repeat(3000))});
+    let endpoint = json!({"host": ep.host, "port": ep.port, "token": "t"});
+    let ask =
+        |text: &str| json!({"text": text, "files": [picture], "agent": "none", "model": "m", "endpoint": endpoint});
+    let r = call(reqwest::Method::POST, &send).json(&ask("first")).send().await.unwrap();
+    assert!(r.status().is_success(), "{:?}", r.text().await);
+    let chat = || async {
+        for _ in 0..200 {
+            let v: Value =
+                call(reqwest::Method::GET, &format!("/a/v1/chats/{id}")).send().await.unwrap().json().await.unwrap();
+            if v["streaming"] == false {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the reply did not end")
+    };
+    let before = chat().await;
+    let r = call(reqwest::Method::POST, &send).json(&ask("second")).send().await.unwrap();
+    assert_eq!(r.status(), 413);
+    let said = r.json::<Value>().await.unwrap()["error"].as_str().unwrap().to_string();
+    assert_eq!(said, "This chat holds too many pictures to send together. Start a new chat for this question.");
+    assert_eq!(chat().await["turns"], before["turns"]);
+    // editing the first question drops its picture, so the new one fits
+    let mut edit = ask("edited");
+    edit["from"] = json!(0);
+    let r = call(reqwest::Method::POST, &send).json(&edit).send().await.unwrap();
+    assert!(r.status().is_success(), "{:?}", r.text().await);
+}
+
+/// What the app attaches, picked from a file or pasted: told by its bytes, converted when the engine cannot read it,
+/// refused in one sentence when it cannot be, and left alone when it is a kind the engine reads.
+#[tokio::test]
+async fn attached_images_are_converted_by_their_bytes_and_the_unreadable_are_refused() {
+    use base64::Engine;
+    use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
+    let data = tempfile::tempdir().unwrap();
+    let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(l, crate::api::router(app.clone()))));
+    basalt_common::fetch::install_tls_provider();
+    let c = reqwest::Client::new();
+    let encode = |img: DynamicImage, f: ImageFormat| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, f).unwrap();
+        out.into_inner()
+    };
+    let webp =
+        encode(DynamicImage::ImageRgba8(RgbaImage::from_pixel(90, 60, image::Rgba([5, 6, 7, 255]))), ImageFormat::WebP);
+    let jpeg = encode(DynamicImage::ImageRgb8(RgbImage::new(20, 20)), ImageFormat::Jpeg);
+    let png = encode(DynamicImage::ImageRgba8(RgbaImage::new(20, 20)), ImageFormat::Png);
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#c00"/></svg>"##;
+    let files = tempfile::tempdir().unwrap();
+    for (name, bytes) in [
+        ("shot.png", &webp[..]),
+        ("p.webp", &webp[..]),
+        ("photo.jpg", &jpeg[..]),
+        ("a.png", &png[..]),
+        ("d.svg", &svg[..]),
+        ("broken.png", &webp[..20]),
+        ("x.avif", b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf"),
+        ("notes.txt", b"hello"),
+        ("privet.txt", "Привет мир".as_bytes()),
+    ] {
+        std::fs::write(files.path().join(name), bytes).unwrap();
+    }
+    let read = |name: &str| {
+        // a temporary folder's path has nothing to escape
+        c.get(format!("{base}/a/v1/fs/read?path={}", files.path().join(name).display())).bearer_auth("tok").send()
+    };
+    let bytes_of = |v: &Value| base64::engine::general_purpose::STANDARD.decode(v["base64"].as_str().unwrap()).unwrap();
+    let wanted = "images work.";
+    // a WebP picked as a file, whatever its name says, arrives as a PNG of its own size
+    for name in ["shot.png", "p.webp"] {
+        let v: Value = read(name).await.unwrap().json().await.unwrap();
+        assert_eq!(v["mime"], "image/png", "{name}");
+        let got = image::load_from_memory(&bytes_of(&v)).unwrap();
+        assert_eq!((got.width(), got.height()), (90, 60));
+        assert_eq!(v["size"], bytes_of(&v).len());
+    }
+    // a JPEG and a PNG arrive byte for byte
+    for (name, bytes) in [("photo.jpg", &jpeg), ("a.png", &png)] {
+        let v: Value = read(name).await.unwrap().json().await.unwrap();
+        assert_eq!(&bytes_of(&v), bytes, "{name}");
+    }
+    let v: Value = read("d.svg").await.unwrap().json().await.unwrap();
+    assert_eq!(v["mime"], "image/png");
+    assert_eq!(image::load_from_memory(&bytes_of(&v)).unwrap().width(), 40);
+    let v: Value = read("privet.txt").await.unwrap().json().await.unwrap();
+    assert_eq!((v["mime"].as_str(), bytes_of(&v)), (Some(""), "Привет мир".as_bytes().to_vec()));
+    let v: Value = read("notes.txt").await.unwrap().json().await.unwrap();
+    assert_eq!((v["mime"].as_str(), bytes_of(&v)), (Some(""), b"hello".to_vec()));
+    for name in ["broken.png", "x.avif"] {
+        let r = read(name).await.unwrap();
+        assert_eq!(r.status(), 400, "{name}");
+        let said = r.json::<Value>().await.unwrap()["error"].as_str().unwrap().to_string();
+        assert!(
+            said.starts_with(&format!("{name} is not an image that can be sent")) && said.ends_with(wanted),
+            "{said}"
+        );
+    }
+    // a pasted or viewed image takes the same road, with no name that tells its kind
+    let attach = |name: &str, bytes: &[u8]| {
+        let body = json!({"name": name, "base64": base64::engine::general_purpose::STANDARD.encode(bytes)});
+        c.post(format!("{base}/a/v1/attach")).bearer_auth("tok").json(&body).send()
+    };
+    let v: Value = attach("pasted image", &webp).await.unwrap().json().await.unwrap();
+    assert_eq!(v["mime"], "image/png");
+    assert_eq!(image::load_from_memory(&bytes_of(&v)).unwrap().width(), 90);
+    let r = attach("pasted image", b"nonsense").await.unwrap();
+    assert_eq!(r.status(), 400);
+    assert!(r.json::<Value>().await.unwrap()["error"].as_str().unwrap().starts_with("pasted image is not an image"));
+    // a 9 MB image as a body is taken, though it is far past axum's 2 MiB default
+    let big = vec![0u8; 9 << 20];
+    assert_eq!(attach("pasted image", &big).await.unwrap().status(), 400);
+}
+
 #[tokio::test]
 async fn salty_reads_the_live_state_with_every_question_and_needs_no_tool_for_it() {
     let r = rig(vec![&text_reply("qwen4 is running on the RTX 5090."), &text_reply("Still qwen4.")]).await;

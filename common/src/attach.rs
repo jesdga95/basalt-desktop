@@ -12,6 +12,9 @@ pub const SEND_BODY_MAX: usize = QUESTION_MAX as usize / 3 * 4 + (8 << 20);
 /// engine's limit less room for the words.
 pub const CHAT_PICTURES_MAX: usize = ENGINE_BODY_MAX - (16 << 20);
 
+/// The most an attach request may be: one image as base64, and room for the JSON.
+pub const ATTACH_BODY_MAX: usize = IMAGE_MAX as usize / 3 * 4 + (1 << 20);
+
 /// The refusal of a request whose body is larger than its route takes.
 pub fn too_much() -> &'static str {
     "That is too much to send at once. Attach fewer or smaller files."

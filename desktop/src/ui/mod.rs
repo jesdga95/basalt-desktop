@@ -234,7 +234,7 @@ impl Desktop {
                 match ev {
                     InputEvent::PasteImage(image) => {
                         if key == "message" {
-                            ui.s.paste_image(image.format.mime_type(), &image.bytes)
+                            ui.s.paste_image(&image.bytes)
                         }
                     }
                     InputEvent::Changed => {
