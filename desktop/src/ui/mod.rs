@@ -27,12 +27,14 @@ mod picker_view;
 #[cfg(target_os = "macos")]
 mod preview;
 mod replies;
+mod rows;
 mod settings_view;
 mod share_view;
 mod shell;
 mod sidebar;
 mod steps;
 mod streaming;
+mod transcript;
 mod uninstall_view;
 mod welcome;
 use basalt_desktop::{
@@ -55,6 +57,8 @@ pub(crate) struct Desktop {
     thought_clocks: [replies::ThoughtClock; 2],
     streams: [streaming::Stream; 2],
     frame_pending: bool,
+    /// Counts the changes of the state, for what is worked out once per change and drawn many times.
+    changes: u64,
     focus: FocusHandle,
     focused_modal: Option<String>,
     sidebar_keys: sidebar::Keys,
@@ -361,6 +365,7 @@ impl Desktop {
             thought_clocks: Default::default(),
             streams: Default::default(),
             frame_pending: false,
+            changes: 0,
             host: None,
             s: State::default(),
             inputs,
@@ -391,6 +396,7 @@ impl Desktop {
     }
     fn apply(&mut self, w: &mut Window, cx: &mut Cx) {
         self.frame_pending = false;
+        self.changes += 1;
         self.observe_streams(cx);
         for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
             clock.observe(&mut self.s, index == 1);

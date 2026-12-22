@@ -21,7 +21,7 @@ fn config_card_label(target: &str) -> String {
     .into()
 }
 
-fn groups(turns: &[V]) -> impl Iterator<Item = Range<usize>> + '_ {
+pub(super) fn groups(turns: &[V]) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
         let start = at;
@@ -226,11 +226,12 @@ fn detail(content: impl IntoElement, cx: &Cx) -> Div {
         .measure("activity-detail", cx)
         .child(content)
 }
-fn thought_text(id: &str, thought: &str, nested: bool) -> Stateful<Div> {
+fn thought_text(id: &str, thought: &str, nested: bool, stream: &streaming::Stream) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("{id}/thought")))
         .max_h(px(240.))
         .overflow_y_scroll()
+        .track_scroll(&stream.opened(id))
         .when(nested, |d| d.pl(px(26.)).pt(px(2.)))
         .child(label(thought.to_owned(), 14., 0x74777e).line_height(px(21.7)))
 }
@@ -298,7 +299,9 @@ impl Desktop {
             .when(first, |d| d.measure("activity-step", cx));
         let d = col().min_w_0().flex_none();
         let d = if can { d.child(toggle(cx, key.clone(), line, open)) } else { d.child(line) };
+        let stream = &self.streams[usize::from(salty)];
         if !open {
+            stream.closed(&key);
             return d;
         }
         let mut block = col().min_w_0();
@@ -343,6 +346,7 @@ impl Desktop {
                 let content = div()
                     .id(SharedString::from(format!("{key}/detail")))
                     .overflow_y_scroll()
+                    .track_scroll(&stream.opened(&key))
                     .max_h(px(12. * line_height + py * 2.))
                     .bg(rgb(0x121315))
                     .py(px(py))
@@ -369,6 +373,10 @@ impl Desktop {
             Item::Note(note) => markdown::message(note, &key, true, cx).pt(px(4.)).pb(px(6.)),
             Item::Thought(thought, at, thinking) => {
                 let open = self.s.data(&key) == true;
+                let stream = &self.streams[usize::from(a.salty)];
+                if !open {
+                    stream.closed(&key);
+                }
                 let t =
                     number(self.s.data(&format!("thought/{}/{}/{}", a.salty, self.s.conv(a.salty).id, a.first + at)));
                 let verb = if *thinking { "Thinking".to_owned() } else { format!("Thought{}", duration(t)) };
@@ -384,7 +392,7 @@ impl Desktop {
                     .flex_none()
                     .min_w_0()
                     .child(toggle(cx, key.clone(), line, open))
-                    .when(open, |d| d.child(detail(thought_text(&key, thought, true), cx)))
+                    .when(open, |d| d.child(detail(thought_text(&key, thought, true, stream), cx)))
             }
         }
     }
@@ -396,7 +404,7 @@ impl Desktop {
                 22.
             }));
         if let [Item::Thought(thought, ..)] = a.items {
-            return body.child(thought_text(&a.key, thought, false));
+            return body.child(thought_text(&a.key, thought, false, &self.streams[usize::from(a.salty)]));
         }
         let grouped = a.items.iter().any(|x| matches!(x, Item::Note(_)));
         let mut i = 0;
@@ -466,177 +474,167 @@ impl Desktop {
             .child(row().child(toggle(cx, key, line, open)))
             .when(open, |d| d.child(label(summary.to_owned(), 13., SOFT).line_height(px(20.)).pl(px(26.)).pt(px(4.))))
     }
-    pub fn transcript(&self, salty: bool, cx: &Cx) -> Vec<Div> {
+    /// One row of the transcript: a question, a summary, or a reply with the steps that led to it.
+    pub(super) fn transcript_row(&self, salty: bool, range: Range<usize>, width: f32, cx: &Cx) -> Div {
         let c = self.s.conv(salty);
-        let mut rows = vec![];
-        for range in groups(&c.turns) {
-            let first = range.start;
-            let group = &c.turns[range.clone()];
-            if group[0]["role"] == "summary" {
-                rows.push(self.summary_marker(salty, first, text(&group[0]["content"]), cx));
-                continue;
+        let first = range.start;
+        let group = &c.turns[range.clone()];
+        if group[0]["role"] == "summary" {
+            return self.summary_marker(salty, first, text(&group[0]["content"]), cx);
+        }
+        if group[0]["role"] == "user" {
+            return self.turn(salty, first, range.end, width, cx);
+        }
+        let live = c.streaming && range.end == c.turns.len();
+        let mut reply = plan(group, live);
+        if live && let Some(i) = reply.answer {
+            let t = &group[i];
+            let empty = markdown::split(text(&t["reasoning"]), text(&t["content"])).1.is_empty();
+            if self.streams[usize::from(salty)].waiting(first + i)
+                || (empty && !t["error"].is_string() && t["stopped"] != true)
+            {
+                reply.answer = None;
             }
-            if group[0]["role"] == "user" {
-                rows.push(self.turn(salty, first, range.end, cx));
-                if c.streaming && range.end == c.turns.len() {
-                    rows.push(
-                        row()
-                            .gap(px(8.))
-                            .child(steps::spinner(self.started.elapsed().as_secs_f32()))
-                            .child(label("Working", 13., SOFT)),
-                    );
-                }
-                continue;
-            }
-            let live = c.streaming && range.end == c.turns.len();
-            let mut reply = plan(group, live);
-            if live && let Some(i) = reply.answer {
-                let t = &group[i];
-                let empty = markdown::split(text(&t["reasoning"]), text(&t["content"])).1.is_empty();
-                if self.streams[usize::from(salty)].waiting(first + i)
-                    || (empty && !t["error"].is_string() && t["stopped"] != true)
-                {
-                    reply.answer = None;
-                }
-            }
-            let key = format!("work/{salty}/{}/{first}", c.id);
-            let activity = Activity { key: key.clone(), first, salty, live, items: &reply.fold };
-            let mut d = col().w_full().min_w_0().flex_none().gap(px(20.));
-            if !reply.fold.is_empty() {
-                let open = self.s.data(&key) == true;
-                let steps = reply.fold.iter().filter(|x| !matches!(x, Item::Note(_))).count();
-                let active = live
-                    && reply.waiting.is_empty()
-                    && reply.answer.is_none_or(|i| {
-                        markdown::split(text(&group[i]["reasoning"]), text(&group[i]["content"])).1.is_empty()
-                    });
-                let running = reply.fold.iter().rev().find_map(|x| match x {
-                    Item::Step(call, r) if active && text(&r["content"]).is_empty() => {
-                        Some(description(call, r, true, salty, text(&self.s.chat.folder["name"])))
-                    }
-                    _ => None,
+        }
+        let key = format!("work/{salty}/{}/{first}", c.id);
+        let activity = Activity { key: key.clone(), first, salty, live, items: &reply.fold };
+        let mut d = col().w_full().min_w_0().flex_none().gap(px(20.));
+        if !reply.fold.is_empty() {
+            let open = self.s.data(&key) == true;
+            let steps = reply.fold.iter().filter(|x| !matches!(x, Item::Note(_))).count();
+            let active = live
+                && reply.waiting.is_empty()
+                && reply.answer.is_none_or(|i| {
+                    markdown::split(text(&group[i]["reasoning"]), text(&group[i]["content"])).1.is_empty()
                 });
-                let asking = live && !reply.waiting.is_empty();
-                let mut line = row().group("activity").gap(px(8.)).min_w_0().py(px(2.)).measure("activity-header", cx);
-                if asking {
-                    line = line
-                        .child(waiting_label())
-                        .child(label(count(steps, "step"), 13., 0x74777e).flex_none())
-                        .child(arrow(open));
-                } else if active {
-                    if running.is_some() {
-                        line = line.flex_1();
-                    }
-                    let only = matches!(&reply.fold[..], [Item::Thought(..)]);
-                    line = line
-                        .child(steps::spinner(self.started.elapsed().as_secs_f32()))
-                        .child(if let Some(step) = running {
-                            title_line(step.verb, step.target, 13.).flex_1()
-                        } else {
-                            label(if reply.thinking { "Thinking" } else { "Working" }, 13., SOFT)
-                                .line_height(px(20.15))
-                                .group_hover("activity", |d| d.text_color(rgb(0xe9eaec)))
-                        })
-                        .when(!only, |d| d.child(label(count(steps, "step"), 13., 0x74777e).flex_none()))
-                        .child(arrow(open));
-                } else {
-                    let title = if reply.fold.iter().any(|x| matches!(x, Item::Step(..))) {
-                        let took =
-                            group.iter().find_map(|t| t["took"].as_f64().filter(|s| *s > 0.)).unwrap_or_default();
-                        format!("Worked{} · {}", duration(took), count(steps, "step"))
-                    } else {
-                        let seconds = reply
-                            .fold
-                            .iter()
-                            .filter_map(|item| match item {
-                                Item::Thought(_, i, _) => {
-                                    Some(number(self.s.data(&format!("thought/{salty}/{}/{}", c.id, first + i))))
-                                }
-                                _ => None,
-                            })
-                            .sum();
-                        format!("Thought{}", duration(seconds))
-                    };
-                    line = line.child(arrow(open)).child(
-                        label(title, 13., SOFT)
-                            .line_height(px(20.15))
-                            .truncate()
-                            .group_hover("activity", |d| d.text_color(rgb(0xe9eaec))),
-                    );
+            let running = reply.fold.iter().rev().find_map(|x| match x {
+                Item::Step(call, r) if active && text(&r["content"]).is_empty() => {
+                    Some(description(call, r, true, salty, text(&self.s.chat.folder["name"])))
                 }
-                let header =
-                    row().gap(px(16.)).child(toggle(cx, key.clone(), line, open)).when(reply.thinking && !salty, |d| {
-                        let link = div().py(px(2.)).flex_none().measure("answer-now", cx).child(underlined_label(
-                            "Answer now",
-                            13.,
-                            SOFT,
-                        ));
-                        if c.answering {
-                            d.child(link.opacity(0.5))
-                        } else {
-                            d.child(action(cx, "answer-now", link, State::answer_now))
-                        }
-                    });
-                d = d.child(
-                    col()
-                        .w_full()
-                        .flex_none()
-                        .min_w_0()
-                        .child(header)
-                        .when(open, |d| d.child(self.activity_list(&activity, cx))),
+                _ => None,
+            });
+            let asking = live && !reply.waiting.is_empty();
+            let mut line = row().group("activity").gap(px(8.)).min_w_0().py(px(2.)).measure("activity-header", cx);
+            if asking {
+                line = line
+                    .child(waiting_label())
+                    .child(label(count(steps, "step"), 13., 0x74777e).flex_none())
+                    .child(arrow(open));
+            } else if active {
+                if running.is_some() {
+                    line = line.flex_1();
+                }
+                let only = matches!(&reply.fold[..], [Item::Thought(..)]);
+                line = line
+                    .child(steps::spinner(self.started.elapsed().as_secs_f32()))
+                    .child(if let Some(step) = running {
+                        title_line(step.verb, step.target, 13.).flex_1()
+                    } else {
+                        label(if reply.thinking { "Thinking" } else { "Working" }, 13., SOFT)
+                            .line_height(px(20.15))
+                            .group_hover("activity", |d| d.text_color(rgb(0xe9eaec)))
+                    })
+                    .when(!only, |d| d.child(label(count(steps, "step"), 13., 0x74777e).flex_none()))
+                    .child(arrow(open));
+            } else {
+                let title = if reply.fold.iter().any(|x| matches!(x, Item::Step(..))) {
+                    let took = group.iter().find_map(|t| t["took"].as_f64().filter(|s| *s > 0.)).unwrap_or_default();
+                    format!("Worked{} · {}", duration(took), count(steps, "step"))
+                } else {
+                    let seconds = reply
+                        .fold
+                        .iter()
+                        .filter_map(|item| match item {
+                            Item::Thought(_, i, _) => {
+                                Some(number(self.s.data(&format!("thought/{salty}/{}/{}", c.id, first + i))))
+                            }
+                            _ => None,
+                        })
+                        .sum();
+                    format!("Thought{}", duration(seconds))
+                };
+                line = line.child(arrow(open)).child(
+                    label(title, 13., SOFT)
+                        .line_height(px(20.15))
+                        .truncate()
+                        .group_hover("activity", |d| d.text_color(rgb(0xe9eaec))),
                 );
             }
-            if live && !reply.waiting.is_empty() && reply.fold.is_empty() {
-                d = d.child(waiting_label());
-            }
-            for (i, item) in reply.waiting.iter().enumerate() {
-                if let Item::Step(call, r) = item {
-                    d = d.child(self.tool_row(call, r, format!("{key}/pending/{i}"), &activity, false, cx));
-                }
-            }
-            if let Some(i) = reply.answer {
-                let mut meta: Vec<String> = text(&group[i]["stats"])
-                    .split(" · ")
-                    .filter(|p| !p.is_empty() && !p.ends_with(" tokens"))
-                    .map(String::from)
-                    .collect();
-                if reply.tools > 0 {
-                    meta.push(count(reply.tools, "tool call"))
-                }
-                // each config suggestion the reply made, as the card that saves it, under the answer
-                let cards = reply.fold.iter().enumerate().filter_map(|(n, item)| match item {
-                    Item::Step(call, r)
-                        if text(&call["function"]["name"]) == "suggest_config" && r["block"].is_object() =>
-                    {
-                        let edit: V = serde_json::from_str(text(&call["function"]["arguments"])).unwrap_or_default();
-                        let card = markdown::code_card(
-                            format!("{key}/config/{n}"),
-                            config_card_label(text(&edit["target"])),
-                            format!("{:#}", r["block"]),
-                            Some(Suggestion::Edit(edit)),
-                            cx,
-                        );
-                        Some(card.mt(px(18.)))
+            let header =
+                row().gap(px(16.)).child(toggle(cx, key.clone(), line, open)).when(reply.thinking && !salty, |d| {
+                    let link = div().py(px(2.)).flex_none().measure("answer-now", cx).child(underlined_label(
+                        "Answer now",
+                        13.,
+                        SOFT,
+                    ));
+                    if c.answering {
+                        d.child(link.opacity(0.5))
+                    } else {
+                        d.child(action(cx, "answer-now", link, State::answer_now))
                     }
-                    _ => None,
                 });
-                let answer = col()
+            d = d.child(
+                col()
                     .w_full()
                     .flex_none()
                     .min_w_0()
-                    .child(self.turn(salty, first + i, range.end, cx))
-                    .children(cards)
-                    .when(salty && !live && !meta.is_empty(), |d| {
-                        d.child(label(meta.join(" · "), 13., 0x74777e).mt(px(12.)).line_height(px(20.15)))
-                    })
-                    .when(salty && first == 1, |d| d.measure("salty-answer", cx));
-                d = d.child(answer);
-            } else if live && reply.fold.is_empty() && reply.waiting.is_empty() {
-                d = d.child(label("Working", 13., SOFT));
-            }
-            rows.push(d);
+                    .child(header)
+                    .when(open, |d| d.child(self.activity_list(&activity, cx))),
+            );
         }
-        rows
+        if live && !reply.waiting.is_empty() && reply.fold.is_empty() {
+            d = d.child(waiting_label());
+        }
+        for (i, item) in reply.waiting.iter().enumerate() {
+            if let Item::Step(call, r) = item {
+                d = d.child(self.tool_row(call, r, format!("{key}/pending/{i}"), &activity, false, cx));
+            }
+        }
+        if let Some(i) = reply.answer {
+            let mut meta: Vec<String> = text(&group[i]["stats"])
+                .split(" · ")
+                .filter(|p| !p.is_empty() && !p.ends_with(" tokens"))
+                .map(String::from)
+                .collect();
+            if reply.tools > 0 {
+                meta.push(count(reply.tools, "tool call"))
+            }
+            // each config suggestion the reply made, as the card that saves it, under the answer
+            let cards = reply.fold.iter().enumerate().filter_map(|(n, item)| match item {
+                Item::Step(call, r)
+                    if text(&call["function"]["name"]) == "suggest_config" && r["block"].is_object() =>
+                {
+                    let edit: V = serde_json::from_str(text(&call["function"]["arguments"])).unwrap_or_default();
+                    let card = markdown::code_card(
+                        format!("{key}/config/{n}"),
+                        config_card_label(text(&edit["target"])),
+                        format!("{:#}", r["block"]),
+                        Some(Suggestion::Edit(edit)),
+                        cx,
+                    );
+                    Some(card.mt(px(18.)))
+                }
+                _ => None,
+            });
+            let answer = col()
+                .w_full()
+                .flex_none()
+                .min_w_0()
+                .child(self.turn(salty, first + i, range.end, width, cx))
+                .children(cards)
+                .when(salty && !live && !meta.is_empty(), |d| {
+                    d.child(label(meta.join(" · "), 13., 0x74777e).mt(px(12.)).line_height(px(20.15)))
+                })
+                .when(salty && first == 1, |d| d.measure("salty-answer", cx));
+            d = d.child(answer);
+        } else if live && reply.fold.is_empty() && reply.waiting.is_empty() {
+            d = d.child(label("Working", 13., SOFT));
+        }
+        d
+    }
+    /// A question is sent and nothing of its reply is here yet.
+    pub(super) fn working_row(&self) -> Div {
+        row().gap(px(8.)).child(steps::spinner(self.started.elapsed().as_secs_f32())).child(label("Working", 13., SOFT))
     }
 }
 #[cfg(test)]

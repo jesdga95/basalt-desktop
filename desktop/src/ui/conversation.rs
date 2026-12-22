@@ -184,7 +184,7 @@ impl Desktop {
                 })
             })
     }
-    pub fn turn(&self, salty: bool, i: usize, end: usize, cx: &Cx) -> Div {
+    pub fn turn(&self, salty: bool, i: usize, end: usize, width: f32, cx: &Cx) -> Div {
         let c = self.s.conv(salty);
         let t = &c.turns[i];
         let mine = t["role"] == "user";
@@ -226,13 +226,7 @@ impl Desktop {
                         .when(salty, |d| d.line_height(px(21.7)))
                 } else {
                     let live = c.streaming && i + 1 == c.turns.len();
-                    self.streams[usize::from(salty)].replies.borrow_mut().entry(i).or_default().message(
-                        &content,
-                        &format!("reply-{}-{i}", c.id),
-                        salty,
-                        live,
-                        cx,
-                    )
+                    self.reply_body(salty, i, &content, live, width, cx)
                 })
                 // Keep previous replies and the final line stationary when actions reappear.
                 .when(!mine && !salty && c.streaming, |d| d.child(div().h(px(32.)).flex_none()))
@@ -391,15 +385,15 @@ impl Desktop {
                 .when(salty, |d| d.justify_center().child(self.salty_greeting(cx)))
                 .when(!salty, |d| d.pt(px(height * 0.14 + 12.)).child(self.empty_chat(cx)));
         } else {
+            let column = (width - 2. * inset).clamp(1., 704.);
             messages = messages.child(
                 col()
                     // The scroll range comes from the first layout pass. Wrap text at
                     // its final column width there, before measuring the stack height.
-                    .w(px((width - 2. * inset).clamp(1., 704.)))
-                    .gap(px(if salty { 16. } else { 15. }))
+                    .w(px(column))
                     .flex_none()
                     .measure(if salty { "salty-stack" } else { "chat-stack" }, cx)
-                    .children(self.transcript(salty, cx)),
+                    .child(self.transcript(salty, column, cx).gap(if salty { 16. } else { 15. })),
             );
         }
         let ready = !c.streaming && (!s.field("salty").trim().is_empty() || !c.files.is_empty()) && pending.is_empty();

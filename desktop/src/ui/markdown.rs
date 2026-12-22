@@ -2,7 +2,11 @@
 use super::{shell::*, *};
 use basalt_desktop::entry::{Suggestion, suggestion};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-use std::ops::Range;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
+    rc::Rc,
+};
 
 pub fn split<'a>(reasoning: &'a str, content: &'a str) -> (&'a str, &'a str, bool) {
     if !reasoning.is_empty() {
@@ -351,9 +355,78 @@ impl Element for InlineParagraph {
 #[derive(Clone)]
 enum Block {
     Text(Paragraph),
-    Code { lang: String, raw: String },
+    Code(Rc<Code>),
     Rule,
     Row(Vec<Paragraph>, bool),
+}
+/// A code block, with what its text means worked out once.
+struct Code {
+    lang: String,
+    raw: String,
+    config: Option<Suggestion>,
+    lines: Lines,
+}
+impl Code {
+    fn new(lang: String, raw: String, config: Option<Suggestion>) -> Self {
+        Self { lines: Lines::new(&raw), lang, raw, config }
+    }
+}
+
+/// Long text of one style in pieces of whole lines, so that only the pieces on screen are laid out.
+#[derive(Clone)]
+struct Lines(Rc<[SharedString]>);
+
+const PIECE: usize = 40;
+
+impl Lines {
+    fn new(source: &str) -> Self {
+        let mut pieces = vec![];
+        let mut rest = source;
+        while let Some((end, _)) = rest.match_indices('\n').nth(PIECE - 1) {
+            pieces.push(rest[..end].to_owned().into());
+            rest = &rest[end + 1..];
+        }
+        pieces.push(rest.to_owned().into());
+        Self(pieces.into())
+    }
+    fn view(&self, heights: &rows::Heights, width: f32, line: impl Fn(SharedString) -> Div + 'static) -> rows::Rows {
+        let pieces = self.0.clone();
+        rows::measured(heights, width, self.0.iter().map(hash).collect::<Vec<_>>().into_iter(), move |i, _, _| {
+            line(pieces[i].clone()).into_any_element()
+        })
+    }
+}
+
+fn hash(value: impl Hash) -> u64 {
+    let mut state = DefaultHasher::new();
+    value.hash(&mut state);
+    state.finish()
+}
+
+impl Paragraph {
+    fn hash(&self, state: &mut DefaultHasher) {
+        (&self.body, &self.inline_code, self.depth, self.quote).hash(state);
+        for run in &self.runs {
+            (run.len, run.font.weight == FontWeight::SEMIBOLD, run.font.style == FontStyle::Italic).hash(state);
+        }
+    }
+}
+impl Block {
+    /// Names what the block's height depends on besides the width.
+    fn key(&self) -> u64 {
+        let mut state = DefaultHasher::new();
+        std::mem::discriminant(self).hash(&mut state);
+        match self {
+            Self::Text(p) => p.hash(&mut state),
+            Self::Code(code) => (&code.raw, &code.lang).hash(&mut state),
+            Self::Rule => {}
+            Self::Row(cells, header) => {
+                header.hash(&mut state);
+                cells.iter().for_each(|p| p.hash(&mut state));
+            }
+        }
+        state.finish()
+    }
 }
 fn flush(out: &mut Vec<Block>, line: &mut Paragraph) {
     if !line.body.is_empty() {
@@ -457,7 +530,8 @@ fn parse_into(source: &str, out: &mut Vec<Block>) -> (usize, usize) {
                         if raw.ends_with('\n') {
                             raw.pop();
                         }
-                        out.push(Block::Code { lang, raw });
+                        let config = suggestion(&raw);
+                        out.push(Block::Code(Rc::new(Code::new(lang, raw, config))));
                     }
                 }
                 _ => {}
@@ -508,6 +582,10 @@ fn parse_into(source: &str, out: &mut Vec<Block>) -> (usize, usize) {
 pub(super) struct Parsed {
     source: String,
     content: Vec<Block>,
+    keys: Vec<u64>,
+    heights: rows::Heights,
+    /// The heights inside the blocks that are long enough to be drawn in pieces, by block.
+    inside: HashMap<usize, rows::Heights>,
     settled: (usize, usize),
     live: bool,
 }
@@ -523,18 +601,35 @@ impl Parsed {
         self.content.truncate(count);
         let (bytes, blocks) = parse_into(&source[start..], &mut self.content);
         self.settled = (start + bytes, blocks);
+        self.keys.truncate(count);
+        self.keys.extend(self.content[count..].iter().map(Block::key));
         self.live = live;
         self.source.clear();
         self.source.push_str(source);
     }
-    pub(super) fn message(&mut self, source: &str, turn: &str, compact: bool, live: bool, cx: &Cx) -> Div {
-        self.update(source, live);
-        render(self.content.clone(), turn, compact, cx)
+    fn block(&mut self, i: usize, id: String, look: Look, cx: &Cx) -> Div {
+        block(self.content[i].clone(), i, id, look, self.inside.entry(i).or_default(), cx)
     }
 }
-fn fence(id: String, lang: String, raw: String, cx: &Cx) -> Div {
-    let config = suggestion(&raw);
-    code_card(id, lang, raw, config, cx)
+impl Desktop {
+    /// The answer in turn `turn`. Its text is parsed when it changes, and only the blocks on screen are laid out.
+    pub(super) fn reply_body(&self, salty: bool, turn: usize, source: &str, live: bool, width: f32, cx: &Cx) -> Div {
+        let pane = usize::from(salty);
+        let mut replies = self.streams[pane].replies.borrow_mut();
+        let parsed = replies.entry(turn).or_default();
+        parsed.update(source, live);
+        let look = Look::of(&parsed.content, salty, width);
+        let id = format!("reply-{}-{turn}", self.s.conv(salty).id);
+        let keys = parsed.keys.iter().map(|key| hash((key, look.mixed)));
+        let build = cx.processor(move |ui: &mut Desktop, i: usize, _, cx| {
+            let mut replies = ui.streams[pane].replies.borrow_mut();
+            match replies.get_mut(&turn).filter(|p| i < p.content.len()) {
+                Some(parsed) => parsed.block(i, format!("{id}-{i}"), look, cx).into_any_element(),
+                None => Empty.into_any_element(),
+            }
+        });
+        col().w_full().min_w_0().child(rows::measured(&parsed.heights, width, keys, build).gap(look.gap()))
+    }
 }
 /// The code card whose Copy was just clicked, and the timer that puts its label back.
 #[derive(Default)]
@@ -548,18 +643,30 @@ impl Global for CodeCopied {}
 /// in the config editor. Salty's suggest_config calls draw the same card for the block they would write, labelled
 /// with that block.
 pub(super) fn code_card(id: String, lang: String, raw: String, config: Option<Suggestion>, cx: &Cx) -> Div {
-    let code = if matches!(lang.as_str(), "diff" | "patch") {
-        code_block(&raw)
+    card(id, Rc::new(Code::new(lang, raw, config)), None, cx)
+}
+fn card(id: String, code: Rc<Code>, inside: Option<(&rows::Heights, f32)>, cx: &Cx) -> Div {
+    const INSET: f32 = 14.;
+    let line = |s: SharedString| label(s, 13., 0xd7d9dc).font_family("Geist Mono").line_height(px(20.8));
+    let body = if matches!(code.lang.as_str(), "diff" | "patch") {
+        code_block(&code.raw)
+    } else if let Some((heights, width)) = inside {
+        div().px(px(INSET)).py(px(10.)).child(code.lines.view(heights, width - 2. * INSET, line))
     } else {
-        label(raw.clone(), 13., 0xd7d9dc).font_family("Geist Mono").line_height(px(20.8)).px(px(14.)).py(px(10.))
+        line(code.raw.clone().into()).px(px(INSET)).py(px(10.))
     };
+    let title = code.config.as_ref().map(|config| match config {
+        Suggestion::Config(_) => "Use in the editor",
+        Suggestion::Entry(_) | Suggestion::Edit(_) => "Save to config",
+    });
     let copied = cx.try_global::<CodeCopied>().is_some_and(|c| c.id.as_deref() == Some(id.as_str()));
     let key = id.clone();
+    let source = code.clone();
     let copy = compact_button(if copied { "Copied" } else { "Copy" }, false)
         .id(SharedString::from(format!("{id}-copy")))
         .cursor_pointer()
         .on_click(cx.listener(move |_, _, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
+            cx.write_to_clipboard(ClipboardItem::new_string(source.raw.clone()));
             // the button says Copied for a moment, like Copy image; a later copy of any card takes over
             let delay = cx.background_executor().timer(std::time::Duration::from_millis(1500));
             let mine = key.clone();
@@ -580,51 +687,63 @@ pub(super) fn code_card(id: String, lang: String, raw: String, config: Option<Su
         .px(px(10.))
         .py(px(8.))
         .bg(rgb(0x1c1d20))
-        .when(config.is_some(), |d| d.measure("config-actions", cx))
-        .child(label(lang, 12.5, 0x74777e).font_family("Geist Mono").min_w_0().flex_1().truncate())
-        .child(div().flex_none().child(copy).when(config.is_some(), |d| d.measure("config-copy", cx)))
-        .when_some(config, |d, cfg| {
-            let title = match cfg {
-                Suggestion::Config(_) => "Use in the editor",
-                Suggestion::Entry(_) | Suggestion::Edit(_) => "Save to config",
-            };
+        .when(code.config.is_some(), |d| d.measure("config-actions", cx))
+        .child(label(code.lang.clone(), 12.5, 0x74777e).font_family("Geist Mono").min_w_0().flex_1().truncate())
+        .child(div().flex_none().child(copy).when(code.config.is_some(), |d| d.measure("config-copy", cx)))
+        .when_some(title, |d, title| {
             d.child(action(
                 cx,
                 SharedString::from(format!("{id}-review")),
                 compact_button(title, true).measure("config-review", cx),
-                move |s| s.review(&cfg),
+                move |s| {
+                    if let Some(cfg) = &code.config {
+                        s.review(cfg)
+                    }
+                },
             ))
         });
-    col().flex_none().overflow_hidden().rounded(px(8.)).bg(rgb(CARD)).child(code).child(bar)
+    col().flex_none().overflow_hidden().rounded(px(8.)).bg(rgb(CARD)).child(body).child(bar)
+}
+/// How the blocks of one text are drawn: a panel's smaller type, the gap that text with inline code needs, the width.
+#[derive(Clone, Copy)]
+struct Look {
+    compact: bool,
+    mixed: bool,
+    width: Option<f32>,
+}
+impl Look {
+    fn of(content: &[Block], compact: bool, width: impl Into<Option<f32>>) -> Self {
+        let mixed = compact && content.iter().any(|b| matches!(b, Block::Text(p) if !p.inline_code.is_empty()));
+        Self { compact, mixed, width: width.into() }
+    }
+    fn gap(self) -> f32 {
+        if self.mixed { 12. } else { 8. }
+    }
 }
 pub fn message(source: &str, turn: &str, compact: bool, cx: &Cx) -> Div {
-    render(blocks(source), turn, compact, cx)
+    let content = blocks(source);
+    let look = Look::of(&content, compact, None);
+    col().w_full().min_w_0().gap(px(look.gap())).children(
+        content.into_iter().enumerate().map(|(i, b)| block(b, i, format!("{turn}-{i}"), look, &Default::default(), cx)),
+    )
 }
-fn render(content: Vec<Block>, turn: &str, compact: bool, cx: &Cx) -> Div {
-    let mixed = compact && content.iter().any(|b| matches!(b,Block::Text(p) if !p.inline_code.is_empty()));
-    col().w_full().min_w_0().gap(px(if mixed { 12. } else { 8. })).children(content.into_iter().enumerate().map(
-        |(i, b)| {
-            tally("blocks", 1);
-            let id = format!("{turn}-{i}");
-            match b {
-                Block::Text(p) => p.view(id, compact),
-                Block::Code { lang, raw } => {
-                    fence(id, lang, raw, cx).when(compact && !mixed, |d| d.mt(px(if i == 0 { 10. } else { 2. })))
-                }
-                Block::Rule => div().h(px(1.)).bg(rgb(HOVER)),
-                Block::Row(cells, header) => {
-                    row()
-                        .items_start()
-                        .border_b_1()
-                        .border_color(rgb(HOVER))
-                        .when(header, |d| d.bg(rgb(CARD)))
-                        .children(cells.into_iter().enumerate().map(|(j, p)| {
-                            div().min_w_0().flex_1().px(px(6.)).child(p.view(format!("{id}-{j}"), compact))
-                        }))
-                }
-            }
-        },
-    ))
+fn block(content: Block, i: usize, id: String, look: Look, inside: &rows::Heights, cx: &Cx) -> Div {
+    tally("blocks", 1);
+    let compact = look.compact;
+    match content {
+        Block::Text(p) => p.view(id, compact),
+        Block::Code(code) => card(id, code, look.width.map(|width| (inside, width)), cx)
+            .when(compact && !look.mixed, |d| d.mt(px(if i == 0 { 10. } else { 2. }))),
+        Block::Rule => div().h(px(1.)).bg(rgb(HOVER)),
+        Block::Row(cells, header) => {
+            row().items_start().border_b_1().border_color(rgb(HOVER)).when(header, |d| d.bg(rgb(CARD))).children(
+                cells
+                    .into_iter()
+                    .enumerate()
+                    .map(|(j, p)| div().min_w_0().flex_1().px(px(6.)).child(p.view(format!("{id}-{j}"), compact))),
+            )
+        }
+    }
 }
 
 #[cfg(test)]
@@ -722,7 +841,7 @@ mod tests {
     #[test]
     fn code_is_kept_verbatim_and_tables_remain_structured() {
         let data = blocks("~~~diff example\n-a\n+b\n~~~\n\n|A|B|\n|---|---|\n|1|2|");
-        assert!(matches!(&data[0],Block::Code{lang,raw} if lang=="diff"&&raw=="-a\n+b"));
+        assert!(matches!(&data[0],Block::Code(c) if c.lang=="diff"&&c.raw=="-a\n+b"));
         assert!(matches!(&data[1],Block::Row(row,true) if row.len()==2));
         assert!(matches!(&data[2],Block::Row(row,false) if row[0].body=="1"));
     }
@@ -745,7 +864,7 @@ mod tests {
         assert_eq!(parsed.settled, (code.len(), 2));
         let Block::Text(p) = &parsed.content[0] else { panic!() };
         assert_eq!(p.body.as_ptr(), storage);
-        assert!(matches!(&parsed.content[1],Block::Code{raw,..} if raw=="let x = 1;\n\nlet y = 2;"));
+        assert!(matches!(&parsed.content[1],Block::Code(c) if c.raw=="let x = 1;\n\nlet y = 2;"));
         assert!(matches!(&parsed.content[3],Block::Text(p) if p.body.starts_with("2.")));
         parsed.update("A new **answer**", true);
         assert_eq!(parsed.content.len(), 1);

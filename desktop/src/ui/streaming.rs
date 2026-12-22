@@ -18,6 +18,9 @@ pub(super) struct Stream {
     layout: Cell<(Size<Pixels>, bool, usize)>,
     len: usize,
     pub(super) replies: RefCell<HashMap<usize, markdown::Parsed>>,
+    pub(super) outline: RefCell<transcript::Outline>,
+    /// Where the boxes inside the turns are scrolled to: a turn off screen is not drawn, and would lose it.
+    boxes: RefCell<HashMap<String, ScrollHandle>>,
 }
 
 impl Stream {
@@ -28,6 +31,7 @@ impl Stream {
             self.turn = None;
             self.hold = None;
             self.replies.get_mut().clear();
+            self.boxes.get_mut().clear();
         }
         let len = chat.turns.len();
         if len < self.len {
@@ -78,6 +82,14 @@ impl Stream {
         {
             handle.scroll_to_bottom();
         }
+    }
+
+    /// The scroll position of the box `key`, from the top again after it was closed.
+    pub(super) fn opened(&self, key: &str) -> ScrollHandle {
+        self.boxes.borrow_mut().entry(key.to_owned()).or_default().clone()
+    }
+    pub(super) fn closed(&self, key: &str) {
+        self.boxes.borrow_mut().remove(key);
     }
 
     pub(super) fn waiting(&self, index: usize) -> bool {
