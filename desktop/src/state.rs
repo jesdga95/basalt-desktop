@@ -25,8 +25,10 @@ pub fn bytes(n: f64) -> String {
         format!("{:.2} TB", n / 1e12)
     } else if n >= 1e9 {
         format!("{:.1} GB", n / 1e9)
-    } else {
+    } else if n >= 1e6 {
         format!("{:.0} MB", n / 1e6)
+    } else {
+        format!("{:.0} KB", n / 1e3)
     }
 }
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -577,6 +579,14 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sizes_below_a_megabyte_are_kilobytes() {
+        assert_eq!(bytes(1000.), "1 KB");
+        assert_eq!(bytes(0.), "0 KB");
+        assert_eq!(bytes(412_000.), "412 KB");
+        assert_eq!(bytes(84e6), "84 MB");
+        assert_eq!(bytes(87.3e9), "87.3 GB");
+    }
     #[test]
     fn local_pairing_stays_here_after_cancel_and_retries_only_on_request() {
         let mut s = State { gpu_here: true, ..Default::default() };
