@@ -44,6 +44,7 @@ pub(super) struct Rows {
     heights: Heights,
     gap: Pixels,
     keep: Option<usize>,
+    all: bool,
     build: Build,
     ready: Vec<(usize, AnyElement)>,
 }
@@ -56,7 +57,7 @@ pub(super) fn measured(
     build: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> Rows {
     heights.0.borrow_mut().update(px(width), keys);
-    Rows { heights: heights.clone(), gap: px(0.), keep: None, build: Box::new(build), ready: vec![] }
+    Rows { heights: heights.clone(), gap: px(0.), keep: None, all: false, build: Box::new(build), ready: vec![] }
 }
 
 impl Rows {
@@ -67,6 +68,11 @@ impl Rows {
     /// Builds this row off screen too: it holds the keyboard focus.
     pub fn keep(mut self, row: Option<usize>) -> Self {
         self.keep = row;
+        self
+    }
+    /// Builds every row, on screen or not.
+    pub fn all(mut self, all: bool) -> Self {
+        self.all = all;
         self
     }
     pub fn count(&self) -> usize {
@@ -87,6 +93,9 @@ impl Rows {
     }
     /// The rows between `top` and `bottom` of the column, and where the first of them starts.
     fn range(&self, top: Pixels, bottom: Pixels) -> (Range<usize>, Pixels) {
+        if self.all {
+            return (0..self.count(), px(0.));
+        }
         let rows = &self.heights.0.borrow().rows;
         let (mut y, mut start, mut first) = (px(0.), rows.len(), px(0.));
         for (i, row) in rows.iter().enumerate() {

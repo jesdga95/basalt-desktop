@@ -25,6 +25,7 @@ pub(super) struct Keys {
     keyboard: bool,
     hovered: Option<String>,
     server_scroll: ScrollHandle,
+    heights: rows::Heights,
 }
 impl Keys {
     pub fn new(cx: &App) -> Self {
@@ -38,6 +39,7 @@ impl Keys {
             keyboard: false,
             hovered: None,
             server_scroll: Default::default(),
+            heights: Default::default(),
         }
     }
 }
@@ -148,7 +150,6 @@ impl Desktop {
                     tab_stop(action(cx, title, nav_item(symbol, title, s.page == page), move |s| s.go(page)), keyboard)
                 },
             ));
-        let mut history = scroll("history").measure("chat-list", cx);
         let now = Local::now();
         let today = now
             .date_naive()
@@ -159,7 +160,7 @@ impl Desktop {
             .unwrap_or(now)
             .timestamp_millis();
         let mut groups = [vec![], vec![], vec![]];
-        for c in list(&s.chats) {
+        for (i, c) in list(&s.chats).iter().enumerate() {
             let t = c["updated"].as_i64().unwrap_or_default();
             groups[if t >= today {
                 0
@@ -168,24 +169,36 @@ impl Desktop {
             } else {
                 2
             }]
-            .push(c);
+            .push(i);
         }
+        // a title, or a chat by its place in the list
+        let mut rows = vec![];
         for (name, chats) in ["Today", "Yesterday", "Earlier"].into_iter().zip(groups) {
-            if chats.is_empty() {
-                continue;
+            if !chats.is_empty() {
+                rows.push(Err(name));
+                rows.extend(chats.into_iter().map(Ok));
             }
-            history = history
-                .child(
-                    label(name, 13., DIM)
-                        .line_height(px(20.15))
-                        .px(px(12.))
-                        .pt(px(10.))
-                        .pb(px(4.))
-                        .flex_none()
-                        .measure(format!("group-{name}"), cx),
-                )
-                .children(chats.into_iter().map(|chat| self.history_row(chat, cx)));
         }
+        let width = f32::from(sidebar_width(s, window)) - 2. * SIDEBAR_INSET;
+        let keys = rows.iter().map(|row| u64::from(row.is_ok())).collect::<Vec<_>>();
+        let build = cx.processor(move |ui: &mut Desktop, i: usize, _, cx| match rows[i] {
+            Ok(at) => match list(&ui.s.chats).get(at) {
+                Some(chat) => ui.history_row(chat, cx).into_any_element(),
+                None => Empty.into_any_element(),
+            },
+            Err(name) => label(name, 13., DIM)
+                .line_height(px(20.15))
+                .px(px(12.))
+                .pt(px(10.))
+                .pb(px(4.))
+                .flex_none()
+                .measure(format!("group-{name}"), cx)
+                .into_any_element(),
+        });
+        // the Tab key goes through every chat
+        let history = scroll("history")
+            .measure("chat-list", cx)
+            .child(rows::measured(&self.sidebar_keys.heights, width, keys.into_iter(), build).all(keyboard));
         col()
             .measure("sidebar", cx)
             .w(sidebar_width(s, window))
