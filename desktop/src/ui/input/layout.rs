@@ -1,7 +1,7 @@
 // Text measurement, selection, hit testing and IME bounds share one set of wrapped rows.
 use super::Input;
 use gpui::*;
-use std::ops::Range;
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 #[cfg(test)]
 const LINE: Pixels = px(24.);
@@ -9,26 +9,18 @@ const CARET: Pixels = px(1.5);
 
 pub(super) struct Field(pub Entity<Input>);
 
-struct Row {
-    line: usize,
-    offset: usize,
-    bytes: Range<usize>,
-    x: Pixels,
-}
-
-pub(super) struct Layout {
-    height: Pixels,
-    bounds: Bounds<Pixels>,
+/// Shaped text and the rows it wraps to at one width.
+struct Shaped {
+    width: Pixels,
     lines: Vec<WrappedLine>,
     rows: Vec<Row>,
-    pub scroll: Point<Pixels>,
-    max_scroll: Point<Pixels>,
+    longest: Pixels,
 }
 
-impl Layout {
-    fn new(lines: Vec<WrappedLine>, bounds: Bounds<Pixels>, previous: Point<Pixels>, height: Pixels) -> Self {
+impl Shaped {
+    fn new(lines: Vec<WrappedLine>, width: Pixels) -> Self {
         let mut rows = vec![];
-        let mut width = Pixels::ZERO;
+        let mut longest = Pixels::ZERO;
         let mut offset = 0;
         for (i, line) in lines.iter().enumerate() {
             let mut start = 0;
@@ -41,14 +33,35 @@ impl Layout {
             }
             rows.push(Row { line: i, offset, bytes: offset + start..offset + line.len(), x });
             offset += line.len() + 1;
-            width = width.max(line.width());
+            longest = longest.max(line.width());
         }
+        Self { width, lines, rows, longest }
+    }
+}
+
+struct Row {
+    line: usize,
+    offset: usize,
+    bytes: Range<usize>,
+    x: Pixels,
+}
+
+pub(super) struct Layout {
+    height: Pixels,
+    bounds: Bounds<Pixels>,
+    text: Rc<Shaped>,
+    pub scroll: Point<Pixels>,
+    max_scroll: Point<Pixels>,
+}
+
+impl Layout {
+    fn new(text: Rc<Shaped>, bounds: Bounds<Pixels>, previous: Point<Pixels>, height: Pixels) -> Self {
         let max_scroll = point(
-            (width + CARET - bounds.size.width).max(px(0.)),
-            (height * rows.len() - bounds.size.height).max(px(0.)),
+            (text.longest + CARET - bounds.size.width).max(px(0.)),
+            (height * text.rows.len() - bounds.size.height).max(px(0.)),
         );
         let scroll = point(previous.x.min(max_scroll.x), previous.y.min(max_scroll.y));
-        Self { bounds, lines, rows, scroll, max_scroll, height }
+        Self { bounds, text, scroll, max_scroll, height }
     }
 
     pub fn scroll_by(&mut self, delta: Point<Pixels>) -> bool {
@@ -59,17 +72,17 @@ impl Layout {
     }
 
     fn row_for(&self, index: usize) -> usize {
-        self.rows.partition_point(|row| row.bytes.start <= index).saturating_sub(1)
+        self.text.rows.partition_point(|row| row.bytes.start <= index).saturating_sub(1)
     }
 
     fn x(&self, row: &Row, index: usize) -> Pixels {
-        let line = &self.lines[row.line].unwrapped_layout;
+        let line = &self.text.lines[row.line].unwrapped_layout;
         line.x_for_index(index.saturating_sub(row.offset)) - row.x
     }
 
     fn position(&self, index: usize) -> Point<Pixels> {
         let i = self.row_for(index);
-        point(self.x(&self.rows[i], index), self.height * i)
+        point(self.x(&self.text.rows[i], index), self.height * i)
     }
 
     fn reveal(&mut self, index: usize) {
@@ -86,8 +99,8 @@ impl Layout {
     }
 
     fn index_at(&self, i: usize, x: Pixels) -> usize {
-        let row = &self.rows[i];
-        let line = &self.lines[row.line].unwrapped_layout;
+        let row = &self.text.rows[i];
+        let line = &self.text.lines[row.line].unwrapped_layout;
         let local = line.closest_index_for_x(row.x + x);
         (row.offset + local).clamp(row.bytes.start, row.bytes.end)
     }
@@ -98,17 +111,17 @@ impl Layout {
             return 0;
         }
         let i = (p.y / self.height) as usize;
-        if i >= self.rows.len() {
-            return self.rows.last().map_or(0, |r| r.bytes.end);
+        if i >= self.text.rows.len() {
+            return self.text.rows.last().map_or(0, |r| r.bytes.end);
         }
         self.index_at(i, p.x)
     }
 
     pub fn vertical(&self, caret: usize, down: bool, goal: &mut Option<Pixels>) -> usize {
         let i = self.row_for(caret);
-        let x = *goal.get_or_insert_with(|| self.x(&self.rows[i], caret));
+        let x = *goal.get_or_insert_with(|| self.x(&self.text.rows[i], caret));
         if down {
-            if i + 1 == self.rows.len() { self.rows[i].bytes.end } else { self.index_at(i + 1, x) }
+            if i + 1 == self.text.rows.len() { self.text.rows[i].bytes.end } else { self.index_at(i + 1, x) }
         } else if i == 0 {
             0
         } else {
@@ -117,7 +130,7 @@ impl Layout {
     }
 
     pub fn edge(&self, caret: usize, end: bool) -> usize {
-        let row = &self.rows[self.row_for(caret)];
+        let row = &self.text.rows[self.row_for(caret)];
         if end { row.bytes.end } else { row.bytes.start }
     }
 
@@ -125,8 +138,11 @@ impl Layout {
         let focused = input.focus.is_focused(window);
         let range = input.buffer.selection();
         let origin = self.bounds.origin - self.scroll;
+        let rows = &self.text.rows;
+        let end = (self.scroll.y + self.bounds.size.height) / self.height;
+        let shown = ((self.scroll.y / self.height) as usize).min(rows.len())..(end as usize + 1).min(rows.len());
         if !range.is_empty() {
-            for (i, r) in self.rows.iter().enumerate() {
+            for (i, r) in self.text.rows.iter().enumerate().take(shown.end).skip(shown.start) {
                 if range.start > r.bytes.end || range.end <= r.bytes.start {
                     continue;
                 }
@@ -137,8 +153,11 @@ impl Layout {
                 window.paint_quad(fill(selection, rgba(if focused { 0xff7a3d59 } else { 0x59616b85 })));
             }
         }
-        let mut pos = origin;
-        for (index, line) in self.lines.iter().enumerate() {
+        // start with the line that the first row on screen belongs to
+        let Some(top) = rows.get(shown.start) else { return };
+        let first = rows[..shown.start].iter().rposition(|r| r.line != top.line).map_or(0, |i| i + 1);
+        let mut pos = origin + point(px(0.), self.height * first);
+        for (index, line) in self.text.lines.iter().enumerate().skip(top.line) {
             let height = line.size(self.height).height;
             if pos.y > self.bounds.bottom() {
                 break;
@@ -172,21 +191,51 @@ fn follow(scroll: Pixels, position: Pixels, extent: Pixels, viewport: Pixels) ->
     scroll.min(position).max(position + extent - viewport)
 }
 
-#[derive(Clone)]
+/// The text of an input as it is drawn, kept while what it depends on stays the same.
 pub(super) struct DisplayText {
+    from: Source,
     value: SharedString,
     runs: Vec<TextRun>,
-    size: Pixels,
     multiline: bool,
-    source: bool,
+    shaped: RefCell<Vec<Rc<Shaped>>>,
 }
 
+#[derive(PartialEq)]
+struct Source {
+    revision: u64,
+    marked: Option<Range<usize>>,
+    placeholder: Option<SharedString>,
+    size: Pixels,
+    run: TextRun,
+    wraps: (bool, bool),
+}
+
+/// The widths a text stays shaped at: layout asks for a few in one frame.
+const WIDTHS: usize = 4;
+
 impl DisplayText {
-    fn new(input: &Input, window: &Window) -> Self {
-        let placeholder = input.text().is_empty();
-        let value = if placeholder { input.placeholder.clone() } else { input.text().to_owned().into() };
-        let mut run = window.text_style().to_run(value.len());
-        if placeholder {
+    fn of(input: &mut Input, window: &Window) -> Rc<Self> {
+        let empty = input.text().is_empty();
+        let from = Source {
+            revision: input.buffer.revision,
+            marked: input.buffer.marked.clone(),
+            placeholder: empty.then(|| input.placeholder.clone()),
+            size: px(input.font_size),
+            run: window.text_style().to_run(0),
+            wraps: (input.buffer.multiline, input.read_only),
+        };
+        if let Some(kept) = input.display.as_ref().filter(|kept| kept.from == from) {
+            return kept.clone();
+        }
+        let text = Rc::new(Self::new(input, from));
+        input.display = Some(text.clone());
+        text
+    }
+
+    fn new(input: &Input, from: Source) -> Self {
+        let value = from.placeholder.clone().unwrap_or_else(|| input.text().to_owned().into());
+        let mut run = TextRun { len: value.len(), ..from.run.clone() };
+        if from.placeholder.is_some() {
             run.color = rgb(0x74777e).into();
         }
         let mut runs = vec![];
@@ -198,29 +247,39 @@ impl DisplayText {
             runs.push(TextRun { len: marked.len(), underline: Some(underline), ..run.clone() });
             run.len = value.len() - marked.end;
         }
-        if let Some(highlight) = input.highlighter.filter(|_| !placeholder && input.buffer.marked.is_none()) {
+        let plain = from.placeholder.is_some() || input.buffer.marked.is_some();
+        if let Some(highlight) = input.highlighter.filter(|_| !plain) {
             runs = highlight(&value, run);
         } else {
             runs.push(run);
         }
-        Self {
-            value,
-            runs,
-            size: px(input.font_size),
-            multiline: input.buffer.multiline && input.highlighter.is_none(),
-            source: input.read_only,
+        let multiline = input.buffer.multiline && input.highlighter.is_none();
+        Self { from, value, runs, multiline, shaped: Default::default() }
+    }
+
+    fn shaped(&self, width: Pixels, window: &Window) -> Rc<Shaped> {
+        if let Some(kept) = self.shaped.borrow().iter().find(|s| s.width == width) {
+            return kept.clone();
         }
+        let shaped = Rc::new(Shaped::new(self.shape(width, window), width));
+        let mut kept = self.shaped.borrow_mut();
+        if kept.len() == WIDTHS {
+            kept.remove(0);
+        }
+        kept.push(shaped.clone());
+        shaped
     }
 
     fn shape(&self, width: Pixels, window: &Window) -> Vec<WrappedLine> {
         super::super::tally("input shapings", 1);
-        let wrap = (self.multiline && !self.source).then_some((width - CARET).max(self.size));
+        let (size, source) = (self.from.size, self.from.wraps.1);
+        let wrap = (self.multiline && !source).then_some((width - CARET).max(size));
         let mut lines = window
             .text_system()
-            .shape_text(self.value.clone(), self.size, &self.runs, wrap, None)
+            .shape_text(self.value.clone(), size, &self.runs, wrap, None)
             .expect("valid UTF-8 input text and runs")
             .into_vec();
-        if self.source {
+        if source {
             for line in &mut lines {
                 if line.width() > width {
                     **line = std::sync::Arc::new(wrap_source(line, width));
@@ -286,7 +345,7 @@ impl IntoElement for Field {
 }
 
 impl Element for Field {
-    type RequestLayoutState = DisplayText;
+    type RequestLayoutState = Rc<DisplayText>;
     type PrepaintState = Option<Layout>;
     fn id(&self) -> Option<ElementId> {
         None
@@ -301,10 +360,10 @@ impl Element for Field {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, DisplayText) {
+    ) -> (LayoutId, Rc<DisplayText>) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        let text = DisplayText::new(self.0.read(cx), window);
+        let text = self.0.update(cx, |input, _| DisplayText::of(input, window));
         let height = self.0.read(cx).line_height;
         if self.0.read(cx).read_only || self.0.read(cx).highlighter.is_some() {
             style.size.height = relative(1.).into();
@@ -321,10 +380,8 @@ impl Element for Field {
                 AvailableSpace::Definite(width) => width,
                 _ => Pixels::MAX,
             });
-            let lines = measure.shape(width, w);
-            let rows: usize = lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum();
-            let preferred = lines.iter().map(|l| l.width()).max().unwrap_or_default();
-            size(known.width.unwrap_or(preferred), height * rows.clamp(min, max))
+            let shaped = measure.shaped(width, w);
+            size(known.width.unwrap_or(shaped.longest), height * shaped.rows.len().clamp(min, max))
         });
         (id, text)
     }
@@ -334,7 +391,7 @@ impl Element for Field {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        text: &mut DisplayText,
+        text: &mut Rc<DisplayText>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Layout> {
@@ -345,15 +402,15 @@ impl Element for Field {
             content.origin.x += px(54.);
             content.size.width = (bounds.size.width - px(68.)).max(px(1.));
         }
-        let lines = text.shape(content.size.width, window);
+        let shaped = text.shaped(content.size.width, window);
         if input.right_aligned
-            && let Some(line) = lines.first()
+            && let Some(line) = shaped.lines.first()
         {
             let offset = (content.size.width - line.width() - CARET).max(px(0.));
             content.origin.x += offset;
             content.size.width -= offset;
         }
-        let mut layout = Layout::new(lines, content, previous, input.line_height);
+        let mut layout = Layout::new(shaped, content, previous, input.line_height);
         if input.follow || input.layout.as_ref().is_none_or(|l| l.bounds.size != content.size) {
             layout.reveal(input.buffer.caret());
         }
@@ -365,7 +422,7 @@ impl Element for Field {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut DisplayText,
+        _: &mut Rc<DisplayText>,
         layout: &mut Option<Layout>,
         window: &mut Window,
         cx: &mut App,
@@ -401,12 +458,17 @@ impl Element for Field {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, LINE, Layout, Point, WrappedLine, follow, point, px, size};
+    use super::{Bounds, LINE, Layout, Point, Rc, Shaped, WrappedLine, follow, point, px, size};
 
     #[test]
     fn empty_paragraphs_preserve_newline_offsets_and_scrolled_ime_coordinates() {
         let bounds = Bounds::new(point(px(10.), px(20.)), size(px(180.), LINE * 2));
-        let mut layout = Layout::new(vec![WrappedLine::default(); 4], bounds, Point::default(), LINE);
+        let mut layout = Layout::new(
+            Rc::new(Shaped::new(vec![WrappedLine::default(); 4], px(180.))),
+            bounds,
+            Point::default(),
+            LINE,
+        );
         assert_eq!(layout.hit(point(px(25.), px(45.))), 1);
         layout.reveal(3);
         assert_eq!(layout.scroll.y, LINE * 2);
