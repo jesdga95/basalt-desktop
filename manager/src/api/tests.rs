@@ -112,6 +112,88 @@ async fn editing_an_active_version_copy_leaves_the_shared_config_unchanged() {
 }
 
 #[tokio::test]
+async fn a_config_write_based_on_a_file_that_has_since_changed_is_refused_and_the_change_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned());
+    let first = "{\"version\":2,\"models\":[]}\n";
+    std::fs::write(paths.config(), first).unwrap();
+    let (url, owner, _) = serve_for_test(dir.path()).await;
+    let http = basalt_common::fetch::client();
+    let get = || async {
+        let r = http.get(format!("{url}/m/v1/config")).bearer_auth(&owner).send().await.unwrap();
+        r.json::<Value>().await.unwrap()
+    };
+    let put = |text: &str, revision: Option<&str>| {
+        let mut body = json!({"text": text});
+        if let Some(r) = revision {
+            body["revision"] = json!(r);
+        }
+        http.put(format!("{url}/m/v1/config")).bearer_auth(&owner).json(&body).send()
+    };
+    let read = get().await;
+    let stale = read["revision"].as_str().expect("a read names the file's revision").to_owned();
+    // a hand edit that changes bytes only: the same JSON, one more space
+    let by_hand = "{\"version\":2,\"models\":[]} \n";
+    std::fs::write(paths.config(), by_hand).unwrap();
+    let again = get().await;
+    assert_ne!(again["revision"], read["revision"], "the revision is of the exact bytes");
+    let r = put("{\"version\":2,\"models\":[],\"server\":{}}\n", Some(&stale)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(r.json::<Value>().await.unwrap()["error"], basalt_common::CONFIG_CHANGED);
+    assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), by_hand, "a refused write leaves the file alone");
+    // based on what is there now
+    let text = "{\"version\":2,\"models\":[],\"server\":{}}\n";
+    let r = put(text, again["revision"].as_str()).await.unwrap();
+    assert!(r.status().is_success());
+    let wrote: Value = r.json().await.unwrap();
+    assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), text);
+    assert_eq!(wrote["revision"], get().await["revision"], "a write answers with the new revision");
+    // a check reads the same file the diff is against
+    let check = http.post(format!("{url}/m/v1/config/check")).bearer_auth(&owner).json(&json!({"text": first}));
+    assert_eq!(check.send().await.unwrap().json::<Value>().await.unwrap()["revision"], wrote["revision"]);
+    // a caller that names no revision (an older Desktop) is written as before
+    assert!(put(first, None).await.unwrap().status().is_success());
+}
+
+#[tokio::test]
+async fn a_rollback_based_on_a_file_that_has_since_changed_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().to_owned());
+    std::fs::write(paths.config(), "{\"models\":[]}\n").unwrap();
+    let (url, owner, _) = serve_for_test(dir.path()).await;
+    let http = basalt_common::fetch::client();
+    let call = |method: &str, route: &str, body: Value| {
+        let url = format!("{url}/m/v1/config{route}");
+        let r = if method == "PUT" { http.put(url) } else { http.post(url) };
+        r.bearer_auth(&owner).json(&body).send()
+    };
+    let read: Value =
+        http.get(format!("{url}/m/v1/config")).bearer_auth(&owner).send().await.unwrap().json().await.unwrap();
+    let revision = read["revision"].clone();
+    // one saved version to go back to
+    call("PUT", "", json!({"text":"{\"models\":[],\"version\":2}\n","revision":revision})).await.unwrap();
+    let history: Value =
+        http.get(format!("{url}/m/v1/config/history")).bearer_auth(&owner).send().await.unwrap().json().await.unwrap();
+    let id = history[0]["id"].clone();
+    let at: Value =
+        http.get(format!("{url}/m/v1/config")).bearer_auth(&owner).send().await.unwrap().json().await.unwrap();
+    let viewed: Value = http
+        .get(format!("{url}/m/v1/config/history/{}", id.as_str().unwrap()))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(viewed["revision"], at["revision"], "a viewed version names the revision its diff is against");
+    std::fs::write(paths.config(), "{\"models\":[],\"by\":\"hand\"}\n").unwrap();
+    let r = call("POST", "/rollback", json!({"id": id, "revision": at["revision"]})).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), "{\"models\":[],\"by\":\"hand\"}\n");
+}
+
+#[tokio::test]
 async fn starting_with_no_model_in_the_config_says_a_model_is_needed() {
     let dir = tempfile::tempdir().unwrap();
     let (url, owner, _) = serve_for_test(dir.path()).await;

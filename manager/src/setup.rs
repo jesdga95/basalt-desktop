@@ -361,13 +361,18 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
     // one absolute path, written once: the config resolves a relative one against its own folder
     let model_path = std::path::absolute(&model_path).unwrap_or(model_path);
     let st = api::store(app);
-    let current = st.read()?;
-    let value: Value = serde_json::from_str(&crate::config::strip_comments(&current)).unwrap_or(json!({}));
-    let text =
+    // made on the file as it is when written: one edited by hand meanwhile is read again, never written over
+    st.change(api::schema(app).as_ref(), |current| {
+        let value: Value = serde_json::from_str(&crate::config::strip_comments(current)).unwrap_or(json!({}));
         serde_json::to_string_pretty(&crate::recommend::apply(&value, setup, &model_path.display().to_string(), alias))
-            .map_err(|e| e.to_string())?
-            + "\n";
-    st.write(&text, api::schema(app).as_ref()).map_err(|problems| {
+            .map(|text| text + "\n")
+            .map_err(|e| e.to_string())
+    })
+    .map_err(|e| {
+        let crate::config::WriteError::Problems(problems) = e else {
+            app.hub.log("manager", "setup: the config kept changing while it was written");
+            return "Basalt couldn't save the engine's settings. Try again.".to_string();
+        };
         let details = problems.iter().map(|x| x.message.clone()).collect::<Vec<_>>().join("; ");
         app.hub.log("manager", &format!("setup: the config has problems: {details}"));
         if problems.iter().any(|x| x.message.ends_with("does not exist")) {

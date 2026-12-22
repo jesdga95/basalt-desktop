@@ -320,8 +320,14 @@ impl State {
                 return;
             }
         };
-        self.call("manager:request", json!(["PUT", "/m/v1/config", {"text": draft}]), move |s, _| {
-            s.config_written(draft);
+        let change = std::rc::Rc::new(change);
+        let make: crate::server::settings_config::Remake = {
+            let change = change.clone();
+            std::rc::Rc::new(move |_: &State, source: &str| crate::entry::apply_entry(source, &change))
+        };
+        let revision = self.config["revision"].clone();
+        self.put_change(revision, draft, make, move |s, draft, reply| {
+            s.config_written(draft, reply);
             s.refresh_config();
             s.inventory();
             if !notice.is_empty() {

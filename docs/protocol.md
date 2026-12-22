@@ -63,12 +63,12 @@ requests while blocked. A failed update keeps the machine blocked.
 | GET /m/v1/fs/list?path= | | the file picker: one folder, one level, read only when asked. `{path, parent, crumbs[{name,path}], writable, free_bytes, entries[{name, kind: dir\|file, size?, model?}]}`: links resolved, folders first then files by name, dotfiles left out, `model` the name in a `.basalt` pack's header. 403, 404 or 400 with the reason |
 | GET /m/v1/fs/places | | `{home, downloads, models, disks[{label, mount, free_bytes, total_bytes}]}`: the picker's shortcuts; `models` is the writable models folder; real disks only (no tmpfs, overlay, snaps or other pseudo file systems) |
 | POST /m/v1/storage/clear | | deletes only the managed conversation cache, preserving custom directories. 409 unless the engine is stopped. `{freed_bytes, files}` |
-| GET /m/v1/config | | `{path, text, valid, problems[]}` for the active version’s saved copy or, when absent, the shared config. Writes and history use the same file. Pruning engine builds preserves saved configurations. |
-| POST /m/v1/config/check | `{text}` | `{valid, problems[], diff}` against the current file |
-| PUT /m/v1/config | `{text}` | validates, keeps the previous file in history, writes; `{version}` |
+| GET /m/v1/config | | `{path, text, revision, valid, problems[]}` for the active version’s saved copy or, when absent, the shared config. Writes and history use the same file. Pruning engine builds preserves saved configurations. See [Config revisions](#config-revisions). |
+| POST /m/v1/config/check | `{text}` | `{valid, problems[], diff, revision}` against the current file; `revision` is that file's |
+| PUT /m/v1/config | `{text, revision?}` | validates, keeps the previous file in history, writes; `{kept, revision}`. 409 `{error, revision}` when `revision` is not the file's any more |
 | GET /m/v1/config/history | | `[{id, time, size}]` |
-| GET /m/v1/config/history/{id} | | `{id, text, diff}` (diff to the current file) |
-| POST /m/v1/config/rollback | `{id}` | restores that version (itself kept in history) |
+| GET /m/v1/config/history/{id} | | `{id, text, diff, revision}` (diff to the current file, whose revision it is) |
+| POST /m/v1/config/rollback | `{id, revision?}` | restores that version (itself kept in history); `{restored, kept, revision}`. 409 like PUT |
 | GET /m/v1/recommend | | `{setups[{title, measured, where, entry}]}` for this machine |
 | GET /m/v1/server | | `{state: stopped|starting|running|failed, port, pid, launched_packs?, engine, health, error, command}`; `command` is the running engine's command line |
 | POST /m/v1/server/start, /stop | | |
@@ -78,6 +78,20 @@ requests while blocked. A failed update keeps the machine blocked.
 | GET /m/v1/remove | | `{state: idle\|running\|done, part: stop\|engine\|caches\|models\|manager, freed, total, left[{part, path, bytes, error, in_use, programs[[name, pid]]}]}`; `freed` only grows. Once a device has read a clean `done` the Manager exits (after 15 s at the latest); with files left it keeps running so the app can try again. From the start of a removal every other route but `hello` answers 409 |
 | GET /m/v1/stream | | WebSocket, see below |
 | any /v1/*, GET /api/salty/config, /health, /status | | proxied to `basalt serve` on 127.0.0.1 with its key |
+
+## Config revisions
+
+The revision is the SHA-256 (lowercase hex) of the config file's exact bytes, so an edit by hand, by another paired
+device or by the Manager itself, a space included, gives another one. A file that does not exist reads as the starting
+config and has that text's revision. A write or rollback that names a `revision` is refused with 409 and the error
+`The config file changed since it was read.` when the file is no longer that revision, and writes nothing; the caller
+reads the file again and makes its change on that. Every writer in the Manager (setup, an engine switch's config copy
+and migration) does the same against what it read.
+
+`revision` stays optional in a request because a protocol keeps its changes additive (see [Updates](#updates)): a
+Desktop of the same protocol that predates revisions sends none, and its write goes over the file as it always did.
+Making it required would turn those Desktops away from every Manager that carries it. Desktop sends the revision it
+read with every write, and sends none to a Manager whose read has none, which that older Manager would ignore.
 
 ## Memory estimates
 

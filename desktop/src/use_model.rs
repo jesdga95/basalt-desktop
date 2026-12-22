@@ -77,15 +77,17 @@ impl State {
                 return;
             }
         };
-        let Some(alias) = crate::entry::config(&draft).ok().and_then(|cfg| {
-            list(&cfg["models"]).iter().find(|m| m["model"] == path).map(|m| text(&m["alias"]).to_owned())
-        }) else {
+        let Some(added) = crate::entry::entry_of(&draft, &path) else {
             self.error = "The pack could not be added.".into();
             return;
         };
         let name = text(&pack["name"]).to_owned();
-        self.call("manager:request", json!(["PUT","/m/v1/config",{"text":draft}]), move |s, _| {
-            s.config_written(draft);
+        let make = crate::entry::remake_pack(pack, &added, &name);
+        let revision = self.config["revision"].clone();
+        self.put_change(revision, draft, make, move |s, draft, reply| {
+            // the alias of the entry as written: another entry may have taken the one it was first given
+            let alias = crate::entry::entry_of(&draft, &path).map(|e| text(&e["alias"]).to_owned()).unwrap_or_default();
+            s.config_written(draft, reply);
             s.refresh_config();
             s.inventory();
             s.start_model(&alias, &name);
@@ -284,5 +286,44 @@ mod tests {
         assert_eq!(posts(&s)[0][0], "PUT");
         let cfg = crate::entry::config(text(&posts(&s)[0][2]["text"])).unwrap();
         assert_eq!(cfg["models"][2]["max-context"], 8192);
+    }
+    #[test]
+    fn a_pack_added_while_the_file_changed_is_added_again_to_the_file_as_it_is_now() {
+        let mut s = state(json!([{"id":"qwen4","status":{"value":"loaded"}}]));
+        s.config["revision"] = json!("r1");
+        s.use_pack(&json!({"path":"/m/Other.basalt","file":"Other.basalt"}));
+        let put = s.outbox.last().unwrap().clone();
+        assert_eq!(put["args"][2]["revision"], "r1");
+        s.receive(json!({"id":put["id"],"reply":{"ok":false,"error":basalt_common::CONFIG_CHANGED}}));
+        assert!(s.error.is_empty(), "{}", s.error);
+        let read = s.outbox.last().unwrap().clone();
+        assert_eq!(read["args"], json!(["GET", "/m/v1/config"]));
+        let by_hand = r#"{"engine":{"port":9},"models":[{"alias":"mine","model":"/m/Mine.basalt"}]}"#;
+        s.receive(json!({"id":read["id"],"reply":{"ok":true,"value":{"text":by_hand,"revision":"r2"}}}));
+        let again = s.outbox.last().unwrap().clone();
+        assert_eq!(again["args"][0], "PUT");
+        assert_eq!(again["args"][2]["revision"], "r2");
+        let cfg = crate::entry::config(text(&again["args"][2]["text"])).unwrap();
+        assert_eq!(cfg["engine"]["port"], 9, "the hand edit stays");
+        assert_eq!(cfg["models"][0]["alias"], "mine");
+        assert_eq!(cfg["models"][1]["model"], "/m/Other.basalt", "and the pack is added to it");
+        s.receive(json!({"id":again["id"],"reply":{"ok":true,"value":{"kept":"1","revision":"r3"}}}));
+        assert_eq!(s.config["revision"], "r3");
+        assert!(s.error.is_empty());
+        // a second refusal is told, not tried a third time
+        let mut s = state(json!([{"id":"qwen4","status":{"value":"loaded"}}]));
+        s.use_pack(&json!({"path":"/m/Other.basalt","file":"Other.basalt"}));
+        let refused = |s: &mut State| {
+            let id = s.outbox.last().unwrap()["id"].clone();
+            s.receive(json!({"id":id,"reply":{"ok":false,"error":basalt_common::CONFIG_CHANGED}}));
+        };
+        refused(&mut s);
+        let read = s.outbox.last().unwrap().clone();
+        s.receive(json!({"id":read["id"],"reply":{"ok":true,"value":{"text":"{\"models\":[]}","revision":"r2"}}}));
+        let puts = |s: &State| s.outbox.iter().filter(|q| q["args"][0] == "PUT").count();
+        let count = puts(&s);
+        refused(&mut s);
+        assert_eq!(puts(&s), count);
+        assert_eq!(s.error, "The config file changed on disk again, so nothing was saved. Try once more.");
     }
 }

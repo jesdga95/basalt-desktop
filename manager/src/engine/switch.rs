@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::source::{self, Asset};
 use super::{install, versions};
-use crate::config::{self, Problem, Store};
+use crate::config::{self, Problem, Store, WriteError};
 use crate::events::Hub;
 use crate::server::{Launch, State, Supervisor};
 use crate::settings::Paths;
@@ -191,7 +191,10 @@ impl Switcher {
                 store
                     .read()
                     .and_then(|text| without_keys(&text, keys))
-                    .and_then(|text| save_config(copy, text, &dir))
+                    .and_then(|text| {
+                        let base = copy.read_revision()?.1;
+                        save_config(copy, text, &dir, &base)
+                    })
                     .map(Some)
             }
         };
@@ -219,6 +222,8 @@ impl Switcher {
     /// Run the target's own migration tool on the config, with the target's Python, and write the result through the
     /// same store that supplied the input.
     async fn migrate(&self, dir: &Path, tool: &Path, store: Store) -> Result<ConfigChange, String> {
+        // the tool reads the file as it is now; what it makes is written only over that
+        let base = store.read_revision()?.1;
         let temp = tempfile::tempdir_in(store.dir()).map_err(|e| e.to_string())?;
         let out = temp.path().join("migrated.json");
         let python = source::python(dir);
@@ -242,7 +247,7 @@ impl Switcher {
             return Err(format!("the config migration failed: {}", String::from_utf8_lossy(&r.stderr).trim()));
         }
         let text = std::fs::read_to_string(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-        save_config(store, text, dir)
+        save_config(store, text, dir, &base)
     }
 
     /// The new version proves itself: started and healthy with its model when the engine was running, else its binary
@@ -308,6 +313,7 @@ struct ConfigChange {
 impl ConfigChange {
     fn undo(&self) -> Result<(), String> {
         // Startup can take minutes. Never remove or replace a later edit.
+        let _one_at_a_time = crate::config::writing();
         if self.store.read()? != self.written {
             return Err("the config changed during startup and was left intact".into());
         }
@@ -320,10 +326,14 @@ impl ConfigChange {
     }
 }
 
-fn save_config(store: Store, written: String, dir: &Path) -> Result<ConfigChange, String> {
-    let previous = store.write(&written, source::config_schema(dir).as_ref()).map_err(|problems| {
-        let details = problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join("; ");
-        format!("{}: {details}", store.path.display())
+/// Write `written` over the file whose revision was `base` when it was read.
+fn save_config(store: Store, written: String, dir: &Path, base: &str) -> Result<ConfigChange, String> {
+    let previous = store.write(&written, source::config_schema(dir).as_ref(), Some(base)).map_err(|e| match e {
+        WriteError::Problems(problems) => {
+            let details = problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join("; ");
+            format!("{}: {details}", store.path.display())
+        }
+        WriteError::Changed => format!("{}: the config changed while it was being written", store.path.display()),
     })?;
     Ok(ConfigChange { store, previous, written })
 }
@@ -411,7 +421,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path().into());
         let copy = version_store(&paths, "v1");
-        let change = save_config(copy, "{}".into(), dir.path()).unwrap();
+        let base = copy.read_revision().unwrap().1;
+        let change = save_config(copy, "{}".into(), dir.path(), &base).unwrap();
         let later = r#"{"models":[]}"#;
         std::fs::write(&change.store.path, later).unwrap();
         assert!(change.undo().is_err());
