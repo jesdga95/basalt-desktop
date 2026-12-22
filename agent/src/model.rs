@@ -115,6 +115,9 @@ impl Clients {
 /// The text of an error answer: the Manager's `{error}`, or OpenAI style `{error: {message}}` from the engine. The
 /// engine's refusal of a prompt longer than the model's context reads as a pointer to the context setting.
 pub fn error_text(status: u16, text: &str) -> String {
+    if status == 413 {
+        return basalt_common::attach::too_much().into();
+    }
     if let Ok(v) = serde_json::from_str::<Value>(text) {
         match &v["error"] {
             Value::String(s) => return s.clone(),
@@ -246,6 +249,10 @@ mod tests {
         assert_eq!(error_text(400, r#"{"error":"no engine"}"#), "no engine");
         assert_eq!(error_text(500, r#"{"error":{"message":"bad"}}"#), "bad");
         assert_eq!(error_text(502, "boom"), "HTTP 502: boom");
+        assert_eq!(
+            error_text(413, r#"{"error":{"message":"the request body is larger than 256 MiB"}}"#),
+            basalt_common::attach::too_much()
+        );
         assert_eq!(error_text(504, ""), "HTTP 504");
     }
 

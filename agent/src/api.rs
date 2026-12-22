@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -14,6 +14,8 @@ use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio_stream::wrappers::BroadcastStream;
+
+use basalt_common::attach::{CHAT_PICTURES_MAX, ENGINE_BODY_MAX, SEND_BODY_MAX};
 
 use crate::agents::{self, Agent};
 use crate::app::{App, Sess};
@@ -55,13 +57,25 @@ async fn guard(State(app): S, req: Request, next: Next) -> Response {
     }
 }
 
+/// A body past a route's limit is refused by axum as plain text; the app gets the same JSON `{error}` as for any refusal.
+async fn plain_too_large(req: Request, next: Next) -> Response {
+    let r = next.run(req).await;
+    let json = r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.contains("json"));
+    if r.status() == StatusCode::PAYLOAD_TOO_LARGE && !json {
+        return Bad(StatusCode::PAYLOAD_TOO_LARGE, basalt_common::attach::too_much().into()).into_response();
+    }
+    r
+}
+
+/// The bodies that carry attachments or turns take what the app allows (the files of a question as base64, a whole
+/// chat for a new one); every other route keeps axum's default. The token guard runs before any body is read.
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/a/v1/hello", get(hello))
         .route("/a/v1/events", get(events))
-        .route("/a/v1/chats", get(list).post(create))
+        .route("/a/v1/chats", get(list).merge(post(create).layer(DefaultBodyLimit::max(ENGINE_BODY_MAX))))
         .route("/a/v1/chats/{id}", get(open).delete(remove).patch(change))
-        .route("/a/v1/chats/{id}/send", post(send))
+        .route("/a/v1/chats/{id}/send", post(send).layer(DefaultBodyLimit::max(SEND_BODY_MAX)))
         .route("/a/v1/salty/suggest", post(suggest))
         .route("/a/v1/chats/{id}/stop", post(stop))
         .route("/a/v1/chats/{id}/answer_now", post(answer_now))
@@ -71,6 +85,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::folders::routes())
         .merge(crate::browse::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .layer(middleware::from_fn(plain_too_large))
         .with_state(app)
 }
 
@@ -283,6 +298,18 @@ async fn answer_now(State(app): S, Path(id): Path<String>) -> R {
     Ok(Json(json!({"ok": true})))
 }
 
+/// What the pictures of these turns weigh as sent: a question's attached images, and what the model looked at.
+pub fn pictures(turns: &[Value]) -> usize {
+    let one = |v: &Value| v["image"].as_str().map_or(0, str::len);
+    turns
+        .iter()
+        .map(|t| {
+            let files: usize = t["files"].as_array().map_or(0, |f| f.iter().map(one).sum());
+            files + if t["compacted"] == true { 0 } else { one(t) }
+        })
+        .sum()
+}
+
 async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     let mut registration = app.replies.lock().unwrap();
     let replies =
@@ -291,6 +318,13 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     let s = session(&app, &id)?;
     if s.running.lock().unwrap().is_some() {
         return Err(Bad(StatusCode::CONFLICT, "a reply is already running in this chat".into()));
+    }
+    let kept = s.turns.read(|t| pictures(&t[..b.from.unwrap_or(t.len()).min(t.len())]));
+    if kept + pictures(&[json!({"files": b.files})]) > CHAT_PICTURES_MAX {
+        return Err(Bad(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "This chat holds too many pictures to send together. Start a new chat for this question.".into(),
+        ));
     }
     if let Some(n) = b.from {
         s.turns.truncate(n);

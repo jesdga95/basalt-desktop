@@ -78,6 +78,8 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
                 Json(json!({"path": p, "content": page}))
             }),
         )
+        // the engine takes a request body up to its own limit, far above axum's default
+        .layer(axum::extract::DefaultBodyLimit::max(basalt_common::attach::ENGINE_BODY_MAX))
         .with_state(script.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
@@ -628,6 +630,88 @@ async fn the_api_runs_a_chat_end_to_end() {
     assert_eq!(hits["chats"].as_array().unwrap().len(), 1);
     assert!(call(reqwest::Method::DELETE, &format!("/a/v1/chats/{id}")).send().await.unwrap().status().is_success());
     assert_eq!(app.chats.list().len(), 0);
+}
+
+/// Every question sends the earlier pictures again, so a chat's pictures are counted against the engine's body limit.
+#[test]
+fn the_pictures_of_a_chat_are_counted_once_each_as_sent() {
+    let turns = [
+        json!({"role": "user", "files": [{"image": "data:AAAA"}, {"text": "not a picture"}]}),
+        json!({"role": "tool", "image": "data:BB"}),
+        json!({"role": "tool", "image": "data:CCCCCCCC", "compacted": true}),
+    ];
+    assert_eq!(crate::api::pictures(&turns), 9 + 7);
+}
+
+/// A picture the app lets a person attach (up to 10 MB) goes through the real router; the token is checked before any
+/// body is read, and a body past what a question may hold is refused in a plain sentence, leaving the chat as it was.
+#[tokio::test]
+async fn a_question_with_big_pictures_is_accepted_and_one_with_too_much_is_refused_plainly() {
+    use basalt_common::attach::{IMAGE_MAX, QUESTION_MAX};
+    use base64::Engine;
+    basalt_common::fetch::install_tls_provider();
+    let (ep, script) = fake_model(vec![&text_reply("Nice picture."), &text_reply("Many pictures.")]).await;
+    let data = tempfile::tempdir().unwrap();
+    let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(l, crate::api::router(app.clone()))));
+    let c = reqwest::Client::new();
+    let call = |m: reqwest::Method, p: &str| c.request(m, format!("{base}{p}")).bearer_auth("tok");
+    let image = |bytes: u64| {
+        let raw = base64::engine::general_purpose::STANDARD.encode(vec![7u8; bytes as usize]);
+        json!({"name": "big.png", "size": bytes, "image": format!("data:image/png;base64,{raw}")})
+    };
+    let endpoint = json!({"host": ep.host, "port": ep.port, "token": "t"});
+    let made: Value =
+        call(reqwest::Method::POST, "/a/v1/chats").json(&json!({})).send().await.unwrap().json().await.unwrap();
+    let id = made["id"].as_str().unwrap().to_string();
+    let send = format!("/a/v1/chats/{id}/send");
+    let chat = || async {
+        for _ in 0..200 {
+            let v: Value =
+                call(reqwest::Method::GET, &format!("/a/v1/chats/{id}")).send().await.unwrap().json().await.unwrap();
+            if v["streaming"] == false {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the reply did not end")
+    };
+
+    // the token is checked before the body is read
+    let r = c.post(format!("{base}{send}")).json(&json!({"text": "x".repeat(70 << 20)})).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+
+    // a 6 MB picture, over axum's 2 MiB default and under the app's 10 MB, is taken and reaches the engine whole
+    let one = image(6 << 20);
+    let body = json!({"text": "look", "files": [one], "agent": "none", "model": "m", "endpoint": endpoint});
+    let r = call(reqwest::Method::POST, &send).json(&body).send().await.unwrap();
+    assert!(r.status().is_success(), "{} {:?}", r.status(), r.text().await);
+    chat().await;
+    let sent = script.lock().unwrap().1.iter().find(|b| b["stream"] == true).cloned().expect("the engine was asked");
+    assert_eq!(sent["messages"][0]["content"][1]["image_url"]["url"], body["files"][0]["image"]);
+
+    // as many full size pictures as one question may hold go through too
+    let files: Vec<Value> = (0..QUESTION_MAX / IMAGE_MAX).map(|_| image(IMAGE_MAX)).collect();
+    let body = json!({"text": "all", "files": files, "agent": "none", "model": "m", "endpoint": endpoint});
+    let r = call(reqwest::Method::POST, &send).json(&body).send().await.unwrap();
+    assert!(r.status().is_success(), "{} {:?}", r.status(), r.text().await);
+    let before = chat().await;
+
+    // far more is refused in a sentence, not as the raw HTTP text, and the chat keeps what it had
+    let files: Vec<Value> = (0..2 * QUESTION_MAX / IMAGE_MAX).map(|_| image(IMAGE_MAX)).collect();
+    let body = json!({"text": "too much", "files": files, "agent": "none", "model": "m", "endpoint": endpoint});
+    let r = call(reqwest::Method::POST, &send).json(&body).send().await.unwrap();
+    assert_eq!(r.status(), 413);
+    assert_eq!(r.json::<Value>().await.unwrap()["error"], basalt_common::attach::too_much());
+    assert_eq!(chat().await["turns"], before["turns"]);
+
+    // the other routes keep the default, and refuse in the same words
+    let r =
+        call(reqwest::Method::PATCH, "/a/v1/settings").json(&json!({"x": "y".repeat(3 << 20)})).send().await.unwrap();
+    assert_eq!(r.status(), 413);
+    assert_eq!(r.json::<Value>().await.unwrap()["error"], basalt_common::attach::too_much());
 }
 
 #[tokio::test]

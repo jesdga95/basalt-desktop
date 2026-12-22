@@ -290,6 +290,37 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_send_gives_back_the_words_and_the_files() {
+        let mut s = ready();
+        s.chat.files.push(json!({"name":"a.png","size":3_000_000,"image":"data:image/png;base64,AAAA"}));
+        s.fields.insert("message", "what is this".into());
+        s.send(false);
+        let req = s.outbox.pop().unwrap();
+        assert!(s.field("message").is_empty() && s.chat.files.is_empty());
+        s.receive(json!({"id":req["id"],"reply":{"ok":false,"error":basalt_common::attach::too_much()}}));
+        assert_eq!(s.field("message"), "what is this");
+        assert_eq!(s.chat.files[0]["name"], "a.png");
+        assert!(!s.chat.streaming && s.chat.queued.is_none());
+        assert_eq!(s.error, basalt_common::attach::too_much());
+    }
+
+    #[test]
+    fn files_past_what_one_question_holds_are_refused_when_attached() {
+        use basalt_common::attach::{IMAGE_MAX, QUESTION_MAX};
+        let mut s = ready();
+        let image = vec![1u8; IMAGE_MAX as usize];
+        for _ in 0..QUESTION_MAX / IMAGE_MAX {
+            s.paste_image("image/png", &image);
+            assert!(s.error.is_empty());
+        }
+        s.paste_image("image/png", b"abc");
+        assert_eq!(s.chat.files.len() as u64, QUESTION_MAX / IMAGE_MAX);
+        assert_eq!(s.error, "A question takes files up to 40 MB together.");
+        s.paste_image("image/png", &vec![1u8; IMAGE_MAX as usize + 1]);
+        assert_eq!(s.error, "Images up to 10 MB go with a question.");
+    }
+
+    #[test]
     fn running_without_a_model_is_not_a_loading_queue() {
         let mut s = ready();
         s.frame = json!({"models":[]});
