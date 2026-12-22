@@ -1,4 +1,5 @@
 use crate::state::*;
+use basalt_common::attach::{IMAGE_MAX, QUESTION_MAX};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value as V, json};
 
@@ -13,8 +14,8 @@ fn attachment(v: &V) -> Result<V, String> {
     let data = STANDARD.decode(raw).map_err(|e| e.to_string())?;
     let size = data.len();
     if mime.starts_with("image/") {
-        if size > 10 * 1024 * 1024 {
-            return Err(format!("{name} is larger than 10 MB."));
+        if size as u64 > IMAGE_MAX {
+            return Err(format!("{name} is larger than {} MB.", IMAGE_MAX >> 20));
         }
         Ok(json!({"name":name,"size":size,"image":format!("data:{mime};base64,{raw}")}))
     } else {
@@ -26,8 +27,8 @@ fn attachment(v: &V) -> Result<V, String> {
 }
 impl State {
     pub fn paste_image(&mut self, mime: &str, data: &[u8]) {
-        if data.len() > 10 * 1024 * 1024 {
-            self.error = "Images up to 10 MB go with a question.".into();
+        if data.len() as u64 > IMAGE_MAX {
+            self.error = format!("Images up to {} MB go with a question.", IMAGE_MAX >> 20);
             return;
         }
         let raw = STANDARD.encode(data);
@@ -40,6 +41,11 @@ impl State {
             && !self.model_images(self.chat_model()).unwrap_or(self.server["health"]["images"] != false)
         {
             self.error = "The loaded model does not read images.".into();
+            return;
+        }
+        let held: u64 = self.chat.files.iter().map(|f| f["size"].as_u64().unwrap_or_default()).sum();
+        if held + file["size"].as_u64().unwrap_or_default() > QUESTION_MAX {
+            self.error = format!("A question takes files up to {} MB together.", QUESTION_MAX >> 20);
             return;
         }
         self.chat.files.push(file);

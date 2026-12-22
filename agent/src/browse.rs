@@ -45,7 +45,7 @@ async fn places(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 /// The most one file read for a question may be: the app's own limit on an image.
-const READ_MAX: u64 = 10 * 1024 * 1024;
+const READ_MAX: u64 = basalt_common::attach::IMAGE_MAX;
 
 /// A file the person picked to go with a question, whole, as base64 with its image type (empty for any other file).
 async fn read(Query(q): Query<ListQ>) -> Response {
