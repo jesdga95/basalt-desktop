@@ -54,7 +54,7 @@ pub fn apply(source: &str, edit: &Value) -> Result<Applied, String> {
         Value::Object(c) => c,
         _ => return Err("The suggested changes are not a set of keys.".into()),
     };
-    if changes.keys().any(|k| BY_HAND_KEYS.iter().any(|h| k.starts_with(h))) {
+    if changes.keys().any(|k| BY_HAND_KEYS.contains(&config_name(k).as_str())) {
         return Err(BY_HAND.into());
     }
     let action = edit["action"].as_str().unwrap_or("");
@@ -86,7 +86,7 @@ pub fn apply(source: &str, edit: &Value) -> Result<Applied, String> {
         }
         (old.clone(), root.member(target).map(|m| m.value.clone()))
     } else {
-        if changes.contains_key("model") || changes.contains_key("alias") {
+        if names(changes, "model") || names(changes, "alias") {
             return Err("A suggestion cannot change an entry's model file, and renames go in its alias.".into());
         }
         let models = match &cfg["models"] {
@@ -112,11 +112,7 @@ pub fn apply(source: &str, edit: &Value) -> Result<Applied, String> {
         new.insert("alias".into(), Value::String(a));
     }
     for (key, value) in changes {
-        if value.is_null() {
-            new.remove(key);
-        } else {
-            new.insert(key.clone(), value.clone());
-        }
+        set(&mut new, key, value);
     }
     let new = Value::Object(new);
     // a missing block reads as an empty one: removing a key it does not have changes nothing
@@ -135,7 +131,9 @@ pub fn apply(source: &str, edit: &Value) -> Result<Applied, String> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|m| changes.keys().any(|k| !m[k].is_null()))
+            .filter(|m| {
+                m.as_object().is_some_and(|o| o.iter().any(|(k, v)| !v.is_null() && names(changes, &config_name(k))))
+            })
             .map(|m| m["alias"].as_str().or(m["model"].as_str()).unwrap_or("").to_string())
             .filter(|n| !n.is_empty())
             .collect(),
@@ -147,26 +145,64 @@ pub fn apply(source: &str, edit: &Value) -> Result<Applied, String> {
 /// What the tool answers to a key the user sets by hand.
 pub const BY_HAND: &str =
     "Salty does not set api-key, host, allowed-host, cors-origin or vision-exe: they are set by hand in the Config editor (Settings).";
-const BY_HAND_KEYS: [&str; 5] = ["api-key", "host", "allowed-host", "cors-origin", "vision-exe"];
+const BY_HAND_KEYS: [&str; 6] = ["api-key", "api-key-file", "host", "allowed-host", "cors-origin", "vision-exe"];
+
+/// A config key as the engine reads its name: trimmed, in lower case, "_" as "-", a leading "--" dropped.
+pub fn config_name(key: &str) -> String {
+    let k = key.trim().to_ascii_lowercase().replace('_', "-");
+    k.strip_prefix("--").map(str::to_string).unwrap_or(k)
+}
 
 /// Whether a config key holds an API key's value.
 pub fn is_secret(key: &str) -> bool {
-    let k = key.to_ascii_lowercase().replace('_', "-");
-    k.starts_with("api-key") && !k.ends_with("-file") || k == "apikey"
+    config_name(key) == "api-key"
+}
+
+/// Whether `text` names an API key (not its file), as a comment line may.
+fn mentions_secret(text: &str) -> bool {
+    let t = text.to_ascii_lowercase().replace('_', "-");
+    t.match_indices("api-key").any(|(i, _)| !t[i + 7..].starts_with("-file"))
+}
+
+/// `key` set in `m` under the spelling the block already has, replacing every spelling of it; null removes them.
+fn set(m: &mut Map<String, Value>, key: &str, value: &Value) {
+    let name = config_name(key);
+    let same: Vec<String> = m.keys().filter(|k| config_name(k) == name).cloned().collect();
+    let spelling = same.first().cloned().unwrap_or_else(|| key.to_string());
+    for k in &same {
+        m.remove(k);
+    }
+    if !value.is_null() {
+        m.insert(spelling, value.clone());
+    }
+}
+
+/// Whether `changes` has a key reading as `name`.
+fn names(changes: &Map<String, Value>, name: &str) -> bool {
+    changes.keys().any(|k| config_name(k) == name)
 }
 
 /// The text shown where a key's value is kept from the model.
 pub const HIDDEN: &str = "(hidden)";
 
-/// The config text with the value of every API key left out, the rest as written.
+/// What stands where hide_keys stopped reading.
+pub const UNREADABLE: &str = "(the rest of the file can't be read)";
+
+/// The config text with the value of every API key left out, the rest as written; comment lines that name one are
+/// left out whole. Where the text can no longer be read, the rest is left out too.
 pub fn hide_keys(text: &str) -> String {
     let (b, mut sc, mut out, mut at) = (text.as_bytes(), Scan::new(text), String::new(), 0);
+    let stop = |out: &mut String, at: usize, from: usize| {
+        out.push_str(&text[at..from]);
+        out.push_str(&format!("\n{UNREADABLE}\n"));
+    };
     while sc.i < b.len() {
         match b[sc.i] {
             b'"' => {
                 let start = sc.i;
                 if sc.string().is_err() {
-                    break;
+                    stop(&mut out, at, start);
+                    return out;
                 }
                 let end = sc.i;
                 let key: String = serde_json::from_str(&text[start..end]).unwrap_or_default();
@@ -174,13 +210,26 @@ pub fn hide_keys(text: &str) -> String {
                 if b.get(sc.i) == Some(&b':') && is_secret(&key) {
                     sc.i += 1;
                     sc.skip();
-                    let Ok(v) = sc.value() else { break };
+                    let Ok(v) = sc.value() else {
+                        stop(&mut out, at, start);
+                        return out;
+                    };
                     out.push_str(&text[at..v.start]);
                     out.push_str(&format!("\"{HIDDEN}\""));
                     at = v.end;
                 }
             }
-            b'/' if b.get(sc.i + 1) == Some(&b'/') => sc.skip(),
+            b'/' if b.get(sc.i + 1) == Some(&b'/') => {
+                let start = sc.i;
+                while sc.i < b.len() && b[sc.i] != b'\n' {
+                    sc.i += 1;
+                }
+                if mentions_secret(&text[start..sc.i]) {
+                    out.push_str(&text[at..start]);
+                    out.push_str(&format!("// {HIDDEN}"));
+                    at = sc.i;
+                }
+            }
             _ => sc.i += 1,
         }
     }
@@ -241,7 +290,7 @@ fn alias_of(pack: &str) -> String {
 
 /// A new model entry for the pack file `pack`, put after the last entry in the style of the file.
 fn add(source: &str, pack: &str, alias: Option<String>, changes: &Map<String, Value>) -> Result<Applied, String> {
-    if changes.contains_key("model") || changes.contains_key("alias") {
+    if names(changes, "model") || names(changes, "alias") {
         return Err("The model file goes in pack and the name in alias, not in changes.".into());
     }
     let (text, cfg) = parse(source)?;
@@ -266,8 +315,8 @@ fn add(source: &str, pack: &str, alias: Option<String>, changes: &Map<String, Va
     let mut entry = Map::new();
     entry.insert("alias".into(), Value::String(alias));
     entry.insert("model".into(), Value::String(pack.to_string()));
-    for (k, v) in changes.iter().filter(|(_, v)| !v.is_null()) {
-        entry.insert(k.clone(), v.clone());
+    for (k, v) in changes {
+        set(&mut entry, k, v);
     }
     let entry = Value::Object(entry);
     let out = match root.member("models") {
@@ -848,5 +897,47 @@ mod tests {
         assert_eq!(v["models"][0]["api_key"], HIDDEN);
         assert_eq!(v["server"]["port"], 1);
         assert_eq!(hide_keys(SRC), SRC);
+    }
+
+    #[test]
+    fn keys_read_by_the_engines_name_rule() {
+        assert_eq!(config_name(" --API_Key "), "api-key");
+        for key in ["vision_exe", "Host", "--api-key", " ALLOWED_HOST", "--Cors-Origin", "api_key_file"] {
+            assert_eq!(apply(SRC, &json!({"target": "server", "changes": {key: "x"}})), Err(BY_HAND.into()), "{key}");
+        }
+        // whole names: a key that only starts like one is not held back
+        assert!(apply(SRC, &json!({"target": "server", "changes": {"hostname": "x"}})).is_ok());
+        for k in ["Model", "--alias", " ALIAS"] {
+            let add = json!({"action": "add", "target": "models", "pack": "/m/n.basalt", "changes": {k: "x"}});
+            assert!(apply(SRC, &add).is_err(), "{k}");
+            assert!(apply(SRC, &json!({"target": "/m/Coder.basalt", "changes": {k: "x"}})).is_err(), "{k}");
+        }
+        // a change to a key the block has under another spelling replaces it
+        let a = ok(SRC, json!({"target": "/m/Qwen4.basalt", "changes": {"Max_Context": 1, "--KV": null}}));
+        assert_eq!(a.block, json!({"alias": "qwen4", "model": "/m/Qwen4.basalt", "max-context": 1, "idle-sleep": 60}));
+        let src = r#"{"engine": {"idle_sleep": 5}, "models": [{"alias": "a", "model": "/a", "idle-sleep": 1}]}"#;
+        let a = ok(src, json!({"target": "engine", "changes": {"idle-sleep": 9}}));
+        assert_eq!(a.block, json!({"idle_sleep": 9}));
+        assert_eq!(a.own, ["a"]);
+        let a = ok(
+            SRC,
+            json!({"action": "add", "target": "models", "pack": "/m/n.basalt", "changes": {"kv": "a", "--KV": "b"}}),
+        );
+        assert_eq!(a.block.as_object().unwrap().keys().filter(|k| config_name(k) == "kv").count(), 1);
+    }
+
+    #[test]
+    fn hide_keys_does_not_fail_open() {
+        let t = hide_keys("{\n  \"port\": 1,\n  \"api-key\": \"sk-1\",\n  \"x\": \"oops sk-2\n}\n");
+        assert!(!t.contains("sk-1") && !t.contains("sk-2") && !t.contains("oops"), "{t}");
+        assert!(t.starts_with("{\n  \"port\": 1,") && t.trim_end().ends_with(UNREADABLE), "{t}");
+        // a value cut off after the key
+        let t = hide_keys("{\"a\": 1, \"--API_KEY\": {\"x\": [\"sk-3\"");
+        assert!(!t.contains("sk-3") && t.contains(UNREADABLE), "{t}");
+        // commented-out lines are hidden too, whatever the spelling
+        let t =
+            hide_keys("{\n  // \"api-key\": \"sk-4\",\n  //--api_key=sk-5\n  // api-key-file: /k\n  \"port\": 1\n}\n");
+        assert!(!t.contains("sk-4") && !t.contains("sk-5") && t.contains("/k") && t.contains("\"port\": 1"), "{t}");
+        assert!(is_secret("--Api_Key") && !is_secret("api-key-file") && !is_secret("api-keys"));
     }
 }
