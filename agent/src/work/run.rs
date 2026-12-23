@@ -44,6 +44,13 @@ pub fn clip(s: &str, max: usize) -> String {
 #[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(2);
 
+/// Why `command` cannot run as written, said to the model before the user is asked. cmd runs the first line it is given
+/// and drops the rest without an error.
+pub fn refused(command: &str) -> Option<&'static str> {
+    (cfg!(windows) && command.contains(['\n', '\r']))
+        .then_some("cmd runs one line only: join the commands with &&, or write a script file and run that")
+}
+
 #[cfg(unix)]
 fn shell(command: &str) -> tokio::process::Command {
     let mut c = tokio::process::Command::new("sh");
@@ -259,6 +266,15 @@ mod tests {
             let r = run(d.path(), command, &LIMITS, &CancellationToken::new(), &|_| {}).await.unwrap();
             assert_eq!((r.exit, r.output.trim()), (Some(0), said), "{command}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_command_of_two_lines_runs_whole_or_not_at_all() {
+        let d = tempfile::tempdir().unwrap();
+        let two = "echo one\necho two";
+        let r = run(d.path(), two, &LIMITS, &CancellationToken::new(), &|_| {}).await.unwrap();
+        assert_eq!(r.output.contains("two"), refused(two).is_none(), "{}", r.output);
+        assert!(refused("echo one && echo two").is_none());
     }
 
     #[tokio::test]
