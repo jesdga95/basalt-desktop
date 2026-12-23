@@ -21,6 +21,13 @@ async fn one_question_with_many_tool_rounds_is_summarized_between_rounds_and_fin
     timeout(Duration::from_secs(90), long_chat(true)).await.unwrap();
 }
 
+/// The fake engine, built once for both tests: a second build puts its file in place again, and macOS kills an engine
+/// started from the one before.
+fn fake_engine() -> &'static std::path::Path {
+    static BUILT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(build_fake_engine)
+}
+
 fn build_fake_engine() -> std::path::PathBuf {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let target = std::path::Path::new(env!("CARGO_BIN_EXE_basalt-agent")).parent().unwrap().to_path_buf();
@@ -45,7 +52,7 @@ async fn long_chat(sweep: bool) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
-    let engine = tokio::process::Command::new(build_fake_engine())
+    let mut engine = tokio::process::Command::new(fake_engine())
         .args(["serve", "--config"])
         .arg(&config)
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
@@ -53,7 +60,6 @@ async fn long_chat(sweep: bool) {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let _engine = engine;
     let mut agent = tokio::process::Command::new(env!("CARGO_BIN_EXE_basalt-agent"))
         .arg("--stop-with-stdin")
         .arg("--data-dir")
@@ -68,9 +74,9 @@ async fn long_chat(sweep: bool) {
     let info: Value = serde_json::from_str(&hello).unwrap();
     let token = std::fs::read_to_string(info["token_file"].as_str().unwrap()).unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    for _ in 0..100 {
-        if client.get(format!("http://127.0.0.1:{port}/health")).send().await.is_ok() {
-            break;
+    while client.get(format!("http://127.0.0.1:{port}/health")).send().await.is_err() {
+        if let Some(status) = engine.try_wait().unwrap() {
+            panic!("the fake engine ended before it answered: {status}");
         }
         sleep(Duration::from_millis(50)).await;
     }

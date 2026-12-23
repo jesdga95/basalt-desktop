@@ -316,8 +316,19 @@ mod processes {
         let stale = orphan(&ours_bin, "serve");
         let bench = orphan(&ours_bin, "bench");
         let foreign = orphan(&other_bin, "serve");
-        std::thread::sleep(Duration::from_millis(300));
-        let child = tree(&snapshot(), stale).get(1).map(|c| c.0);
+        // each stand-in is up once it has started its own child
+        let child_of = |pid: u32| {
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let child = tree(&snapshot(), pid).get(1).map(|c| c.0);
+                if child.is_some() || Instant::now() >= end {
+                    return child;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let child = child_of(stale);
+        let others = [child_of(bench), child_of(foreign)];
 
         let lines = reap_stale(&ours);
         let down = all_gone_within(&[stale], Duration::from_secs(2)) && child.is_none_or(gone);
@@ -327,6 +338,7 @@ mod processes {
             kill_all(&tree(&now, p).iter().map(|t| t.0).collect::<Vec<_>>());
         }
         assert!(child.is_some(), "the stand-in engine had no child");
+        assert!(others.iter().all(Option::is_some), "the stand-ins that must stay had no child: {others:?}");
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("stopped"), "{lines:?}");
         assert!(down, "the stale engine or its child still runs");

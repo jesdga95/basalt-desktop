@@ -1,6 +1,7 @@
 //! Removing Basalt from this machine under /m/v1/remove. The plan says what goes and what it takes on disk; the
 //! removal stops the engine, deletes the data folder (and the models Basalt downloaded, when asked) part by part,
 //! takes the autostart away and ends the Manager. The app reads the progress from `GET /m/v1/remove`.
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,7 @@ use axum::{Json, Router};
 use basalt_common::remove::{self, Roots};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
 use crate::api::{ApiError, App};
 use crate::settings::{ModelDir, Paths};
@@ -156,6 +158,10 @@ pub struct Removal {
     status: Arc<Mutex<Status>>,
     /// The app has read a clean finish: the Manager may end.
     reported: Arc<AtomicBool>,
+    /// A removal has started: background work that writes the data folder gives up.
+    begun: CancellationToken,
+    /// Held by that work while it runs, so a removal deletes nothing before it has ended.
+    writing: tokio::sync::RwLock<()>,
     /// Running as the service: take the autostart away and end the process after a clean removal.
     pub service: bool,
 }
@@ -170,6 +176,16 @@ impl Removal {
     }
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
+    }
+    /// Run `work`, which writes the data folder, unless a removal has started; one that starts meanwhile drops it.
+    /// `work` must write only between awaits, so that nothing lands once it is dropped.
+    pub async fn unless_removing<T>(&self, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+        let _writing = self.writing.read().await;
+        tokio::select! {
+            biased;
+            _ = self.begun.cancelled() => Err("Basalt is being removed from this machine".into()),
+            r = work => r,
+        }
     }
 }
 
@@ -232,6 +248,7 @@ async fn start(State(app): S, Json(b): Json<Start>) -> Result<Json<Status>, ApiE
         }
         *st = Status { state: "running", part: "stop", ..Status::default() };
     }
+    app.removal.begun.cancel();
     app.hub.log("manager", "removing Basalt from this machine");
     tokio::spawn(run(app.clone(), b.models));
     Ok(Json(app.removal.status()))
@@ -246,8 +263,9 @@ async fn status(State(app): S) -> Json<Status> {
     Json(st)
 }
 
-/// Stop what writes into the data folder: downloads and the engine.
+/// Stop what writes into the data folder: background fetches, downloads and the engine.
 async fn stop_work(app: &App) {
+    drop(app.removal.writing.write().await);
     for id in app.downloads.running() {
         app.downloads.pause(&id);
     }
@@ -362,7 +380,7 @@ mod tests {
         fs::write(root.join("devices.json"), "[]").unwrap();
         w("models/own.basalt", 50_000);
         // the fit cache is sparse: a big file that takes almost nothing
-        fs::File::create(root.join("cache/fit/abc")).unwrap().set_len(1 << 32).unwrap();
+        crate::fit::write_sparse(&root.join("cache/fit/abc"), 1 << 32, &[]).unwrap();
         let picked = base.join("mnt-models");
         fs::create_dir_all(&picked).unwrap();
         fs::write(picked.join("theirs.basalt"), vec![1u8; 30_000]).unwrap();
@@ -494,6 +512,52 @@ mod tests {
         // the token still works for the removal, nothing else answers
         let r = c.get(format!("{url}/m/v1/settings")).bearer_auth(&device).send().await.unwrap();
         assert_eq!(r.status(), 409);
+    }
+
+    /// The community runs are fetched in the background from the moment the Manager starts.
+    #[tokio::test]
+    async fn a_removal_ends_a_running_fetch_and_nothing_it_wrote_stays() {
+        use axum::routing::get as route;
+        let sha = "a".repeat(40);
+        let files: Vec<Value> = (0..400)
+            .map(|i| json!({"path": format!("docs/community/runs/m/{i}.json"), "type": "blob", "size": 9}))
+            .collect();
+        let commit = json!({"sha": sha});
+        let server = Router::new()
+            .route("/repos/{o}/{r}/commits/{tag}", route(move || async move { Json(commit) }))
+            .route("/repos/{o}/{r}/git/trees/{sha}", route(move || async move { Json(json!({"tree": files})) }))
+            .route(
+                "/{*rest}",
+                route(|| async {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    "{}"
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, server).await.unwrap() });
+        let t = tempfile::tempdir().unwrap();
+        let (paths, _) = data(t.path());
+        let (app, _) = crate::api::tests::app_for_test(&paths.root);
+        let fetch = {
+            let (app, url) = (app.clone(), url.clone());
+            tokio::spawn(async move { crate::runs::fetch_kept(&app, &url, &url, "v1", &["m".to_string()]).await })
+        };
+        let written = paths.root.join("community-runs").join(&sha).join("m");
+        while entries(&written).is_empty() {
+            assert!(!fetch.is_finished(), "the fetch ended before it wrote a file");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let _ = start(State(app.clone()), Json(Start { models: false })).await.ok().unwrap();
+        while app.removal.status().state != "done" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(fetch.await.unwrap().is_err());
+        assert_eq!(app.removal.status().left, []);
+        assert_eq!(entries(&paths.root), [paths.default_models()]);
+        // work that comes later does not start
+        assert!(crate::runs::fetch_kept(&app, &url, &url, "v1", &["m".to_string()]).await.is_err());
+        assert_eq!(entries(&paths.root), [paths.default_models()]);
     }
 
     #[test]

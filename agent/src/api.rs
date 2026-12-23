@@ -3,6 +3,7 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
@@ -58,10 +59,19 @@ async fn guard(State(app): S, req: Request, next: Next) -> Response {
 }
 
 /// A body past a route's limit is refused by axum as plain text; the app gets the same JSON `{error}` as for any refusal.
+/// The rest of the body is read first: Windows drops a connection closed with unread data, and the answer with it.
 async fn plain_too_large(req: Request, next: Next) -> Response {
-    let r = next.run(req).await;
+    let (parts, body) = req.into_parts();
+    let body = Arc::new(tokio::sync::Mutex::new(body.into_data_stream()));
+    let read = futures_util::stream::unfold(body.clone(), |b| async move {
+        let chunk = b.lock().await.next().await;
+        chunk.map(|c| (c, b))
+    });
+    let r = next.run(Request::from_parts(parts, Body::from_stream(read))).await;
     let json = r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.contains("json"));
     if r.status() == StatusCode::PAYLOAD_TOO_LARGE && !json {
+        let mut rest = body.lock().await;
+        while let Some(Ok(_)) = rest.next().await {}
         return Bad(StatusCode::PAYLOAD_TOO_LARGE, basalt_common::attach::too_much().into()).into_response();
     }
     r

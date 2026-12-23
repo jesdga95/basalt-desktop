@@ -25,6 +25,7 @@ fn requested_pack_must_match_inventory_and_catalog_id() {
 #[cfg(windows)]
 #[test]
 fn windows_fit_stubs_are_sparse_before_writing_distant_sections() {
+    use super::stub::reusable_stub;
     use std::io::{Read, Seek, SeekFrom};
     use std::os::windows::fs::MetadataExt;
     let dir = tempfile::tempdir().unwrap();
@@ -32,7 +33,7 @@ fn windows_fit_stubs_are_sparse_before_writing_distant_sections() {
     std::fs::write(&path, [1, 2]).unwrap();
     assert!(!reusable_stub(&path, 2));
     let size = 64 * 1024 * 1024;
-    write_sparse(&path, size, &[(0, vec![1]), (size - 1, vec![2])]).unwrap();
+    write_sparse(&path, size, &[(0, &[1]), (size - 1, &[2])]).unwrap();
     let mut file = std::fs::File::open(&path).unwrap();
     assert!(reusable_stub(&path, size));
     assert!(!reusable_stub(&path, size - 1));
@@ -404,20 +405,30 @@ async fn a_plan_someone_waits_for_goes_before_the_lists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         })
     };
+    let queued = |n: usize| async move {
+        let all = async {
+            while g.waiting() < n {
+                tokio::task::yield_now().await;
+            }
+        };
+        let what = || format!("{} of {n} waiters are in the queue", g.waiting());
+        tokio::time::timeout(Duration::from_secs(10), all).await.unwrap_or_else(|_| panic!("{}", what()));
+    };
     let a = wait("list a", Urgency::Row);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(1).await;
     let b = wait("list b", Urgency::Row);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(2).await;
     let all = wait("whole catalog", Urgency::Sweep);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(3).await;
     let c = wait("list c", Urgency::Row);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(4).await;
     // a request that ends before its turn comes is skipped
     let gone = tokio::spawn(async move { g.turn(Urgency::Now).await });
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(5).await;
     gone.abort();
+    assert!(gone.await.is_err());
     let dialog = wait("dialog", Urgency::Now);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(6).await;
     assert!(order.lock().unwrap().is_empty(), "one plan at a time");
     drop(first);
     for t in [a, b, c, all, dialog] {

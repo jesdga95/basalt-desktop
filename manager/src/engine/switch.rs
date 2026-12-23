@@ -440,7 +440,7 @@ mod tests {
         fn fake_engine(paths: &Paths, tag: &str, version_ok: bool, serves: bool) {
             fake_install(paths, tag);
             versions::touch(paths, tag).unwrap();
-            let server = r#"import http.server, json, sys, time
+            let server = r#"import http.server, json, socketserver, sys, time
 seen = [0]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -462,7 +462,10 @@ class H(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     def log_message(self, *a):
         pass
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+class S(http.server.ThreadingHTTPServer):
+    # HTTPServer looks its own name up as it binds, which can take longer than the test waits
+    server_bind = socketserver.TCPServer.server_bind
+S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 "#;
             std::fs::write(paths.engines().join(tag).join("health.py"), server).unwrap();
             let script = format!(

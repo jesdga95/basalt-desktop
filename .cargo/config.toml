@@ -4,3 +4,7 @@ xtask = "run --locked --quiet --package xtask --"
 [env]
 # Linux: load fontconfig when the app runs, so the binary does not link it (gpui 0.3.0 links it by default).
 RUST_FONTCONFIG_DLOPEN = "1"
+
+# Windows: link the C runtime into every executable, so a PC without the Visual C++ runtime can run them.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -50,6 +50,12 @@ impl Gate {
         rx.await.expect("the gate sends each waiter its turn")
     }
 
+    /// How many wait, those that gave up included until their turn comes.
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        self.0.lock().unwrap().queues.iter().map(VecDeque::len).sum()
+    }
+
     fn pass(&'static self) {
         loop {
             let tx = {
