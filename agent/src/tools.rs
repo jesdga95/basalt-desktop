@@ -116,7 +116,7 @@ pub async fn exec(ctx: &Arc<Ctx>, agent: &Agent, c: &Value, turns: &Arc<Turns>, 
             }
             return Ok(match crate::salty::suggest_config(&ctx.app, &ctx.model.ep, &args).await {
                 Ok(applied) => {
-                    let text = crate::salty::suggested_text(args["target"].as_str().unwrap_or(""), &applied);
+                    let text = crate::salty::suggested_text(&args, &applied);
                     turns.edit(t, |x| x["block"] = applied.block);
                     text
                 }
