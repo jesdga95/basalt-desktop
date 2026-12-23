@@ -253,7 +253,7 @@ pub async fn stub(
     Ok(path)
 }
 
-fn reusable_stub(path: &Path, size: u64) -> bool {
+pub(super) fn reusable_stub(path: &Path, size: u64) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return false };
     #[cfg(windows)]
     {
