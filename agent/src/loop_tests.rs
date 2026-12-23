@@ -1012,6 +1012,8 @@ async fn the_coding_agent_has_write_and_edit_as_two_tools() {
     let r = rig(vec![]).await;
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
     let a = agents::work(&f, "box", false, false, &Settings::default());
+    let folder = format!("The folder is {}. ", f.path.display());
+    assert!(a.prompt.contains(&folder), "nothing that reads as part of the path follows it: {}", a.prompt);
     let names = tool_names(&a);
     assert!(names.contains(&"write".to_string()) && names.contains(&"edit".to_string()));
     let req = |n: &str| {

@@ -121,7 +121,7 @@ pub fn work(f: &Folder, machine: &str, auto: bool, vision: bool, st: &Settings) 
     let prompt = [
         vec![
             "You are a coding assistant working in a folder on the user's computer, inside Basalt Desktop.".to_string(),
-            format!("The folder is {} on {machine}. Every path you give is relative to it.", f.path.display()),
+            format!("The folder is {}. Every path you give is relative to it. The computer is named {machine}.", f.path.display()),
             "Look before you change: list, search and read the files you need. Make small, exact changes: edit for a change to a file, write for a new file or a whole new text. Run the build or tests when they exist to check your change.".into(),
             if st.subagents {
                 "Reads, searches and subagent tasks you call together run at the same time. For a wide question, hand separate parts to several subagents with task in one turn.".into()
