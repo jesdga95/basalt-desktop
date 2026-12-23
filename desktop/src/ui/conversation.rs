@@ -508,7 +508,7 @@ impl Desktop {
                                 .px(px(2.))
                                 .py(px(2.))
                                 .min_h(px(46.))
-                                .max_h(px(200.))
+                                .max_h(px(206.5))
                                 .measure("chat-input", cx)
                                 .when(blocked, |d| {
                                     d.child(label(
