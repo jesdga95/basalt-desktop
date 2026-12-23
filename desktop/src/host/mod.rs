@@ -208,6 +208,15 @@ impl Host {
                 }
                 Ok(args[0].clone())
             }
+            "discord:presence" => {
+                let path = self.profile.join("discord-presence");
+                if args[0] == true {
+                    std::fs::write(&path, [])?;
+                } else if path.try_exists()? {
+                    std::fs::remove_file(&path)?;
+                }
+                Ok(args[0].clone())
+            }
             "update:restart" => {
                 ensure!(!self.removing(), "Basalt is being removed.");
                 self.updates.request_restart()?;

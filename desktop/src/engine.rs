@@ -15,23 +15,44 @@ fn live_rates(live: &V) -> (Option<f64>, Option<f64>) {
         _ => (write, None),
     }
 }
-pub fn rates(f: &V) -> (f64, f64) {
-    let live = &f["live"];
+/// The last finished reply's rate and the last long prompt's prefill rate, without live counters.
+pub fn completed_rates(f: &V) -> (f64, f64) {
     let requests = list(&f["requests"]);
-    let (write, read) = live_rates(live);
+    (
+        number(&f["requests"][0]["decode_tok_s"]),
+        requests
+            .iter()
+            .find(|r| number(&r["prompt_ms"]) > 0. && number(&r["prompt_tokens"]) - number(&r["reused"]) >= 512.)
+            .map_or(0., prompt_rate),
+    )
+}
+pub fn rates(f: &V) -> (f64, f64) {
+    let (write, read) = live_rates(&f["live"]);
+    let (last_write, last_read) = completed_rates(f);
     let writing = write.unwrap_or_default();
     let reading = read.unwrap_or_default();
-    (
-        if writing > 0. { writing } else { number(&f["requests"][0]["decode_tok_s"]) },
-        if reading > 0. {
-            reading
+    (if writing > 0. { writing } else { last_write }, if reading > 0. { reading } else { last_read })
+}
+/// A rate or a count in the app's short form: 390, 7.68K, 1.05M. Rounding to 100K or 1.00M never keeps the fewer
+/// digits of the smaller size beside them.
+pub fn short(n: f64) -> String {
+    if n >= 999_500. {
+        format!("{:.2}M", n / 1e6)
+    } else if n >= 999.5 {
+        let k = n / 1000.;
+        let places = if k < 9.995 {
+            2
+        } else if k < 99.95 {
+            1
         } else {
-            requests
-                .iter()
-                .find(|r| number(&r["prompt_ms"]) > 0. && number(&r["prompt_tokens"]) - number(&r["reused"]) >= 512.)
-                .map_or(0., prompt_rate)
-        },
-    )
+            0
+        };
+        format!("{:.*}K", places, k)
+    } else if n < 9.95 && n.fract() != 0. {
+        format!("{n:.1}")
+    } else {
+        n.round().to_string()
+    }
 }
 /// One sample per second per engine. Missing counters stay absent instead of
 /// looking like drops to zero. Time continues to advance while the plot is paused.
@@ -355,6 +376,15 @@ mod tests {
         assert_eq!(prompt_rate(&f["requests"][0]), 2400.);
         f["live"] = json!({"state":"reading","prefill_tok_s_mean":1000,"tok_s":12});
         assert_eq!(rates(&f), (12., 1000.));
+    }
+    #[test]
+    fn short_rates_never_carry_a_smaller_size_across_the_hundred() {
+        assert_eq!((short(9.94), short(9.95), short(10.)), ("9.9".into(), "10".into(), "10".into()));
+        assert_eq!((short(999.), short(999.4)), ("999".into(), "999".into()));
+        assert_eq!((short(999.5), short(1000.)), ("1.00K".into(), "1.00K".into()));
+        assert_eq!((short(9999.5), short(99_949.)), ("10.0K".into(), "99.9K".into()));
+        assert_eq!((short(99_950.), short(99_999.)), ("100K".into(), "100K".into()));
+        assert_eq!((short(999_499.), short(999_500.)), ("999K".into(), "1.00M".into()));
     }
     #[test]
     fn charts_record_idle_zeroes_without_replaying_finished_requests() {

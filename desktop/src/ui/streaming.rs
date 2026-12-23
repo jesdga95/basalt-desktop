@@ -120,7 +120,11 @@ impl Desktop {
         let sample =
             packet["event"] == "stream:message" && matches!(event["type"].as_str(), Some("state" | "hardware"));
         let shown = if sample { model_list::live_view(&self.s) } else { None };
+        let presence = !patch && !(packet["event"] == "stream:message" && event["type"] == "log");
         self.s.receive(packet);
+        if presence {
+            self.sync_presence();
+        }
         if shown.is_some() && self.s.outbox.is_empty() && shown == model_list::live_view(&self.s) {
             return;
         }

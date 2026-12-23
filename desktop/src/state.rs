@@ -98,6 +98,8 @@ pub struct State {
     /// Updates keep running when the user selects another machine.
     pub(crate) manager_updates: HashMap<String, V>,
     pub manual_updates: bool,
+    /// The user's Discord profile shows what the app is doing (desktop/src/discord.rs).
+    pub discord_presence: bool,
     /// The app should end after removal or handing off a verified update.
     pub quit: bool,
     pub editor: crate::model_settings::Editor,

@@ -1,25 +1,6 @@
 use super::*;
-use basalt_desktop::engine::{experts_held, rates, tiers};
+use basalt_desktop::engine::{experts_held, rates, short, tiers};
 use chrono::{Local, TimeZone};
-
-fn short(n: f64) -> String {
-    if n >= 1e6 {
-        format!("{:.2}M", n / 1e6)
-    } else if n >= 1000. {
-        let places = if n < 1e4 {
-            2
-        } else if n < 1e5 {
-            1
-        } else {
-            0
-        };
-        format!("{:.*}K", places, n / 1000.)
-    } else if n < 10. && n.fract() != 0. {
-        format!("{n:.1}")
-    } else {
-        n.round().to_string()
-    }
-}
 struct Stat {
     title: &'static str,
     value: String,

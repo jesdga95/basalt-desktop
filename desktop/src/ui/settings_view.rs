@@ -89,9 +89,12 @@ impl Desktop {
     pub fn settings(&self, width: f32, cx: &Cx) -> Div {
         match self.s.tab() {
             ServerTab::Api => self.share_section(cx),
-            ServerTab::About => {
-                col().gap(px(30.)).child(self.version_card(cx)).child(support(cx)).child(self.uninstall_entry(cx))
-            }
+            ServerTab::About => col()
+                .gap(px(30.))
+                .child(self.version_card(cx))
+                .when(basalt_desktop::discord::available(), |d| d.child(discord_card(cx, self.s.discord_presence)))
+                .child(support(cx))
+                .child(self.uninstall_entry(cx)),
             _ => self.server_details(width, cx),
         }
     }
@@ -573,6 +576,25 @@ fn facts(s: &State) -> Div {
         body = body.child(fact("Key", key));
     }
     body.children(list(&m["problems"]).iter().map(|v| label(text(v).to_owned(), 14., RED)))
+}
+/// The Discord presence switch: what Basalt is doing, on the user's own Discord profile. Only shown when a
+/// Discord application id is configured.
+fn discord_card(cx: &Cx, on: bool) -> Div {
+    let line = row()
+        .w_full()
+        .flex_none()
+        .gap(px(12.))
+        .px(px(20.))
+        .py(px(14.))
+        .measure("discord-presence", cx)
+        .child(pages::line_text("Profile status", "Show what Basalt is doing on your Discord profile"));
+    let card = pages::card().child(action(
+        cx,
+        "discord-presence",
+        line.child(toggle_switch(on, false)),
+        State::toggle_presence,
+    ));
+    col().flex_none().child(pages::section_title("Discord").mb(px(10.))).child(card)
 }
 fn support(cx: &Cx) -> Div {
     let choices = [

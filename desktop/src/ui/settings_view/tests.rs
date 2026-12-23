@@ -170,7 +170,14 @@ fn about_opens_remove_basalt_and_storage_does_not_list_it(cx: &mut TestAppContex
     win.run_until_parked();
     let remove = win.debug_bounds("uninstall-entry").unwrap();
     let support = win.debug_bounds("settings-support").unwrap();
-    assert!(win.debug_bounds("version-card").unwrap().bottom() <= support.top());
+    if basalt_desktop::discord::available() {
+        let discord = win.debug_bounds("discord-presence").unwrap();
+        assert!(win.debug_bounds("version-card").unwrap().bottom() <= discord.top());
+        assert!(discord.bottom() <= support.top());
+    } else {
+        assert!(win.debug_bounds("discord-presence").is_none());
+        assert!(win.debug_bounds("version-card").unwrap().bottom() <= support.top());
+    }
     assert!(support.bottom() <= remove.top());
     click(win, "uninstall-open");
     win.update(|_, app| {

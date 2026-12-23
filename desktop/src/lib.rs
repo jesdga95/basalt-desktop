@@ -8,6 +8,7 @@ pub mod checks;
 pub mod composer;
 pub mod context_usage;
 pub mod demo;
+pub mod discord;
 pub mod downloads;
 pub mod engine;
 pub mod entry;

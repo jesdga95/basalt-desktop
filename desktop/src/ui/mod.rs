@@ -52,6 +52,7 @@ pub(crate) struct Desktop {
     #[cfg(target_os = "macos")]
     preview: preview::Slot,
     host: Option<basalt_desktop::host::Session>,
+    presence: Option<basalt_desktop::discord::Presence>,
     pub(crate) s: State,
     source: Entity<Input>,
     file_image: file_image::Slot,
@@ -146,6 +147,7 @@ impl Desktop {
         })
         .detach();
         ui.s.manual_updates = profile.join("manual-updates").exists();
+        ui.s.discord_presence = profile.join("discord-presence").exists();
         ui.s.watch_updates();
         let rx = host.events.clone();
         ui.host = Some(host);
@@ -163,6 +165,7 @@ impl Desktop {
             ui.s.error = e;
         }
         ui.s.begin();
+        ui.sync_presence();
         ui.sync(window, cx);
         ui
     }
@@ -381,6 +384,7 @@ impl Desktop {
             model_heights: Default::default(),
             git_heights: Default::default(),
             host: None,
+            presence: None,
             s: State::default(),
             inputs,
             transcripts: Default::default(),
@@ -400,6 +404,25 @@ impl Desktop {
             art: artwork(ImageFormat::Png, include_bytes!("../../assets/contours.png")),
             logo: artwork(ImageFormat::Png, include_bytes!("../../assets/brand/mark-128.png")),
         }
+    }
+    /// What Discord shows follows the state as it arrives; the thread sends only what Discord does not already
+    /// have. Off, or without an application to show under, nothing is started and a running presence clears itself.
+    pub(crate) fn sync_presence(&mut self) {
+        if !self.s.discord_presence || !basalt_desktop::discord::available() {
+            self.presence = None;
+            return;
+        }
+        let presence = self.presence.get_or_insert_with(basalt_desktop::discord::Presence::start);
+        if !self.s.connected {
+            presence.show(basalt_desktop::discord::activity("", &V::Null, &V::Null, &V::Null));
+            return;
+        }
+        let model = self.s.model();
+        // The name the Engine page gives the pack: the alias' model in its own words, the id only before the packs
+        // are known.
+        let file = if list(&self.s.frame["models"]).is_empty() { text(&self.s.frame["engine"]["model"]) } else { "" };
+        let name = if model.is_empty() { String::new() } else { engine_view::display_name(&self.s, model, file) };
+        presence.show(basalt_desktop::discord::activity(&name, &self.s.server, &self.s.frame, &self.s.hardware));
     }
     pub(crate) fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
         #[cfg(any(test, debug_assertions))]
