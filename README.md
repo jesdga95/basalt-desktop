@@ -30,7 +30,7 @@ computer or on a GPU box elsewhere.
 
 Ways to reach a machine:
 
-- **This PC:** the app starts its bundled Manager here and pairs with it (Windows and Linux with an NVIDIA GPU).
+- **This PC:** the app starts its bundled Manager here and pairs with it (Windows and Linux with an NVIDIA Blackwell GPU).
 - **LAN:** set `"lan": true` in the box's `manager.json` (in the Manager's data folder) and restart it. It then also
   listens on its private addresses and announces itself over mDNS with its name, address and cards, so the connect screen lists it. Run
   `basalt-manager pair` on the box and type the code it prints. The code goes through SPAKE2, and the certificate is
@@ -38,6 +38,14 @@ Ways to reach a machine:
 - **SSH:** the app installs the Manager with your own ssh, pairs inside the session, and tunnels the connection. The
   app embeds the Manager binaries and checks the selected build against its SHA-256 digest before upload.
   It verifies the uploaded file on the machine before installation.
+
+## Requirements
+
+- **The app:** macOS on Apple silicon, Windows 10 or later on x64, or Linux on x86_64 (Ubuntu 24.04, or a distribution as
+  recent). There are no builds for Intel Macs, Windows on Arm or Linux on Arm. The app needs no GPU of its own.
+- **The computer that runs the models:** Linux or Windows on x64, with an NVIDIA Blackwell GPU (RTX 50 series or a
+  workstation or data center Blackwell card) and an NVIDIA driver of the R580 branch or newer. It can be the same
+  computer as the app, or another one that the app reaches over SSH or the network.
 
 ## Install
 
@@ -98,4 +106,5 @@ binaries, integration tests and build tooling share a single Cargo workspace.
 - [Building and releasing](docs/building.md)
 - [Contributing](CONTRIBUTING.md)
 
-MIT licensed.
+Basalt is a free, open source hobby project under the MIT license. Issues and pull requests are welcome; I get to them
+when I can.

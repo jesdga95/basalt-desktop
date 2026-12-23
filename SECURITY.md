@@ -6,8 +6,8 @@ Please report vulnerabilities privately through GitHub: open the repository's **
 **Report a vulnerability** and describe what you found, how to reproduce it and which version it affects.
 Please do not open a public issue or pull request for a vulnerability.
 
-I read every report and answer as soon as I can. Once a fix is released I credit the reporter in the release notes,
-unless you prefer to stay unnamed.
+Basalt is a hobby project that I work on in my spare time. I read reports when I find the time and cannot promise a
+response time or a date for a fix. If you like, I will credit you in the release notes when a fix is released.
 
 ## What counts
 
