@@ -332,7 +332,8 @@ fn composer_stays_docked_when_growing_and_when_a_reply_starts(cx: &mut TestAppCo
     win.simulate_click(field.center(), Default::default());
     win.simulate_input("cannot send before picking a folder");
     win.update(|_, app| assert_eq!(view.read(app).s.field("message"), ""));
-    for (lines, height) in [(1, 46.), (4, 94.), (14, 200.), (1, 46.)] {
+    // nine rows at most, and the last of them whole
+    for (lines, height) in [(1, 46.), (4, 94.), (9, 206.5), (14, 206.5), (1, 46.)] {
         win.update(|w, app| {
             view.update(app, |ui, cx| {
                 ui.s.chat.folder = json!({"name":"project","path":"/work/project"});

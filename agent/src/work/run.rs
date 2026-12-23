@@ -44,6 +44,29 @@ pub fn clip(s: &str, max: usize) -> String {
 #[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(2);
 
+/// Why `command` cannot run as written, said to the model before the user is asked. cmd runs the first line it is given
+/// and drops the rest without an error.
+pub fn refused(command: &str) -> Option<&'static str> {
+    (cfg!(windows) && command.contains(['\n', '\r']))
+        .then_some("cmd runs one line only: join the commands with &&, or write a script file and run that")
+}
+
+#[cfg(unix)]
+fn shell(command: &str) -> tokio::process::Command {
+    let mut c = tokio::process::Command::new("sh");
+    c.args(["-c", command]);
+    c
+}
+
+/// cmd reads the rest of its line as the command. `arg` would put a backslash before each quote in it, which cmd does
+/// not undo; with /S it takes off the outer quotes and leaves the command as it was written.
+#[cfg(windows)]
+fn shell(command: &str) -> tokio::process::Command {
+    let mut c = tokio::process::Command::new("cmd");
+    c.raw_arg(format!("/S /C \"{command}\""));
+    c
+}
+
 /// Run `command` in `dir` with the user's shell. Output, stdout and stderr as they come, goes to `out` piece by piece
 /// while the command runs, so a screen can follow it; the result keeps it whole (clipped). The command ends at the
 /// time limit (when it has one) or when `cancel` fires (the user pressed stop): its whole process tree is ended, and the result says
@@ -69,15 +92,7 @@ pub async fn run(
     if cancel.is_cancelled() {
         return Ok(ran(STOPPED.into(), None, false, true));
     }
-    let mut cmd = if cfg!(windows) {
-        let mut c = tokio::process::Command::new("cmd");
-        c.args(["/C", command]);
-        c
-    } else {
-        let mut c = tokio::process::Command::new("sh");
-        c.args(["-c", command]);
-        c
-    };
+    let mut cmd = shell(command);
     cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     // its own process group, so the whole tree can be signalled at once
     #[cfg(unix)]
@@ -231,6 +246,35 @@ mod tests {
         .unwrap();
         assert!(r.timed_out && r.exit.is_none() && !r.stopped);
         assert!(r.output.contains("stopped after 0 s"));
+    }
+
+    #[tokio::test]
+    async fn quotes_in_a_command_reach_the_shell_as_written() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("a folder")).unwrap();
+        std::fs::write(d.path().join("a folder/here.txt"), "x").unwrap();
+        let cases = if cfg!(windows) {
+            [
+                (r#"dir /b "a folder""#, "here.txt"),
+                (r#"powershell -NoProfile -Command "$x = 2 + 3; Write-Output $x""#, "5"),
+                (r#""%ComSpec%" /C echo "a b""#, r#""a b""#),
+            ]
+        } else {
+            [(r#"ls "a folder""#, "here.txt"), (r#"sh -c "echo \$((2 + 3))""#, "5"), (r#"echo '"a b"'"#, r#""a b""#)]
+        };
+        for (command, said) in cases {
+            let r = run(d.path(), command, &LIMITS, &CancellationToken::new(), &|_| {}).await.unwrap();
+            assert_eq!((r.exit, r.output.trim()), (Some(0), said), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_of_two_lines_runs_whole_or_not_at_all() {
+        let d = tempfile::tempdir().unwrap();
+        let two = "echo one\necho two";
+        let r = run(d.path(), two, &LIMITS, &CancellationToken::new(), &|_| {}).await.unwrap();
+        assert_eq!(r.output.contains("two"), refused(two).is_none(), "{}", r.output);
+        assert!(refused("echo one && echo two").is_none());
     }
 
     #[tokio::test]

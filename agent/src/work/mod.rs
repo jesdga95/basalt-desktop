@@ -199,6 +199,9 @@ impl Work {
             }
             "run" => {
                 let command = need("command")?.trim().to_string();
+                if let Some(why) = run::refused(&command) {
+                    return Err(why.into());
+                }
                 if auto || allowed(&f.allow, &command) {
                     return Ok(Answer::Done(json!(run::run(&f.path, &command, limits, cancel, out).await?)));
                 }
