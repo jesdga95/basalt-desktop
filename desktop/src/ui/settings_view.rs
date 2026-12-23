@@ -616,7 +616,7 @@ fn support(cx: &Cx) -> Div {
                 .on_click(|_, _, cx| cx.open_url("https://github.com/jesdga95/basalt/blob/main/docs/community.md")),
         )
         .child(label("from your hardware helps too.", 13., DIM).line_height(px(20.15)));
-    let about = "Basalt is free. Sponsorship pays for the tokens behind its development and for time on more hardware to test on.";
+    let about = "Basalt is free and open source. If you like it, you can leave a tip. It helps with tokens and hardware to test on.";
     col().flex_none().child(pages::section_title("Support Basalt").mb(px(10.))).child(
         col()
             .measure("settings-support", cx)
