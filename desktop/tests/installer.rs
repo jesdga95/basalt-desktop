@@ -18,8 +18,8 @@ case "$*" in
 *uname*) echo 'Linux x86_64';;
 *mkdir*) echo '/fixture/bin';;
 *sha256sum*) if [ -x /usr/bin/sha256sum ]; then /usr/bin/sha256sum "$FIXTURE/upload"; else /usr/bin/shasum -a 256 "$FIXTURE/upload"; fi;;
-*"pair --direct"*) echo '{"name":"fixture","port":7443,"token":"fixture-secret","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}';;
-*check-port*) if [ -n "$BASALT_TEST_BUSY" ]; then echo "A Basalt Manager is already running here." >&2; exit 1; fi;;
+*"pair --direct"*) echo "$*" >> "$FIXTURE/pairs"; echo '{"name":"fixture","port":7443,"token":"fixture-secret","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}';;
+*check-port*) if [ -n "$BASALT_TEST_BUSY" ]; then echo BASALT_RUNNING_HERE; fi;;
 *chmod*|*systemctl*|*loginctl*) exit 0;;
 *) exit 9;;
 esac
@@ -57,8 +57,11 @@ if [ -n "$BASALT_TEST_BAD_UPLOAD" ]; then echo damaged >>"$FIXTURE/upload"; fi
     assert!(run.env("BASALT_TEST_BAD_UPLOAD", "1").status().unwrap().success());
     assert_eq!(saved, fs::read_to_string(dir.path().join("paired-machines.json")).unwrap());
     run.env_remove("BASALT_TEST_BAD_UPLOAD");
+    // A Manager already runs here (the app's local one): nothing is installed, the upload itself pairs with it
     assert!(run.env("BASALT_TEST_BUSY", "1").status().unwrap().success());
-    assert_eq!(saved, fs::read_to_string(dir.path().join("paired-machines.json")).unwrap());
+    let pairs = fs::read_to_string(dir.path().join("pairs")).unwrap();
+    let last = pairs.lines().last().unwrap();
+    assert!(last.contains("/install-") && !last.contains("/basalt-manager pair"), "{pairs}");
     run.env_remove("BASALT_TEST_BUSY");
     // A complete install is kept: nothing is uploaded, the service is started and the machine pairs.
     fs::remove_file(dir.path().join("upload")).unwrap();
@@ -76,7 +79,7 @@ fn installer_child() {
     let target = if dns { "demo@adsa" } else { "fixture" };
     host.requests.send_blocking(json!({"id":1,"channel":"pair:ssh","args":[target,[],7]})).unwrap();
     let mut complete = vec![];
-    let mut outputs = vec![];
+    let mut outputs: Vec<String> = vec![];
     loop {
         let event = host.events.recv_blocking().unwrap();
         assert!(!event.to_string().contains("fixture-secret"));
@@ -87,9 +90,10 @@ fn installer_child() {
                 return;
             }
             if std::env::var_os("BASALT_TEST_BUSY").is_some() {
-                assert_eq!(event["reply"]["ok"], false);
-                assert!(text(&event["reply"]["error"]).contains("already running"));
-                assert_eq!(complete.last().unwrap(), "Upload the Manager");
+                assert_eq!(event["reply"]["ok"], true, "{event}");
+                assert_eq!(complete.len(), 9);
+                assert!(outputs[4].contains("already running"), "{outputs:?}");
+                assert!(outputs[5..8].iter().all(|o| o.contains("already running")), "{outputs:?}");
                 return;
             }
             if std::env::var_os("BASALT_TEST_BAD_UPLOAD").is_some() {

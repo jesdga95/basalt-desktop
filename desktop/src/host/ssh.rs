@@ -29,6 +29,9 @@ const WINDOWS: [&str; 8] = [
     "Start the task",
     "Pair",
 ];
+/// What the check of a staged Manager prints when one already listens here, and what the step then reports.
+const RUNNING_MARK: &str = "BASALT_RUNNING_HERE";
+const RUNNING: &str = "A Basalt Manager is already running here; pairing with it";
 const DIR: &str = ".local/share/basalt-manager/bin";
 const SERVICE: &str = r#"cat > ~/.config/systemd/user/basalt-manager.service <<'EOF'
 [Unit]
@@ -218,12 +221,19 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
     let sha = crate::bundle::find("manager", &target)?.sha;
     report(FIND, true, "", &[]).await?;
     let mut dir = String::new();
+    // a Manager already listens on this computer (the app's own local one): the upload pairs with it, nothing is installed
+    let mut running = false;
     let suffix = if win { "exe" } else { "new" };
     let staged = format!("install-{:032x}.{suffix}", rand::random::<u128>());
     for &step in &plan[2..] {
         let mut warn = false;
         report(step, false, "", &[]).await?;
         let output = match step {
+            "Install the Manager" | "Start the service" | "Start the task" | "Keep it running after logout"
+                if running =>
+            {
+                RUNNING.into()
+            }
             "Start the service" if existing.is_some() => {
                 t.run(&format!("{USER_SYSTEMD}; systemctl --user start basalt-manager.service"), false).await?
             }
@@ -268,12 +278,15 @@ pub async fn install(host: &Host, a: &V) -> Result<V> {
                 if win {
                     let check = r#"$p = Join-Path $env:LOCALAPPDATA 'Basalt\Manager\@STAGED@'
 & $p check-port
-if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $p; exit 1 }"#;
-                    t.run(&check.replace("@STAGED@", &staged), true).await?;
+if ($LASTEXITCODE -eq 3) { 'BASALT_RUNNING_HERE' } elseif ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $p; exit 1 }"#;
+                    running = t.run(&check.replace("@STAGED@", &staged), true).await?.contains(RUNNING_MARK);
                 } else {
-                    t.run(&format!("cd ~/{DIR} && chmod 700 {staged} && (./{staged} check-port || {{ rm -f {staged}; exit 1; }})"),false).await?;
+                    let check = format!(
+                        "cd ~/{DIR} && chmod 700 {staged} && (./{staged} check-port; rc=$?; if [ $rc -eq 3 ]; then echo {RUNNING_MARK}; elif [ $rc -ne 0 ]; then rm -f {staged}; exit 1; fi)"
+                    );
+                    running = t.run(&check, false).await?.contains(RUNNING_MARK);
                 }
-                "checksum matches".into()
+                if running { RUNNING.into() } else { "checksum matches".into() }
             }
             "Install the Manager" if win => t.run(&INSTALL_WINDOWS.replace("@STAGED@", &staged), true).await?,
             "Install the Manager" => t.run(&linux_install(&staged), false).await?,
@@ -289,15 +302,30 @@ if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $p; exit 1 }"#;
             "Pair" => {
                 let script = if win {
                     format!(
-                        r#"& (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\basalt-manager.exe') pair --direct --name '{}'"#,
+                        r#"& (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\{}') pair --direct --name '{}'"#,
+                        if running { &staged } else { "basalt-manager.exe" },
                         host.name.replace('\'', "''")
                     )
                 } else {
-                    format!("~/{DIR}/basalt-manager pair --direct --name {}", quote(&host.name))
+                    format!(
+                        "~/{DIR}/{} pair --direct --name {}",
+                        if running { &staged } else { "basalt-manager" },
+                        quote(&host.name)
+                    )
                 };
                 for attempt in 0..10 {
                     match t.run(&script, win).await.and_then(|v| pair_reply(v.as_bytes())) {
                         Ok(mut m) => {
+                            if running {
+                                let rm = if win {
+                                    format!(
+                                        r"Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'Basalt\Manager\{staged}')"
+                                    )
+                                } else {
+                                    format!("rm -f ~/{DIR}/{staged}")
+                                };
+                                let _ = t.run(&rm, win).await;
+                            }
                             m["kind"] = json!("ssh");
                             m["host"] = json!(t.name.rsplit('@').next());
                             m["sshTarget"] = a[0].clone();

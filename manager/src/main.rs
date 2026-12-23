@@ -107,7 +107,11 @@ fn main() {
     });
     if let Err(e) = result {
         eprintln!("basalt-manager: error: {e}");
-        std::process::exit(if e == upgrade::BUSY { upgrade::BUSY_EXIT } else { 1 });
+        std::process::exit(match e.as_str() {
+            upgrade::BUSY => upgrade::BUSY_EXIT,
+            RUNNING_HERE => RUNNING_EXIT,
+            _ => 1,
+        });
     }
 }
 
@@ -143,6 +147,12 @@ fn local_client(paths: &settings::Paths) -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The answer when this computer's Manager already listens: `check-port` and `serve` then exit with [`RUNNING_EXIT`], so
+/// the installer can pair with that Manager instead of installing a second one.
+const RUNNING_HERE: &str =
+    "A Basalt Manager is already running here. Pair with a code or stop the local Manager first.";
+const RUNNING_EXIT: i32 = 3;
+
 async fn running_here(paths: &settings::Paths, port: u16) -> bool {
     let Ok(http) = local_client(paths) else { return false };
     let url = format!("https://localhost:{port}/m/v1/hello");
@@ -157,10 +167,7 @@ async fn listen(paths: &settings::Paths, addrs: &[SocketAddr]) -> Result<Vec<std
             Ok(listener) => listeners.push(listener),
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
                 if addr.ip().is_loopback() && running_here(paths, addr.port()).await {
-                    return Err(
-                        "A Basalt Manager is already running here. Pair with a code or stop the local Manager first."
-                            .into(),
-                    );
+                    return Err(RUNNING_HERE.into());
                 }
                 return Err(format!(
                     "{addr} is already in use. Stop the service using this port before starting Basalt Manager."

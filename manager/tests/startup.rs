@@ -49,7 +49,7 @@ async fn second_manager_cannot_break_pairing() {
     for action in ["check-port", "serve"] {
         let out = manager().arg(action).output().await.unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success());
+        assert_eq!(out.status.code(), Some(3), "{err}");
         assert!(err.contains("A Basalt Manager is already running here") && !err.contains("listening on"), "{err}");
         assert!(owner == token());
     }
