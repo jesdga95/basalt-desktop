@@ -239,26 +239,30 @@ pub const CONFIG_TOOL: &str = "suggest_config";
 
 impl Agent {
     /// Salty for one question, given the pack files of the config's model entries: the suggest_config tool, whose
-    /// `target` can only be one of them, `engine` or `server` (the engine's tool grammar holds the call to the schema).
+    /// `target` can only be one of them, `engine`, `server` or `models` (to add a model; the engine's tool grammar
+    /// holds the call to the schema).
     pub fn with_config(mut self, files: &[String]) -> Agent {
-        let blocks = basalt_common::entry_edit::BLOCKS.iter().map(|b| b.to_string());
-        let targets: Vec<String> = files.iter().cloned().chain(blocks).collect();
+        use basalt_common::entry_edit::{BLOCKS, MODELS};
+        let targets: Vec<String> =
+            files.iter().cloned().chain(BLOCKS.iter().chain([&MODELS]).map(|b| b.to_string())).collect();
         self.tools.push(tool(
             CONFIG_TOOL,
-            "Suggest a change to one block of the config file: a model entry, named by its pack file, or the top-level engine block (settings for every model whose entry does not set its own) or server block (host, port and the rest of the server's own options). A block the config lacks is created. The user sees the block as it would read in a config card below your answer and saves it with Save to config; nothing is written before. Give the keys to set in changes, where null removes a key; alias renames a model entry and is only for one.",
+            "Suggest a change to the config file: one block of it, or an added, removed or moved model entry. A block is a model entry, named by its pack file, or the top-level engine block (settings for every model whose entry does not set its own) or server block (the server's own options). A block the config lacks is created. The user sees the result as a card below your answer and saves it with Save to config; nothing is written before. To change a block give the keys to set in changes, where null removes a key; alias renames a model entry and is only for one. To add a model entry: action \"add\", target \"models\", pack the model's file (a pack on disk that live_state lists, or a path the user gave), and optionally alias and changes. To remove an entry: action \"remove\" and target its pack file. To move an entry to another pack, keeping its settings: action \"move\", target its pack file, pack the new file. api-key, host, allowed-host, cors-origin and vision-exe are not set this way: the user sets them by hand in the Config editor.",
             json!({
-                "target": {"type": "string", "enum": targets, "description": "The block to change: a model entry's pack file as the config names it, \"engine\" for every model, or \"server\""},
+                "target": {"type": "string", "enum": targets, "description": "The block to change: a model entry's pack file as the config names it, \"engine\" for every model, \"server\", or \"models\" to add a model"},
+                "action": {"type": "string", "enum": ["add", "remove", "move"], "description": "Leave out to change the block; add, remove or move are for model entries"},
+                "pack": {"type": "string", "description": "For add, the new model's pack file; for move, the pack file the entry moves to"},
                 "alias": {"type": "string", "description": "A model entry's new alias; leave out to keep it, and always for engine and server"},
                 "changes": {"type": "object", "additionalProperties": true, "description": "Config keys to set in the block, such as {\"max-context\": 1048576}; a null value removes a key"},
             }),
             &["target"],
         ));
         let entries = if files.is_empty() {
-            "The config names no model yet, so only the engine and server blocks can change; a pack on disk is added from Models (Use this model)."
+            "The config names no model yet: add one from a pack on disk that live_state lists, or a path the user gave."
         } else {
-            "A pack on disk that the config does not name is added from Models (Use this model)."
+            "Add a model from a pack on disk that live_state lists as not in the config, or from a path the user gave; never invent a path."
         };
-        let rule = format!("Suggest config changes only with {CONFIG_TOOL}, one call per block, never as a JSON code block. A setting for every model goes in the engine block, unless the user wants it on one model only: then that model's entry. An entry's own value wins over the engine block. Server options go in the server block. Use only keys you saw in the docs or in the server's config file and command line, which live_state shows. {entries}");
+        let rule = format!("Suggest config changes only with {CONFIG_TOOL}, one call per block or per added, removed or moved entry, never as a JSON code block. A setting for every model goes in the engine block, unless the user wants it on one model only: then that model's entry. An entry's own value wins over the engine block. Server options go in the server block. Use only keys you saw in the docs or in the server's config file and command line, which live_state shows. {entries} The API key, host, allowed hosts, CORS origins and the vision executable are set by the user by hand in the Config editor, never by you.");
         self.prompt = format!("{}\n\n{rule}", self.prompt);
         self
     }

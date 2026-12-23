@@ -29,6 +29,7 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
             let asked = b["messages"].to_string();
             let summary = asked.contains("You compress the start of a long conversation")
                 || asked.contains("write a summary of this conversation so far");
+            let room = b["max_tokens"].as_u64().unwrap_or(0);
             g.1.push(b);
             if summary && asked.contains("FAIL-SUMMARY") {
                 return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "out of memory"})))
@@ -40,6 +41,12 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
                     json!({"choices": [{"message": {"content": "Goal: cut off"}, "finish_reason": "length"}]}),
                 )
                 .into_response();
+            }
+            // a model that always thinks spends a small limit on its reasoning and has no answer left
+            if asked.contains("ALWAYS-THINKS") {
+                let (text, why) = if room < 200 { ("", "length") } else { ("Thought title", "stop") };
+                return Json(json!({"choices": [{"message": {"content": text, "reasoning_content": "Let me think about it"}, "finish_reason": why}]}))
+                    .into_response();
             }
             let text = match (summary, asked.contains("EMPTY-SUMMARY")) {
                 (true, true) => "",
@@ -500,11 +507,11 @@ fn the_config_tool_targets_only_the_configured_packs_and_the_two_blocks() {
     let p = &t["function"]["parameters"];
     assert_eq!(
         p["properties"]["target"],
-        json!({"type": "string", "enum": ["/m/a.basalt", "/m/b.basalt", "engine", "server"], "description": p["properties"]["target"]["description"]})
+        json!({"type": "string", "enum": ["/m/a.basalt", "/m/b.basalt", "engine", "server", "models"], "description": p["properties"]["target"]["description"]})
     );
     let mut keys: Vec<&String> = p["properties"].as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["alias", "changes", "target"]);
+    assert_eq!(keys, ["action", "alias", "changes", "pack", "target"]);
     assert!(p.get("additionalProperties").is_none(), "declared properties keep the call closed");
     assert_eq!(p["required"], json!(["target"]));
     assert_eq!(p["properties"]["changes"]["type"], "object");
@@ -512,8 +519,10 @@ fn the_config_tool_targets_only_the_configured_packs_and_the_two_blocks() {
     assert!(d.contains("engine block (settings for every model") && d.contains("below your answer"), "{d}");
     let none = agents::salty().with_config(&[]);
     let t = none.tools.iter().find(|t| t["function"]["name"] == agents::CONFIG_TOOL).unwrap();
-    assert_eq!(t["function"]["parameters"]["properties"]["target"]["enum"], json!(["engine", "server"]));
-    assert!(none.prompt.contains("only the engine and server blocks can change"), "{}", none.prompt);
+    assert_eq!(t["function"]["parameters"]["properties"]["target"]["enum"], json!(["engine", "server", "models"]));
+    assert!(none.prompt.contains("The config names no model yet: add one from a pack on disk"), "{}", none.prompt);
+    assert!(!none.prompt.contains("from Models"), "{}", none.prompt);
+    assert!(a.prompt.contains("set by the user by hand in the Config editor"), "{}", a.prompt);
 }
 
 /// Each target from the live config in one round: a rename of an entry, a key removed from an entry, idle-sleep for
@@ -528,7 +537,7 @@ async fn suggest_config_answers_each_target_block_and_writes_nothing() {
             ("s2", "suggest_config", r#"{"target": "/m/Qwen4-35B-A3B.basalt", "changes": {"gpu": null}}"#),
             ("s3", "suggest_config", r#"{"target": "engine", "changes": {"idle-sleep": 300}}"#),
             ("s4", "suggest_config", r#"{"target": "engine", "changes": {"gpu": "1"}}"#),
-            ("s5", "suggest_config", r#"{"target": "server", "changes": {"port": 8090, "host": null}}"#),
+            ("s5", "suggest_config", r#"{"target": "server", "changes": {"port": 8090}}"#),
             ("s6", "suggest_config", r#"{"target": "/m/Other.basalt", "alias": "x"}"#),
             ("s7", "suggest_config", r#"{"target": "engine", "alias": "x", "changes": {"kv": "int8"}}"#),
         ]),
@@ -540,7 +549,7 @@ async fn suggest_config_answers_each_target_block_and_writes_nothing() {
     let tool = sent[0]["tools"].as_array().unwrap().iter().find(|t| t["function"]["name"] == "suggest_config").unwrap();
     assert_eq!(
         tool["function"]["parameters"]["properties"]["target"]["enum"],
-        json!(["/m/Qwen4-35B-A3B.basalt", "/m/Coder-30B.basalt", "engine", "server"])
+        json!(["/m/Qwen4-35B-A3B.basalt", "/m/Coder-30B.basalt", "engine", "server", "models"])
     );
     assert!(sent[0]["messages"][0]["content"].as_str().unwrap().contains("only with suggest_config"));
     let t = r.turns.snapshot();
@@ -561,7 +570,7 @@ async fn suggest_config_answers_each_target_block_and_writes_nothing() {
     assert!(!out(4).contains("keep theirs"), "{}", out(4));
     assert_eq!(t[5]["block"], json!({"gpu": "1"}));
     assert!(out(5).contains("so they keep theirs: qwen4."), "{}", out(5));
-    assert_eq!(t[6]["block"], json!({"port": 8090}));
+    assert_eq!(t[6]["block"], json!({"host": "127.0.0.1", "port": 8090}));
     assert!(out(6).contains("The server block would read:"), "{}", out(6));
     assert!(t[7]["block"].is_null() && t[8]["block"].is_null());
     assert_eq!(out(7), "Error: suggest_config failed: The config has no model with the file “/m/Other.basalt”.");
@@ -1181,4 +1190,48 @@ async fn length_never_turns_into_a_silent_success_or_a_partial_action() {
     assert_eq!(turns.len(), 2);
     assert!(turns[1]["tool_calls"].is_null());
     assert!(turns[1]["error"].is_string());
+}
+
+/// A model that cannot turn thinking off spends a small token limit on its reasoning: the title comes from the
+/// answer, given room for both.
+#[tokio::test]
+async fn a_model_that_always_thinks_still_gets_a_title() {
+    let (ep, script) = fake_model(vec![]).await;
+    let clients = crate::model::Clients::default();
+    let turns = vec![
+        json!({"role": "user", "content": "ALWAYS-THINKS what is a kv cache"}),
+        json!({"role": "assistant", "content": "It stores keys and values."}),
+    ];
+    let t = crate::title::short_title(&clients, &ep, "m", &turns).await;
+    assert_eq!(t.as_deref(), Some("Thought title"));
+    assert!(script.lock().unwrap().1[0]["max_tokens"].as_u64().unwrap() >= 200);
+}
+
+/// Adding, removing and moving model entries and the keys left to the user, each through the tool the model calls:
+/// the answer names the card and the entry, and what the user keeps by hand is declined with where to set it.
+#[tokio::test]
+async fn suggest_config_adds_removes_and_moves_entries_and_declines_the_keys_set_by_hand() {
+    let r = rig(vec![
+        &call_reply(&[
+            ("a1", "suggest_config", r#"{"action": "add", "target": "models", "pack": "/m/New-One.basalt", "changes": {"max-context": 8192}}"#),
+            ("a2", "suggest_config", r#"{"action": "remove", "target": "/m/Coder-30B.basalt"}"#),
+            ("a3", "suggest_config", r#"{"action": "move", "target": "/m/Coder-30B.basalt", "pack": "/m/Coder-31B.basalt"}"#),
+            ("a4", "suggest_config", r#"{"target": "server", "changes": {"host": "0.0.0.0"}}"#),
+            ("a5", "suggest_config", r#"{"action": "remove", "target": "/m/Gone.basalt"}"#),
+        ]),
+        &text_reply("Done."),
+    ])
+    .await;
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agents::salty()), true).await, Outcome::Done);
+    let t = r.turns.snapshot();
+    let out = |i: usize| t[i]["content"].as_str().unwrap().to_string();
+    assert_eq!(t[2]["block"], json!({"alias": "new-one", "model": "/m/New-One.basalt", "max-context": 8192}));
+    assert!(out(2).contains("The new model entry would read:"), "{}", out(2));
+    assert_eq!(t[3]["block"], json!({"remove": {"alias": "coder", "model": "/m/Coder-30B.basalt"}}));
+    assert!(out(3).contains("The entry for Coder-30B.basalt would be removed; it reads:"), "{}", out(3));
+    assert_eq!(t[4]["block"], json!({"alias": "coder", "model": "/m/Coder-31B.basalt"}));
+    assert!(out(4).contains("moved to its new pack"), "{}", out(4));
+    assert_eq!(out(5), format!("Error: suggest_config failed: {}", basalt_common::entry_edit::BY_HAND));
+    assert!(t[5]["block"].is_null());
+    assert!(out(6).starts_with("Error: suggest_config failed: The config has no model with the file"), "{}", out(6));
 }

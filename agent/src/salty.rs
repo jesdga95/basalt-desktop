@@ -252,7 +252,8 @@ fn model_lines(src: &Sources, l: &mut Vec<String>) {
                     Value::Null => "cards: engine default".to_string(),
                     g => format!("cards: {}", txt_any(g)),
                 };
-                let extra: Vec<String> = e
+                let shown = basalt_common::entry_edit::hide_secrets(e);
+                let extra: Vec<String> = shown
                     .as_object()
                     .into_iter()
                     .flatten()
@@ -509,19 +510,39 @@ pub fn live_state(snap: &str, src: &Sources) -> String {
             format!(
                 "Config file{}, as written:\n{}",
                 if p.is_empty() { String::new() } else { format!(" {p}") },
-                c["text"].as_str().unwrap_or("").trim_end()
+                basalt_common::entry_edit::hide_keys(c["text"].as_str().unwrap_or("")).trim_end()
             )
         }
         Err(e) => format!("Config file: could not be read ({e})"),
     };
     let cli = match &src.server {
         Ok(s) => match s["command"].as_array() {
-            Some(a) => format!("Command line: {}", a.iter().map(|w| word(&txt_any(w))).collect::<Vec<_>>().join(" ")),
+            Some(a) => format!("Command line: {}", hide_argv(a).iter().map(|w| word(w)).collect::<Vec<_>>().join(" ")),
             None => "Command line: none, the engine is not running.".to_string(),
         },
         Err(e) => format!("Command line: could not be read ({e})"),
     };
     [snap.to_string(), c, cli].join("\n\n")
+}
+
+/// The command line's words without an API key's value, given as `--api-key KEY` or `--api-key=KEY`.
+fn hide_argv(argv: &[Value]) -> Vec<String> {
+    let words: Vec<String> = argv.iter().map(txt_any).collect();
+    let mut out = Vec::new();
+    let mut hide = false;
+    for w in words {
+        if std::mem::take(&mut hide) {
+            out.push(basalt_common::entry_edit::HIDDEN.to_string());
+        } else if w == "--api-key" {
+            hide = true;
+            out.push(w);
+        } else if w.starts_with("--api-key=") {
+            out.push(format!("--api-key={}", basalt_common::entry_edit::HIDDEN));
+        } else {
+            out.push(w);
+        }
+    }
+    out
 }
 
 fn txt_any(v: &Value) -> String {
@@ -558,11 +579,18 @@ pub async fn suggest_config(app: &App, ep: &Endpoint, a: &Value) -> Result<basal
 
 /// What suggest_config tells the model: the card is on screen, nothing is saved yet, and for an engine change the
 /// entries that keep their own value.
-pub fn suggested_text(target: &str, a: &basalt_common::entry_edit::Applied) -> String {
+pub fn suggested_text(args: &Value, a: &basalt_common::entry_edit::Applied) -> String {
+    let target = args["target"].as_str().unwrap_or("");
     let what = basalt_common::entry_edit::what(target);
+    let (lead, block) = match args["action"].as_str() {
+        Some("add") => ("The new model entry would read".to_string(), a.block.clone()),
+        Some("remove") => (format!("The {what} would be removed; it reads"), a.block["remove"].clone()),
+        Some("move") => (format!("The {what} would read, moved to its new pack"), a.block.clone()),
+        _ => (format!("The {what} would read"), a.block.clone()),
+    };
+    let block = basalt_common::entry_edit::hide_secrets(&block);
     let mut out = format!(
-        "Shown to the user as a config card below your answer (refer to it as the card below); nothing is written until they press Save to config. The {what} would read:\n{:#}",
-        a.block
+        "Shown to the user as a config card below your answer (refer to it as the card below); nothing is written until they press Save to config. {lead}:\n{block:#}"
     );
     if !a.own.is_empty() {
         out.push_str(&format!(
@@ -600,6 +628,27 @@ pub async fn exec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An API key's value reaches the model by none of live_state's parts: not the config text, not an entry's keys, not
+    /// the command line.
+    #[test]
+    fn live_state_leaves_out_api_key_values() {
+        let src = Sources {
+            frame: Value::Null,
+            hardware: Err("x".into()),
+            config: Ok(
+                json!({"path": "/d/c.json", "text": "{\"server\": {\"api-key\": \"sk-SECRET1\", \"port\": 1}, \"models\": [{\"alias\": \"a\", \"model\": \"/a.basalt\", \"api-key\": \"sk-SECRET2\"}]}"}),
+            ),
+            models: Ok(json!({"local": []})),
+            server: Ok(
+                json!({"command": ["/e/basalt", "serve", "--api-key", "sk-SECRET3", "--api-key=sk-SECRET4", "--api-key-file", "/d/engine.key"]}),
+            ),
+        };
+        let s = live_state(&snapshot(&src, "", "t"), &src);
+        assert!(!s.contains("SECRET"), "{s}");
+        assert!(s.contains("\"port\": 1") && s.contains("--api-key-file /d/engine.key"), "{s}");
+        assert!(s.contains("--api-key (hidden) --api-key=(hidden)"), "{s}");
+    }
 
     #[test]
     fn the_snapshot_reads_the_state_frame() {

@@ -391,6 +391,27 @@ mod tests {
         assert!(apply_edit(shared, &json!({"target":"/three","alias":"c"})).is_err());
     }
     #[test]
+    fn config_tool_adds_removes_and_moves_entries_through_the_same_review() {
+        let src = json!({"models":[{"alias":"coder","model":"/m/c.basalt"},{"alias":"qwen4","model":"/m/q.basalt","kv":"fp8"}]}).to_string();
+        let review = |edit: Value| {
+            let mut s = State::default();
+            s.config = json!({"text": src});
+            s.review(&Suggestion::Edit(edit));
+            assert_eq!(s.modal.as_deref(), Some("config-review"));
+            assert!(!s.outbox.iter().any(|r| r["args"][0] == "PUT"));
+            parse(s.field("config")).unwrap()["models"].clone()
+        };
+        let added = review(json!({"action":"add","target":"models","pack":"/m/n.basalt","alias":"n"}));
+        assert_eq!(added[2], json!({"alias":"n","model":"/m/n.basalt"}));
+        assert_eq!(added.as_array().unwrap().len(), 3);
+        assert_eq!(
+            review(json!({"action":"remove","target":"/m/c.basalt"})),
+            json!([{"alias":"qwen4","model":"/m/q.basalt","kv":"fp8"}])
+        );
+        let moved = review(json!({"action":"move","target":"/m/q.basalt","pack":"/m/q2.basalt"}));
+        assert_eq!(moved[1], json!({"alias":"qwen4","model":"/m/q2.basalt","kv":"fp8"}));
+    }
+    #[test]
     fn earlier_reply_blocks_still_read_as_entries_by_alias() {
         let block = "{\"alias\": \"Qwen4-35B-A3B\", \"max-context\": 1048576, \"kv\": \"int8\"}";
         let Some(Suggestion::Entry(entry)) = suggestion(block) else { panic!() };
