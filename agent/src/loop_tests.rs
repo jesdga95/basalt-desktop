@@ -688,9 +688,19 @@ async fn a_question_with_big_pictures_is_accepted_and_one_with_too_much_is_refus
         panic!("the reply did not end")
     };
 
-    // the token is checked before the body is read
-    let r = c.post(format!("{base}{send}")).json(&json!({"text": "x".repeat(70 << 20)})).send().await.unwrap();
-    assert_eq!(r.status(), 401);
+    // the token is checked before the body is read: the refusal comes while none of it has been sent
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await.unwrap();
+        let head = format!(
+            "POST {send} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            70 << 20
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        let mut status = [0; 12];
+        tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut status)).await.unwrap().unwrap();
+        assert_eq!(&status, b"HTTP/1.1 401");
+    }
 
     // a 6 MB picture, over axum's 2 MiB default and under the app's 10 MB, is taken and reaches the engine whole
     let one = image(6 << 20);
