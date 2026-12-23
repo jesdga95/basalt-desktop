@@ -889,20 +889,9 @@ pub(crate) async fn speeds(app: &App) -> Arc<Vec<crate::runs::Speed>> {
                 slugs.push(id);
             }
         }
-        let repo = app.settings.read().unwrap().engine_repo.clone();
-        let root = app.paths.root.join("community-runs");
         match newest {
             Some(tag) => {
-                match crate::runs::fetch(
-                    &app.http,
-                    crate::runs::GITHUB_API,
-                    crate::runs::GITHUB_RAW,
-                    &repo,
-                    &tag,
-                    &root,
-                    &slugs,
-                )
-                .await
+                match crate::runs::fetch_kept(app, crate::runs::GITHUB_API, crate::runs::GITHUB_RAW, &tag, &slugs).await
                 {
                     Ok(dir) => runs = crate::runs::read_dir(&dir),
                     Err(e) => app.hub.log("manager", &format!("community runs: {e}")),

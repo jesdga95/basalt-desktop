@@ -10,6 +10,8 @@ use futures_util::{stream, StreamExt};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::api::App;
+
 pub const GITHUB_API: &str = "https://api.github.com";
 pub const GITHUB_RAW: &str = "https://raw.githubusercontent.com";
 const MAX_RUN_FILE: u64 = 64 << 10;
@@ -181,6 +183,13 @@ pub async fn fetch(
     std::fs::write(dir.join(".done"), "").map_err(|e| e.to_string())?;
     std::fs::write(&pin, &sha).map_err(|e| e.to_string())?;
     Ok(dir)
+}
+
+/// `fetch` from the engine's repository into this Manager's data folder, given up when Basalt is removed.
+pub async fn fetch_kept(app: &App, api: &str, raw: &str, tag: &str, slugs: &[String]) -> Result<PathBuf, String> {
+    let repo = app.settings.read().unwrap().engine_repo.clone();
+    let root = app.paths.root.join("community-runs");
+    app.removal.unless_removing(fetch(&app.http, api, raw, &repo, tag, &root, slugs)).await
 }
 
 /// (slug, file name) of every run file of the wanted models in a git tree listing, plain names only.

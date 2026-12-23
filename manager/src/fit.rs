@@ -287,7 +287,8 @@ async fn pack_of(
             .ok_or(format!("{repo} has no pack"))?,
     };
     let url = format!("https://huggingface.co/{repo}/resolve/{}/{}", remote.revision, remote.file);
-    let path = stub(&app.http, &url, remote, &app.paths.fit_cache(), urgency).await?;
+    let cache = app.paths.fit_cache();
+    let path = app.removal.unless_removing(stub(&app.http, &url, remote, &cache, urgency)).await?;
     let file = basalt_common::packs::local_name(&remote.file).unwrap_or(&remote.file).to_string();
     Ok(Pack { path, from: "stub", file, bytes: remote.size })
 }
