@@ -405,20 +405,30 @@ async fn a_plan_someone_waits_for_goes_before_the_lists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         })
     };
+    let queued = |n: usize| async move {
+        let all = async {
+            while g.waiting() < n {
+                tokio::task::yield_now().await;
+            }
+        };
+        let what = || format!("{} of {n} waiters are in the queue", g.waiting());
+        tokio::time::timeout(Duration::from_secs(10), all).await.unwrap_or_else(|_| panic!("{}", what()));
+    };
     let a = wait("list a", Urgency::Row);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(1).await;
     let b = wait("list b", Urgency::Row);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(2).await;
     let all = wait("whole catalog", Urgency::Sweep);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(3).await;
     let c = wait("list c", Urgency::Row);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(4).await;
     // a request that ends before its turn comes is skipped
     let gone = tokio::spawn(async move { g.turn(Urgency::Now).await });
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(5).await;
     gone.abort();
+    assert!(gone.await.is_err());
     let dialog = wait("dialog", Urgency::Now);
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    queued(6).await;
     assert!(order.lock().unwrap().is_empty(), "one plan at a time");
     drop(first);
     for t in [a, b, c, all, dialog] {
