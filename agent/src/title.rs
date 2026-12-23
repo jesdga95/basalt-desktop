@@ -1,4 +1,4 @@
-//! A chat's short title, written by the loaded model after its first reply, with thinking off.
+//! A chat's short title, written by the loaded model after its first reply, with thinking off where the model allows it.
 use serde_json::{json, Value};
 
 use crate::model::{request, Clients, Endpoint};
@@ -80,6 +80,10 @@ fn body(content: &str) -> String {
     }
 }
 
+/// Tokens a title may take. A model that can turn thinking off answers in a few; one that cannot (Mistral 5) spends
+/// them on its reasoning first, and the title is read only from the answer after it.
+const TITLE_ROOM: u32 = 512;
+
 /// A 3 to 6 word title for a conversation, from its first question and reply; None when the model gives none.
 pub async fn short_title(clients: &Clients, ep: &Endpoint, model: &str, turns: &[Value]) -> Option<String> {
     let q = turns.iter().find(|t| t["role"] == "user")?["content"].as_str()?;
@@ -88,7 +92,7 @@ pub async fn short_title(clients: &Clients, ep: &Endpoint, model: &str, turns: &
         .as_str()?;
     let cut = |s: &str| s.chars().take(1200).collect::<String>();
     let b = json!({
-        "model": model, "max_tokens": 24, "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": false},
+        "model": model, "max_tokens": TITLE_ROOM, "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": false},
         "messages": [
             {"role": "system", "content": "Write a title of 3 to 6 words for this conversation. Answer with the title alone."},
             {"role": "user", "content": format!("Question: {}\n\nReply: {}", cut(q), cut(&body(a)))},

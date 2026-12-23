@@ -29,6 +29,7 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
             let asked = b["messages"].to_string();
             let summary = asked.contains("You compress the start of a long conversation")
                 || asked.contains("write a summary of this conversation so far");
+            let room = b["max_tokens"].as_u64().unwrap_or(0);
             g.1.push(b);
             if summary && asked.contains("FAIL-SUMMARY") {
                 return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "out of memory"})))
@@ -40,6 +41,12 @@ async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
                     json!({"choices": [{"message": {"content": "Goal: cut off"}, "finish_reason": "length"}]}),
                 )
                 .into_response();
+            }
+            // a model that always thinks spends a small limit on its reasoning and has no answer left
+            if asked.contains("ALWAYS-THINKS") {
+                let (text, why) = if room < 200 { ("", "length") } else { ("Thought title", "stop") };
+                return Json(json!({"choices": [{"message": {"content": text, "reasoning_content": "Let me think about it"}, "finish_reason": why}]}))
+                    .into_response();
             }
             let text = match (summary, asked.contains("EMPTY-SUMMARY")) {
                 (true, true) => "",
@@ -1181,4 +1188,19 @@ async fn length_never_turns_into_a_silent_success_or_a_partial_action() {
     assert_eq!(turns.len(), 2);
     assert!(turns[1]["tool_calls"].is_null());
     assert!(turns[1]["error"].is_string());
+}
+
+/// A model that cannot turn thinking off spends a small token limit on its reasoning: the title comes from the
+/// answer, given room for both.
+#[tokio::test]
+async fn a_model_that_always_thinks_still_gets_a_title() {
+    let (ep, script) = fake_model(vec![]).await;
+    let clients = crate::model::Clients::default();
+    let turns = vec![
+        json!({"role": "user", "content": "ALWAYS-THINKS what is a kv cache"}),
+        json!({"role": "assistant", "content": "It stores keys and values."}),
+    ];
+    let t = crate::title::short_title(&clients, &ep, "m", &turns).await;
+    assert_eq!(t.as_deref(), Some("Thought title"));
+    assert!(script.lock().unwrap().1[0]["max_tokens"].as_u64().unwrap() >= 200);
 }
