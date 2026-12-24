@@ -6,11 +6,20 @@ version=$(cargo metadata --format-version 1 --locked --no-deps | python3 -c 'imp
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/app" target/release-assets
-case "$(uname -s)-$(uname -m)" in
+# An Intel Mac builds the arm64 app when BASALT_APP_TARGET=aarch64-apple-darwin (see docs/building.md).
+platform="$(uname -s)-$(uname -m)"
+case "${BASALT_APP_TARGET:-}" in
+    "") ;;
+    aarch64-apple-darwin) test "$(uname -s)" = Darwin || { echo 'BASALT_APP_TARGET needs a Mac.' >&2; exit 1; }; platform=Darwin-arm64 ;;
+    *) echo "Unsupported BASALT_APP_TARGET ${BASALT_APP_TARGET}." >&2; exit 1 ;;
+esac
+case "$platform" in
     Darwin-arm64)
         channel=macos-arm64
         # Velopack adds UpdateMac and sq.version. Ad-hoc sign the complete bundle after insertion.
         args=(-p target/desktop/Basalt.app -e Basalt --signAppIdentity=-)
+        # An Intel host must be told the runtime of the app it packs.
+        if [ "$(uname -m)" != arm64 ]; then args+=(-r osx-arm64); fi
         ;;
     Linux-x86_64)
         channel=linux-x64
@@ -33,6 +42,9 @@ case "$channel" in
         ditto -xk "$work/vpk/"*-Portable.zip "$work/check"
         codesign --verify --deep --strict "$work/check/Basalt.app"
         test -x "$work/check/Basalt.app/Contents/MacOS/UpdateMac"
+        # The app must be arm64, and the updater must run on arm64 (arm64 or universal).
+        test "$(lipo -archs "$work/check/Basalt.app/Contents/MacOS/Basalt")" = arm64
+        lipo -archs "$work/check/Basalt.app/Contents/MacOS/UpdateMac" | grep -qw arm64
         hdiutil create -quiet -ov -format UDZO -volname Basalt -srcfolder "$work/check/Basalt.app" \
             "target/release-assets/Basalt-$channel.dmg"
         ;;

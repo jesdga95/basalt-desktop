@@ -34,6 +34,24 @@ fn host() -> Result<String> {
     Ok(format!("{}-{arch}", env::consts::OS))
 }
 
+/// The Mac app built for another processor than this host's: `BASALT_APP_TARGET=aarch64-apple-darwin` on an Intel Mac.
+/// Unset, every build is for the host, exactly as before.
+const CROSS_MAC: &str = "aarch64-apple-darwin";
+
+fn app_target() -> Result<Option<&'static str>> {
+    match env::var("BASALT_APP_TARGET").ok().as_deref() {
+        None | Some("") => Ok(None),
+        // An Apple silicon host builds that target natively, which is the same as not setting it.
+        Some(CROSS_MAC) if env::consts::OS == "macos" => Ok((env::consts::ARCH != "aarch64").then_some(CROSS_MAC)),
+        Some(other) => bail!("BASALT_APP_TARGET={other} is not supported here; only {CROSS_MAC}, on a Mac"),
+    }
+}
+
+/// The platform of the app being built: the host's, or the one `BASALT_APP_TARGET` names.
+fn app_platform() -> Result<String> {
+    Ok(if app_target()?.is_some() { "macos-arm64".into() } else { host()? })
+}
+
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }

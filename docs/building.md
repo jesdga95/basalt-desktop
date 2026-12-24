@@ -85,6 +85,9 @@ stages and builds the debug desktop. `cargo xtask run` also launches it.
 With `BASALT_FRAME_TIMES` set, a debug desktop prints once a second how many frames it drew, the UI thread's work per
 frame and the time between frames; `CARGO_PROFILE_DEV_OPT_LEVEL=2` builds one fast enough for the times to mean something.
 The executable is in `target/debug/` with a `Basalt.app` bundle on macOS.
+An Intel Mac builds the arm64 app with `BASALT_APP_TARGET=aarch64-apple-darwin` (CI does); `dist` checks that the app is arm64
+but cannot launch it. CI only builds and runs the normal tests. `scripts/test-manager-update.sh`, `test-linux-update.sh`
+and `test-macos-update.sh` and `cargo xtask verify --launch` are run by hand before a release, the Mac ones on Apple silicon.
 
 Staging records which sources each Manager was built from (`desktop/bundle/sources.json`). `build`, `run` and `dist`
 refuse a Manager this host builds when the sources changed since, and report the other platforms' stale ones as

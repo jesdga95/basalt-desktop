@@ -141,6 +141,7 @@ pub fn stage(target: &Path, root: &Path) -> Result<()> {
     let jobs = jobs()?;
     require_tools(&jobs)?;
     let platform = host()?;
+    let app = app_target()?;
     let mac = env::consts::OS == "macos";
     // Mac Managers come from the per-architecture builds and the Linux x64 one is always the static build, so the
     // host build supplies a Manager only on other hosts.
@@ -155,6 +156,11 @@ pub fn stage(target: &Path, root: &Path) -> Result<()> {
         &target.join("release").join(format!("basalt-agent{EXE}")),
         &root.join(&platform).join(format!("basalt-agent{EXE}")),
     )?;
+    // An app for the other Mac processor embeds that processor's Agent too.
+    if let Some(triple) = app {
+        run(cargo("build").args(["--release", "-p", "basalt-agent", "--target", triple]))?;
+        install(&target.join(triple).join("release/basalt-agent"), &root.join("macos-arm64/basalt-agent"))?;
+    }
     let mut built = Vec::new();
     if host_manager {
         let name = format!("basalt-manager{EXE}");
