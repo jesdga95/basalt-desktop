@@ -113,6 +113,6 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: app-windows-latest
-          path: target/release-assets/
+          path: target/dist/
           retention-days: 14
           if-no-files-found: error
