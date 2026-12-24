@@ -147,7 +147,7 @@ before distributing a build.
 
 When enabling automated builds, enable both **ci** and **release** in the repository's
 Actions tab. Use **ci → Run workflow** on `main` to verify the builds without creating a tag.
-CI also runs for pull requests and pushes to `main`.
+CI also runs for pushes to `main`. Pull requests start no build: run `scripts/check.sh` before opening one.
 
 The helper jobs upload `bin-ubuntu-latest`, `bin-windows-latest` and `bin-macos-latest`.
 The Mac artifact contains both Apple Silicon and Intel helpers. Each desktop job runs
