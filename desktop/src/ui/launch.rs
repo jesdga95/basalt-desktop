@@ -52,6 +52,11 @@ pub(crate) fn launch(
     gpui_platform::application().with_assets(Icons).run(move |cx: &mut App| {
         input::bindings(cx);
         select::bindings(cx);
+        #[cfg(target_os = "macos")]
+        {
+            menus::install(cx);
+            cx.set_menus(menus::bar());
+        }
         cx.set_cursor_hide_mode(CursorHideMode::Never);
         // Colour-fringed (subpixel) text is the default on Windows and Linux; Basalt is drawn in greyscale everywhere.
         cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
