@@ -180,6 +180,67 @@ fn compose(view: &Entity<super::Desktop>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn clicking_the_chat_surface_focuses_the_composer(cx: &mut TestAppContext) {
+    use gpui::{Focusable, MouseButton, point, px};
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.folder = json!({"path":"/work/demo","name":"demo"});
+            ui.s.chat.turns =
+                vec![json!({"role":"user","content":"hello"}), json!({"role":"assistant","content":"hi there"})];
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|w, app| assert!(!view.read(app).inputs["message"].read(app).focus_handle(app).is_focused(w)));
+    // A press on the transcript, released where it landed, focuses the composer.
+    let position = cx.debug_bounds("chat-stack").unwrap().origin + point(px(20.), px(20.));
+    cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    cx.update(|w, app| assert!(view.read(app).inputs["message"].read(app).focus_handle(app).is_focused(w)));
+    // A press that travels is a selection: it leaves the focus where it was.
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.focus = None;
+            ui.sync(w, cx)
+        })
+    });
+    cx.update(|w, app| w.blur(app));
+    cx.run_until_parked();
+    let start = cx.debug_bounds("chat-stack").unwrap().origin + point(px(20.), px(20.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(start + point(px(120.), px(0.)), Some(MouseButton::Left), Default::default());
+    cx.simulate_mouse_up(start + point(px(120.), px(0.)), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    cx.update(|w, app| assert!(!view.read(app).inputs["message"].read(app).focus_handle(app).is_focused(w)));
+}
+
+#[gpui::test]
+fn clicking_a_turn_button_does_not_focus_the_composer(cx: &mut TestAppContext) {
+    use gpui::{Focusable, MouseButton, point, px};
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.folder = json!({"path":"/work/demo","name":"demo"});
+            ui.s.chat.turns =
+                vec![json!({"role":"user","content":"hello"}), json!({"role":"assistant","content":"hi there"})];
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|w, app| assert!(!view.read(app).inputs["message"].read(app).focus_handle(app).is_focused(w)));
+    // The action row on the last turn sits inside the transcript; pressing its
+    // first button does its own work, it does not move the cursor into the
+    // composer.
+    let position = cx.debug_bounds("chat-last-actions").unwrap().origin + point(px(14.), px(16.));
+    cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    cx.update(|w, app| assert!(!view.read(app).inputs["message"].read(app).focus_handle(app).is_focused(w)));
+}
+
+#[gpui::test]
 fn a_file_dropped_right_after_typing_is_attached(cx: &mut TestAppContext) {
     use gpui::{ExternalPaths, FileDropEvent};
     let (view, cx) = window(cx, Page::Chat);

@@ -69,6 +69,9 @@ pub(crate) struct Desktop {
     git_heights: [rows::Heights; 3],
     focus: FocusHandle,
     focused_modal: Option<String>,
+    /// Where a press on a chat surface landed, by pane; a release that stays
+    /// put focuses that pane's composer, one that travelled selects text.
+    chat_press: [Option<Point<Pixels>>; 2],
     sidebar_keys: sidebar::Keys,
     pub(crate) transcripts: [ScrollHandle; 2],
     engine_log: ScrollHandle,
@@ -393,6 +396,7 @@ impl Desktop {
             settings_clock: None,
             focus,
             focused_modal: None,
+            chat_press: [None, None],
             sidebar_keys: sidebar::Keys::new(cx),
             started: Instant::now(),
             notifications: Default::default(),
@@ -668,10 +672,15 @@ fn action(cx: &Cx, id: impl Into<ElementId>, d: Div, a: impl Fn(&mut State) + 's
     } else {
         d
     };
-    d.id(id).cursor_pointer().on_click(cx.listener(move |ui, _, w, cx| {
-        a(&mut ui.s);
-        ui.sync(w, cx)
-    }))
+    // A press on a button is not a press on the surface behind it: the chat
+    // transcript focuses its composer on a press there, and a button's click
+    // must not bubble up to that handler.
+    d.id(id).cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(
+        move |ui, _, w, cx| {
+            a(&mut ui.s);
+            ui.sync(w, cx)
+        },
+    ))
 }
 const BG: u32 = 0x0e1114;
 const FG: u32 = 0xe9ecee;
