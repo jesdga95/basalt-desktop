@@ -8,6 +8,7 @@ const SKIP: &[&str] = &[".git", "node_modules", "target", "__pycache__", ".venv"
 const READ_MAX_LINES: usize = 2000;
 const FILE_MAX_BYTES: u64 = 2 << 20;
 const SEARCH_MAX_HITS: usize = 200;
+const BOM: &str = "\u{feff}";
 
 /// `rel` inside `root`, refusing absolute paths, `..` and links that lead outside. `rel` need not exist yet.
 pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -234,17 +235,38 @@ fn missing(path: &Path, rel: &str) -> String {
     format!("{rel} does not exist.{beside} To create a file, use write.")
 }
 
-/// The 1-based line each match of `old` starts on, at most ten.
-fn lines_of(text: &str, old: &str) -> Vec<usize> {
-    text.match_indices(old).take(10).map(|(i, _)| text[..i].matches('\n').count() + 1).collect()
+/// Where `old` is in `text`, as byte ranges. The model is shown lines without their endings, so CRLF and LF count as
+/// the same.
+fn places(text: &str, old: &str) -> Vec<std::ops::Range<usize>> {
+    let flat = text.replace("\r\n", "\n");
+    // where in `flat` a line ending lost its CR
+    let cuts: Vec<usize> = text.match_indices("\r\n").enumerate().map(|(n, (at, _))| at - n).collect();
+    let real = |at: usize| at + cuts.partition_point(|cut| *cut < at);
+    let old = old.replace("\r\n", "\n");
+    flat.match_indices(&old).map(|(at, _)| real(at)..real(at + old.len())).collect()
+}
+
+/// `new` with CRLF endings when the first line of `like` has one, else as it is.
+fn endings_like(new: &str, like: &str) -> String {
+    match like.split_once('\n') {
+        Some((line, _)) if line.ends_with('\r') => new.replace("\r\n", "\n").replace('\n', "\r\n"),
+        _ => new.to_string(),
+    }
 }
 
 /// Plan a change to `rel_path`. With `old` (which must occur exactly once), replace it by `new`; with none, write
-/// `new` as the whole file: a new one, or all of an existing one (the diff shows every line that changes).
+/// `new` as the whole file: a new one, or all of an existing one (the diff shows every line that changes). A file that
+/// is there keeps its line endings and its byte order mark.
 pub fn plan_edit(root: &Path, rel_path: &str, old: Option<&str>, new: &str) -> Result<Edit, String> {
     let path = resolve(root, rel_path)?;
     let (before, after) = match old {
-        None => (if path.exists() { Some(text_of(&path, rel_path)?) } else { None }, new.to_string()),
+        None if path.exists() => {
+            let text = text_of(&path, rel_path)?;
+            let mark = if text.starts_with(BOM) && !new.starts_with(BOM) { BOM } else { "" };
+            let after = format!("{mark}{}", endings_like(new, &text));
+            (Some(text), after)
+        }
+        None => (None, new.to_string()),
         Some(old) => {
             if !path.exists() {
                 return Err(missing(&path, rel_path));
@@ -258,17 +280,25 @@ pub fn plan_edit(root: &Path, rel_path: &str, old: Option<&str>, new: &str) -> R
                 ));
             }
             let text = text_of(&path, rel_path)?;
-            match text.matches(old).count() {
-                1 => (Some(text.clone()), text.replacen(old, new, 1)),
-                0 => {
+            let found = places(&text, old);
+            match found.as_slice() {
+                [at] => {
+                    let was = &text[at.clone()];
+                    let new = endings_like(new, if was.contains('\n') { was } else { &text });
+                    let after = format!("{}{new}{}", &text[..at.start], &text[at.end..]);
+                    (Some(text), after)
+                }
+                [] => {
                     return Err(format!(
                         "old is not in {rel_path}: read the file and copy the text exactly, whitespace included"
-                    ))
+                    ));
                 }
-                n => {
-                    let at = lines_of(&text, old).iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+                many => {
+                    let line = |at: &std::ops::Range<usize>| (text[..at.start].matches('\n').count() + 1).to_string();
+                    let at = many.iter().take(10).map(line).collect::<Vec<_>>().join(", ");
                     return Err(format!(
-                        "old appears {n} times in {rel_path}, at lines {at}: include more of the surrounding lines so it matches once"
+                        "old appears {} times in {rel_path}, at lines {at}: include more of the surrounding lines so it matches once",
+                        many.len()
                     ));
                 }
             }
@@ -463,5 +493,38 @@ mod tests {
         assert!(whole.diff.contains("-x\n+y"));
         apply_edit(&whole).unwrap();
         assert_eq!(std::fs::read_to_string(d.path().join("src/new.ts")).unwrap(), "y\n");
+    }
+
+    #[test]
+    fn a_file_with_windows_line_endings_is_edited_in_place_and_keeps_them() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("hours.ini");
+        let bytes = || std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, "\u{feff}name=Caf\u{e9}\r\nopen=08:00\r\nclose=17:00\r\nopen=08:00\r\n").unwrap();
+        // the text as `read` shows it, over two lines
+        let e =
+            plan_edit(d.path(), "hours.ini", Some("open=08:00\nclose=17:00"), "open=09:00\nlunch=12:00\nclose=14:00")
+                .unwrap();
+        assert_eq!((e.added, e.removed), (3, 2));
+        apply_edit(&e).unwrap();
+        assert_eq!(bytes(), "\u{feff}name=Caf\u{e9}\r\nopen=09:00\r\nlunch=12:00\r\nclose=14:00\r\nopen=08:00\r\n");
+        // one line that becomes two, and a match that starts and ends on a line ending
+        apply_edit(&plan_edit(d.path(), "hours.ini", Some("lunch=12:00"), "lunch=12:00\ntea=16:00").unwrap()).unwrap();
+        apply_edit(&plan_edit(d.path(), "hours.ini", Some("\ntea=16:00\n"), "\n").unwrap()).unwrap();
+        assert_eq!(bytes(), "\u{feff}name=Caf\u{e9}\r\nopen=09:00\r\nlunch=12:00\r\nclose=14:00\r\nopen=08:00\r\n");
+        let many = plan_edit(d.path(), "hours.ini", Some("\nopen="), "x").unwrap_err();
+        assert!(many.contains("2 times") && many.contains("lines 1, 4"), "{many}");
+        // the whole file written again
+        apply_edit(&plan_edit(d.path(), "hours.ini", None, "name=x\nopen=10:00\n").unwrap()).unwrap();
+        assert_eq!(bytes(), "\u{feff}name=x\r\nopen=10:00\r\n");
+    }
+
+    #[test]
+    fn an_edit_leaves_the_other_lines_of_a_mixed_file_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("mixed.txt");
+        std::fs::write(&path, "a\r\nb\nc\nd\r\n").unwrap();
+        apply_edit(&plan_edit(d.path(), "mixed.txt", Some("b\nc"), "b\nx\nc").unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\r\nb\nx\nc\nd\r\n");
     }
 }
