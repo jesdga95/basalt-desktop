@@ -668,6 +668,36 @@ mod tests {
     }
 
     #[test]
+    fn an_ada_fork_release_picks_the_windows_archive_for_an_sm89_card() {
+        // The real shape of song6015/Basalt-RTX40 v0.3.18-exl3.1: a full
+        // (non-pre-release) release whose assets use the standard naming.
+        let api = serde_json::json!([
+            {"tag_name": "v0.3.18-exl3.1", "prerelease": false, "published_at": "2026-12-24", "assets": [
+                {"name": "basalt-v0.3.18-exl3.1-linux-arm64.tar.gz", "size": 99862313, "digest": "sha256:73fb6762e2c4b5e234f0d61d05e3da15ad82b174407a74e183982720a646334a", "browser_download_url": "https://x/a"},
+                {"name": "basalt-v0.3.18-exl3.1-linux-x64.tar.gz", "size": 102340037, "digest": "sha256:40cf8269bd4c7941f607d9fde22a20f9d1db042e4dae8d05bc4826bf68c7e3ab", "browser_download_url": "https://x/l"},
+                {"name": "basalt-v0.3.18-exl3.1-windows-x64.zip", "size": 98517261, "digest": "sha256:111099b42a112453922200adc44dc30b6debc85933a53416a00eef549026cfb1", "browser_download_url": "https://x/w"}
+            ]}
+        ]);
+        let (t, d, a) = parse_releases(&api).into_iter().next().unwrap();
+        assert_eq!(t, "v0.3.18-exl3.1");
+        assert_eq!(a.len(), 3);
+        let mut win = machine();
+        win.os = "windows".into();
+        win.glibc = None;
+        win.gpus[0].sm = "8.9".into();
+        win.gpus[0].name = "RTX 4080 SUPER".into();
+        let r = choose(&win, t, d, a, "song6015/Basalt-RTX40");
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        let pick = r.pick.unwrap();
+        assert_eq!(pick.name, "basalt-v0.3.18-exl3.1-windows-x64.zip");
+        assert_eq!(pick.sha256, "111099b42a112453922200adc44dc30b6debc85933a53416a00eef549026cfb1");
+        // The same machine against the Blackwell upstream picks nothing.
+        let mut win2 = win.clone();
+        let r2 = choose(&win2, "v0.3.18-exl3.1".into(), "2026-12-24".into(), vec![], "jesdga95/basalt");
+        assert!(r2.pick.is_none());
+    }
+
+    #[test]
     fn archive_names() {
         assert_eq!(archive_platform("basalt-v0.7.3-linux-x64.tar.gz"), Some(("linux".into(), "x64".into())));
         assert_eq!(archive_platform("basalt-v0.7.3-windows-arm64.zip"), Some(("windows".into(), "arm64".into())));
