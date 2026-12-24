@@ -64,13 +64,11 @@ impl Desktop {
             .rounded(px(8.))
             .measure("config-diff", cx);
         if check.is_null() {
-            return view.child(
-                row().gap(px(8.)).px(px(16.)).child(steps::spinner(self.started.elapsed().as_secs_f32())).child(label(
-                    "Checking config…",
-                    14.,
-                    SOFT,
-                )),
-            );
+            return view.child(row().gap(px(8.)).px(px(16.)).child(steps::spinner()).child(label(
+                "Checking config…",
+                14.,
+                SOFT,
+            )));
         }
         if let Some(error) = check["error"].as_str() {
             return view.child(label(error.to_owned(), 14., RED).px(px(16.)));

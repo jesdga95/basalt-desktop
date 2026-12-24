@@ -155,14 +155,11 @@ impl Desktop {
             .px(px(6.))
             .measure("versions-list", cx);
         if s.versions.files.is_null() && s.error.is_empty() {
-            list = list.child(
-                row()
-                    .gap(px(10.))
-                    .py(px(14.))
-                    .px(px(12.))
-                    .child(steps::small_spinner(self.started.elapsed().as_secs_f32()))
-                    .child(label("Reading the versions…", 14., SOFT)),
-            );
+            list = list.child(row().gap(px(10.)).py(px(14.)).px(px(12.)).child(steps::small_spinner()).child(label(
+                "Reading the versions…",
+                14.,
+                SOFT,
+            )));
         }
         for (i, r) in rows.iter().enumerate() {
             let on = r.file == s.versions.chosen;

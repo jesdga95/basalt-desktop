@@ -120,7 +120,7 @@ impl Desktop {
             .child(
                 row()
                     .gap(px(8.))
-                    .when(s.update_waiting(), |d| d.child(steps::small_spinner(self.started.elapsed().as_secs_f32())))
+                    .when(s.update_waiting(), |d| d.child(steps::small_spinner()))
                     .when(!word.is_empty(), |d| d.child(pages::line_name(word).text_color(rgb(color)))),
             )
             .when(!detail.is_empty(), |d| d.child(pages::line_detail(detail)));

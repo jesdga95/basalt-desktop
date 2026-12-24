@@ -8,7 +8,7 @@ enum Mark {
     Pending,
     Failed,
     Warn,
-    Running(f32),
+    Running,
     Done,
 }
 
@@ -56,29 +56,56 @@ fn mark(state: Mark, size: f32) -> impl IntoElement {
             let scale = (size - 2.) / 12.;
             let hex = HEX.map(|(x, y)| center + point(px((x - 5.) * scale), px((y - 5.5) * scale)));
             stroke(window, &hex, scale, rgb(if state == Mark::Pending { 0x3a3d42 } else { 0x4a4c52 }), true);
-            if let Mark::Running(seconds) = state {
-                // The 22% dash traverses the outline once every 1.4 seconds.
-                let start = (seconds / 1.4).fract() * 6.;
-                let end = start + 0.22 * 6.;
-                let at = |pos: f32| {
-                    let i = pos.floor() as usize % 6;
-                    hex[i] + (hex[(i + 1) % 6] - hex[i]) * pos.fract()
-                };
-                let mut dash = vec![at(start)];
-                for i in start.floor() as usize + 1..end.ceil() as usize {
-                    dash.push(hex[i % 6])
-                }
-                dash.push(at(end));
-                for (width, alpha) in [(4.6, 22), (2.6, 60), (1.1, 255)] {
-                    stroke(window, &dash, width * scale, rgba(0xffffff00 | alpha), false);
-                }
-            }
         },
     )
     .size(px(size))
     .flex_none()
 }
-pub fn installing(elapsed: f32) -> Div {
+
+/// A running mark: the hexagon outline plus a 22% dash that traverses it once
+/// every 1.4 seconds. The dash is driven by its own animation, so it moves
+/// even when nothing else re-renders the view, as while a tool call runs.
+fn running(size: f32) -> impl IntoElement {
+    let scale = (size - 2.) / 12.;
+    div().size(px(size)).flex_none().debug_selector(|| "spinner".into()).with_animation(
+        "spinner",
+        Animation::new(std::time::Duration::from_millis(1400)).repeat_synced(),
+        move |d, phase| {
+            d.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let center = bounds.center();
+                        let hex: Vec<Point<Pixels>> = HEX
+                            .iter()
+                            .map(|(x, y)| center + point(px((x - 5.) * scale), px((y - 5.5) * scale)))
+                            .collect();
+                        stroke(window, &hex, scale, rgb(0x4a4c52), true);
+                        let start = phase * 6.;
+                        let end = start + 0.22 * 6.;
+                        let at = |pos: f32| {
+                            let i = pos.floor() as usize % 6;
+                            hex[i] + (hex[(i + 1) % 6] - hex[i]) * pos.fract()
+                        };
+                        let mut dash = vec![at(start)];
+                        for i in start.floor() as usize + 1..end.ceil() as usize {
+                            dash.push(hex[i % 6])
+                        }
+                        dash.push(at(end));
+                        for (width, alpha) in [(4.6, 22), (2.6, 60), (1.1, 255)] {
+                            stroke(window, &dash, width * scale, rgba(0xffffff00 | alpha), false);
+                        }
+                    },
+                )
+                // A bare canvas has no intrinsic size; without this it paints
+                // at the top of the wrapper instead of centered in it.
+                .size(px(size))
+                .flex_none(),
+            )
+        },
+    )
+}
+pub fn installing() -> Div {
     row()
         .h(px(46.))
         .px(px(22.))
@@ -86,10 +113,10 @@ pub fn installing(elapsed: f32) -> Div {
         .rounded(px(8.))
         .bg(rgb(ACCENT))
         .opacity(0.55)
-        .child(mark(Mark::Running(elapsed), 16.))
+        .child(running(16.))
         .child(label("Installing", 15., BG).font_weight(FontWeight::MEDIUM))
 }
-pub fn checklist(steps: &[V], elapsed: f32) -> Div {
+pub fn checklist(steps: &[V]) -> Div {
     col().mt(px(4.)).gap(px(7.)).children(steps.iter().map(|step| {
         let state = if step["done"] == true && step["warn"] == true {
             Mark::Warn
@@ -98,14 +125,18 @@ pub fn checklist(steps: &[V], elapsed: f32) -> Div {
         } else if step["failed"] == true {
             Mark::Failed
         } else if step["done"] == false {
-            Mark::Running(elapsed)
+            Mark::Running
         } else {
             Mark::Pending
         };
         row()
             .gap(px(10.))
             .h(px(22.5))
-            .child(mark(state, 16.))
+            .child(if state == Mark::Running {
+                running(16.).into_any_element()
+            } else {
+                mark(state, 16.).into_any_element()
+            })
             .child(
                 label(
                     text(&step["step"]).to_owned(),
@@ -129,17 +160,17 @@ pub fn checklist(steps: &[V], elapsed: f32) -> Div {
     }))
 }
 
-pub fn spinner(elapsed: f32) -> impl IntoElement {
-    mark(Mark::Running(elapsed), 16.)
+pub fn spinner() -> impl IntoElement {
+    running(16.)
 }
 
 /// The hex loader at the size of a line of small text.
-pub fn small_spinner(elapsed: f32) -> impl IntoElement {
-    mark(Mark::Running(elapsed), 13.)
+pub fn small_spinner() -> impl IntoElement {
+    running(13.)
 }
 
-pub fn loading(elapsed: f32) -> impl IntoElement {
-    mark(Mark::Running(elapsed), 26.)
+pub fn loading() -> impl IntoElement {
+    running(26.)
 }
 
 pub fn outline_hexagon(width: f32, height: f32) -> impl IntoElement {

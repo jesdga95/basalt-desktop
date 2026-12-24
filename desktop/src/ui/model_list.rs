@@ -500,9 +500,7 @@ impl Desktop {
             return rate.child(
                 row()
                     .gap(px(4.))
-                    .when(!pausing && t["state"] == "verifying", |d| {
-                        d.child(steps::spinner(self.started.elapsed().as_secs_f32()))
-                    })
+                    .when(!pausing && t["state"] == "verifying", |d| d.child(steps::spinner()))
                     .child(label(content, 14., SOFT).line_height(px(21.7))),
             );
         }

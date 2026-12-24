@@ -353,6 +353,39 @@ fn grouped_reply_renders_nested_steps_and_a_live_thought(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn spinner_is_centered_in_its_row(cx: &mut TestAppContext) {
+    use gpui::px;
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.id = "c".into();
+            ui.s.chat.streaming = true;
+            ui.s.chat.turns = vec![
+                json!({"role":"user","content":"inspect"}),
+                json!({"role":"assistant","content":"","tool_calls":[{"id":"a","function":{"name":"read","arguments":"{\"path\":\"demo.txt\"}"}}]}),
+            ];
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    // Collapsed: only the header spinner is drawn, centered in its row.
+    let spinner = cx.debug_bounds("spinner").unwrap();
+    let header = cx.debug_bounds("activity-header").unwrap();
+    assert!((spinner.center().y - header.center().y).abs() < px(0.5), "{spinner:?} vs {header:?}");
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.cache.insert("work/false/c/1".into(), json!(true));
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    // Open: the tool row's spinner is drawn last and must center in its row.
+    let spinner = cx.debug_bounds("spinner").unwrap();
+    let step = cx.debug_bounds("activity-step").unwrap();
+    assert!((spinner.center().y - step.center().y).abs() < px(0.5), "{spinner:?} vs {step:?}");
+}
+
+#[gpui::test]
 fn keyboard_picker_filters_and_attaches_the_matching_file(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Chat);
     cx.update(|w, app| {

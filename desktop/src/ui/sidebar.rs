@@ -229,7 +229,7 @@ impl Desktop {
         match self.s.manager_updating()? {
             "updating" => {
                 window.request_animation_frame();
-                let loader = steps::small_spinner(self.started.elapsed().as_secs_f32());
+                let loader = steps::small_spinner();
                 let version = env!("CARGO_PKG_VERSION").to_owned();
                 Some(update_card(loader, "Updating Manager", version).id("manager-updating"))
             }

@@ -82,7 +82,6 @@ pub(crate) struct Desktop {
     salty_art: Arc<RenderImage>,
     art: Arc<RenderImage>,
     logo: Arc<RenderImage>,
-    started: Instant,
     inputs: HashMap<&'static str, Entity<Input>>,
 }
 const FIELDS: &[(&str, &str)] = &[
@@ -394,7 +393,6 @@ impl Desktop {
             focus,
             focused_modal: None,
             sidebar_keys: sidebar::Keys::new(cx),
-            started: Instant::now(),
             notifications: Default::default(),
             salty_art: artwork(ImageFormat::Webp, include_bytes!("../../assets/benchmark/salty-card-rune.webp")),
             art: artwork(ImageFormat::Png, include_bytes!("../../assets/contours.png")),
