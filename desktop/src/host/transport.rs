@@ -117,6 +117,15 @@ impl Remote {
     }
     pub async fn call(&self, method: &str, path: &str, body: &V) -> Result<V> {
         ensure!(path.starts_with("/m/") || path.starts_with("/v1/"), "Invalid Manager route.");
+        let response = self.send(method, path, body).await?;
+        // The engine can answer 401 too, through the Manager, so ask the Manager itself.
+        if self.refused(response.status()) && self.refused(self.send("GET", "/m/v1/devices", &V::Null).await?.status())
+        {
+            bail!(Keychain::Gone);
+        }
+        decode(response).await
+    }
+    async fn send(&self, method: &str, path: &str, body: &V) -> Result<Response> {
         let mut req = self.client.request(method.parse()?, format!("https://{}{path}", self.authority));
         if let Some(t) = self.ep["token"].as_str() {
             req = req.bearer_auth(t);
@@ -124,7 +133,10 @@ impl Remote {
         if !body.is_null() {
             req = req.json(body);
         }
-        decode(req.send().await?).await
+        Ok(req.send().await?)
+    }
+    fn refused(&self, status: reqwest::StatusCode) -> bool {
+        status == reqwest::StatusCode::UNAUTHORIZED && self.ep["token"].is_string()
     }
     pub async fn stream(&self, out: &Events) -> Result<()> {
         let host = text(&self.ep["host"]);
@@ -134,7 +146,10 @@ impl Remote {
             .await?;
         let mut req = format!("wss://{}/m/v1/stream", self.authority).into_client_request()?;
         req.headers_mut().insert("Authorization", format!("Bearer {}", text(&self.ep["token"])).parse()?);
-        let (mut ws, _) = tokio_tungstenite::client_async(req, tls).await?;
+        let (mut ws, _) = match tokio_tungstenite::client_async(req, tls).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(r)) if self.refused(r.status()) => bail!(Keychain::Gone),
+            opened => opened?,
+        };
         push(out, "stream:status", json!({"state":"open"})).await?;
         while let Some(packet) = ws.next().await {
             let packet = packet?;

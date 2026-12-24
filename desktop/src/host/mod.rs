@@ -127,19 +127,28 @@ impl Host {
         *conn = Some(Connection { remote: remote.clone(), tunnel, checked: check });
         Ok(remote)
     }
-    async fn current(&self) -> Result<Arc<Remote>> {
-        let id = self.store.lock().await.doc["current"].clone();
-        self.connection(text(&id)).await
+    async fn current_id(&self) -> String {
+        text(&self.store.lock().await.doc["current"]).to_owned()
+    }
+    /// Pass on `r`, an answer from machine `id`. When its Manager refused the device token, the machine needs pairing
+    /// again, now and at the next start.
+    async fn answered<T>(&self, id: &str, r: Result<T>) -> Result<T> {
+        if let Err(e) = &r
+            && Keychain::of(e) == Keychain::Gone
+        {
+            self.store.lock().await.refused(id);
+            self.connections.lock().await.remove(id);
+        }
+        r
     }
     /// Hold startup reads and the stream until the Manager is compatible. Register before
     /// negotiation so even an update that finishes during the check wakes this request.
-    async fn ready(&self) -> Result<Arc<Remote>> {
-        let id = self.store.lock().await.doc["current"].clone();
+    async fn ready(&self, id: &str) -> Result<Arc<Remote>> {
         loop {
             let finished = self.upgraded.notified();
-            match self.connection(text(&id)).await {
+            match self.connection(id).await {
                 Err(e) if e.is::<ssh::upgrade::Updating>() => {
-                    let running = self.upgrades.lock().unwrap().running(text(&id));
+                    let running = self.upgrades.lock().unwrap().running(id);
                     if running {
                         finished.await;
                     }
@@ -174,7 +183,9 @@ impl Host {
                 Ok(V::Null)
             }
             "machines:peek" => {
-                Ok(match tokio::time::timeout(Duration::from_secs(4), self.peek(text(&args[0]))).await {
+                let id = text(&args[0]);
+                let peek = async { self.answered(id, self.peek(id).await).await };
+                Ok(match tokio::time::timeout(Duration::from_secs(4), peek).await {
                     Ok(Ok(v)) => v,
                     // its token is gone: the server menu shows it as needing pairing again
                     Ok(Err(e)) if Keychain::of(&e) == Keychain::Gone => json!({"state":"unpaired","model":""}),
@@ -192,11 +203,19 @@ impl Host {
                 self.store.lock().await.add(m)
             }
             "agent:request" => self.agent_request(args).await,
-            "manager:startup" => self.ready().await?.call("GET", text(&args[0]), &V::Null).await,
+            "manager:startup" => {
+                let id = self.current_id().await;
+                let r = self.ready(&id).await?.call("GET", text(&args[0]), &V::Null).await;
+                self.answered(&id, r).await
+            }
             "manager:stop-for-update" => self.stop_for_update(args).await,
-            "manager:request" => self.current().await?.call(text(&args[0]), text(&args[1]), &args[2]).await,
+            "manager:request" => {
+                let id = self.current_id().await;
+                let r = self.connection(&id).await?.call(text(&args[0]), text(&args[1]), &args[2]).await;
+                self.answered(&id, r).await
+            }
             "benchmark:plan" => Ok(bench::plan(&args[0])),
-            "benchmark:step" => bench::step(self.current().await?.as_ref(), args).await,
+            "benchmark:step" => bench::step(self.connection(&self.current_id().await).await?.as_ref(), args).await,
             "update:automatic" => {
                 let path = self.profile.join("manual-updates");
                 if args[0] == true {
@@ -228,12 +247,12 @@ impl Host {
         let mut delay = 500;
         while !self.removing() {
             let start = std::time::Instant::now();
-            let result = match self.ready().await {
+            let id = self.current_id().await;
+            let result = match self.ready(&id).await {
                 Ok(c) => {
-                    let result = c.stream(&self.out).await;
+                    let result = self.answered(&id, c.stream(&self.out).await).await;
                     // A persistent tunnel can outlive its Manager. Negotiate again after a service restart.
-                    let id = self.store.lock().await.current()["id"].clone();
-                    let slot = self.connections.lock().await.get(text(&id)).cloned();
+                    let slot = self.connections.lock().await.get(&id).cloned();
                     if let Some(slot) = slot
                         && let Some(conn) = slot.lock().await.as_mut()
                         && Arc::ptr_eq(&conn.remote, &c)
@@ -246,8 +265,7 @@ impl Host {
             };
             if let Err(e) = result {
                 // A Manager update restarts the service: the sidebar says so, and the stream simply reconnects.
-                let id = self.store.lock().await.current()["id"].clone();
-                let updating = self.upgrades.lock().unwrap().running(text(&id));
+                let updating = self.upgrades.lock().unwrap().running(&id);
                 let error = if updating { String::new() } else { message(&e) };
                 if push(&self.out, "stream:status", json!({"state":"reconnecting","error":error})).await.is_err() {
                     return;

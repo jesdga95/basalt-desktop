@@ -68,6 +68,7 @@ pub async fn lan(args: &V, name: &str) -> Result<V> {
     let hello = pinned.call("GET", "/m/v1/hello", &V::Null).await?;
     ep["name"] = hello["name"].clone();
     ep["kind"] = json!("lan");
+    ep["device"] = result["device"].clone();
     ep["token"] = result["token"].clone();
     Ok(ep)
 }

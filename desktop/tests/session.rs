@@ -72,6 +72,27 @@ fn local_machine_to_approval() {
     assert!(parts.iter().all(|p| p.done && p.detail == "Already installed"));
     s.advance();
     assert_eq!(s.page, Page::Models);
+    // The Manager revokes this app: the app offers pairing again, and that replaces the old pairing.
+    s.go(Page::Settings);
+    wait(&mut s, "paired devices", |s| s.data("/m/v1/devices").is_array());
+    let revoked = s.machine.clone();
+    let id = text(&s.data("/m/v1/devices")[0]["id"]).to_owned();
+    assert_eq!(revoked["device"], id);
+    s.post("/m/v1/pair/code", V::Null, |s, v| {
+        s.cache.insert("new-code".into(), v["code"].clone());
+    });
+    wait(&mut s, "new pairing code", |s| s.data("new-code").is_string());
+    let code = text(s.data("new-code")).to_owned();
+    s.ask_removal(basalt_desktop::preferences::Removal::Device(s.data("/m/v1/devices")[0].clone()));
+    s.confirm_removal();
+    wait(&mut s, "revoked pairing", |s| s.page == Page::Repair && s.machines[0]["needsPairing"] == true);
+    s.repair(&revoked);
+    s.code(0, &code);
+    s.advance();
+    wait(&mut s, "pairing again", |s| s.page == Page::Paired);
+    s.advance();
+    wait(&mut s, "connected again", |s| s.page.shell() && s.connected && list(&s.machines).len() == 1);
+    assert_ne!(s.machine["id"], revoked["id"]);
     s.go(Page::Settings);
     wait(&mut s, "server settings", |s| {
         s.data("/m/v1/settings")["name"] == "Test server"
