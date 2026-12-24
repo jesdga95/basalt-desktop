@@ -31,7 +31,8 @@ jobs:
           - os: windows-latest
             targets: x86_64-pc-windows-msvc
             exe: .exe
-          - os: macos-latest
+          # Intel: it builds both Mac helpers, and the arm64 runners can be out of capacity.
+          - os: macos-15-intel
             targets: aarch64-apple-darwin x86_64-apple-darwin
             exe: ""
     steps:

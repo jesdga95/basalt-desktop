@@ -149,7 +149,7 @@ When enabling automated builds, enable both **ci** and **release** in the reposi
 Actions tab. Use **ci → Run workflow** on `main` to verify the builds without creating a tag.
 CI also runs for pushes to `main`. Pull requests start no build: run `scripts/check.sh` before opening one.
 
-The helper jobs upload `bin-ubuntu-latest`, `bin-windows-latest` and `bin-macos-latest`.
+The helper jobs upload `bin-ubuntu-latest`, `bin-windows-latest` and `bin-macos-15-intel`.
 The Mac artifact contains both Apple Silicon and Intel helpers. Each desktop job runs
 `cargo xtask dist --all` with the staged binaries, preserving the static Linux build.
 It verifies all four Managers and the host Agent inside the executable, then compares
