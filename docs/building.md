@@ -170,3 +170,10 @@ Each artifact includes the installer and the matching full Velopack package in `
 CI applies a package to an older installation on Linux and macOS. The Linux helper job also tests Manager
 replacement, a failed start and rollback with a temporary home and no GPU. The release workflow creates
 a signed manifest and prepares a draft. See [Updates](updates.md) for signing, promotion and recovery.
+
+## The disk image
+
+`scripts/make-dmg.sh APP OUT.dmg` makes the Mac download: the app, a link to Applications and the arrow picture
+(`desktop/assets/dmg/background.png` and `background@2x.png`, drawn by `tools/dmg/render.py`). It uses dmgbuild, installed
+into a temporary virtual environment from hashes pinned in `scripts/dmg-requirements.txt`, so there is no Finder or
+AppleScript step and it runs on a CI runner without a screen. `cargo xtask dist` and `scripts/package-updates.sh` both call it.
