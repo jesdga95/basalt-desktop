@@ -390,9 +390,9 @@ impl Desktop {
             .py(px(12.))
             .when(salty, |d| d.pt(px(20.)));
         if empty {
-            messages = messages
-                .when(salty, |d| d.justify_center().child(self.salty_greeting(cx)))
-                .when(!salty, |d| d.pt(px(height * 0.14 + 12.)).child(self.empty_chat(cx)));
+            messages = messages.when(salty, |d| d.justify_center().child(self.salty_greeting(cx))).when(!salty, |d| {
+                d.pt(px(height * 0.14 + 12.)).child(self.appearance.greeting(self.empty_chat(cx), window))
+            });
         } else {
             let column = (width - 2. * inset).clamp(1., 704.);
             messages = messages.child(
@@ -484,9 +484,8 @@ impl Desktop {
                         }
                     });
                 d.when(c.folder.is_null() && !empty, |d| d.child(self.recent_folders(cx))).child(
-                    col()
-                        .rounded(px(14.))
-                        .bg(rgb(CARD))
+                    self.appearance
+                        .composer(c.streaming, window)
                         .pt(px(12.))
                         .pl(px(16.))
                         .pr(px(10.))

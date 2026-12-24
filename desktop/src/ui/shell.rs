@@ -273,7 +273,7 @@ impl Desktop {
         let mut root = row()
             .size_full()
             .relative()
-            .bg(rgb(0x0f1011))
+            .bg(self.appearance.backdrop())
             .when(!s.side_off, |d| d.child(self.sidebar(window, cx)))
             .child(
                 col().size_full().min_w_0().child(bar).child(

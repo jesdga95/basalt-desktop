@@ -35,6 +35,7 @@ mod shell;
 mod sidebar;
 mod steps;
 mod streaming;
+mod theme;
 mod transcript;
 mod uninstall_view;
 mod welcome;
@@ -47,8 +48,10 @@ use gpui::{prelude::*, *};
 use input::{Input, InputEvent};
 use serde_json::{Value as V, json};
 use std::{borrow::Cow, collections::HashMap, sync::Arc, time::Instant};
+use theme::{rgb, rgba};
 type Cx<'a> = Context<'a, Desktop>;
 pub(crate) struct Desktop {
+    appearance: theme::Appearance,
     #[cfg(target_os = "macos")]
     preview: preview::Slot,
     host: Option<basalt_desktop::host::Session>,
@@ -145,6 +148,9 @@ impl Desktop {
             async {}
         })
         .detach();
+        if let Err(e) = ui.appearance.load(profile.join("appearance.json")) {
+            ui.s.error = e;
+        }
         ui.s.manual_updates = profile.join("manual-updates").exists();
         ui.s.watch_updates();
         let rx = host.events.clone();
@@ -366,6 +372,7 @@ impl Desktop {
             Image::from_bytes(format, bytes.to_vec()).to_image_data(cx.svg_renderer()).expect("embedded artwork")
         };
         Self {
+            appearance: Default::default(),
             #[cfg(target_os = "macos")]
             preview: Default::default(),
             source,
@@ -598,6 +605,7 @@ impl Render for Desktop {
         if self.s.page == Page::Settings && self.s.tab() == ServerTab::About && self.s.update_waiting() {
             w.request_animation_frame();
         }
+        self.appearance.activate();
         let shell = self.s.page.shell();
         let body = if shell { self.shell(w, cx) } else { self.welcome(w, cx) };
         // Pages with a top bar carry the caption buttons in it; the others get a standalone strip.

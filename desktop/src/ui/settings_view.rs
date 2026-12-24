@@ -88,6 +88,7 @@ impl Desktop {
     }
     pub fn settings(&self, width: f32, cx: &Cx) -> Div {
         match self.s.tab() {
+            ServerTab::Appearance => self.appearance.settings(cx),
             ServerTab::Api => self.share_section(cx),
             ServerTab::About => {
                 col().gap(px(30.)).child(self.version_card(cx)).child(support(cx)).child(self.uninstall_entry(cx))

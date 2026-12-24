@@ -1,5 +1,6 @@
 // Text measurement, selection, hit testing and IME bounds share one set of wrapped rows.
-use super::Input;
+use super::super::rgba;
+use super::{Input, rgb};
 use gpui::*;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
