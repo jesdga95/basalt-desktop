@@ -296,6 +296,7 @@ impl Desktop {
             if matches!(
                 mode,
                 "mode"
+                    | "model"
                     | "think"
                     | "plus"
                     | "branches"
