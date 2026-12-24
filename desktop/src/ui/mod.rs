@@ -755,13 +755,24 @@ pub(crate) fn launch(
             |window, cx| cx.new(|cx| build(window, cx)),
         );
         cx.spawn(async move |cx| {
-            window.await.expect("Could not open Basalt");
+            if let Err(e) = window.await {
+                eprintln!("{}", no_window(&e.to_string()));
+                std::process::exit(1);
+            }
             if activate {
                 cx.update(|cx| cx.activate(true));
             }
         })
         .detach();
     });
+}
+/// What the person reads when Basalt cannot open its window, which is nearly always a session without a screen
+/// (SSH without a display, a service, a container). The cause follows in brackets.
+fn no_window(cause: &str) -> String {
+    format!(
+        "Basalt needs a graphical desktop to open its window, and this session has none. Start it from the \
+         desktop of the computer, not from a remote shell or a service. ({cause})"
+    )
 }
 struct Icons;
 impl AssetSource for Icons {
@@ -771,6 +782,15 @@ impl AssetSource for Icons {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let data: Option<&'static str> = include!(concat!(env!("OUT_DIR"), "/icons.rs"));
         Ok(data.map(|s| Cow::Borrowed(s.as_bytes())))
+    }
+}
+#[cfg(test)]
+mod no_window_tests {
+    #[test]
+    fn a_missing_screen_is_explained_and_keeps_the_cause() {
+        let text = super::no_window("cannot open windows while headless");
+        assert!(text.starts_with("Basalt needs a graphical desktop"), "{text}");
+        assert!(text.ends_with("(cannot open windows while headless)"), "{text}");
     }
 }
 #[cfg(test)]
