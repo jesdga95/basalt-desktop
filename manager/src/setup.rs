@@ -278,8 +278,9 @@ async fn steps(app: &Arc<App>, p: &Plan, snap: &mut Value) -> Result<(), String>
     let mut rx = app.hub.subscribe();
     if let Some((tag, asset)) = p.engine.clone() {
         let (paths, http, hub) = (app.paths.clone(), app.http.clone(), app.hub.clone());
+        let repo = app.settings.read().unwrap().engine_repo.clone();
         tokio::spawn(async move {
-            if let Err(e) = install::install(paths, http, hub.clone(), tag.clone(), asset).await {
+            if let Err(e) = install::install(paths, http, hub.clone(), tag.clone(), asset, &repo).await {
                 hub.send(json!({"type": "job", "id": format!("engine-{tag}"), "state": "failed", "error": e}));
             }
         });

@@ -110,6 +110,8 @@ pub struct Switcher {
     pub wrapper: Vec<String>,
     pub keep: usize,
     pub binding: crate::share::Binding,
+    /// The GitHub repository engine releases come from.
+    pub repo: String,
     /// How long a started engine has to answer its health check with its model loaded.
     pub health_timeout: Duration,
 }
@@ -167,7 +169,7 @@ impl Switcher {
         if !source::engine_binary(&dir).exists() {
             let asset = asset.ok_or(format!("Basalt {tag} is not installed and has no build for this machine"))?;
             self.job(tag, "download", "running", None);
-            install::install(self.paths.clone(), self.http.clone(), self.hub.clone(), tag.to_string(), asset).await?;
+            install::install(self.paths.clone(), self.http.clone(), self.hub.clone(), tag.to_string(), asset, &self.repo).await?;
         }
         self.job(tag, "check", "running", None);
         let (store, fit) = self.target(tag)?;
@@ -502,6 +504,7 @@ S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
                 http,
                 wrapper: Vec::new(),
                 keep: 3,
+                repo: "jesdga95/basalt".into(),
                 health_timeout: Duration::from_secs(20),
                 paths,
             }

@@ -283,10 +283,11 @@ pub(crate) async fn gpus() -> Vec<crate::hw::Gpu> {
     tokio::task::spawn_blocking(|| crate::hw::cards().unwrap_or_default().0).await.expect("cards")
 }
 
-async fn machine() -> R {
+async fn machine(State(app): S) -> R {
     let m = probe().await;
     let mut v = json!(m);
-    v["blockers"] = json!(source::platform_problems(&m));
+    let repo = app.settings.read().unwrap().engine_repo.clone();
+    v["blockers"] = json!(source::platform_problems(&m, &repo));
     Ok(Json(v))
 }
 
@@ -524,10 +525,11 @@ async fn engine_install(State(app): S, Json(b): Json<Tag>) -> R {
     let rel = rels.into_iter().find(|r| r.tag == b.tag).ok_or(bad(format!("no release {}", b.tag)))?;
     let asset = rel.pick.ok_or(bad(format!("{} does not fit this machine: {}", b.tag, rel.problems.join("; "))))?;
     let (paths, http, hub, tag) = (app.paths.clone(), app.http.clone(), app.hub.clone(), b.tag.clone());
+    let repo = app.settings.read().unwrap().engine_repo.clone();
     let installing = crate::upgrade::Installing::new(app.clone());
     tokio::spawn(async move {
         let _installing = installing;
-        if let Err(e) = install::install(paths, http, hub.clone(), tag.clone(), asset).await {
+        if let Err(e) = install::install(paths, http, hub.clone(), tag.clone(), asset, &repo).await {
             hub.log("manager", &format!("engine {tag}: {e}"));
             hub.send(json!({"type": "job", "id": format!("engine-{tag}"), "kind": "engine", "tag": tag,
                             "state": "failed", "error": e}));
@@ -546,6 +548,7 @@ fn switcher(app: &App) -> Switcher {
         wrapper: s.engine_wrapper.clone(),
         keep: s.engine_keep,
         binding: crate::share::binding(&app.paths, &s),
+        repo: s.engine_repo.clone(),
         health_timeout: switch::HEALTH_TIMEOUT,
     }
 }
@@ -619,7 +622,8 @@ async fn doctor(State(app): S) -> R {
         let s = app.settings.read().unwrap();
         crate::share::binding(&app.paths, &s)
     };
-    let d = source::doctor(&dir, cfg.exists().then_some(cfg.as_path()), &m, libs.as_deref(), &binding)
+    let repo = app.settings.read().unwrap().engine_repo.clone();
+    let d = source::doctor(&dir, cfg.exists().then_some(cfg.as_path()), &m, libs.as_deref(), &binding, &repo)
         .await
         .map_err(fail)?;
     Ok(Json(json!(d)))

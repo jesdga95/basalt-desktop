@@ -120,8 +120,14 @@ fn version_tuple(v: &str) -> Vec<u64> {
     v.split(['.', '-']).map(|p| p.parse().unwrap_or(0)).collect()
 }
 
+/// An engine fork that builds for Ada (sm_89) main cards, such as `Basalt-RTX40`, instead of Blackwell.
+pub fn ada_repo(repo: &str) -> bool {
+    repo.to_ascii_lowercase().contains("rtx40")
+}
+
 /// The platform rules of docs/platforms.md, as problems with their fixes. Empty when the machine fits.
-pub fn platform_problems(m: &Machine) -> Vec<String> {
+/// An Ada (sm_89) main card is accepted only when the releases come from an Ada engine fork.
+pub fn platform_problems(m: &Machine, repo: &str) -> Vec<String> {
     let mut p = Vec::new();
     let want_sm = if m.arch == "arm64" { "12.1" } else { "12.0" };
     if m.os == "macos" {
@@ -130,7 +136,7 @@ pub fn platform_problems(m: &Machine) -> Vec<String> {
     }
     match m.gpus.first() {
         None => p.push("No NVIDIA GPU found: Basalt needs a Blackwell card (compute capability 12.0)".into()),
-        Some(g) if g.sm != want_sm => p.push(format!(
+        Some(g) if g.sm != want_sm && !(ada_repo(repo) && g.sm == "8.9") => p.push(format!(
             "GPU 0 is {} (compute capability {}): the main card must be Blackwell, compute capability {want_sm}",
             g.name, g.sm
         )),
@@ -160,8 +166,8 @@ pub fn platform_problems(m: &Machine) -> Vec<String> {
     p
 }
 
-pub fn choose(m: &Machine, tag: String, date: String, assets: Vec<Asset>) -> Release {
-    let mut problems = platform_problems(m);
+pub fn choose(m: &Machine, tag: String, date: String, assets: Vec<Asset>, repo: &str) -> Release {
+    let mut problems = platform_problems(m, repo);
     let pick = assets.iter().find(|a| a.os == m.os && a.arch == m.arch).cloned();
     if pick.is_none() && m.os != "macos" {
         problems.push(format!("{tag} has no archive for {}-{}", m.os, m.arch));
@@ -201,7 +207,7 @@ pub async fn releases(http: &reqwest::Client, repo: &str, m: &Machine) -> Result
             .collect();
         out.extend(parse_releases(&api).into_iter().map(|(t, d, a)| {
             let note = notes.get(t.as_str()).cloned().unwrap_or_default();
-            Release { notes: note, ..choose(m, t, d, a) }
+            Release { notes: note, ..choose(m, t, d, a, repo) }
         }));
         if n < 100 {
             break;
@@ -423,6 +429,7 @@ pub async fn doctor(
     m: &Machine,
     libs: Option<&Path>,
     binding: &crate::share::Binding,
+    repo: &str,
 ) -> Result<Doctor, String> {
     let bin = engine_binary(dir);
     // `--json` first; an engine whose doctor predates it says "unknown argument: --json" and is asked again for its text
@@ -442,7 +449,7 @@ pub async fn doctor(
     }
     let raw = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     if raw.contains("unknown argument: doctor") {
-        let lines = manager_checks(m, python(dir).exists(), libs);
+        let lines = manager_checks(m, python(dir).exists(), libs, repo);
         let ok = lines.iter().all(|l| l.level == "ok");
         let raw = lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
         return Ok(Doctor { source: "manager".into(), ok, lines, raw });
@@ -491,8 +498,8 @@ fn shaped(level: &str, what: String, fix: &str, label: &str, value: &str, detail
 }
 
 /// The pieces `basalt doctor` checks, as the Manager sees them: GPU, driver, glibc, cuBLAS and the Python environment.
-pub fn manager_checks(m: &Machine, python_env: bool, libs: Option<&Path>) -> Vec<DoctorLine> {
-    let mut v: Vec<DoctorLine> = platform_problems(m)
+pub fn manager_checks(m: &Machine, python_env: bool, libs: Option<&Path>, repo: &str) -> Vec<DoctorLine> {
+    let mut v: Vec<DoctorLine> = platform_problems(m, repo)
         .into_iter()
         .map(|p| match p.split_once(": ") {
             Some((what, fix)) => line("error", what.into(), fix),
@@ -611,12 +618,12 @@ mod tests {
         assert_eq!(rel.len(), 1, "prereleases are skipped");
         assert_eq!(rel[0].2.len(), 2, "assets without a digest are skipped");
         let (t, d, a) = rel.into_iter().next().unwrap();
-        let r = choose(&machine(), t.clone(), d.clone(), a.clone());
+        let r = choose(&machine(), t.clone(), d.clone(), a.clone(), "jesdga95/basalt");
         assert_eq!(r.pick.unwrap().url, "https://x/l");
         let mut win = machine();
         win.os = "windows".into();
         win.glibc = None;
-        assert_eq!(choose(&win, t, d, a).pick.unwrap().sha256, "7da2e73c");
+        assert_eq!(choose(&win, t, d, a, "jesdga95/basalt").pick.unwrap().sha256, "7da2e73c");
     }
 
     #[test]
@@ -626,16 +633,16 @@ mod tests {
         old.driver = Some("575.51.03".into());
         old.glibc = Some("2.35".into());
         old.gpus[0].sm = "8.9".into();
-        let r = choose(&old, t.clone(), d.clone(), a.clone());
+        let r = choose(&old, t.clone(), d.clone(), a.clone(), "jesdga95/basalt");
         assert!(r.pick.is_none());
         assert_eq!(r.problems.len(), 3);
         let mut looping = machine();
         looping.driver = Some("615.40.01".into());
-        assert!(choose(&looping, t.clone(), d.clone(), a.clone()).problems[0].contains("loops"));
+        assert!(choose(&looping, t.clone(), d.clone(), a.clone(), "jesdga95/basalt").problems[0].contains("loops"));
         let mut arm = machine();
         arm.arch = "arm64".into();
         arm.gpus[0].sm = "12.1".into();
-        assert!(choose(&arm, t.clone(), d.clone(), a.clone())
+        assert!(choose(&arm, t.clone(), d.clone(), a.clone(), "jesdga95/basalt")
             .problems
             .iter()
             .any(|p| p.contains("no archive for linux-arm64")));
@@ -643,7 +650,21 @@ mod tests {
         spark.os = "windows".into();
         spark.glibc = None;
         spark.driver = Some("610.10".into());
-        assert!(choose(&spark, t, d, a).problems.iter().any(|p| p.contains("R616")));
+        assert!(choose(&spark, t, d, a, "jesdga95/basalt").problems.iter().any(|p| p.contains("R616")));
+    }
+
+    #[test]
+    fn an_ada_main_card_fits_only_an_ada_engine_fork() {
+        let (t, d, a) = parse_releases(&api()).into_iter().next().unwrap();
+        let mut ada = machine();
+        ada.gpus[0].sm = "8.9".into();
+        ada.gpus[0].name = "RTX 4080 SUPER".into();
+        assert!(ada_repo("song6015/Basalt-RTX40") && ada_repo("FahadAlAlawi/Basalt-RTX40"));
+        assert!(!ada_repo("jesdga95/basalt"));
+        let r = choose(&ada, t.clone(), d.clone(), a.clone(), "song6015/Basalt-RTX40");
+        assert!(r.pick.is_some(), "{:?}", r.problems);
+        let r = choose(&ada, t, d, a, "jesdga95/basalt");
+        assert!(r.pick.is_none());
     }
 
     #[test]
@@ -656,12 +677,12 @@ mod tests {
     #[test]
     fn manager_checks_name_each_piece() {
         let m = machine();
-        let l = manager_checks(&m, true, None);
+        let l = manager_checks(&m, true, None, "jesdga95/basalt");
         assert!(l.iter().any(|x| x.level == "error" && x.what.contains("cuBLAS")));
         assert!(l.iter().any(|x| x.level == "ok" && x.what.starts_with("GPU 0: RTX 5090")));
         let libs = Path::new("/d/cuda/13.1.0.3");
-        assert!(manager_checks(&m, true, Some(libs)).iter().all(|x| x.level == "ok"));
-        assert!(manager_checks(&m, false, Some(libs)).iter().any(|x| x.level == "error"));
+        assert!(manager_checks(&m, true, Some(libs), "jesdga95/basalt").iter().all(|x| x.level == "ok"));
+        assert!(manager_checks(&m, false, Some(libs), "jesdga95/basalt").iter().any(|x| x.level == "error"));
     }
 
     #[test]
@@ -858,7 +879,7 @@ printf '%s\n' '{{"schema":1,"ok":true,"checks":[{{"id":"port","status":"ok","mes
 
         let m = machine();
         let share_binding = test_binding("0.0.0.0", 8080, "share_port");
-        let d = doctor(dir.path(), Some(&cfg), &m, None, &share_binding).await.unwrap();
+        let d = doctor(dir.path(), Some(&cfg), &m, None, &share_binding, "jesdga95/basalt").await.unwrap();
         let recorded: Vec<String> = std::fs::read_to_string(&args_log).unwrap().lines().map(str::to_owned).collect();
         assert_eq!(
             recorded,
@@ -869,7 +890,7 @@ printf '%s\n' '{{"schema":1,"ok":true,"checks":[{{"id":"port","status":"ok","mes
         assert!(d.lines[0].fix.contains("Settings > API"), "{}", d.lines[0].fix);
 
         let engine_binding = test_binding("127.0.0.1", 18080, "engine_port");
-        let d = doctor(dir.path(), None, &m, None, &engine_binding).await.unwrap();
+        let d = doctor(dir.path(), None, &m, None, &engine_binding, "jesdga95/basalt").await.unwrap();
         let recorded: Vec<String> = std::fs::read_to_string(&args_log).unwrap().lines().map(str::to_owned).collect();
         assert_eq!(recorded, vec!["doctor", "--json", "--host", "127.0.0.1", "--port", "18080"]);
         assert!(d.ok);

@@ -219,6 +219,7 @@ pub async fn install(
     hub: Arc<Hub>,
     tag: String,
     asset: Asset,
+    repo: &str,
 ) -> Result<PathBuf, String> {
     if !valid_tag(&tag) {
         return Err(format!("invalid tag {tag}"));
@@ -234,7 +235,7 @@ pub async fn install(
         None
     } else {
         hub.send(job("check", 0, 0, "running", None));
-        let file = super::manifest::prepare(&http, &tag, &asset, &paths.engines()).await?;
+        let file = super::manifest::prepare(&http, &tag, &asset, &paths.engines(), repo).await?;
         if !file.verified {
             hub.log("manager", &format!("Engine {tag} is unverified. It predates signed releases."));
         }

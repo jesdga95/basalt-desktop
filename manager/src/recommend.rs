@@ -209,7 +209,8 @@ pub fn short_card(name: &str) -> String {
 }
 
 pub fn compatible(gpus: &[Gpu]) -> impl Iterator<Item = &Gpu> {
-    gpus.iter().filter(|g| matches!(g.sm.as_str(), "12.0" | "12.1"))
+    // Ada (sm_89) main cards are compatible when the engine comes from an Ada fork.
+    gpus.iter().filter(|g| matches!(g.sm.as_str(), "12.0" | "12.1" | "8.9"))
 }
 
 /// The tier a plan puts a model in: the engine's own verdict, with the RAM it needs there (`packs::fit`).

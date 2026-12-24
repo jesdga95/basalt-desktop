@@ -83,7 +83,7 @@ async fn run(case: Case) -> (Result<bool, String>, usize) {
     let path = paths.engines().join(&asset.name);
     let http = fetch::client();
     let result = async {
-        let archive = resolve(&http, tag, &asset, &paths.engines(), Some("580.95.05"), &keys.pk).await?;
+        let archive = resolve(&http, tag, &asset, &paths.engines(), Some("580.95.05"), &keys.pk, case.legacy).await?;
         archive.download(&http, &asset.url, &path, |_, _| {}).await?;
         install::unpack_engine(&paths, tag, &asset, &dest, archive.verified).await?;
         let installed = install::installed(&paths);

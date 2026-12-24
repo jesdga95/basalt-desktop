@@ -103,10 +103,13 @@ fn verify(
     Ok(Archive { size: entry.size, sha256: entry.sha256, verified: true })
 }
 
-pub async fn prepare(http: &Client, tag: &str, asset: &Asset, dir: &Path) -> Result<Archive, String> {
-    let driver = if legacy(tag) { None } else { crate::api::probe().await.driver };
+pub async fn prepare(http: &Client, tag: &str, asset: &Asset, dir: &Path, repo: &str) -> Result<Archive, String> {
+    // Ada engine forks (Basalt-RTX40) publish unsigned releases: like pre-0.8.0
+    // releases they install on the GitHub digest alone, without a signed manifest.
+    let unsigned = legacy(tag) || super::source::ada_repo(repo);
+    let driver = if unsigned { None } else { crate::api::probe().await.driver };
     let key = PublicKey::from_base64(PUBLIC_KEY).map_err(|e| e.to_string())?;
-    resolve(http, tag, asset, dir, driver.as_deref(), &key).await
+    resolve(http, tag, asset, dir, driver.as_deref(), &key, unsigned).await
 }
 
 async fn resolve(
@@ -116,6 +119,7 @@ async fn resolve(
     dir: &Path,
     driver: Option<&str>,
     key: &PublicKey,
+    unsigned: bool,
 ) -> Result<Archive, String> {
     let ext = if asset.os == "windows" { "zip" } else { "tar.gz" };
     if !super::install::valid_tag(tag)
@@ -124,7 +128,7 @@ async fn resolve(
     {
         return Err(format!("Unexpected engine archive name for {tag}."));
     }
-    if legacy(tag) {
+    if unsigned {
         return Ok(Archive { size: asset.size, sha256: asset.sha256.clone(), verified: false });
     }
     let result = async {
