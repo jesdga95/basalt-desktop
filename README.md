@@ -18,6 +18,8 @@ computer or on a GPU box elsewhere.
 - **Engine versions** sit side by side. The Engine page lists every release, and one click plus a confirm switches to
   one. A switch checks the config first, and rolls back by itself if the new version does not report healthy. The
   previous version stays one click away.
+- **Appearance** in Settings switches between the default Basalt theme and Motion. Motion adds a violet palette,
+  a gradient composer and short transitions. Turn on Reduce motion for the same colours without theme animations.
 - **Storage and caches** (Settings) shows the conversation cache and its limits, model files with their sizes, the
   drives, and live GPU, RAM and CPU figures.
 - **The agent** (`agent/`, Rust) runs beside the app on every OS, macOS included. It owns the agent loop, the workspace

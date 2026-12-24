@@ -2,6 +2,7 @@
 mod buffer;
 mod layout;
 
+use super::rgb;
 use buffer::Buffer;
 use gpui::{prelude::*, *};
 use layout::{DisplayText, Field, Layout};
