@@ -23,7 +23,7 @@ async fn quit(signal: bool) {
     basalt_common::fetch::install_tls_provider();
     let data = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let command = "sh -c 'trap \"touch ended; exit\" TERM; touch started; sleep 15'; echo done";
+    let command = "sh -c 'trap \"touch ended; exit\" TERM; sleep 15 & touch started; wait'; echo done";
     let args = json!({"command":command}).to_string();
     let call = json!({"index":0,"type":"function","id":"c1","function":{"name":"run","arguments":args}});
     let frame = json!({"choices":[{"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});

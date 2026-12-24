@@ -4,19 +4,28 @@ use std::process::Stdio;
 
 pub fn build(target: &Path, dist: bool) -> Result<PathBuf> {
     helpers::check_fresh(Path::new(BUNDLE))?;
+    let cross = app_target()?;
     let mut command = cargo("build");
     command.args(["-p", DESKTOP]);
     if dist {
         command.args(["--profile", "desktop"]);
     }
+    if let Some(triple) = cross {
+        command.args(["--target", triple]);
+    }
     run(&mut command)?;
-    let dir = target.join(if dist { "desktop" } else { "debug" });
-    let binary = dir.join(format!("{DESKTOP}{EXE}"));
+    let profile = if dist { "desktop" } else { "debug" };
+    let dir = target.join(profile);
+    let binary = match cross {
+        // A cross build lands in its own folder; the bundle stays where every later step looks for it.
+        Some(triple) => target.join(triple).join(profile).join(format!("{DESKTOP}{EXE}")),
+        None => dir.join(format!("{DESKTOP}{EXE}")),
+    };
     let output = target.join("dist");
     if dist {
         fs::create_dir_all(&output)?;
     }
-    let package = output.join(format!("Basalt-{}", host()?));
+    let package = output.join(format!("Basalt-{}", app_platform()?));
     match env::consts::OS {
         "macos" => {
             let bundle = dir.join("Basalt.app");
@@ -72,7 +81,7 @@ pub fn verify(target: &Path, root: &Path, all: bool, launch: bool) -> Result<()>
     let file = if mac { bundle.join("Contents/MacOS/Basalt") } else { dir.join(format!("{DESKTOP}{EXE}")) };
     let binary = fs::read(&file).with_context(|| format!("Read {}", file.display()))?;
     let sums = read_manifest(root)?;
-    let local = host()?;
+    let local = app_platform()?;
     let mut required = vec!["linux-x64", "macos-arm64", "macos-x64"];
     if all || root.join("windows-x64").exists() || local == "windows-x64" {
         required.push("windows-x64");
@@ -89,6 +98,7 @@ pub fn verify(target: &Path, root: &Path, all: bool, launch: bool) -> Result<()>
         println!("Verified embedded {key}");
     }
     if mac {
+        check_arch(&file, if local == "macos-arm64" { "arm64" } else { "x86_64" })?;
         check_bundle(&bundle)?;
         let libraries = Command::new("otool").arg("-L").arg(&file).output()?;
         ensure!(
@@ -102,6 +112,7 @@ pub fn verify(target: &Path, root: &Path, all: bool, launch: bool) -> Result<()>
     }
     if launch {
         ensure!(mac, "Isolated bundle launch requires macOS");
+        ensure!(app_target()?.is_none(), "This host cannot launch the {local} app it built; run it on that processor");
         smoke_test(&bundle)?;
     }
     println!("Verified {}", file.display());
@@ -125,6 +136,16 @@ fn check_linux_libraries(file: &Path) -> Result<()> {
         );
     }
     println!("Verified the shared libraries of {}", file.display());
+    Ok(())
+}
+
+/// The executable must be for the processor the package is named for (a universal one is not what is built).
+fn check_arch(file: &Path, expected: &str) -> Result<()> {
+    let out = Command::new("lipo").arg("-archs").arg(file).output().context("Starting lipo")?;
+    ensure!(out.status.success(), "lipo failed on {}", file.display());
+    let archs = String::from_utf8_lossy(&out.stdout);
+    ensure!(archs.trim() == expected, "{} is {}, not {expected}", file.display(), archs.trim());
+    println!("Verified {expected} for {}", file.display());
     Ok(())
 }
 
