@@ -148,9 +148,11 @@ before distributing a build.
 
 ## GitHub Actions
 
-When enabling automated builds, enable both **ci** and **release** in the repository's
+When enabling automated builds, enable **ci**, **lint** and **release** in the repository's
 Actions tab. Use **ci → Run workflow** on `main` to verify the builds without creating a tag.
-CI also runs for pushes to `main`. Pull requests start no build: run `scripts/check.sh` before opening one.
+A release runs **ci** too; the Mac job takes most of the time, so plan about an hour and a half. Pull requests and
+pushes to `main` only get **lint** (formatting and clippy without the desktop, on Linux): run `scripts/check.sh` before
+opening a pull request.
 
 The helper jobs upload `bin-ubuntu-latest`, `bin-windows-latest` and `bin-macos-15-intel`.
 The Mac artifact contains both Apple Silicon and Intel helpers. Each desktop job runs
