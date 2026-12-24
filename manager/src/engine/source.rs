@@ -692,7 +692,7 @@ mod tests {
         assert_eq!(pick.name, "basalt-v0.3.18-exl3.1-windows-x64.zip");
         assert_eq!(pick.sha256, "111099b42a112453922200adc44dc30b6debc85933a53416a00eef549026cfb1");
         // The same machine against the Blackwell upstream picks nothing.
-        let mut win2 = win.clone();
+        let win2 = win.clone();
         let r2 = choose(&win2, "v0.3.18-exl3.1".into(), "2026-12-24".into(), vec![], "jesdga95/basalt");
         assert!(r2.pick.is_none());
     }

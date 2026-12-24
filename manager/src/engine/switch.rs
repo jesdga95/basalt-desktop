@@ -169,7 +169,15 @@ impl Switcher {
         if !source::engine_binary(&dir).exists() {
             let asset = asset.ok_or(format!("Basalt {tag} is not installed and has no build for this machine"))?;
             self.job(tag, "download", "running", None);
-            install::install(self.paths.clone(), self.http.clone(), self.hub.clone(), tag.to_string(), asset, &self.repo).await?;
+            install::install(
+                self.paths.clone(),
+                self.http.clone(),
+                self.hub.clone(),
+                tag.to_string(),
+                asset,
+                &self.repo,
+            )
+            .await?;
         }
         self.job(tag, "check", "running", None);
         let (store, fit) = self.target(tag)?;
