@@ -444,6 +444,83 @@ fn fit_dialog_uses_the_selected_plan_and_closes_without_loading(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn picker_hover_colours_the_row_without_building_off_screen_rows(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    let entries: Vec<serde_json::Value> =
+        (0..200).map(|i| json!({"kind": "file", "name": format!("file-{i:03}"), "size": 1000})).collect();
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.modal = Some("attach".into());
+            ui.s.fields.insert("path", "/demo".into());
+            ui.s.cache.insert("listing".into(), json!({"path": "/demo", "entries": entries}));
+            ui.s.focus = Some("filter");
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    // Only the rows on screen are built: the last entry is not drawn yet.
+    assert!(cx.debug_bounds("entry-0").is_some());
+    assert!(cx.debug_bounds("entry-199").is_none());
+    // Hovering a visible row repaints, but does not build the rows off screen either.
+    let at = cx.debug_bounds("entry-0").unwrap().center();
+    cx.simulate_mouse_move(at, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("entry-199").is_none());
+    // Moving to the next row hovers that one too.
+    let next = cx.debug_bounds("entry-1").unwrap().center();
+    cx.simulate_mouse_move(next, None, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.picks.hovered, Some(1)));
+    assert!(cx.debug_bounds("entry-199").is_none());
+    // A fast sweep across rows, without parking between moves, still ends on the last row.
+    for i in 2..6 {
+        let selector = Box::leak(format!("entry-{i}").into_boxed_str());
+        let at = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_mouse_move(at, None, Default::default());
+    }
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.picks.hovered, Some(5)));
+    assert!(cx.debug_bounds("entry-199").is_none());
+    // Leaving the row clears the hover.
+    cx.simulate_mouse_move(gpui::point(gpui::px(10.), gpui::px(10.)), None, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.picks.hovered, None));
+    // Clicking the hovered row still picks it.
+    cx.simulate_click(at, Default::default());
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.picks.chosen.len(), 1);
+        assert!(s.picks.chosen.contains("file-000"));
+    });
+}
+
+#[gpui::test]
+fn picker_hover_colours_inert_files_in_folder_mode(cx: &mut TestAppContext) {
+    // In a folder mode no file is accepted, so every file row is inert. It still has to
+    // colour on hover, the way a directory does.
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.modal = Some("folder".into());
+            ui.s.fields.insert("path", "/demo".into());
+            ui.s.cache.insert(
+                "listing".into(),
+                json!({"path": "/demo", "entries": [
+                    {"kind": "dir", "name": "sub"},
+                    {"kind": "file", "name": "note.txt", "size": 1000},
+                ]}),
+            );
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let at = cx.debug_bounds("entry-1").unwrap().center();
+    cx.simulate_mouse_move(at, None, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.picks.hovered, Some(1)));
+}
+
+#[gpui::test]
 fn pack_picker_accepts_only_basalt_files(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Models);
     cx.update(|w,app|view.update(app,|ui,cx|{

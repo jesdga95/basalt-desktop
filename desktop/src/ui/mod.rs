@@ -40,6 +40,7 @@ mod uninstall_view;
 mod welcome;
 use basalt_desktop::{
     onboarding::{ASK, CODES},
+    picker::PickerRow,
     state::{list, *},
 };
 use dialog::*;
@@ -64,6 +65,7 @@ pub(crate) struct Desktop {
     log: kept::Kept<engine_view::Log>,
     diffs: kept::Kept<changes_panel::Diff>,
     model_rows: kept::Kept<Vec<model_list::Place>>,
+    picker_rows: kept::Kept<Vec<PickerRow>>,
     model_heights: rows::Heights,
     /// The staged files, the other changed files and the history.
     git_heights: [rows::Heights; 3],
@@ -378,6 +380,7 @@ impl Desktop {
             log: Default::default(),
             diffs: Default::default(),
             model_rows: Default::default(),
+            picker_rows: Default::default(),
             model_heights: Default::default(),
             git_heights: Default::default(),
             host: None,

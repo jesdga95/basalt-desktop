@@ -2,9 +2,27 @@ use crate::{project::join, state::*};
 use serde_json::{Value as V, json};
 use std::collections::HashSet;
 
+/// One row the picker draws, worked out from the state once and drawn many times.
+#[derive(Clone, Debug)]
+pub struct PickerRow {
+    /// What the row says: a pack's model, when it has one.
+    pub title: String,
+    pub dir: bool,
+    pub selected: bool,
+    pub cursor: bool,
+    /// A file the mode does not take, drawn dimmed and inert.
+    pub inert: bool,
+    /// The file's size in bytes, when there is one to show.
+    pub size: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Picker {
     pub chosen: HashSet<String>,
+    /// The row under the pointer, if any. Kept in state so a hover colours at once: the row is
+    /// only built while it is on screen, and the pointer moves faster than its paint-time hover
+    /// state would keep up with.
+    pub hovered: Option<usize>,
     pub cursor: Option<usize>,
     anchor: Option<usize>,
     serial: u64,
@@ -88,6 +106,7 @@ impl State {
     }
     pub fn reset_filter_cursor(&mut self) {
         self.picks.cursor = None;
+        self.picks.hovered = None;
         self.picks.anchor = None;
     }
     pub fn displayed_listing(&self) -> &V {
@@ -101,6 +120,26 @@ impl State {
         list(&listing["entries"])
             .iter()
             .filter(|v| q.is_empty() || ["name", "model"].iter().any(|k| text(&v[*k]).to_lowercase().contains(&q)))
+            .collect()
+    }
+    /// The rows to draw for `listing`. Pure: callers keep the result while nothing it depends on changes, so a
+    /// hover repaint neither rebuilds the rows nor re-reads the listing to check whether they changed.
+    pub fn picker_rows(&self, listing: &V) -> Vec<PickerRow> {
+        self.filtered_entries(listing)
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| PickerRow {
+                title: match e["model"].as_str() {
+                    Some(model) => format!("{model} · {}", text(&e["name"])),
+                    None => text(&e["name"]).to_owned(),
+                },
+                dir: e["kind"] == "dir",
+                selected: self.picks.chosen.contains(text(&e["name"])),
+                cursor: self.picks.cursor == Some(i),
+                // a file the mode does not take is drawn dimmed and inert
+                inert: e["kind"] != "dir" && !self.accepts_file(e),
+                size: if e["kind"] != "dir" && e["size"].is_number() { Some(bytes(number(&e["size"]))) } else { None },
+            })
             .collect()
     }
     pub fn picker_step(&mut self, down: bool) {

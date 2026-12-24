@@ -94,13 +94,17 @@ pub(super) fn cut_to_fit(text: &str, cut: &Cut, room: Pixels, line: &ShapedLine)
     format!("{head}…{tail}")
 }
 pub fn control(name: &'static str, title: impl Into<SharedString>) -> Div {
+    plain_control(name, title).hover(|d| d.bg(rgb(HOVER)))
+}
+/// A control without its own hover colour: the row around it colours instead, so a mouse
+/// crossing it does not notify twice for one highlight.
+pub fn plain_control(name: &'static str, title: impl Into<SharedString>) -> Div {
     let title = title.into();
     row()
         .gap(px(9.))
         .px(px(9.))
         .h(px(32.))
         .rounded(px(7.))
-        .hover(|d| d.bg(rgb(HOVER)))
         .when(!name.is_empty(), |d| d.child(icon(name)))
         .when(!title.is_empty(), |d| d.child(label(title, 14., FG).truncate()))
 }
