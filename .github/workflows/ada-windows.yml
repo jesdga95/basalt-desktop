@@ -1,8 +1,9 @@
 name: ada-windows
 
 # Windows Desktop build from the Ada patch branch, for local deployment on an
-# RTX 40-series (sm_89) machine. Helpers are built for every bundle platform
-# (the Desktop embeds all four Managers), but only the Windows app is packaged.
+# RTX 40-series (sm_89) machine. Helpers are built for the Windows and Linux
+# bundle platforms (the hosted macOS runners are unavailable), and only the
+# Windows app is packaged.
 on:
   workflow_dispatch:
 
@@ -30,11 +31,6 @@ jobs:
           - os: windows-latest
             targets: x86_64-pc-windows-msvc
             exe: .exe
-          # macos-15-intel could not be provisioned (hosted runner capacity); the ARM
-          # runner builds arm64 natively and cross-compiles x86_64, which ring supports.
-          - os: macos-latest
-            targets: aarch64-apple-darwin x86_64-apple-darwin
-            exe: ""
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -98,7 +94,7 @@ jobs:
       - name: Check all helper targets and write the build manifest
         shell: bash
         run: |
-          for target in macos-arm64 macos-x64 linux-x64 windows-x64; do
+          for target in linux-x64 windows-x64; do
             suffix=""
             if [ "$target" = windows-x64 ]; then suffix=".exe"; fi
             test -s "desktop/bundle/$target/basalt-manager$suffix"
@@ -110,7 +106,7 @@ jobs:
           cargo clippy --locked -p basalt-desktop --all-targets -- -D warnings
           cargo test --locked -p basalt-desktop
           cargo xtask integration
-      - name: Package and verify all four Manager payloads
+      - name: Package and verify the bundled Manager payloads
         run: cargo xtask dist --all
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:

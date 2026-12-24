@@ -70,14 +70,17 @@ fn bundle() {
         _ => panic!("Unsupported processor"),
     };
     let local = format!("{os}-{arch}");
-    let mut targets = vec!["linux-x64", "macos-arm64", "macos-x64"];
-    for t in ["windows-x64", "linux-arm64"] {
-        if t == local || root.join(t).exists() {
-            targets.push(t);
-        }
-    }
+    // Embed exactly the Managers whose folders are staged in the bundle, so a partial bundle (the Ada workflow stages
+    // Windows and Linux only) builds without the Managers it does not carry. A full release stages all of them.
+    let mut targets: Vec<String> = fs::read_dir(root)
+        .expect("the bundle folder; stage the Manager builds first")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    targets.sort();
     let mut entries = String::from("&[");
-    for (target, kind) in targets.into_iter().map(|t| (t, "manager")).chain([(local.as_str(), "agent")]) {
+    for (target, kind) in targets.iter().map(|t| (t.as_str(), "manager")).chain([(local.as_str(), "agent")]) {
         let suffix = if target.starts_with("windows") { ".exe" } else { "" };
         let key = format!("{target}/basalt-{kind}{suffix}");
         let path = root.join(&key).canonicalize().unwrap_or_else(|_| panic!("Missing bundled {key}"));

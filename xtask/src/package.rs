@@ -74,7 +74,7 @@ pub fn build(target: &Path, dist: bool) -> Result<PathBuf> {
     }
 }
 
-pub fn verify(target: &Path, root: &Path, all: bool, launch: bool) -> Result<()> {
+pub fn verify(target: &Path, root: &Path, launch: bool) -> Result<()> {
     let dir = target.join("desktop");
     let bundle = dir.join("Basalt.app");
     let mac = cfg!(target_os = "macos");
@@ -82,14 +82,16 @@ pub fn verify(target: &Path, root: &Path, all: bool, launch: bool) -> Result<()>
     let binary = fs::read(&file).with_context(|| format!("Read {}", file.display()))?;
     let sums = read_manifest(root)?;
     let local = app_platform()?;
-    let mut required = vec!["linux-x64", "macos-arm64", "macos-x64"];
-    if all || root.join("windows-x64").exists() || local == "windows-x64" {
-        required.push("windows-x64");
-    }
-    if local == "linux-arm64" || root.join("linux-arm64").exists() {
-        required.push("linux-arm64");
-    }
-    for (platform, kind) in required.into_iter().map(|p| (p, "manager")).chain([(local.as_str(), "agent")]) {
+    // Verify every Manager actually staged in the bundle, plus this host's Agent. Deriving the platform list from
+    // the bundle leaves a full release unchanged and lets a partial bundle (the Windows and Linux Managers the Ada
+    // workflow stages) verify without the Managers it does not carry.
+    let mut required: Vec<String> = fs::read_dir(root)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    required.sort();
+    for (platform, kind) in required.iter().map(|p| (p.as_str(), "manager")).chain([(local.as_str(), "agent")]) {
         let suffix = if platform.starts_with("windows-") { ".exe" } else { "" };
         let key = format!("{platform}/basalt-{kind}{suffix}");
         let bytes = fs::read(root.join(&key)).with_context(|| format!("Read {key}"))?;

@@ -129,9 +129,9 @@ fn main() -> Result<()> {
                 helpers::stage(target, root)?;
             }
             package::build(target, true)?;
-            package::verify(target, root, all, false)
+            package::verify(target, root, false)
         }
-        ["verify"] | ["verify", "--launch"] => package::verify(target, root, false, args.len() == 2),
+        ["verify"] | ["verify", "--launch"] => package::verify(target, root, args.len() == 2),
         ["integration"] => integration::test(target),
         _ => {
             bail!("Usage: cargo xtask manifest | stage | build | run | dist [--all] | verify [--launch] | integration")

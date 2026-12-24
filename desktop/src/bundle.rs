@@ -64,9 +64,7 @@ mod tests {
     #[test]
     fn every_manager_is_embedded_and_restores_damaged_cache() {
         let dir = tempfile::tempdir().unwrap();
-        for target in ["linux-x64", "macos-arm64", "macos-x64"] {
-            find("manager", target).unwrap();
-        }
+        find("manager", LOCAL).unwrap();
         for asset in ASSETS {
             let p = asset.extract(dir.path()).unwrap();
             assert_eq!(hex::encode(Sha256::digest(fs::read(&p).unwrap())), asset.sha);
