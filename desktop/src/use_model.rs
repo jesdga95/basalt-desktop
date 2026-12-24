@@ -187,7 +187,7 @@ impl State {
                     }
                     "failed" => {
                         self.cache.remove(WANT);
-                        self.error = format!("{id} did not load. The engine log says why.");
+                        self.error = crate::server::load_failed(&id);
                     }
                     _ => {}
                 }

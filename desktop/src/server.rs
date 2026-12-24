@@ -3,6 +3,11 @@ use serde_json::json;
 
 #[path = "settings_config.rs"]
 pub(crate) mod settings_config;
+/// What a model that did not load is called on screen: plain words, and where the reason is.
+pub(crate) fn load_failed(id: &str) -> String {
+    format!("{id} did not load. The Log on the Engine page says why.")
+}
+
 impl State {
     pub fn refresh_models(&mut self) {
         self.stop_plans();
@@ -113,7 +118,8 @@ impl State {
             self.modal = None;
         }
         self.cache.insert("engine-busy".into(), json!(true));
-        self.request("manager:request", args, |s, r| {
+        let loading = if op == "load" { model.map(str::to_owned) } else { None };
+        self.request("manager:request", args, move |s, r| {
             s.cache.remove("engine-busy");
             let power = s.cache.remove("engine-power");
             if r.is_err() {
@@ -127,6 +133,8 @@ impl State {
                         s.server = v;
                     }
                 }
+                // The engine's reason is a list of its flags; the person is told in words where to read it.
+                Err(_) if loading.is_some() => s.error = load_failed(loading.as_deref().unwrap_or_default()),
                 Err(e) => s.error = e,
                 _ => {}
             }
@@ -335,6 +343,17 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_model_that_does_not_load_says_so_in_words_not_in_engine_flags() {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        s.frame = json!({"models":[{"id":"gemma","status":{"value":"unloaded"}}]});
+        s.ask_engine_for("load", Some("gemma"));
+        let reason = "gemma did not load: --max-context 65536 needs 3435 MiB; lower --max-context or use --kv fp8";
+        s.receive(json!({"id":s.outbox[0]["id"],"reply":{"ok":false,"error":reason}}));
+        assert_eq!(s.error, "gemma did not load. The Log on the Engine page says why.");
+        assert!(!s.error.contains("--"));
+    }
     #[test]
     fn config_validation_is_tied_to_exact_draft() {
         let mut s = State::default();
