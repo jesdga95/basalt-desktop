@@ -48,9 +48,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --exclude basalt-desktop --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --exclude basalt-desktop
       - name: Release builds, one folder per platform as the installers lay them out
         shell: bash
         run: |
@@ -65,12 +62,72 @@ jobs:
             mkdir -p "out/$p"
             cp "target/$t/release/basalt-agent${{ matrix.exe }}" "target/$t/release/basalt-manager${{ matrix.exe }}" "out/$p/"
           done
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, on Node 24
         with:
           name: bin-${{ matrix.os }}
           path: out
           retention-days: 3
           if-no-files-found: error
+
+  # Lint and tests, beside the builds: nothing waits for them, and a release still needs every one of them to pass.
+  # The Mac runs none of them; it only builds what the release needs (a runner is slow and scarce).
+  checks:
+    name: checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --exclude basalt-desktop --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --exclude basalt-desktop
+
+  # The desktop's own lint, tests and model-free integration. They need the helpers (the desktop embeds them) but
+  # not the packaging, so they run beside it.
+  desktop-checks:
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    name: desktop checks (${{ matrix.os }})
+    needs: helpers
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Linux GPUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libvulkan-dev
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0, on Node 24
+        with:
+          pattern: bin-*
+          path: desktop/bundle
+          merge-multiple: true
+      - run: cargo xtask manifest
+      - name: Check the desktop and run the model-free integration
+        run: |
+          cargo clippy --locked -p basalt-desktop --all-targets -- -D warnings
+          cargo test --locked -p basalt-desktop
+          cargo xtask integration
 
   desktop:
     # The Velopack TLS dependency can use the locked aws-lc-sys objects on Windows runners without NASM.
@@ -127,7 +184,7 @@ jobs:
       - name: Use the static keyboard libraries
         if: runner.os == 'Linux'
         run: echo "BASALT_XKB_STATIC=$HOME/.cache/basalt-xkb" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0, on Node 24
         with:
           pattern: bin-*
           path: desktop/bundle
@@ -142,11 +199,6 @@ jobs:
             test -s "desktop/bundle/$target/basalt-agent$suffix"
           done
           cargo xtask manifest
-      - name: Check the desktop and run the model-free integration
-        run: |
-          cargo clippy --locked -p basalt-desktop --all-targets -- -D warnings
-          cargo test --locked -p basalt-desktop
-          cargo xtask integration
       - name: Package and verify all four Manager payloads
         run: cargo xtask dist --all
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
@@ -157,7 +209,7 @@ jobs:
         run: |
           dotnet tool install --global vpk --version 1.3.39-g8d2844f
           scripts/package-updates.sh
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, on Node 24
         with:
           name: app-${{ matrix.os }}
           path: target/release-assets/
