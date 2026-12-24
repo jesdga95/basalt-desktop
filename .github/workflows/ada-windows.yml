@@ -1,0 +1,118 @@
+name: ada-windows
+
+# Windows Desktop build from the Ada patch branch, for local deployment on an
+# RTX 40-series (sm_89) machine. Helpers are built for every bundle platform
+# (the Desktop embeds all four Managers), but only the Windows app is packaged.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ada-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  helpers:
+    name: helpers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
+            exe: ""
+          - os: windows-latest
+            targets: x86_64-pc-windows-msvc
+            exe: .exe
+          - os: macos-15-intel
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+            exe: ""
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install musl tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --exclude basalt-desktop --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --exclude basalt-desktop
+      - name: Release builds, one folder per platform as the installers lay them out
+        shell: bash
+        run: |
+          for t in ${{ matrix.targets }}; do
+            case "$t" in
+              x86_64-unknown-linux-musl) p=linux-x64 ;;
+              x86_64-pc-windows-msvc) p=windows-x64 ;;
+              aarch64-apple-darwin) p=macos-arm64 ;;
+              x86_64-apple-darwin) p=macos-x64 ;;
+            esac
+            CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release -p basalt-agent -p basalt-manager --target "$t"
+            mkdir -p "out/$p"
+            cp "target/$t/release/basalt-agent${{ matrix.exe }}" "target/$t/release/basalt-manager${{ matrix.exe }}" "out/$p/"
+          done
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: bin-${{ matrix.os }}
+          path: out
+          retention-days: 14
+          if-no-files-found: error
+
+  desktop-windows:
+    # The Velopack TLS dependency can use the locked aws-lc-sys objects on Windows runners without NASM.
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    name: GPUI (windows-latest)
+    needs: helpers
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: bin-*
+          path: desktop/bundle
+          merge-multiple: true
+      - name: Check all helper targets and write the build manifest
+        shell: bash
+        run: |
+          for target in macos-arm64 macos-x64 linux-x64 windows-x64; do
+            suffix=""
+            if [ "$target" = windows-x64 ]; then suffix=".exe"; fi
+            test -s "desktop/bundle/$target/basalt-manager$suffix"
+            test -s "desktop/bundle/$target/basalt-agent$suffix"
+          done
+          cargo xtask manifest
+      - name: Check the desktop and run the model-free integration
+        run: |
+          cargo clippy --locked -p basalt-desktop --all-targets -- -D warnings
+          cargo test --locked -p basalt-desktop
+          cargo xtask integration
+      - name: Package and verify all four Manager payloads
+        run: cargo xtask dist --all
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: app-windows-latest
+          path: target/release-assets/
+          retention-days: 14
+          if-no-files-found: error
