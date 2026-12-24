@@ -39,6 +39,8 @@ struct Paragraph {
     inline_code: Vec<usize>,
     depth: usize,
     quote: bool,
+    /// The marker in front of the item's text, if this paragraph opens a list item.
+    indent: Option<String>,
 }
 impl Paragraph {
     fn add(&mut self, s: &str, fmt: &Format, code: bool) {
@@ -73,6 +75,22 @@ impl Paragraph {
             strikethrough: (fmt.strike > 0).then(StrikethroughStyle::default),
         })
     }
+    /// The element that paints this paragraph's runs: the custom wrapper for
+    /// inline code in a compact panel, the styled text otherwise, optionally
+    /// behind the link handling.
+    fn content(self, id: String, compact: bool) -> AnyElement {
+        if compact && !self.inline_code.is_empty() {
+            return InlineParagraph { text: self, id }.into_any_element();
+        }
+        let styled = StyledText::new(self.body).with_runs(self.runs);
+        if self.links.is_empty() {
+            return div().child(styled).into_any_element();
+        }
+        let (ranges, links): (Vec<_>, Vec<_>) = self.links.into_iter().unzip();
+        InteractiveText::new(SharedString::from(id), styled)
+            .on_click(ranges, move |i, _, cx| cx.open_url(&links[i]))
+            .into_any_element()
+    }
     fn view(self, id: String, compact: bool) -> Div {
         let d = div()
             .text_size(px(if compact { 14. } else { 15. }))
@@ -80,18 +98,36 @@ impl Paragraph {
             .min_w_0()
             .ml(px(18. * self.depth as f32))
             .when(self.quote, |d| d.pl(px(12.)).border_l_2().border_color(rgb(HOVER)));
-        if compact && !self.inline_code.is_empty() {
-            return d.child(InlineParagraph { text: self, id });
+        let (marker, marker_run, body) = self.split_marker();
+        match marker {
+            // The marker leaves the wrapped body and is painted beside it: the
+            // continuation rows of a wrapped item then hang under the text of
+            // its first line instead of returning to the edge.
+            Some(marker) => d.child(
+                row()
+                    .items_start()
+                    .child(StyledText::new(SharedString::from(marker)).with_runs(vec![marker_run]))
+                    .child(div().min_w_0().flex_1().child(body.content(format!("{id}-text"), compact))),
+            ),
+            None => d.child(body.content(id, compact)),
         }
-        let styled = StyledText::new(self.body).with_runs(self.runs);
-        if self.links.is_empty() {
-            return d.child(styled);
+    }
+    /// The first run of a list item, painted beside the body instead of in it,
+    /// and this paragraph without it. Link ranges and inline-code marks move
+    /// with the shortened body.
+    fn split_marker(mut self) -> (Option<String>, TextRun, Paragraph) {
+        let Some(marker) = self.indent.take() else { return (None, TextRun::default(), self) };
+        if !self.body.starts_with(&marker) || self.runs.first().is_some_and(|run| run.len != marker.len()) {
+            return (None, TextRun::default(), self);
         }
-        let (ranges, links): (Vec<_>, Vec<_>) = self.links.into_iter().unzip();
-        d.child(
-            InteractiveText::new(SharedString::from(id), styled)
-                .on_click(ranges, move |i, _, cx| cx.open_url(&links[i])),
-        )
+        let marker_run = self.runs.remove(0);
+        self.body.drain(..marker.len());
+        self.links.iter_mut().for_each(|(range, _)| {
+            range.start -= marker.len();
+            range.end -= marker.len();
+        });
+        self.inline_code.iter_mut().for_each(|index| *index -= 1);
+        (Some(marker), marker_run, self)
     }
 }
 // A GPUI text run shares its paragraph's font size. Inline code needs a smaller
@@ -488,6 +524,7 @@ fn parse_into(source: &str, out: &mut Vec<Block>) -> (usize, usize) {
                         }
                         _ => "•  ".into(),
                     };
+                    line.indent = Some(marker.clone());
                     line.add(&marker, &fmt, false)
                 }
                 Tag::TableHead => fmt.bold += 1,
@@ -831,6 +868,37 @@ mod tests {
         assert_eq!(&p.body[p.links[0].0.clone()], "ok");
         assert_eq!(p.body, "Test ok no label <b>literal</b>");
         assert_eq!(p.runs.iter().map(|r| r.len).sum::<usize>(), p.body.len());
+    }
+    #[test]
+    fn list_items_carry_their_marker_out_of_the_wrapped_body() {
+        let data = blocks("- one\n- two with **bold**");
+        let Block::Text(p) = &data[0] else { panic!() };
+        assert_eq!(p.indent.as_deref(), Some("•  "));
+        let (marker, _, body) = p.clone().split_marker();
+        assert_eq!(marker.as_deref(), Some("•  "));
+        assert_eq!(body.body, "one");
+        assert_eq!(body.runs.iter().map(|r| r.len).sum::<usize>(), body.body.len());
+        let Block::Text(p) = &data[1] else { panic!() };
+        let (marker, _, body) = p.clone().split_marker();
+        assert_eq!(marker.as_deref(), Some("•  "));
+        assert_eq!(body.body, "two with bold");
+        // a plain paragraph keeps its whole body for the wrapped text
+        let data = blocks("Just prose.");
+        let Block::Text(p) = &data[0] else { panic!() };
+        assert_eq!(p.clone().split_marker().0, None);
+    }
+    #[test]
+    fn split_marker_shifts_link_ranges_and_inline_code_marks() {
+        let data = blocks("- [`x`](https://example.org) and `y`");
+        let Block::Text(p) = &data[0] else { panic!() };
+        assert_eq!(p.inline_code, [1, 3]);
+        assert_eq!(&p.body[p.links[0].0.clone()], "x");
+        let (marker, _, body) = p.clone().split_marker();
+        assert_eq!(marker.as_deref(), Some("•  "));
+        assert_eq!(body.body, "x and y");
+        assert_eq!(body.inline_code, [0, 2]);
+        assert_eq!(&body.body[body.links[0].0.clone()], "x");
+        assert_eq!(body.runs.iter().map(|r| r.len).sum::<usize>(), body.body.len());
     }
     #[test]
     fn code_is_kept_verbatim_and_tables_remain_structured() {
