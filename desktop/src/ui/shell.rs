@@ -147,9 +147,15 @@ pub fn head(s: impl Into<SharedString>) -> Div {
 pub fn scroll(id: &'static str) -> Stateful<Div> {
     col().flex_1().min_h_0().min_w_0().id(id).overflow_y_scroll()
 }
+/// Dragging moves the window. On macOS a double-click does what the system settings say (zoom, minimize or nothing).
+pub(super) fn title_drag(d: Div) -> Div {
+    d.on_mouse_down(MouseButton::Left, |e, w, _| {
+        if cfg!(target_os = "macos") && e.click_count == 2 { w.titlebar_double_click() } else { w.start_window_move() }
+    })
+}
 #[cfg(not(target_os = "linux"))]
 pub(super) fn drag() -> Div {
-    row().h(px(52.)).flex_none().on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+    title_drag(row().h(px(52.)).flex_none())
 }
 /// Linux: drag moves, double-click maximizes or restores, right-click opens the window menu.
 #[cfg(target_os = "linux")]
