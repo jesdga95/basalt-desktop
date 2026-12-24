@@ -486,11 +486,12 @@ impl State {
                 s.modal = None;
                 s.config_written(source, reply);
                 s.plans.answers.remove(&s.editor.id);
+                let edited = text(&s.editor.original["alias"]).to_owned();
                 s.editor = Default::default();
                 s.notice = "Saved model settings.".into();
                 s.refresh_models();
                 if restart {
-                    s.restart_engine();
+                    s.restart_engine(&edited);
                 }
             };
             s.put_change_or(revision, source, make, done, |s| s.editor.saving = false);
