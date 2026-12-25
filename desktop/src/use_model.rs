@@ -138,6 +138,10 @@ impl State {
         self.cache.insert("want-started".into(), json!(true));
         self.cache.remove("want-sent");
     }
+    /// Whether the engine loads its first entry when it starts: not when the config sets `server.lazy`.
+    fn preloads(&self) -> bool {
+        crate::entry::config(text(&self.config["text"])).is_ok_and(|cfg| cfg["server"]["lazy"] != true)
+    }
     /// Move the chosen model along, one step per engine report: start the engine, load the model, then open a chat.
     pub fn drive_model(&mut self) {
         let loading = self.loading_model().to_owned();
@@ -169,6 +173,12 @@ impl State {
             "running" if self.frame.is_object() => {
                 let models = list(&self.frame["models"]);
                 let Some(m) = find(models, &alias) else { return };
+                // The engine we started loads its first entry by itself, a moment after it first lists the models as
+                // unloaded. A load asked in that moment is served first and the first entry then replaces it. Until
+                // one model is loading, loaded or failed, that start-up load has not begun: ask after it. An engine
+                // set to start lazy (`server.lazy`) loads nothing by itself, so there is nothing to wait for.
+                let begun = models.iter().any(|m| !matches!(text(&m["status"]["value"]), "unloaded" | "starting"));
+                let ours = self.data("want-started") == true && !begun && self.preloads();
                 let id = text(&m["id"]).to_owned();
                 match text(&m["status"]["value"]) {
                     "loaded" if m["asleep"] == true => self.ask_engine_for("wake", Some(&id)),
@@ -180,7 +190,7 @@ impl State {
                         self.open_chat(String::new());
                         self.chat.picked = id;
                     }
-                    "unloaded" | "failed" if self.data("want-sent") != true => {
+                    "unloaded" | "failed" if self.data("want-sent") != true && !ours => {
                         self.cache.insert("want-sent".into(), json!(true));
                         self.cache.insert(LOADING.into(), json!(id));
                         self.ask_engine_for("load", Some(&id));
@@ -266,6 +276,76 @@ mod tests {
         s.server = json!({"state":"stopped"});
         s.ask_engine("start");
         assert!(s.data("want-model").is_null());
+    }
+    #[test]
+    fn a_restart_asks_for_the_model_only_after_the_engine_began_its_own_first_load() {
+        for edited in ["", "qwen3"] {
+            let mut s = state(json!([
+                {"id":"qwen4","status":{"value":"unloaded"}},
+                {"id":"qwen3","status":{"value":"loaded"}}]));
+            s.restart_engine(edited);
+            let id = s.outbox.last().unwrap()["id"].clone();
+            s.receive(json!({"id":id,"reply":{"ok":true,"value":{"state":"stopped"}}}));
+            s.cache.remove("engine-busy");
+            s.server = json!({"state":"running"});
+            let frame = |a: &str, b: &str| {
+                json!({"models":[
+                {"id":"qwen4","status":{"value":a}},
+                {"id":"qwen3","status":{"value":b}}]})
+            };
+            // the engine lists the models as unloaded before it starts loading the first entry
+            for (a, b) in [("starting", "starting"), ("unloaded", "unloaded")] {
+                s.frame = frame(a, b);
+                s.drive_model();
+                assert!(posts(&s).iter().all(|p| p[1] != "/v1/load"), "asked while the engine was {a}/{b}");
+            }
+            s.frame = frame("loading", "unloaded");
+            s.drive_model();
+            assert_eq!(*posts(&s).last().unwrap(), json!(["POST", "/v1/load", {"model":"qwen3"}]));
+        }
+        // a first entry that failed to load does not hold the wanted model back
+        let mut s = state(json!([]));
+        s.server = json!({"state":"running"});
+        s.keep_model("qwen3");
+        s.frame = json!({"models":[
+            {"id":"qwen4","status":{"value":"failed"}},
+            {"id":"qwen3","status":{"value":"unloaded"}}]});
+        s.drive_model();
+        assert_eq!(*posts(&s).last().unwrap(), json!(["POST", "/v1/load", {"model":"qwen3"}]));
+    }
+    #[test]
+    fn a_lazy_engine_loads_nothing_by_itself_so_the_model_is_asked_for_at_once() {
+        let lazy = r#"{"server":{"lazy":true},"models":[
+            {"alias":"qwen4","model":"/m/Qwen4.basalt"},
+            {"alias":"qwen3","model":"/m/Qwen3.basalt"}]}"#;
+        let unloaded = json!({"models":[
+            {"id":"qwen4","status":{"value":"unloaded"}},
+            {"id":"qwen3","status":{"value":"unloaded"}}]});
+        // a restart
+        let mut s = state(json!([
+            {"id":"qwen4","status":{"value":"unloaded"}},
+            {"id":"qwen3","status":{"value":"loaded"}}]));
+        s.config = json!({"text":lazy});
+        s.restart_engine("");
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":{"state":"stopped"}}}));
+        s.cache.remove("engine-busy");
+        s.server = json!({"state":"running"});
+        s.frame = unloaded.clone();
+        s.drive_model();
+        assert_eq!(*posts(&s).last().unwrap(), json!(["POST", "/v1/load", {"model":"qwen3"}]));
+        // use this model, on an engine that is stopped
+        let mut s = state(json!([]));
+        s.config = json!({"text":lazy});
+        s.server = json!({"state":"stopped"});
+        s.frame = V::Null;
+        s.use_pack(&json!({"path":"/m/Qwen3.basalt"}));
+        assert_eq!(posts(&s), [json!(["POST", "/m/v1/server/start"])]);
+        s.cache.remove("engine-busy");
+        s.server = json!({"state":"running"});
+        s.frame = unloaded;
+        s.drive_model();
+        assert_eq!(posts(&s)[1], json!(["POST", "/v1/load", {"model":"qwen3"}]));
     }
     #[test]
     fn a_model_the_running_engine_does_not_know_asks_for_a_restart() {
