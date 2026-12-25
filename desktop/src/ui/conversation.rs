@@ -169,6 +169,7 @@ impl Desktop {
                                 message_action("copy")
                                     .id((if salty { "salty-copy" } else { "copy" }, i))
                                     .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .on_click(cx.listener(move |ui, _, _, cx| {
                                         ui.copy_text(content.clone(), "Copied.", cx);
                                     })),
@@ -298,13 +299,36 @@ impl Desktop {
         let handle = &self.transcripts[usize::from(salty)];
         let width = if salty { panels::panel_width(compact_panel(s, window)) } else { workspace_width(s, window) };
         self.streams[usize::from(salty)].follow(handle, size(px(width), px(height)), c.streaming);
+        // Clicking the chat surface puts the cursor in the composer, unless the
+        // press lands on a button, a link or a drag that selects text. Buttons
+        // stop the press bubbling here; a press that moves is a selection, so
+        // only a press released where it landed counts. `s.focus` is drained by
+        // `apply`, which focuses the input itself.
         let mut messages = scroll(if salty { "salty-turns" } else { "turns" })
             .track_scroll(handle)
             .w_full()
             .items_center()
             .px(px(inset))
             .py(px(12.))
-            .when(salty, |d| d.pt(px(20.)));
+            .when(salty, |d| d.pt(px(20.)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |ui, e: &MouseDownEvent, _, _| {
+                    ui.chat_press[usize::from(salty)] = Some(e.position);
+                }),
+            )
+            .on_mouse_up(MouseButton::Left, {
+                let key: &'static str = if salty { "salty" } else { "message" };
+                cx.listener(move |ui, e: &MouseUpEvent, w, cx| {
+                    if ui.chat_press[usize::from(salty)]
+                        .take()
+                        .is_some_and(|p| (e.position - p).magnitude() <= f64::from(px(4.)))
+                    {
+                        ui.s.focus = Some(key);
+                        ui.sync(w, cx);
+                    }
+                })
+            });
         if empty {
             messages = messages
                 .when(salty, |d| d.justify_center().child(self.salty_greeting(cx)))

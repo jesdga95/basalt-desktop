@@ -701,6 +701,7 @@ fn card(id: String, code: Rc<Code>, inside: Option<(&rows::Heights, f32)>, cx: &
     let copy = compact_button(if copied { "Copied" } else { "Copy" }, false)
         .id(SharedString::from(format!("{id}-copy")))
         .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |_, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(source.raw.clone()));
             // the button says Copied for a moment, like Copy image; a later copy of any card takes over
