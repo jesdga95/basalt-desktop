@@ -171,7 +171,7 @@ impl Desktop {
         let keyboard = self.sidebar_keys.keyboard;
         let show_logo = !cfg!(target_os = "macos") || window.is_fullscreen();
         let header = drag()
-            .pl(px(if show_logo { 6. } else { 88. }))
+            .pl(if show_logo { px(6.) } else { zoom::beside_buttons(88.) })
             .gap(px(10.))
             .when(show_logo, |d| d.child(img(self.logo.clone()).size(px(20.))))
             .child(

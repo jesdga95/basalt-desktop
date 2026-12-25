@@ -262,3 +262,12 @@ fn the_largest_zoom_leaves_the_smallest_window_usable(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn nothing_shrinks_under_the_window_buttons(cx: &mut TestAppContext) {
+    let brand = boxes(cx, 80, Page::Chat, |_| ())["brand"].left();
+    let toggle = boxes(cx, 80, Page::Chat, |ui| ui.s.side_off = true)["expand"].left();
+    // the buttons end at 78 on macOS 26
+    assert!(brand >= px(84.) && toggle >= px(84.), "{brand:?} {toggle:?}");
+}

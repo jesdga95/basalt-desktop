@@ -28,6 +28,10 @@ pub(super) fn density(window: &Window) -> f32 {
 pub(super) fn window_buttons() -> gpui::Point<Pixels> {
     point(gpui::px(18.), px(26.) - gpui::px(6.))
 }
+/// The space for them to the left of what stands beside them. They keep their size at every zoom.
+pub(super) fn beside_buttons(value: f32) -> Pixels {
+    px(value).max(gpui::px(value))
+}
 
 /// The least room a page needs, in the app's units. With less, the buttons at the right edge leave the window.
 const LEAST: (f32, f32) = (640., 420.);

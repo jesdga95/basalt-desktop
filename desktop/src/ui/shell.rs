@@ -251,8 +251,8 @@ impl Desktop {
             .pr(px(if cfg!(windows) || linux_csd(window) { 0. } else { 12. }))
             .gap(px(12.))
             .when(s.side_off, |d| {
-                d.pl(px(if cfg!(target_os = "macos") && !window.is_fullscreen() { 92. } else { 12. }))
-                    .child(self.side_toggle(true, cx))
+                let buttons = cfg!(target_os = "macos") && !window.is_fullscreen();
+                d.pl(if buttons { zoom::beside_buttons(92.) } else { px(12.) }).child(self.side_toggle(true, cx))
             })
             // Full bar height: an empty heading (pages without a title) would otherwise collapse to nothing.
             .child(heading.when(cfg!(windows), |d| d.h_full().occlude().window_control_area(WindowControlArea::Drag)))
