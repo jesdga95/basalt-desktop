@@ -43,9 +43,13 @@ const HEALTH_EVERY: Duration = Duration::from_secs(1);
 
 /// Where the running (or last started) engine listens and the key the Manager sends it.
 struct Conn {
+    host: String,
     port: u16,
     key: Option<String>,
 }
+
+/// How long a stop waits for the port the engine held to be free again.
+const PORT_FREE_WAIT: Duration = Duration::from_secs(2);
 
 pub struct Supervisor {
     conn: Mutex<Conn>,
@@ -116,7 +120,7 @@ impl Supervisor {
     pub fn new(port: u16, hub: Arc<Hub>) -> Arc<Self> {
         let http = reqwest::Client::builder().no_proxy().build().expect("http client");
         Arc::new(Supervisor {
-            conn: Mutex::new(Conn { port, key: None }),
+            conn: Mutex::new(Conn { host: String::new(), port, key: None }),
             guard: Mutex::new(None),
             status: Mutex::new(Status {
                 state: State::Stopped,
@@ -190,7 +194,7 @@ impl Supervisor {
             ));
         }
         let key = b.key_file.as_deref().map(crate::share::read_or_create_key).transpose()?;
-        *self.conn.lock().unwrap() = Conn { port: b.port, key };
+        *self.conn.lock().unwrap() = Conn { host: b.host.clone(), port: b.port, key };
         self.status.lock().unwrap().port = b.port;
         let launched_packs = launch_packs(&launch.config);
         let argv = command_line(&launch);
@@ -385,6 +389,7 @@ impl Supervisor {
         }
         for _ in 0..60 {
             if self.status().state != State::Stopping {
+                self.wait_for_port().await;
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -392,6 +397,24 @@ impl Supervisor {
         self.hub.log("manager", "the engine did not stop in 30 s: killing it");
         self.kill();
         Ok(())
+    }
+
+    /// Wait, for a moment, until the port the engine held can be bound again. On Windows the sockets of an engine that
+    /// is gone (a connection it had open to a client, in LAST_ACK) are freed a few tens of milliseconds later, and a
+    /// start right after the stop would be refused for them. A port that stays taken is not this engine's: the start
+    /// says so.
+    async fn wait_for_port(&self) {
+        let (host, port) = {
+            let c = self.conn.lock().unwrap();
+            (c.host.clone(), c.port)
+        };
+        if host.is_empty() {
+            return;
+        }
+        let end = tokio::time::Instant::now() + PORT_FREE_WAIT;
+        while std::net::TcpListener::bind((host.as_str(), port)).is_err() && tokio::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// End the engine and everything under it now.
@@ -686,5 +709,70 @@ mod tests {
         let argv = command_line(&launch("0.0.0.0", 8080, false));
         assert_eq!(argv[argv.len() - 4..], ["--host", "0.0.0.0", "--port", "8080"]);
         assert!(!argv.contains(&"--api-key-file".to_string()));
+    }
+
+    /// An engine folder whose binary only sleeps, and the launch that starts it on `port`.
+    #[cfg(unix)]
+    fn sleeper(dir: &Path) -> impl Fn(u16) -> Launch + use<> {
+        use std::os::unix::fs::PermissionsExt;
+        let eng = dir.join("engine");
+        let bin = crate::engine::source::engine_binary(&eng);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (config, libs) = (dir.join("basalt_config.json"), dir.join("cuda"));
+        move |port| Launch {
+            engine_dir: eng.clone(),
+            engine_tag: "v0".into(),
+            config: config.clone(),
+            binding: Binding { host: "127.0.0.1".into(), port, setting: "engine_port", key_file: None },
+            wrapper: Vec::new(),
+            libs: libs.clone(),
+            conversation_dir: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_right_after_a_stop_is_not_refused_for_the_port_the_engine_just_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let (launch, port) = (sleeper(dir.path()), free_port());
+        let sup = Supervisor::new(port, Arc::new(Hub::default()));
+        sup.start(launch(port)).unwrap();
+        // what the engine leaves open for a moment after it ends (on Windows, a connection to a client): held past the
+        // 500 ms the stop looks again after
+        let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            drop(held);
+        });
+        sup.stop().await.unwrap();
+        sup.start(launch(port)).expect("the start was refused for the port of the engine that had just stopped");
+        sup.stop().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_port_another_program_holds_is_refused_with_the_same_message_at_a_start_and_after_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (launch, port) = (sleeper(dir.path()), free_port());
+        let said = format!(
+            "port {port} is taken on 127.0.0.1: stop what uses it or change engine_port (manager.json, or Settings > API)"
+        );
+        let sup = Supervisor::new(port, Arc::new(Hub::default()));
+        let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        assert_eq!(sup.start(launch(port)).unwrap_err(), said);
+        drop(held);
+        sup.start(launch(port)).unwrap();
+        // a program that takes the port while the engine runs keeps it: the stop waits a moment, the start says so
+        let held = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        sup.stop().await.unwrap();
+        assert_eq!(sup.start(launch(port)).unwrap_err(), said);
+        drop(held);
     }
 }
