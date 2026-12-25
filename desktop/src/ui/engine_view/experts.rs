@@ -157,7 +157,7 @@ pub(super) fn map(s: &State, height: f32, cx: &Cx) -> Stateful<Div> {
     let cells = canvas(
         |_, _, _| (),
         move |bounds, _, w, cx| {
-            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let (width, height) = (length(bounds.size.width), length(bounds.size.height));
             let (columns, cell) = layout(tier.len(), width, height);
             let radius = cell * 0.57735;
             let place = |i: usize| {
@@ -207,7 +207,7 @@ pub(super) fn map(s: &State, height: f32, cx: &Cx) -> Stateful<Div> {
             }
             let near = |i: &usize| {
                 let d = place(*i) - mouse;
-                f32::from(d.x).hypot(f32::from(d.y))
+                length(d.x).hypot(length(d.y))
             };
             let Some(i) = (0..tier.len()).min_by(|a, b| near(a).total_cmp(&near(b))).filter(|i| near(i) < cell) else {
                 return;

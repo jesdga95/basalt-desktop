@@ -1,11 +1,9 @@
 // Text measurement, selection, hit testing and IME bounds share one set of wrapped rows.
-use super::Input;
+use super::{super::zoom::px, Input};
 use gpui::*;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
-#[cfg(test)]
-const LINE: Pixels = px(24.);
-const CARET: Pixels = px(1.5);
+const CARET: f32 = 1.5;
 
 pub(super) struct Field(pub Entity<Input>);
 
@@ -57,7 +55,7 @@ pub(super) struct Layout {
 impl Layout {
     fn new(text: Rc<Shaped>, bounds: Bounds<Pixels>, previous: Point<Pixels>, height: Pixels) -> Self {
         let max_scroll = point(
-            (text.longest + CARET - bounds.size.width).max(px(0.)),
+            (text.longest + px(CARET) - bounds.size.width).max(px(0.)),
             (height * text.rows.len() - bounds.size.height).max(px(0.)),
         );
         let scroll = point(previous.x.min(max_scroll.x), previous.y.min(max_scroll.y));
@@ -93,7 +91,7 @@ impl Layout {
 
     fn reveal(&mut self, index: usize) {
         let p = self.position(index);
-        self.scroll.x = follow(self.scroll.x, p.x, CARET, self.bounds.size.width).min(self.max_scroll.x);
+        self.scroll.x = follow(self.scroll.x, p.x, px(CARET), self.bounds.size.width).min(self.max_scroll.x);
         self.scroll.y = follow(self.scroll.y, p.y, self.height, self.bounds.size.height).min(self.max_scroll.y);
     }
 
@@ -101,7 +99,7 @@ impl Layout {
         let start = self.position(range.start);
         let end = self.position(range.end);
         let right = if start.y == end.y { end.x } else { self.bounds.size.width };
-        Bounds::new(self.bounds.origin + start - self.scroll, size((right - start.x).max(CARET), self.height))
+        Bounds::new(self.bounds.origin + start - self.scroll, size((right - start.x).max(px(CARET)), self.height))
     }
 
     fn index_at(&self, i: usize, x: Pixels) -> usize {
@@ -192,7 +190,7 @@ impl Layout {
         if !input.read_only && focused && range.is_empty() && input.caret_visible {
             let pos = origin + self.position(input.buffer.caret());
             window.paint_quad(fill(
-                Bounds::new(pos + point(px(0.), px(1.)), size(CARET, self.height - px(2.))),
+                Bounds::new(pos + point(px(0.), px(1.)), size(px(CARET), self.height - px(2.))),
                 rgb(0xe9eaec),
             ));
         }
@@ -285,7 +283,7 @@ impl DisplayText {
     fn shape(&self, width: Pixels, window: &Window) -> Vec<WrappedLine> {
         super::super::tally("input shapings", 1);
         let (size, source) = (self.from.size, self.from.wraps.1);
-        let wrap = (self.multiline && !source).then_some((width - CARET).max(size));
+        let wrap = (self.multiline && !source).then_some((width - px(CARET)).max(size));
         let mut lines = window
             .text_system()
             .shape_text(self.value.clone(), size, &self.runs, wrap, None)
@@ -369,7 +367,7 @@ impl Element for Field {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let text = self.0.update(cx, |input, _| DisplayText::of(input, window));
-        let height = self.0.read(cx).line_height;
+        let height = px(self.0.read(cx).line_height);
         if self.0.read(cx).read_only || self.0.read(cx).highlighter.is_some() {
             style.size.height = relative(1.).into();
             return (window.request_layout(style, [], cx), text);
@@ -411,11 +409,11 @@ impl Element for Field {
         if input.right_aligned
             && let Some(line) = shaped.lines.first()
         {
-            let offset = (content.size.width - line.width() - CARET).max(px(0.));
+            let offset = (content.size.width - line.width() - px(CARET)).max(px(0.));
             content.origin.x += offset;
             content.size.width -= offset;
         }
-        let mut layout = Layout::new(shaped, content, previous, input.line_height);
+        let mut layout = Layout::new(shaped, content, previous, px(input.line_height));
         if input.follow || input.layout.as_ref().is_none_or(|l| l.bounds.size != content.size) {
             layout.reveal(input.buffer.caret());
         }
@@ -463,7 +461,10 @@ impl Element for Field {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, LINE, Layout, Point, Rc, Shaped, WrappedLine, follow, point, px, size};
+    use super::{Bounds, Layout, Pixels, Point, Rc, Shaped, WrappedLine, follow, point, size};
+    use gpui::px;
+
+    const LINE: Pixels = px(24.);
 
     #[test]
     fn empty_paragraphs_preserve_newline_offsets_and_scrolled_ime_coordinates() {

@@ -78,7 +78,7 @@ fn conversation() -> Vec<V> {
     turns
 }
 
-fn chat(ui: &mut Desktop) {
+pub(super) fn chat(ui: &mut Desktop) {
     let s = &mut ui.s;
     s.machine = json!({"id":"one","name":"Studio","kind":"local"});
     s.server = json!({"state":"running","pid":7});
@@ -99,7 +99,7 @@ fn chat(ui: &mut Desktop) {
     );
 }
 
-fn models(ui: &mut Desktop) {
+pub(super) fn models(ui: &mut Desktop) {
     let s = &mut ui.s;
     let catalog: Vec<V> = (0..80)
         .map(|n| {

@@ -146,7 +146,8 @@ pub(super) fn edges(window: &Window) -> Option<Div> {
     if edges.is_empty() {
         return None;
     }
-    let (edge, corner) = (px(EDGE), px(CORNER));
+    // the same at every zoom: a larger corner would cover the close button
+    let (edge, corner) = (gpui::px(EDGE), gpui::px(CORNER));
     Some(div().absolute().inset_0().children(edges.into_iter().map(move |e| {
         let d = div().absolute().debug_selector(move || name(e).into());
         let d = match e {

@@ -68,7 +68,7 @@ fn save_file(s: &State, cx: &mut Cx) {
 
 impl Desktop {
     pub fn panel(&self, window: &Window, cx: &Cx) -> Div {
-        let height = window.viewport_size().height.into();
+        let height = length(window.viewport_size().height);
         let compact = compact_panel(&self.s, window);
         let s = &self.s;
         let width = panel_width(compact);

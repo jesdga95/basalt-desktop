@@ -293,7 +293,7 @@ impl Desktop {
         })
     }
     pub fn conversation(&self, salty: bool, window: &Window, cx: &Cx) -> Div {
-        let height = f32::from(window.viewport_size().height);
+        let height = length(window.viewport_size().height);
         let inset = if salty { 20. } else { 28. };
         let s = &self.s;
         let c = s.conv(salty);
@@ -306,7 +306,7 @@ impl Desktop {
         let empty = c.turns.is_empty();
         let handle = &self.transcripts[usize::from(salty)];
         let width = if salty { panels::panel_width(compact_panel(s, window)) } else { workspace_width(s, window) };
-        self.streams[usize::from(salty)].follow(handle, size(px(width), px(height)), c.streaming);
+        self.streams[usize::from(salty)].follow(handle, (width, height), c.streaming);
         // Clicking the chat surface puts the cursor in the composer, unless the
         // press lands on a button, a link or a drag that selects text. Buttons
         // stop the press bubbling here; a press that moves is a selection, so
@@ -690,7 +690,7 @@ const PLUS_ROW_CHROME: f32 = 6. * 2. + 9. * 2. + 17. + 9. + 9. + 17.;
 fn text_width(cx: &Cx, value: &str, size: f32) -> f32 {
     let system = cx.text_system();
     let id = system.resolve_font(&font("Geist"));
-    value.chars().filter_map(|c| system.advance(id, px(size), c).ok()).map(|a| f32::from(a.width)).sum()
+    value.chars().filter_map(|c| system.advance(id, px(size), c).ok()).map(|a| length(a.width)).sum()
 }
 pub(super) struct MenuModel {
     pub(super) id: String,

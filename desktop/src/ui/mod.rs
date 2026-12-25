@@ -40,6 +40,7 @@ mod streaming;
 mod transcript;
 mod uninstall_view;
 mod welcome;
+mod zoom;
 use basalt_desktop::{
     onboarding::{ASK, CODES},
     picker::PickerRow,
@@ -50,6 +51,7 @@ use gpui::{prelude::*, *};
 use input::{Input, InputEvent};
 use serde_json::{Value as V, json};
 use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
+use zoom::{length, px};
 type Cx<'a> = Context<'a, Desktop>;
 pub(crate) struct Desktop {
     #[cfg(target_os = "macos")]
@@ -286,7 +288,7 @@ impl Desktop {
                             }
                             if let Some(buddy) = ui.buddy.as_ref().filter(|_| matches!(key, "message" | "salty")) {
                                 let caret = field.read(cx).caret_x();
-                                buddy.update(cx, |b, cx| b.typed(key == "salty", caret, w.scale_factor(), cx));
+                                buddy.update(cx, |b, cx| b.typed(key == "salty", caret, zoom::density(w), cx));
                             }
                             if key == "filter" {
                                 ui.s.reset_filter_cursor();
@@ -429,7 +431,8 @@ impl Desktop {
         for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
             clock.observe(&mut self.s, index == 1);
         }
-        self.sync_file(w.scale_factor(), cx);
+        self.sync_zoom(w);
+        self.sync_file(zoom::density(w), cx);
         self.sync_toast(cx);
         self.inputs["commit"].update(cx, |i, cx| i.placeholder(self.s.commit_hint(), cx));
         self.inputs["message"].update(cx, |i, cx| i.placeholder(self.s.message_hint(), cx));
@@ -588,7 +591,18 @@ impl Desktop {
             && !m.alt
             && self.s.page.shell()
             && matches!(self.s.modal.as_deref(), None | Some("chat-options" | "project-options"));
+        // the other key belongs to the system: Windows opens its Magnifier with it
+        let zoom = m.secondary(cx) && m.platform != m.control && !m.alt;
         match e.keystroke.key.as_str() {
+            key @ ("=" | "+" | "-" | "_" | "0") if zoom => {
+                match key {
+                    "=" | "+" => self.s.zoom_in(),
+                    "0" => self.s.reset_zoom(),
+                    _ => self.s.zoom_out(),
+                }
+                // macOS sends an unhandled Command-= a second time, as Command-+
+                cx.stop_propagation();
+            }
             "q" if e.keystroke.modifiers.platform => cx.quit(),
             "k" if shortcut => {
                 self.s.menu = false;
@@ -619,6 +633,8 @@ impl Render for Desktop {
         #[cfg(any(test, debug_assertions))]
         let started = Instant::now();
         tally("draws", 1);
+        // a resized window can have room for another zoom
+        self.sync_zoom(w);
         #[cfg(target_os = "macos")]
         self.reconcile_preview();
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
@@ -726,14 +742,14 @@ fn card() -> Div {
     row().w_full().justify_between().bg(rgba(0x151a1fd1)).rounded(px(8.)).border_1().border_color(rgb(LINE))
 }
 pub(crate) fn default_window_size() -> Size<Pixels> {
-    size(px(1280.), px(800.))
+    size(gpui::px(1280.), gpui::px(800.))
 }
 fn main_titlebar() -> TitlebarOptions {
     TitlebarOptions {
         title: Some("Basalt".into()),
         // On Windows the transparent title bar also hides the native caption buttons: `caption` draws them.
         appears_transparent: true,
-        traffic_light_position: Some(point(px(18.), px(20.))),
+        traffic_light_position: Some(zoom::window_buttons()),
     }
 }
 pub(crate) fn run(raises: Option<async_channel::Receiver<basalt_desktop::host::Raise>>) {
@@ -790,7 +806,7 @@ pub(crate) fn launch(
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(960.), px(640.))),
+                window_min_size: Some(size(gpui::px(960.), gpui::px(640.))),
                 titlebar: Some(main_titlebar()),
                 // Battery saving modes would otherwise halve the frame rate; the display's own rate is the limit.
                 low_power_frame_interval: None,
@@ -866,3 +882,5 @@ mod sidebar_tests;
 mod stream_tests;
 #[cfg(test)]
 mod window_tests;
+#[cfg(test)]
+mod zoom_tests;

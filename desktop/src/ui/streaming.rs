@@ -15,7 +15,7 @@ pub(super) struct Stream {
     turn: Option<usize>,
     hold: Option<Task<()>>,
     epoch: u64,
-    layout: Cell<(Size<Pixels>, bool, usize)>,
+    layout: Cell<((f32, f32), bool, usize)>,
     len: usize,
     pub(super) replies: RefCell<HashMap<usize, markdown::Parsed>>,
     pub(super) read: kept::Kept<conversation::Read>,
@@ -74,7 +74,8 @@ impl Stream {
         });
     }
 
-    pub(super) fn follow(&self, handle: &ScrollHandle, viewport: Size<Pixels>, live: bool) {
+    /// Keep a chat that is read to its end there. `viewport` is in the app's units, so a new zoom changes it too.
+    pub(super) fn follow(&self, handle: &ScrollHandle, viewport: (f32, f32), live: bool) {
         let (old, was_live, turns) = self.layout.replace((viewport, live, self.len));
         // Respect the reader's scroll position. A composer edit by itself should
         // leave a finished conversation in place.

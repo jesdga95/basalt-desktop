@@ -122,6 +122,8 @@ pub struct Slot {
     recent: Option<(PreviewKey, Picture)>,
     generation: Option<u64>,
     zoomed: bool,
+    /// The density the shown image was asked for.
+    density: f32,
     loading: Option<Task<()>>,
     pub result: Option<Result<Picture, String>>,
 }
@@ -163,7 +165,7 @@ impl Desktop {
             self.file_image.reset(Some(generation));
             let raw = text(&v["text"]);
             self.source.update(cx, |input, cx| input.set_text(raw.strip_suffix('\n').unwrap_or(raw), cx));
-        } else {
+        } else if svg.is_none() || density <= self.file_image.density {
             // Keep the panel image on screen while rendering the larger zoom texture.
             if !zoom || self.file_image.zoomed || svg.is_none() {
                 return;
@@ -174,6 +176,7 @@ impl Desktop {
             }
         }
         self.file_image.zoomed = zoom;
+        self.file_image.density = density;
         let Some(encoded) = v["base64"].as_str() else { return };
         // Retain one panel texture in memory. A path alone cannot identify an edited file.
         let key = svg
@@ -225,8 +228,8 @@ pub fn checks() -> impl IntoElement {
         |_, _, _| (),
         |bounds, _, w, _| {
             w.paint_quad(fill(bounds, rgb(0x151618)));
-            for i in 0..(f32::from(bounds.size.height) / 8.).ceil() as i32 {
-                for j in (1 - i % 2..(f32::from(bounds.size.width) / 8.).ceil() as i32).step_by(2) {
+            for i in 0..(length(bounds.size.height) / 8.).ceil() as i32 {
+                for j in (1 - i % 2..(length(bounds.size.width) / 8.).ceil() as i32).step_by(2) {
                     let origin = bounds.origin + point(px(8. * j as f32), px(8. * i as f32));
                     w.paint_quad(fill(Bounds::new(origin, size(px(8.), px(8.))), rgb(0x1b1c1f)));
                 }
@@ -318,6 +321,26 @@ mod tests {
             assert!(zoom.image.as_bytes(0).unwrap().len() > first.as_bytes(0).unwrap().len());
         });
         assert!(Arc::ptr_eq(&first, &open(win, "red")));
+        // an open drawing stays on screen and is drawn again when the app is zoomed in
+        let shown = |win: &mut gpui::VisualTestContext| {
+            win.update(|_, app| view.read(app).file_image.result.as_ref().unwrap().as_ref().unwrap().image.clone())
+        };
+        win.simulate_resize(size(gpui::px(2560.), gpui::px(1600.)));
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.zoom = basalt_desktop::zoom::Zoom(150);
+                ui.sync(w, cx);
+            })
+        });
+        assert!(Arc::ptr_eq(&first, &shown(win)));
+        win.run_until_parked();
+        assert!(shown(win).as_bytes(0).unwrap().len() > first.as_bytes(0).unwrap().len());
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.zoom = Default::default();
+                ui.sync(w, cx);
+            })
+        });
         assert!(!Arc::ptr_eq(&first, &open(win, "blue")));
     }
 

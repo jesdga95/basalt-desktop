@@ -255,8 +255,8 @@ impl Desktop {
                 let whole = |v: Pixels| (f32::from(v) * scale).round();
                 let (left, top) = (whole(bounds.origin.x), whole(bounds.origin.y));
                 let place = |x: u32, y: u32, w: u32, h: u32| {
-                    let at = point(px((left + x as f32) / scale), px((top + y as f32) / scale));
-                    Bounds::new(at, size(px(w as f32 / scale), px(h as f32 / scale)))
+                    let at = point(gpui::px((left + x as f32) / scale), gpui::px((top + y as f32) / scale));
+                    Bounds::new(at, size(gpui::px(w as f32 / scale), gpui::px(h as f32 / scale)))
                 };
                 let (w, h) = card::screen_size(zoom);
                 let face = place(0, 0, w, h);
@@ -280,7 +280,8 @@ impl Desktop {
 
     pub(super) fn card_dialog(&self, window: &Window, cx: &Cx) -> Div {
         let (width, height) = card::screen_size(card_zoom(window));
-        let (width, height) = (px(width as f32 / window.scale_factor()), px(height as f32 / window.scale_factor()));
+        let whole = |v: u32| gpui::px(v as f32 / window.scale_factor());
+        let (width, height) = (whole(width), whole(height));
         let compact = width <= px(640.);
         let close = row()
             .size(px(32.))

@@ -268,7 +268,7 @@ impl Buddy {
             return;
         }
         let now = cx.background_executor().now();
-        self.caret = x.map(|x| (f32::from(x) * scale, now));
+        self.caret = x.map(|x| (length(x) * scale, now));
         self.mind.typed(salty);
         self.mind.wake(now);
         self.feel(cx);
@@ -297,12 +297,12 @@ impl Buddy {
             Some(Place::Field) => &self.scrolls[1],
             _ => return -1.,
         };
-        let hidden = f32::from(scroll.max_offset().y + scroll.offset().y);
+        let hidden = length(scroll.max_offset().y + scroll.offset().y);
         hidden * scale / self.k as f32 - (ROOM - TALL) as f32
     }
     /// Puts him where he belongs in the window that was just laid out, and moves what moves by itself.
     fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (scale, now) = (window.scale_factor(), cx.background_executor().now());
+        let (scale, now) = (zoom::density(window), cx.background_executor().now());
         let dt = self.last.map_or(1. / 60., |last| (now - last).as_secs_f32().min(0.05));
         self.ledge = self.place.and_then(|place| self.stage.ledge(place, scale));
         if let Some(ledge) = self.ledge.filter(|_| self.trip.is_none()) {
@@ -479,9 +479,9 @@ impl Buddy {
 
 impl Render for Buddy {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (scale, k) = (window.scale_factor(), self.k as f32);
+        let (scale, k) = (zoom::density(window), self.k as f32);
         let bubble = self.says.as_ref().filter(|_| self.there() && !self.covered && !self.big()).map(|(words, _)| {
-            let right = f32::from(window.viewport_size().width) - (self.x - 26. * k) / scale;
+            let right = length(window.viewport_size().width) - (self.x - 26. * k) / scale;
             label(*words, 13., FG)
                 .absolute()
                 .right(px(right))

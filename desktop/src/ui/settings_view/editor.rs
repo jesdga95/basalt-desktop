@@ -183,7 +183,7 @@ impl Desktop {
         let input = self.inputs["settings-draft"].clone();
         let count = self.s.field("settings-draft").split('\n').count();
         let width = 24. + count.to_string().len() as f32 * 7.5;
-        let cap = (f32::from(window.viewport_size().height) * 0.5).clamp(51., 396.);
+        let cap = (length(window.viewport_size().height) * 0.5).clamp(51., 396.);
         let height = (28. + count as f32 * 23.).min(cap);
         let error = self.s.data("settings-check")["line"].as_u64().unwrap_or_default() as usize;
         let gutter = canvas(
@@ -294,7 +294,7 @@ impl Desktop {
         if viewing {
             let save = s.data("saved");
             let diff = text(&save["diff"]);
-            let height = (f32::from(window.viewport_size().height) - 300.).max(184.);
+            let height = (length(window.viewport_size().height) - 300.).max(184.);
             content = content
                 .child(
                     scroll("settings-diff")
