@@ -194,7 +194,7 @@ fn title_line(verb: String, target: String, font_size: f32) -> Div {
             )))
         })
 }
-fn row_label(step: Step, salty: bool, open: bool, can: bool, elapsed: f32) -> Div {
+fn row_label(step: Step, salty: bool, open: bool, can: bool) -> Div {
     let pad = if salty { 8. } else { 10. };
     let size = if salty { 13. } else { 14. };
     let height = if salty { 28.15 } else { 33.7 };
@@ -209,7 +209,7 @@ fn row_label(step: Step, salty: bool, open: bool, can: bool, elapsed: f32) -> Di
         .gap(px(10.))
         .rounded(px(8.))
         .when(can, |d| d.hover(|d| d.bg(rgb(CARD))))
-        .when(step.running, |d| d.child(steps::spinner(elapsed)))
+        .when(step.running, |d| d.child(steps::spinner()))
         .when(!step.running, |d| d.child(icon(step.symbol).size(px(16.)).text_color(rgb(0x5f6268))))
         .child(title_line(step.verb, step.target, size).flex_1())
         .child(label(step.meta, 13., color).line_height(px(20.15)).flex_none().max_w(relative(0.45)).truncate())
@@ -295,8 +295,7 @@ impl Desktop {
                 || r["image"].is_string()
                 || !nested.is_empty());
         let open = auto || can && self.s.data(&key) == true;
-        let line = row_label(step, salty, open, can, self.started.elapsed().as_secs_f32())
-            .when(first, |d| d.measure("activity-step", cx));
+        let line = row_label(step, salty, open, can).when(first, |d| d.measure("activity-step", cx));
         let d = col().min_w_0().flex_none();
         let d = if can { d.child(toggle(cx, key.clone(), line, open)) } else { d.child(line) };
         let stream = &self.streams[usize::from(salty)];
@@ -385,7 +384,6 @@ impl Desktop {
                     a.salty,
                     open,
                     true,
-                    self.started.elapsed().as_secs_f32(),
                 )
                 .when(first_kind(|x| matches!(x, Item::Thought(..))), |d| d.measure("activity-thought", cx));
                 col()
@@ -444,7 +442,6 @@ impl Desktop {
                 a.salty,
                 open,
                 true,
-                0.,
             );
             body = body.child(col().flex_none().child(toggle(cx, key, line, open)).when(open, |d| {
                 d.child(
@@ -526,7 +523,7 @@ impl Desktop {
                 }
                 let only = matches!(&reply.fold[..], [Item::Thought(..)]);
                 line = line
-                    .child(steps::spinner(self.started.elapsed().as_secs_f32()))
+                    .child(steps::spinner())
                     .child(if let Some(step) = running {
                         title_line(step.verb, step.target, 13.).flex_1()
                     } else {
@@ -634,7 +631,7 @@ impl Desktop {
     }
     /// A question is sent and nothing of its reply is here yet.
     pub(super) fn working_row(&self) -> Div {
-        row().gap(px(8.)).child(steps::spinner(self.started.elapsed().as_secs_f32())).child(label("Working", 13., SOFT))
+        row().gap(px(8.)).child(steps::spinner()).child(label("Working", 13., SOFT))
     }
 }
 #[cfg(test)]

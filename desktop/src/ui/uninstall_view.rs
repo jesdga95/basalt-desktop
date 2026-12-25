@@ -56,12 +56,9 @@ impl Desktop {
             ))
     }
 
-    pub(super) fn uninstall_dialog(&self, window: &Window, cx: &Cx) -> Div {
+    pub(super) fn uninstall_dialog(&self, cx: &Cx) -> Div {
         let u = &self.s.uninstall;
         let done = u.phase == Phase::Done;
-        if u.phase == Phase::Running || (u.plan.is_null() && u.phase == Phase::Form) {
-            window.request_animation_frame();
-        }
         let title = if done { un::done_title(&u.result) } else { "Remove Basalt".into() };
         let header = row()
             .flex_none()
@@ -102,7 +99,6 @@ impl Desktop {
                 switch_row(cx, "uninstall-chats", "Also remove chats", size(un::chats_bytes(&u.plan)), u.chats, locked)
                     .border_b_1(),
             );
-        let elapsed = self.started.elapsed().as_secs_f32();
         let footer = row().w_full().flex_none().h(px(38.)).mt(px(14.)).measure("uninstall-footer", cx);
         let footer = if locked {
             let (done, total) = (number(&u.progress["done"]), number(&u.progress["total"]));
@@ -131,7 +127,7 @@ impl Desktop {
                                 row()
                                     .flex_none()
                                     .gap(px(8.))
-                                    .child(steps::small_spinner(elapsed))
+                                    .child(steps::small_spinner())
                                     .child(label(un::progress_text(done, total), 13., MUTED).line_height(px(20.))),
                             ),
                     )
@@ -139,7 +135,7 @@ impl Desktop {
             )
         } else {
             let note = if measuring {
-                row().flex_1().gap(px(8.)).child(steps::small_spinner(elapsed)).child(label(
+                row().flex_1().gap(px(8.)).child(steps::small_spinner()).child(label(
                     "Measuring what Basalt takes…",
                     14.,
                     SOFT,

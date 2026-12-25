@@ -259,7 +259,7 @@ impl Desktop {
             .items_center()
             .gap(px(10.))
             .text_center()
-            .when(loading, |d| d.child(steps::loading(self.started.elapsed().as_secs_f32())))
+            .when(loading, |d| d.child(steps::loading()))
             .child(label(title.to_owned(), 14., DIM).line_height(px(21.7)))
     }
     fn changed_file(&self, side: &str, f: &V, first: bool, cx: &Cx) -> Div {
@@ -369,13 +369,11 @@ impl Desktop {
                 .bg(rgb(0x121315))
                 .font_family("Geist Mono");
             if v.is_null() {
-                diff = diff.child(
-                    row()
-                        .px(px(16.))
-                        .gap(px(8.))
-                        .child(steps::spinner(self.started.elapsed().as_secs_f32()))
-                        .child(label("Reading the diff", 12.5, SOFT)),
-                );
+                diff = diff.child(row().px(px(16.)).gap(px(8.)).child(steps::spinner()).child(label(
+                    "Reading the diff",
+                    12.5,
+                    SOFT,
+                )));
             } else if let Some(error) = v["error"].as_str() {
                 diff = diff.child(git_line(&format!("@@ {error}")));
             } else {
@@ -434,13 +432,10 @@ impl Desktop {
             }
             if files.is_empty() {
                 let loading = revision.is_null();
-                detail = detail.child(
-                    row()
-                        .p(px(4.))
-                        .gap(px(6.))
-                        .when(loading, |d| d.child(steps::spinner(self.started.elapsed().as_secs_f32())))
-                        .child(label(if loading { "Reading the commit" } else { "No files of this folder" }, 13., DIM)),
-                );
+                detail =
+                    detail.child(row().p(px(4.)).gap(px(6.)).when(loading, |d| d.child(steps::spinner())).child(
+                        label(if loading { "Reading the commit" } else { "No files of this folder" }, 13., DIM),
+                    ));
             } else {
                 detail = detail
                     .children(files.iter().enumerate().map(|(i, f)| self.changed_file(s.field("hash"), f, i == 0, cx)));
@@ -525,7 +520,7 @@ impl Desktop {
             .rounded(px(8.))
             .bg(rgb(if ready { ACCENT } else { RAISED }))
             .when(ready, |d| d.hover(|d| d.bg(rgb(0xff8a52))))
-            .when(busy, |d| d.child(steps::spinner(self.started.elapsed().as_secs_f32())))
+            .when(busy, |d| d.child(steps::spinner()))
             .child(label(title, 15., if ready { 0x111111 } else { DIM }).font_family("BasaltMedium"));
         let mut footer = col().flex_none().gap(px(8.)).pt(px(10.)).px(px(12.)).pb(px(12.));
         if !push {

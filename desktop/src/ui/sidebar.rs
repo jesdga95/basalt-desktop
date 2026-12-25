@@ -244,7 +244,7 @@ impl Desktop {
             .child(nav)
             .child(projects)
             .child(history)
-            .when_some(self.manager_update_row(window, cx), Div::child)
+            .when_some(self.manager_update_row(cx), Div::child)
             .when(s.update_ready(), |d| {
                 let next = text(&s.update["version"]).to_owned();
                 d.child(action(
@@ -258,11 +258,10 @@ impl Desktop {
     }
     /// While the current machine's Manager updates: a hex loader and the version it installs. While it waits for the
     /// engine: that it is pending, or what to do, opening the Engine page.
-    fn manager_update_row(&self, window: &Window, cx: &Cx) -> Option<Stateful<Div>> {
+    fn manager_update_row(&self, cx: &Cx) -> Option<Stateful<Div>> {
         match self.s.manager_updating()? {
             "updating" => {
-                window.request_animation_frame();
-                let loader = steps::small_spinner(self.started.elapsed().as_secs_f32());
+                let loader = steps::small_spinner();
                 let version = env!("CARGO_PKG_VERSION").to_owned();
                 Some(update_card(loader, "Updating Manager", version).id("manager-updating"))
             }
@@ -326,7 +325,7 @@ impl Desktop {
         let mark = mark.filter(|_| !active && !open && !hovered).map(|mark| {
             slot().measure(format!("mark-{id}"), cx).child(match mark {
                 Mark::Waiting => steps::pulsing_hexagon(WARN, 10., 11.),
-                Mark::Running => steps::running_hexagon(),
+                Mark::Running => steps::small_spinner().into_any_element(),
             })
         });
         div()

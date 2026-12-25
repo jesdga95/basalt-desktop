@@ -88,7 +88,6 @@ pub(crate) struct Desktop {
     salty_art: Arc<RenderImage>,
     art: Arc<RenderImage>,
     logo: Arc<RenderImage>,
-    started: Instant,
     inputs: HashMap<&'static str, Entity<Input>>,
 }
 const FIELDS: &[(&str, &str)] = &[
@@ -402,7 +401,6 @@ impl Desktop {
             focused_modal: None,
             chat_press: [None, None],
             sidebar_keys: sidebar::Keys::new(cx),
-            started: Instant::now(),
             notifications: Default::default(),
             salty_art: artwork(ImageFormat::Webp, include_bytes!("../../assets/benchmark/salty-card-rune.webp")),
             art: artwork(ImageFormat::Png, include_bytes!("../../assets/contours.png")),
@@ -603,9 +601,6 @@ impl Render for Desktop {
         #[cfg(target_os = "macos")]
         self.reconcile_preview();
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
-            w.request_animation_frame();
-        }
-        if self.s.page == Page::Settings && self.s.tab() == ServerTab::About && self.s.update_waiting() {
             w.request_animation_frame();
         }
         let shell = self.s.page.shell();

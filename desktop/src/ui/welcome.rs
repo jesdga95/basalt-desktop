@@ -58,7 +58,7 @@ impl Layout {
             .child(label(lede, body, 0xaab3ba).max_w(px(body * 32.)).mb(px((self.h * 0.036).clamp(16., 32.))))
     }
     /// A wait with nothing to choose yet: the hex loader beside a short title, and one sentence under it.
-    fn waiting(&self, title: &'static str, detail: &'static str, elapsed: f32) -> Div {
+    fn waiting(&self, title: &'static str, detail: &'static str) -> Div {
         let size = (self.w * 0.026).clamp(22., 30.);
         col()
             .w_full()
@@ -66,12 +66,12 @@ impl Layout {
                 row()
                     .gap(px(14.))
                     .mb(px((self.h * 0.02).clamp(10., 18.)))
-                    .child(steps::loading(elapsed))
+                    .child(steps::loading())
                     .child(label(title, size, FG).font_family("BasaltDisplay").line_height(px(size * 1.06))),
             )
             .child(label(detail, (self.h * 0.022).clamp(16., 18.), 0xaab3ba))
     }
-    fn loading(&self, note: String, detail: &'static str, elapsed: f32) -> Div {
+    fn loading(&self, note: String, detail: &'static str) -> Div {
         let size = (self.w * 0.026).clamp(22., 30.);
         let block = |w, h| div().w(px(w)).max_w_full().h(px(h)).rounded(px(4.)).bg(rgb(LINE));
         let skeleton = card()
@@ -86,7 +86,7 @@ impl Layout {
                 row()
                     .gap(px(14.))
                     .mb(px((self.h * 0.02).clamp(10., 18.)))
-                    .child(steps::loading(elapsed))
+                    .child(steps::loading())
                     .child(label(note, size, FG).font_family("BasaltDisplay").line_height(px(size * 1.06))),
             )
             .child(label(detail, (self.h * 0.022).clamp(16., 18.), 0xaab3ba).mb(px((self.h * 0.036).clamp(16., 32.))))
@@ -187,11 +187,10 @@ impl Desktop {
                 } else {
                     ssh()
                 };
-                let elapsed = self.started.elapsed().as_secs_f32();
                 let retry = again(s, State::install);
                 let actions = l
                     .actions()
-                    .when(t.busy, |d| d.child(steps::installing(elapsed)))
+                    .when(t.busy, |d| d.child(steps::installing()))
                     .when(done, |d| d.child(primary(cx, "Continue", State::advance)))
                     .when(!t.busy && !done, |d| {
                         d.child(primary(cx, "Try again", retry)).child(link(cx, "Change the SSH target", |s| {
@@ -200,9 +199,7 @@ impl Desktop {
                         }))
                     })
                     .when(!done, |d| d.child(link(cx, "Back", |s| s.go(Machines))));
-                header
-                    .child(steps::checklist(&t.steps, elapsed))
-                    .child(actions.debug_selector(|| "install-actions".into()))
+                header.child(steps::checklist(&t.steps)).child(actions.debug_selector(|| "install-actions".into()))
             }
             Repair => {
                 let m = s.machine.clone();
@@ -261,9 +258,7 @@ impl Desktop {
                         "busy" => ("Machine busy", "The update starts when the machine is idle."),
                         _ => ("Updating Manager", "Basalt continues when the update finishes."),
                     };
-                    return l
-                        .waiting(title, detail, self.started.elapsed().as_secs_f32())
-                        .child(l.actions().child(back));
+                    return l.waiting(title, detail).child(l.actions().child(back));
                 }
                 let local = s.data("pairing-here") == true;
                 let note = if local || s.machine.is_null() && s.gpu_here {
@@ -286,7 +281,7 @@ impl Desktop {
                 } else {
                     "Checking the hardware and installed models."
                 };
-                l.loading(note, detail, self.started.elapsed().as_secs_f32())
+                l.loading(note, detail)
             }
             Welcome | Choose => self.recommendation(l, cx),
             Progress => self.progress(l, cx),
@@ -336,12 +331,6 @@ impl Desktop {
             size.height -= px(caption::STRIP_HEIGHT);
         }
         let l = Layout { w: size.width.into(), h: size.height.into() };
-        if (self.s.page == Checking && self.s.error.is_empty())
-            || (self.s.page == Install && self.s.setup.busy)
-            || (self.s.page == Progress && self.s.setup.loading())
-        {
-            window.request_animation_frame()
-        }
         let cover = (l.w / 1600.).max(l.h / 900.);
         let wide = self.s.page == Choose && list(&self.s.setup.choices["setups"]).len() > 4;
         let fade = |left: f32, width: f32, alpha: u32, beta: u32| {
@@ -662,9 +651,8 @@ impl Desktop {
         let done = p["state"] == "done";
         let failed = p["state"] == "failed";
         let (title, lead) = s.progress_copy();
-        let elapsed = self.started.elapsed().as_secs_f32();
         let rows = t.parts().into_iter().map(|part| {
-            let detail = row().gap(px(8.)).when(part.loading, |d| d.child(steps::spinner(elapsed))).child(label(
+            let detail = row().gap(px(8.)).when(part.loading, |d| d.child(steps::spinner())).child(label(
                 part.detail,
                 15.,
                 if part.done { 0x8fc79a } else { SECOND },
