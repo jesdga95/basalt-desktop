@@ -17,7 +17,7 @@ fn tooltip(time: &str, value: f64, unit: &str) -> String {
     let space = if unit == "%" { "" } else { " " };
     format!("{time}   {}{space}{unit}", tick(value))
 }
-pub(super) fn plot(s: &State, index: usize, seconds: i64, suffix: &'static str, cx: &Cx) -> Stateful<Div> {
+pub(super) fn plot(s: &State, index: usize, seconds: i64, suffix: &'static str, height: f32, cx: &Cx) -> Stateful<Div> {
     // the third readout is the experts' share in VRAM for a model with experts, else its weights' GiB
     let weights =
         basalt_desktop::engine::tiers(&s.frame).is_none() && basalt_desktop::engine::experts_held(&s.frame).is_none();
@@ -117,7 +117,7 @@ pub(super) fn plot(s: &State, index: usize, seconds: i64, suffix: &'static str, 
     div()
         .w_full()
         .flex_none()
-        .h(px(151.))
+        .h(px(height))
         .measure("engine-chart", cx)
         .id("engine-plot")
         .on_mouse_move(cx.listener(|_, _, _, cx| cx.notify()))

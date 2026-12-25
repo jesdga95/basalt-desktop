@@ -2,6 +2,7 @@ use self::core::Power;
 use super::{pages::line, shell::*, *};
 mod chart;
 mod core;
+mod experts;
 mod hardware;
 mod log;
 mod models;

@@ -603,6 +603,42 @@ fn gpu_readouts_are_static_on_both_engine_tabs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_expert_map_sits_beside_the_graph_and_a_narrow_window_switches_between_them(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    let show = |win: &mut VisualTestContext, width: f32, kind: &str| {
+        win.simulate_resize(size(px(width), px(800.)));
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.server = json!({"state":"running"});
+                ui.s.frame = json!({
+                    "engine": {"model":"test","expert_slots":300,"expert_total":1152},
+                    "experts_map": {"kind":kind,"total":1152,"tier":vec![1; 576],"recent":vec![2.; 576],"routed":vec![0.; 576]},
+                });
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+    };
+    let shown = |win: &mut VisualTestContext| {
+        (win.debug_bounds("engine-chart").is_some(), win.debug_bounds("engine-experts").is_some())
+    };
+    show(win, 1400., "experts");
+    assert_eq!(shown(win), (true, true));
+    let (map, figure) = (win.debug_bounds("engine-experts").unwrap(), win.debug_bounds("engine-stat-2").unwrap());
+    assert!((map.left() - figure.left()).abs() < px(1.), "the map starts under its figure");
+    show(win, 1000., "experts");
+    assert_eq!(shown(win), (true, false));
+    for (button, expected) in [("engine-view-Map", (false, true)), ("engine-view-Graph", (true, false))] {
+        let at = win.debug_bounds(button).unwrap().center();
+        win.simulate_click(at, Default::default());
+        win.run_until_parked();
+        assert_eq!(shown(win), expected, "{button}");
+    }
+    show(win, 1400., "weights");
+    assert_eq!(shown(win), (true, false), "a dense model has no map");
+}
+
+#[gpui::test]
 fn running_with_unknown_reclaim_never_presents_failed_context_limits(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Models);
     cx.update(|w,app|view.update(app,|ui,cx|{
