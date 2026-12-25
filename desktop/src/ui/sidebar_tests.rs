@@ -533,3 +533,44 @@ fn a_long_project_name_leaves_the_send_button_in_the_composer(cx: &mut TestAppCo
         }
     }
 }
+
+#[gpui::test]
+fn thinking_turns_on_and_off_in_place_by_click_and_by_key(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("composer.json");
+    let (view, win) = window(cx, Page::Chat);
+    win.simulate_resize(size(px(1280.), px(800.)));
+    edit(&view, win, |s| {
+        s.load_composer(file.clone());
+        projects(s, 1);
+        s.server = json!({"state":"running"});
+        s.frame = json!({"models":[{"id":"plain","status":{"value":"loaded"}}]});
+    });
+    let stored = || serde_json::from_slice::<V>(&std::fs::read(&file).unwrap()).unwrap()["thinking"]["plain"].clone();
+    let places = |win: &mut VisualTestContext| {
+        ["thinking-toggle", "menu-mode", "send"].map(|name| win.debug_bounds(name).unwrap())
+    };
+    let on = places(win);
+    for value in ["off", "on"] {
+        click(win, "thinking-toggle");
+        assert_eq!(stored(), value);
+        assert_eq!(places(win), on, "nothing moves when it is {value}");
+    }
+    // the last focus stop of the window; it keeps the focus, so another key turns it back
+    win.update(|w, app| view.update(app, |ui, cx| ui.focus.focus(w, cx)));
+    win.simulate_keystrokes("shift-tab");
+    for (key, value) in [("enter", "off"), ("space", "on"), ("space", "off")] {
+        win.simulate_keystrokes(key);
+        win.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse(key).unwrap() });
+        win.run_until_parked();
+        assert_eq!(stored(), value, "{key}");
+        assert_eq!(places(win), on);
+    }
+    // a model with levels keeps its menu, one without a choice shows nothing
+    edit(&view, win, |s| {
+        s.frame["models"][0]["reasoning"] = json!({"supported_efforts":["low","high"],"default_effort":"high"})
+    });
+    assert!(win.debug_bounds("thinking-toggle").is_none() && win.debug_bounds("menu-think").is_some());
+    edit(&view, win, |s| s.frame["models"][0]["reasoning"] = json!({"default_effort":null}));
+    assert!(win.debug_bounds("thinking-toggle").is_none() && win.debug_bounds("menu-think").is_none());
+}

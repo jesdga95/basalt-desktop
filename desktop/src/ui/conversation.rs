@@ -71,8 +71,10 @@ fn effort_copy(id: &str) -> (String, &'static str) {
 }
 
 fn composer_trigger(symbol: &'static str, title: &str) -> Div {
+    composer_button(symbol, title, if title.is_empty() { 0x5f6268 } else { SOFT })
+}
+fn composer_button(symbol: &'static str, title: &str, ink: u32) -> Div {
     let add = title.is_empty();
-    let ink = if add { 0x5f6268 } else { SOFT };
     row()
         .group("compose-trigger")
         .h(px(32.))
@@ -391,15 +393,7 @@ impl Desktop {
                         use basalt_desktop::composer::Thinking;
                         match s.thinking() {
                             Thinking::Hidden => d,
-                            Thinking::Switch { on } => d.child(
-                                action(
-                                    cx,
-                                    "think",
-                                    composer_trigger("bulb", "Thinking").child(toggle_switch(on, false)),
-                                    move |s| s.choose_composer("think", if on { "off" } else { "on" }),
-                                )
-                                .debug_selector(|| "thinking-toggle".into()),
-                            ),
+                            Thinking::Switch { on } => d.child(self.thinking_toggle(on, cx)),
                             Thinking::Efforts { selected, .. } => {
                                 let (name, _) = effort_copy(selected);
                                 d.child(self.composer_menu("think", composer_trigger("bulb", &name), cx))
@@ -491,6 +485,28 @@ impl Desktop {
                     ui.sync(w, cx)
                 }))
             })
+    }
+    /// Thinking on or off, for a model without levels. Both faces are as wide, so nothing beside it moves.
+    fn thinking_toggle(&self, on: bool, cx: &Cx) -> Stateful<Div> {
+        let (symbol, ink, next, tip) = if on {
+            ("bulb", SOFT, "off", "Turn thinking off")
+        } else {
+            ("bulb-off", 0x74777e, "on", "Turn thinking on")
+        };
+        let keyboard = self.sidebar_keys.keyboard;
+        let button = action(cx, "think", composer_button(symbol, "Thinking", ink), move |s| {
+            s.choose_composer("think", next);
+            if keyboard {
+                // the button keeps the focus, to be pressed again
+                s.focus = None;
+            }
+        });
+        sidebar::tab_stop(button, keyboard)
+            .role(accesskit::Role::Button)
+            .aria_label("Thinking")
+            .aria_toggled(on.into())
+            .debug_selector(|| "thinking-toggle".into())
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
     }
     fn composer_menu(&self, mode: &'static str, trigger: Div, cx: &Cx) -> Div {
         let open = self.s.modal.as_deref() == Some(mode);

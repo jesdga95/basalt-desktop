@@ -67,7 +67,7 @@ pub(super) struct Keys {
     server_open: bool,
     consumed_key: Option<String>,
     index: usize,
-    keyboard: bool,
+    pub(super) keyboard: bool,
     hovered: Option<String>,
     server_scroll: ScrollHandle,
     heights: rows::Heights,
@@ -100,7 +100,7 @@ fn focus_shadow() -> Vec<BoxShadow> {
         inset: false,
     }]
 }
-fn tab_stop(button: Stateful<Div>, keyboard: bool) -> Stateful<Div> {
+pub(super) fn tab_stop(button: Stateful<Div>, keyboard: bool) -> Stateful<Div> {
     button.tab_index(0).when(keyboard, |d| d.focus(focus_ring))
 }
 pub(super) fn icon_control(symbol: &'static str, width: f32, height: f32, size: f32, hover: u32) -> Div {
