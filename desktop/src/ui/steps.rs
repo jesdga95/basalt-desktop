@@ -233,7 +233,7 @@ fn pulse_opacity(elapsed: f32) -> f32 {
     0.675 - 0.325 * (std::f32::consts::TAU * (elapsed / PULSE_PERIOD).fract()).cos()
 }
 /// Draws the window again after a tick, once for every hexagon on screen that asks.
-fn tick() -> impl IntoElement {
+pub(super) fn tick() -> impl IntoElement {
     let schedule = |window: &Window, cx: &mut App| {
         if std::mem::replace(&mut cx.default_global::<Ticking>().0, true) {
             return;

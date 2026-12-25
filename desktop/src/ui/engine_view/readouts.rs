@@ -149,7 +149,30 @@ pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
     let gap = if width > 680. { 22. } else { 10. };
     let w = if width > 730. { (width - 184.) / 3. - gap } else { (width - 2. * gap) / 3. };
     let range = s.data("graph-minutes").as_i64().unwrap_or(1);
+    // with room for both the map sits beside the graph, under the experts' own figure; without, a switch picks one
+    let has_map = super::experts::has_map(f);
+    let both = has_map && width > 730.;
+    let map_only = has_map && !both && s.data("expert-map") == true;
     let mut controls = row().flex_none().gap(px(3.));
+    if has_map && !both {
+        for (word, on) in [("Graph", false), ("Map", true)] {
+            controls = controls.child(action(
+                cx,
+                ("engine-view", on as usize),
+                label(word, 13., if map_only == on { INK } else { SOFT })
+                    .line_height(px(26.))
+                    .px(px(9.))
+                    .rounded(px(5.))
+                    .when(map_only == on, |d| d.bg(rgb(0x25262a)))
+                    .hover(|d| d.bg(rgb(HOVER)))
+                    .measure(format!("engine-view-{word}"), cx),
+                move |s| {
+                    s.cache.insert("expert-map".into(), json!(on));
+                },
+            ));
+        }
+        controls = controls.child(div().flex_1());
+    }
     for (i, min) in [1, 5, 15].into_iter().enumerate() {
         controls = controls.child(action(
             cx,
@@ -177,9 +200,21 @@ pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
     let top = if width > 730. {
         row().items_start().justify_between().child(metrics).child(controls)
     } else {
-        col().gap(px(10.)).child(metrics).child(row().justify_end().child(controls))
+        col().gap(px(10.)).child(metrics).child(row().justify_end().child(controls.when(has_map, |d| d.w_full())))
     };
-    col().flex_none().gap(px(15.)).child(top).child(super::chart::plot(s, index, range * 60, unit, cx))
+    let plot = |height| super::chart::plot(s, index, range * 60, unit, height, cx);
+    let view = if both {
+        row()
+            .items_start()
+            .gap(px(gap))
+            .child(div().w(px(2. * w + gap)).flex_none().child(plot(191.)))
+            .child(super::experts::map(s, 191., cx))
+    } else if map_only {
+        row().child(super::experts::map(s, 191., cx))
+    } else {
+        row().child(plot(151.))
+    };
+    col().flex_none().gap(px(15.)).child(top).child(view)
 }
 
 fn cells(r: &V) -> [String; 7] {
