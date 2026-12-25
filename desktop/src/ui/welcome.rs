@@ -505,6 +505,7 @@ impl Desktop {
         {
             let again = link(cx, "Check again", State::inspect_machine);
             let change = primary(cx, "Connect to another computer", |s| s.go(Machines));
+            let elsewhere = link(cx, "Connect to another computer", |s| s.go(Machines));
             let name = if s.machine["kind"] == "local" { "This PC".into() } else { format!("“{}”", s.name()) };
             return match block {
                 Blocker::NoGpu => l
@@ -513,9 +514,9 @@ impl Desktop {
                         "Basalt runs on NVIDIA GPUs. Connect to a computer that has one.",
                     )
                     .child(l.actions().child(change)),
-                Blocker::Machine(message) => {
-                    l.intro(format!("Basalt cannot run on {name} yet."), message).child(l.actions().child(again))
-                }
+                Blocker::Machine(message) => l
+                    .intro(format!("Basalt cannot run on {name} yet."), message)
+                    .child(l.actions().child(change).child(again)),
                 Blocker::Driver { loops, installed, need } => {
                     let title = if loops {
                         "This NVIDIA driver makes every reply loop."
@@ -527,17 +528,18 @@ impl Desktop {
                         .cursor_pointer()
                         .on_click(|_, _, cx| cx.open_url("https://www.nvidia.com/en-us/drivers/"));
                     l.intro(title, format!("{name} has driver {installed} and Basalt needs {need}."))
-                        .child(l.actions().child(action).child(again))
+                        .child(l.actions().child(action).child(again).child(elsewhere))
                 }
                 Blocker::Storage { dir, available, required } => {
                     let lead = format!(
                         "The model goes to {dir}, which has {available} free and needs {required}. Free some space, or choose a smaller model."
                     );
-                    l.intro("There is not enough disk space.", lead).child(l.actions().child(again).child(link(
-                        cx,
-                        "Choose another model",
-                        |s| s.go(Choose),
-                    )))
+                    l.intro("There is not enough disk space.", lead).child(
+                        l.actions()
+                            .child(again)
+                            .child(link(cx, "Choose another model", |s| s.go(Choose)))
+                            .child(elsewhere),
+                    )
                 }
             };
         }
