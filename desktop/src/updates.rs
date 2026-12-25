@@ -1,4 +1,4 @@
-use crate::state::{State, text};
+use crate::state::{Page, State, text};
 use serde_json::{Value as V, json};
 
 impl State {
@@ -24,6 +24,13 @@ impl State {
                 self.manager_updates.remove(id);
                 if current && state == "done" {
                     self.notice = "Manager updated.".into();
+                    // The swap cut off whatever the page was reading, the engine checks included.
+                    self.cache.remove("doctor-busy");
+                    if self.page == Page::Engine {
+                        self.refresh_engine()
+                    } else if self.data("doctor-error").is_string() {
+                        self.refresh_doctor()
+                    }
                 } else if current {
                     self.error = format!("Manager not updated. {}", text(&v["message"]));
                 }
@@ -157,6 +164,27 @@ mod tests {
         }
         assert_eq!(s.error, "");
         assert_eq!(s.update["state"], "checking");
+    }
+
+    #[test]
+    fn checks_cut_off_by_a_manager_update_run_again_after_it() {
+        let checks = |s: &State| {
+            s.outbox.iter().filter(|r| r["args"] == json!(["GET", "/m/v1/engine/doctor"])).cloned().collect::<Vec<_>>()
+        };
+        let mut s = State::default();
+        s.machine = json!({"id":"a"});
+        s.go(Page::Engine);
+        let cut = checks(&s)[0]["id"].clone();
+        let event = |state: &str| json!({"event":"manager:update","data":{"id":"a","state":state,"message":""}});
+        s.receive(event("updating"));
+        s.receive(json!({"id":cut,"reply":{"ok":false,"error":"connection closed"}}));
+        assert_eq!(checks(&s).len(), 1, "not while the Manager is away");
+        s.receive(event("done"));
+        let again = checks(&s);
+        assert_eq!(again.len(), 2);
+        assert!(s.data("doctor-error").is_null());
+        s.receive(json!({"id":again[1]["id"],"reply":{"ok":true,"value":{"lines":[{"level":"ok"}]}}}));
+        assert_eq!(s.data("/m/v1/engine/doctor")["lines"][0]["level"], "ok");
     }
 
     #[test]
