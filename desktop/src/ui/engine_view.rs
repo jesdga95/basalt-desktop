@@ -35,7 +35,10 @@ fn card_name(g: &V) -> &str {
 pub(super) fn check_link(s: &State, narrow: bool, cx: &Cx) -> Stateful<Div> {
     let checks = list(&s.data("/m/v1/engine/doctor")["lines"]);
     let issues = checks.iter().filter(|v| v["level"] != "ok").count();
-    let (title, color) = if s.data("doctor-error").is_string() {
+    let updating = s.manager_updating() == Some("updating");
+    let (title, color) = if updating {
+        ("Updating Manager", DIM)
+    } else if s.data("doctor-error").is_string() {
         ("Check failed", WARN)
     } else if checks.is_empty() {
         ("Checks", DIM)
@@ -50,7 +53,11 @@ pub(super) fn check_link(s: &State, narrow: bool, cx: &Cx) -> Stateful<Div> {
         row()
             .pb(px(7.))
             .gap(px(7.))
-            .child(steps::status_hexagon(color))
+            .child(if updating {
+                steps::pulsing_hexagon(WARN, 10., 11.)
+            } else {
+                steps::status_hexagon(color).into_any_element()
+            })
             .child(label(if narrow { "Checks" } else { title }, 13., SOFT))
             .child(icon("chev").text_color(rgb(DIM)).size(px(14.))),
         |s| s.modal = Some("engine-checks".into()),
@@ -59,13 +66,16 @@ pub(super) fn check_link(s: &State, narrow: bool, cx: &Cx) -> Stateful<Div> {
 
 pub(super) fn checks(s: &State, window: &Window, cx: &Cx) -> Div {
     let checks = list(&s.data("/m/v1/engine/doctor")["lines"]);
+    let updating = s.manager_updating() == Some("updating");
+    let empty =
+        if updating { "The Manager is updating. The checks run again after it." } else { "No check results yet" };
     let limit = (f32::from(window.viewport_size().height) * 0.85 - 136.).max(80.);
     let results = scroll("checks-list")
         .flex_initial()
         .max_h(px(limit))
         .w_full()
         .measure("engine-checks", cx)
-        .when(checks.is_empty(), |d| d.child(fact("No check results yet", SOFT)))
+        .when(checks.is_empty(), |d| d.child(fact(empty, SOFT)))
         .children(checks.iter().enumerate().map(|(i, v)| {
             let color = match text(&v["level"]) {
                 "ok" => GREEN,
@@ -114,7 +124,9 @@ pub(super) fn checks(s: &State, window: &Window, cx: &Cx) -> Div {
         .measure("checks-dialog", cx)
         .child(dialog_header("Engine checks", "checks-close", |s| s.modal = None, cx))
         .child(results)
-        .when_some(s.data("doctor-error").as_str(), |d, msg| d.child(label(msg.to_owned(), 13., RED).truncate()))
+        .when_some(s.data("doctor-error").as_str().filter(|_| !updating), |d, msg| {
+            d.child(label(msg.to_owned(), 13., RED).truncate())
+        })
         .child(footer);
     dialog_layer(card)
 }
