@@ -237,3 +237,28 @@ fn settings_has_the_zoom_too(cx: &mut TestAppContext) {
     assert_eq!(click(win, "zoom-in"), Zoom(110));
     assert_eq!(click(win, "zoom-out"), Zoom(100));
 }
+
+#[gpui::test]
+fn the_largest_zoom_leaves_the_smallest_window_usable(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.s.zoom = Zoom(250);
+            ui.sync(w, cx);
+        })
+    });
+    for (width, height, percent) in [(960., 640., 150), (1920., 1080., 250), (960., 640., 150)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        assert_eq!(zoom::factor(), percent as f32 / 100., "{width}x{height}");
+        let tools = win.debug_bounds("chat-tools").unwrap();
+        assert!(tools.right() <= px(width) && tools.left() > px(0.), "{width}x{height}: {tools:?}");
+    }
+    win.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            assert_eq!(ui.s.zoom, Zoom(250));
+            ui.s.zoom = Zoom::default();
+            ui.sync(w, cx);
+        })
+    });
+}

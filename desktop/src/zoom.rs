@@ -25,11 +25,21 @@ impl Zoom {
 }
 
 impl State {
+    /// The zoom the window is drawn at: the chosen one, or the largest that leaves the window usable. A larger window
+    /// goes back to the chosen zoom by itself.
+    pub fn shown_zoom(&self) -> Zoom {
+        self.zoom_room.map_or(self.zoom, |room| Zoom(self.zoom.0.min(room.max(100))))
+    }
     pub fn zoom_in(&mut self) {
-        self.set_zoom(self.zoom.larger());
+        let next = self.shown_zoom().larger();
+        if next == self.shown_zoom() || self.zoom_room.is_some_and(|room| next.0 > room.max(100)) {
+            self.notice = format!("Zoom {}% is the largest that fits this window.", self.shown_zoom().0);
+        } else {
+            self.set_zoom(next);
+        }
     }
     pub fn zoom_out(&mut self) {
-        self.set_zoom(self.zoom.smaller());
+        self.set_zoom(self.shown_zoom().smaller());
     }
     pub fn reset_zoom(&mut self) {
         self.set_zoom(Zoom::default());
@@ -74,5 +84,20 @@ mod tests {
         for value in [json!(null), json!(0), json!(5000), json!("150"), json!(-90)] {
             assert_eq!(Zoom::saved(&value), Zoom::default(), "{value}");
         }
+    }
+    #[test]
+    fn a_small_window_limits_the_zoom_and_keeps_the_choice() {
+        let mut s = State::default();
+        (s.zoom, s.zoom_room) = (Zoom(200), Some(150));
+        assert_eq!(s.shown_zoom(), Zoom(150));
+        s.zoom_in();
+        assert_eq!((s.zoom, s.shown_zoom()), (Zoom(200), Zoom(150)));
+        s.zoom_room = Some(300);
+        assert_eq!(s.shown_zoom(), Zoom(200));
+        s.zoom_room = Some(150);
+        s.zoom_out();
+        assert_eq!((s.zoom, s.shown_zoom()), (Zoom(125), Zoom(125)));
+        s.zoom_room = Some(60);
+        assert_eq!(s.shown_zoom(), Zoom(100));
     }
 }

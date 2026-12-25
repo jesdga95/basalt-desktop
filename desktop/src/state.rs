@@ -76,6 +76,8 @@ pub struct State {
     pub buddy: crate::buddy::Setup,
     pub side_off: bool,
     pub zoom: crate::zoom::Zoom,
+    /// The largest zoom in percent that fits the window.
+    pub zoom_room: Option<u32>,
     pub menu: bool,
     selecting: bool,
     pub machines: V,

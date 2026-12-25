@@ -196,7 +196,7 @@ impl Desktop {
                     format!("{key} with + or - on any page, {key} with 0 for the normal size"),
                 ))
                 .child(step("zoom-out", "-", State::zoom_out))
-                .child(label(format!("{}%", self.s.zoom.0), 14., INK).w(px(48.)).text_center().flex_none())
+                .child(label(format!("{}%", self.s.shown_zoom().0), 14., INK).w(px(48.)).text_center().flex_none())
                 .child(step("zoom-in", "+", State::zoom_in)),
         )
     }

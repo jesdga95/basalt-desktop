@@ -1,6 +1,6 @@
 //! The zoom of the whole window. Every length in the UI is a plain number in the app's own units, and `px` turns it
 //! into the window's pixels at the current zoom. A length read back from the window goes through `length` first.
-use super::{Cx, Desktop};
+use super::Desktop;
 use basalt_desktop::zoom::Zoom;
 use gpui::{Pixels, Window, point};
 use std::cell::Cell;
@@ -29,10 +29,16 @@ pub(super) fn window_buttons() -> gpui::Point<Pixels> {
     point(gpui::px(18.), px(26.) - gpui::px(6.))
 }
 
+/// The least room a page needs, in the app's units. With less, the buttons at the right edge leave the window.
+const LEAST: (f32, f32) = (640., 420.);
+
 impl Desktop {
-    /// Draw at the zoom the state asks for.
-    pub(super) fn sync_zoom(&self, w: &mut Window, cx: &mut Cx) {
-        let Zoom(percent) = self.s.zoom;
+    /// Draw at the zoom the state asks for, as far as the window has room for it.
+    pub(super) fn sync_zoom(&mut self, w: &mut Window) {
+        let view = w.viewport_size();
+        let room = (f32::from(view.width) / LEAST.0).min(f32::from(view.height) / LEAST.1);
+        self.s.zoom_room = Some((room * 100.) as u32);
+        let Zoom(percent) = self.s.shown_zoom();
         let wanted = percent as f32 / 100.;
         if factor() == wanted {
             return;
@@ -41,8 +47,5 @@ impl Desktop {
         w.set_rem_size(px(16.));
         #[cfg(target_os = "macos")]
         w.set_traffic_light_position(window_buttons());
-        // the inputs are views of their own
-        w.refresh();
-        cx.notify();
     }
 }
