@@ -283,6 +283,8 @@ mod tests {
             store: Mutex::new(store),
             connections: Mutex::default(),
             removing: Default::default(),
+            other_instance_alive: Box::new(|| false),
+            instance_id: super::instance_id(),
         };
         (host, events)
     }
@@ -443,17 +445,88 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quitting_ends_a_manager_that_was_already_running() {
+    async fn quitting_leaves_a_manager_it_did_not_start_running() {
         let t = tempfile::tempdir().unwrap();
         let p = profile(t.path());
         let (manager, _data) = own_manager(t.path());
-        let (host, _events) = host_with(&p, manager);
+        let second_manager = process::LocalManager { port: manager.port, options: manager.options.clone() };
+        let (mut first, _events) = host_with(&p, manager);
+        pair_here(&first).await;
+        assert!(first.local.lock().await.is_some() && answers(&first).await);
+        // The second launch finds the Manager running and does not own it:
+        // quitting here must not stop the engine for the first instance.
+        let (second, _events) = host_with(&p, second_manager);
+        pair_here(&second).await;
+        assert!(second.local.lock().await.is_none() && answers(&second).await);
+        // The first instance is still running and owns the Manager, so
+        // quitting here leaves it alone.
+        second.stop_local().await;
+        assert!(answers(&first).await);
+        // Once it is the last instance, quitting stops the Manager, whether
+        // or not it started it: the owner may have been killed instead.
+        first.other_instance_alive = Box::new(|| false);
+        first.stop_local().await;
+        assert!(first.local.lock().await.is_none() && !answers(&first).await);
+    }
+
+    #[tokio::test]
+    async fn quitting_with_another_instance_open_detaches_instead_of_killing_the_manager() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (manager, _data) = own_manager(t.path());
+        let (mut host, _events) = host_with(&p, manager);
         pair_here(&host).await;
-        // the next launch finds it running and does not own it
-        std::mem::forget(host.local.lock().await.take().unwrap());
-        assert!(answers(&host).await);
+        assert!(host.local.lock().await.is_some() && answers(&host).await);
+        // Another instance is open: quitting detaches the child handle (dropping
+        // it would kill the Manager) and leaves it running for that instance.
+        host.other_instance_alive = Box::new(|| true);
+        host.stop_local().await;
+        assert!(host.local.lock().await.is_none() && answers(&host).await);
+        // As the last instance, quitting stops it, even without the child handle.
+        host.other_instance_alive = Box::new(|| false);
         host.stop_local().await;
         assert!(!answers(&host).await);
+    }
+
+    #[tokio::test]
+    async fn quitting_both_instances_at_once_still_stops_the_manager() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (manager, _data) = own_manager(t.path());
+        let second_manager = process::LocalManager { port: manager.port, options: manager.options.clone() };
+        let (mut first, _events) = host_with(&p, manager);
+        pair_here(&first).await;
+        let (second, _events) = host_with(&p, second_manager);
+        pair_here(&second).await;
+        assert!(answers(&second).await);
+        // The owner quits first and releases ownership, so the second
+        // instance knows it is the last one even while the owner's
+        // process is still exiting.
+        first.other_instance_alive = Box::new(|| true);
+        first.stop_local().await;
+        assert!(answers(&second).await);
+        second.stop_local().await;
+        assert!(!answers(&second).await);
+    }
+
+    #[tokio::test]
+    async fn quitting_the_last_instance_stops_a_manager_its_owner_was_killed_with() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (manager, _data) = own_manager(t.path());
+        let second_manager = process::LocalManager { port: manager.port, options: manager.options.clone() };
+        let (first, _events) = host_with(&p, manager);
+        pair_here(&first).await;
+        assert!(answers(&first).await);
+        let (second, _events) = host_with(&p, second_manager);
+        pair_here(&second).await;
+        // The owner was killed, not quit: it never ran stop_local, so its
+        // child handle is gone and its owner file stays behind, naming a
+        // dead instance. The last instance to quit must stop the Manager.
+        std::mem::forget(first.local.lock().await.take().unwrap());
+        std::fs::write(p.join("manager-owner"), format!("999999:{}", first.instance_id)).unwrap();
+        second.stop_local().await;
+        assert!(!answers(&second).await);
     }
 
     #[tokio::test]
