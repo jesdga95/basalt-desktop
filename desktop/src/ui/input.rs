@@ -2,6 +2,7 @@
 mod buffer;
 mod layout;
 
+use super::zoom::px;
 use buffer::Buffer;
 use gpui::{prelude::*, *};
 use layout::{DisplayText, Field, Layout};
@@ -56,7 +57,7 @@ pub struct Input {
     replace_on_paste: bool,
     font_size: f32,
     row_limits: (usize, usize),
-    line_height: Pixels,
+    line_height: f32,
     layout: Option<Layout>,
     display: Option<Rc<DisplayText>>,
     dragging: bool,
@@ -88,7 +89,7 @@ impl Input {
             replace_on_paste: false,
             font_size: 15.,
             row_limits: (2, 8),
-            line_height: px(24.),
+            line_height: 24.,
             layout: None,
             display: None,
             dragging: false,
@@ -105,7 +106,7 @@ impl Input {
         input.read_only = true;
         input.mono = true;
         input.font_size = 12.5;
-        input.line_height = px(21.25);
+        input.line_height = 21.25;
         input
     }
     pub fn text(&self) -> &str {
@@ -154,12 +155,12 @@ impl Input {
         let offset = self.text().split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum();
         self.buffer.select(offset..offset);
         if let Some(layout) = self.layout.as_mut() {
-            layout.scroll.y = self.line_height * line.saturating_sub(4);
+            layout.scroll.y = px(self.line_height) * line.saturating_sub(4);
         }
         self.reveal(cx);
     }
     pub fn set_row_limits(&mut self, min: usize, max: usize, height: f32) {
-        self.line_height = px(height);
+        self.line_height = height;
         self.row_limits = (min, max)
     }
     pub fn set_multiline(&mut self, enabled: bool) {
@@ -243,7 +244,7 @@ impl Input {
 
     fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(l) = &mut self.layout
-            && l.scroll_by(e.delta.pixel_delta(self.line_height))
+            && l.scroll_by(e.delta.pixel_delta(px(self.line_height)))
         {
             self.follow = false;
             cx.stop_propagation();
@@ -334,7 +335,7 @@ impl Render for Input {
         div()
             .w_full()
             .min_w_0()
-            .min_h(self.line_height)
+            .min_h(px(self.line_height))
             .overflow_hidden()
             .cursor_text()
             .font_family(if self.mono { "Geist Mono" } else { "Geist" })

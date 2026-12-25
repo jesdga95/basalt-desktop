@@ -70,7 +70,7 @@ pub(super) fn checks(s: &State, window: &Window, cx: &Cx) -> Div {
     let updating = s.manager_updating() == Some("updating");
     let empty =
         if updating { "The Manager is updating. The checks run again after it." } else { "No check results yet" };
-    let limit = (f32::from(window.viewport_size().height) * 0.85 - 136.).max(80.);
+    let limit = (length(window.viewport_size().height) * 0.85 - 136.).max(80.);
     let results = scroll("checks-list")
         .flex_initial()
         .max_h(px(limit))

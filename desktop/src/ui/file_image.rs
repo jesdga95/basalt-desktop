@@ -225,8 +225,8 @@ pub fn checks() -> impl IntoElement {
         |_, _, _| (),
         |bounds, _, w, _| {
             w.paint_quad(fill(bounds, rgb(0x151618)));
-            for i in 0..(f32::from(bounds.size.height) / 8.).ceil() as i32 {
-                for j in (1 - i % 2..(f32::from(bounds.size.width) / 8.).ceil() as i32).step_by(2) {
+            for i in 0..(length(bounds.size.height) / 8.).ceil() as i32 {
+                for j in (1 - i % 2..(length(bounds.size.width) / 8.).ceil() as i32).step_by(2) {
                     let origin = bounds.origin + point(px(8. * j as f32), px(8. * i as f32));
                     w.paint_quad(fill(Bounds::new(origin, size(px(8.), px(8.))), rgb(0x1b1c1f)));
                 }

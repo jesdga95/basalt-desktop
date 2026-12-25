@@ -186,3 +186,28 @@ fn he_survives_a_tiny_window_a_new_page_and_a_button_let_go_elsewhere(cx: &mut T
     }
     assert!((him(&buddy, cx).y - from.y).abs() < px(3.));
 }
+#[gpui::test]
+fn zoomed_in_he_is_larger_and_stands_on_the_same_spot(cx: &mut TestAppContext) {
+    let (desktop, buddy, cx) = window(cx);
+    let (from, small) = (him(&buddy, cx), cx.update(|_, app| buddy.read(app).k));
+    let zoom = |cx: &mut VisualTestContext, percent: u32| {
+        cx.update(|w, app| {
+            desktop.update(app, |ui, cx| {
+                ui.s.zoom = basalt_desktop::zoom::Zoom(percent);
+                ui.sync(w, cx);
+            })
+        });
+        pass(cx, 100);
+    };
+    let window = cx.update(|w, _| w.viewport_size());
+    cx.simulate_resize(size(window.width * 2., window.height * 2.));
+    zoom(cx, 200);
+    let to = him(&buddy, cx);
+    assert_eq!(cx.update(|_, app| buddy.read(app).k), small * 2);
+    assert!((to.x - from.x * 2.).abs() < px(4.) && (to.y - from.y * 2.).abs() < px(4.), "{from:?} {to:?}");
+    // he is where the pointer finds him
+    cx.simulate_click(to, Modifiers::none());
+    pass(cx, 1500);
+    cx.update(|_, app| assert_eq!(desktop.read(app).s.panel, Panel::Salty));
+    zoom(cx, 100);
+}

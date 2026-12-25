@@ -50,7 +50,7 @@ impl Desktop {
 impl Buddy {
     /// Where he is and the top of his head, for what opens above him.
     fn head(&self, window: &Window) -> Option<(Place, Point<Pixels>)> {
-        let scale = window.scale_factor();
+        let scale = zoom::density(window);
         let top = self.y - (TALL as f32 + 4. - self.sink) * self.k as f32;
         self.place.map(|place| (place, point(px(self.x / scale), px(top / scale))))
     }

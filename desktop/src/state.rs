@@ -75,6 +75,7 @@ pub struct State {
     pub parked: Panel,
     pub buddy: crate::buddy::Setup,
     pub side_off: bool,
+    pub zoom: crate::zoom::Zoom,
     pub menu: bool,
     selecting: bool,
     pub machines: V,

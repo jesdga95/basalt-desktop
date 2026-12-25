@@ -212,7 +212,7 @@ impl Desktop {
             );
         let rows = s.sidebar_rows();
         let marks = s.project_marks();
-        let width = f32::from(sidebar_width(s, window)) - 2. * SIDEBAR_INSET;
+        let width = length(sidebar_width(s, window)) - 2. * SIDEBAR_INSET;
         // rows of one height share a key: folding a project moves the others and measures none of them again
         let keys = rows.iter().map(|row| (ROW_HEIGHT + room_below(row)) as u64).collect::<Vec<_>>();
         let build = cx.processor(move |ui: &mut Desktop, i: usize, _, cx| {

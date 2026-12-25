@@ -330,7 +330,7 @@ impl Desktop {
         if cfg!(windows) || linux_csd(window) {
             size.height -= px(caption::STRIP_HEIGHT);
         }
-        let l = Layout { w: size.width.into(), h: size.height.into() };
+        let l = Layout { w: length(size.width), h: length(size.height) };
         let cover = (l.w / 1600.).max(l.h / 900.);
         let wide = self.s.page == Choose && list(&self.s.setup.choices["setups"]).len() > 4;
         let fade = |left: f32, width: f32, alpha: u32, beta: u32| {

@@ -320,7 +320,7 @@ impl Desktop {
                 let view = window.viewport_size();
                 let mut cover = row().absolute().inset_0().occlude().bg(rgb(0x070708)).justify_center();
                 if let Some(Ok(image)) = &self.file_image.result {
-                    let fitted = image.fitted(f32::from(view.width) * 0.9, f32::from(view.height) * 0.86, 1.);
+                    let fitted = image.fitted(length(view.width) * 0.9, length(view.height) * 0.86, 1.);
                     cover =
                         cover.child(image.display(fitted).rounded(px(10.)).overflow_hidden().measure("zoom-image", cx));
                 }
@@ -447,7 +447,7 @@ impl Render for Tip {
         // width before GPUI decides which side of the pointer it will fit on.
         let view = window.viewport_size();
         let limit = (view.width - px(24.)).clamp(px(24.), px(380.));
-        let lines = ((f32::from(view.height) - 34.) / 19.5).floor().max(1.) as usize;
+        let lines = ((length(view.height) - 34.) / 19.5).floor().max(1.) as usize;
         label(self.0.clone(), 13., FG)
             .font_family("Geist")
             .max_w(limit)
@@ -484,9 +484,9 @@ pub fn icon_button(
 }
 
 pub(super) fn workspace_width(s: &State, window: &Window) -> f32 {
-    let side = if s.side_off { 0. } else { f32::from(sidebar::sidebar_width(s, window)) };
+    let side = if s.side_off { 0. } else { length(sidebar::sidebar_width(s, window)) };
     let panel = if s.panel == Panel::Closed { 0. } else { panels::panel_width(compact_panel(s, window)) };
-    f32::from(window.viewport_size().width) - side - panel
+    length(window.viewport_size().width) - side - panel
 }
 pub(super) fn compact_panel(s: &State, window: &Window) -> bool {
     s.panel != Panel::Closed && window.viewport_size().width <= px(1100.)

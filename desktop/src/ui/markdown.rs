@@ -138,8 +138,8 @@ struct InlineParagraph {
     id: String,
 }
 
-const LEADING: Pixels = px(21.7);
-const PAD: Pixels = px(6.);
+const LEADING: f32 = 21.7;
+const PAD: f32 = 6.;
 
 struct InlineGlyph {
     bytes: Range<usize>,
@@ -248,10 +248,10 @@ impl InlineParagraph {
                 let mut width = right - left;
                 left = right;
                 if code && i == 0 {
-                    width += PAD;
+                    width += px(PAD);
                 }
                 if code && stop == content.len() {
-                    width += PAD;
+                    width += px(PAD);
                 }
                 let bytes = offset + i..offset + stop;
                 while breaks.next_if(|b| *b < bytes.end).is_some() {}
@@ -297,7 +297,7 @@ impl Element for InlineParagraph {
                 AvailableSpace::Definite(width) => width,
                 _ => measure.iter().fold(px(0.), |sum, g| sum + g.width),
             });
-            size(width, LEADING * rows(&measure, width).len())
+            size(width, px(LEADING) * rows(&measure, width).len())
         });
         (layout, glyphs)
     }
@@ -312,7 +312,7 @@ impl Element for InlineParagraph {
     ) -> Self::PrepaintState {
         let mut elements = vec![];
         for (i, row) in rows(glyphs, bounds.size.width).into_iter().enumerate() {
-            let mut origin = bounds.origin + point(px(0.), LEADING * i);
+            let mut origin = bounds.origin + point(px(0.), px(LEADING) * i);
             let mut at = row.start;
             while at < row.end {
                 let run = glyphs[at].run;
@@ -339,9 +339,9 @@ impl Element for InlineParagraph {
                     .w(width)
                     .whitespace_nowrap()
                     .text_size(px(if code { 13. } else { 14. }))
-                    .line_height(LEADING)
+                    .line_height(px(LEADING))
                     .when(code, |d| {
-                        d.rounded(px(5.)).bg(rgb(CARD)).h(px(19.)).line_height(px(19.)).when(first, |d| d.pl(PAD))
+                        d.rounded(px(5.)).bg(rgb(CARD)).h(px(19.)).line_height(px(19.)).when(first, |d| d.pl(px(PAD)))
                     })
                     .child(text)
                     .into_any_element();
@@ -357,7 +357,7 @@ impl Element for InlineParagraph {
                 let pos = if code { origin + point(px(0.), px(1.5)) } else { origin };
                 part.prepaint_as_root(
                     pos,
-                    size(AvailableSpace::Definite(width), AvailableSpace::Definite(LEADING)),
+                    size(AvailableSpace::Definite(width), AvailableSpace::Definite(px(LEADING))),
                     window,
                     cx,
                 );

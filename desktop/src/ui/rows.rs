@@ -1,5 +1,6 @@
 //! A column that builds only the rows on screen, inside any scrolling container. It is always as tall as all of its
 //! rows, so scroll offsets, following the end and positions work as they do for a plain column.
+use super::zoom::{factor, px};
 use gpui::*;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
@@ -13,21 +14,22 @@ struct Row {
 }
 
 /// The measured heights of a column's rows, kept between frames. A row off screen is measured again when its key or the
-/// column's width changes; a row on screen is measured every frame.
+/// column's width or the zoom changes; a row on screen is measured every frame.
 #[derive(Clone, Default)]
 pub(super) struct Heights(Rc<RefCell<Measured>>);
 
 #[derive(Default)]
 struct Measured {
     width: Pixels,
+    zoom: f32,
     rows: Vec<Row>,
     shown: Range<usize>,
 }
 
 impl Measured {
     fn update(&mut self, width: Pixels, keys: impl ExactSizeIterator<Item = u64>) {
-        if self.width != width {
-            self.width = width;
+        if (self.width, self.zoom) != (width, factor()) {
+            (self.width, self.zoom) = (width, factor());
             self.rows.clear();
         }
         self.rows.truncate(keys.len());
@@ -235,7 +237,7 @@ impl Element for Rows {
             };
             let height = self.height(i);
             // whole device pixels, as a plain column's layout rounds to
-            let top = px((f32::from(y) * scale).round() / scale);
+            let top = gpui::px((f32::from(y) * scale).round() / scale);
             row.prepaint_at(bounds.origin + point(px(0.), top), window, cx);
             placed.push(row);
             y += height + self.gap;
