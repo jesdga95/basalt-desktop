@@ -40,7 +40,7 @@ impl State {
     /// The image through the agent, which refuses what the engine cannot read and cannot be converted.
     fn convert_image(&mut self, name: &str, raw: String) {
         if !self.reads_images() {
-            self.error = "The loaded model does not read images.".into();
+            self.error = self.no_images(self.chat_model());
             return;
         }
         let generation = self.chat.generation;
@@ -59,7 +59,7 @@ impl State {
     }
     fn add_attachment(&mut self, file: V) {
         if file["image"].is_string() && !self.reads_images() {
-            self.error = "The loaded model does not read images.".into();
+            self.error = self.no_images(self.chat_model());
             return;
         }
         let held: u64 = self.chat.files.iter().map(|f| f["size"].as_u64().unwrap_or_default()).sum();

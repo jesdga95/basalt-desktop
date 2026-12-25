@@ -1,4 +1,4 @@
-use crate::state::*;
+use crate::{entry::config, state::*};
 use serde_json::{Value as V, json};
 use std::{fs, path::PathBuf};
 
@@ -108,6 +108,24 @@ impl State {
     pub fn model_images(&self, id: &str) -> Option<bool> {
         let row = list(&self.frame["models"]).iter().find(|m| m["id"] == id)?;
         Some(list(&row["architecture"]["input_modalities"]).iter().any(|v| v == "image"))
+    }
+    /// Why model `id` takes no picture: its Vision is off in the config, or it cannot read one.
+    pub(crate) fn no_images(&self, id: &str) -> String {
+        let launched = self.server["launched_packs"][id.to_ascii_lowercase()].as_str();
+        let config = config(text(&self.config["text"])).unwrap_or_default();
+        let entry = list(&config["models"]).iter().find(|m| text(&m["alias"]).eq_ignore_ascii_case(id));
+        let path = launched.or_else(|| entry?["model"].as_str()).unwrap_or_default();
+        let known = list(&self.models["local"]).iter().find(|p| p["path"] == path);
+        let model = match known.and_then(|p| p["model"].as_str()) {
+            Some(model) => self.catalog(model),
+            None => self.pack_model(path.rsplit(['/', '\\']).next().unwrap_or_default()).unwrap_or(&V::Null),
+        };
+        let off = entry.is_some_and(|e| e["vision"].is_null() || e["vision"] == "off");
+        if off && list(&model["input"]).iter().any(|v| v == "image") {
+            "Vision is switched off for this model. Switch it on in the model’s settings, on the Models page.".into()
+        } else {
+            "The selected model does not read images.".into()
+        }
     }
     // /v1/models is the engine's list. The Manager's /m/v1/models is the pack catalog.
     // Refresh only on a model/status change or a new connection, never per token.
@@ -230,6 +248,26 @@ mod tests {
         let req = s.outbox.pop().unwrap();
         assert_eq!(req["args"][1], "/a/v1/chats/chat/send");
         req["args"][2].clone()
+    }
+    #[test]
+    fn a_picture_is_refused_with_what_is_true_for_the_model() {
+        let mut s = State::default();
+        s.models = json!({"catalog":{"models":[
+            {"id":"Sees","input":["text","image"]},{"id":"Reads","input":["text"]}]},
+            "local":[{"path":"/m/a.basalt","model":"Sees"},{"path":"/m/b.basalt","model":"Reads"}]});
+        s.config = json!({"text":r#"{"models":[
+            {"alias":"never","model":"/m/a.basalt"},
+            {"alias":"off","model":"/m/a.basalt","vision":"off"},
+            {"alias":"on","model":"/m/a.basalt","vision":"dynamic"},
+            {"alias":"text","model":"/m/b.basalt","vision":"off"}]}"#});
+        for (id, off) in [("never", true), ("Off", true), ("on", false), ("text", false), ("gone", false)] {
+            assert_eq!(s.no_images(id).contains("Vision is switched off"), off, "{id}");
+        }
+        s.frame = json!({"models":[{"id":"off"}]});
+        s.chat.picked = "off".into();
+        s.paste_image(b"abc");
+        assert!(s.error.contains("Models page"), "{}", s.error);
+        assert!(s.outbox.is_empty());
     }
     #[test]
     fn qwen4_uses_the_advertised_order_and_default_and_passes_none_verbatim() {
