@@ -48,10 +48,22 @@ fn main() {
     let cli = Cli::parse();
     basalt_common::fetch::install_tls_provider();
     let rt = tokio::runtime::Runtime::new().expect("runtime");
-    if let Err(e) = rt.block_on(serve(cli)) {
+    let result = rt.block_on(serve(cli));
+    leave(rt);
+    if let Err(e) = result {
         eprintln!("basalt-agent: error: {e}");
         std::process::exit(1);
     }
+}
+
+/// How long the runtime may finish what it is doing when the agent leaves.
+const LEAVE_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Drop the runtime without waiting for a blocking task to return. Dropping it waits for all of them, and a command's
+/// output pipe that a leftover child still holds keeps one blocked until the child ends. The replies have finished
+/// their final save by now (`App::shutdown`), and a task that is mid-write gets the grace to complete it.
+fn leave(rt: tokio::runtime::Runtime) {
+    rt.shutdown_timeout(LEAVE_GRACE);
 }
 
 async fn serve(cli: Cli) -> Result<(), String> {
@@ -95,4 +107,24 @@ async fn serve(cli: Cli) -> Result<(), String> {
     };
     app.shutdown().await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn leaving_does_not_wait_for_a_blocked_task() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        rt.block_on(async {
+            tokio::task::spawn_blocking(move || {
+                let _ = rx.recv();
+            });
+            tokio::task::yield_now().await;
+        });
+        let t = std::time::Instant::now();
+        super::leave(rt);
+        let took = t.elapsed();
+        drop(tx);
+        assert!(took < std::time::Duration::from_secs(2), "left after {took:?}");
+    }
 }
