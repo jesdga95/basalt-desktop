@@ -703,10 +703,28 @@ fn main_titlebar() -> TitlebarOptions {
         traffic_light_position: Some(point(px(18.), px(20.))),
     }
 }
-pub(crate) fn run() {
+pub(crate) fn run(raises: Option<async_channel::Receiver<basalt_desktop::host::Raise>>) {
     #[cfg(target_os = "linux")]
     basalt_desktop::launcher::check_at_startup();
-    launch(default_window_size(), true, Desktop::new)
+    launch(default_window_size(), true, move |window, cx| {
+        // a second start of Basalt asks for this window
+        if let Some(raises) = raises {
+            cx.spawn_in(window, async move |_, cx| {
+                while let Ok(raise) = raises.recv().await {
+                    let shown = cx.update(|window, cx| {
+                        cx.activate(true);
+                        window.activate_window();
+                    });
+                    if shown.is_err() {
+                        return;
+                    }
+                    raise.done();
+                }
+            })
+            .detach();
+        }
+        Desktop::new(window, cx)
+    })
 }
 pub(crate) fn launch(
     dimensions: Size<Pixels>,

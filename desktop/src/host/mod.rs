@@ -1,11 +1,13 @@
 //! Service boundary for the native desktop. Requests and events never leave the process.
 mod bench;
+mod instance;
 mod pair;
 mod process;
 mod ssh;
 mod transport;
 mod uninstall;
 mod updates;
+pub use instance::{Claim, Guard, Raise, claim};
 pub use updates::Updates;
 mod vault;
 use crate::{
