@@ -1,4 +1,5 @@
-use super::{shell::*, *};
+use super::{rows, shell::*, *};
+use std::rc::Rc;
 impl Desktop {
     pub fn picker_view(&self, mode: &str, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
@@ -69,8 +70,80 @@ impl Desktop {
             shortcuts = shortcuts.child(action(cx, "root-folder", control("disk", "System"), |s| s.browse("/".into())));
         }
         let parent = text(&listing["parent"]).to_owned();
-        let rows = if slow || !s.error.is_empty() { vec![] } else { s.filtered_entries(listing) };
+        // The rows are worked out once per state change and kept; a hover only moves the
+        // hovered index, so it repaints from the kept rows instead of rebuilding them.
+        let rows = if slow || !s.error.is_empty() {
+            Rc::new(Vec::new())
+        } else {
+            self.picker_rows.get("", self.changes, || s.picker_rows(listing))
+        };
         let empty = rows.is_empty();
+        // Only the rows on screen are built: a large folder still paints fast on hover, because the
+        // repaint then touches a screenful of rows instead of every entry in the listing.
+        let count = rows.len();
+        let hovered = s.picks.hovered;
+        let build = cx.processor(move |_: &mut Desktop, i: usize, _, cx| {
+            let PickerRow { title, dir, selected, cursor, inert, size } = &rows[i];
+            let line = row()
+                .flex_none()
+                .h(px(36.))
+                .rounded(px(8.))
+                .pr(px(12.))
+                .when(*selected || hovered == Some(i), |d| d.bg(rgb(HOVER)))
+                .when(*cursor, |d| d.border_1().border_color(rgb(SOFT)))
+                .child(
+                    // No hover of its own: the row above already colours, and a second one
+                    // would notify on every crossing for nothing.
+                    row()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            plain_control(
+                                if *dir {
+                                    "folder"
+                                } else if *selected {
+                                    "check"
+                                } else {
+                                    "file"
+                                },
+                                title.clone(),
+                            )
+                            .flex_1()
+                            .min_w_0(),
+                        )
+                        .when_some(size.clone(), |d, size| d.child(label(size, 12., SOFT)))
+                        // A file the mode does not take is dimmed, but it still colours on
+                        // hover: dim the content only, never the row, so the highlight shows.
+                        .when(*inert, |d| d.opacity(0.45)),
+                );
+            // Every row reports its hover, inert ones included: in folder modes every file is
+            // inert, and skipping this is what left files unhighlighted while folders answered.
+            let line = line.debug_selector(move || format!("entry-{i}")).id(("entry", i));
+            let line = if *inert {
+                line
+            } else {
+                line.cursor_pointer().on_click(cx.listener(move |ui, ev: &ClickEvent, w, cx| {
+                    let m = ev.modifiers();
+                    ui.s.pick_row(i, m.shift, m.platform || m.control, ev.click_count() > 1);
+                    ui.sync(w, cx);
+                }))
+            };
+            line.on_hover(cx.listener(move |ui, hovered: &bool, w, cx| {
+                // Entering takes the hover; leaving only clears it if this row still holds
+                // it, so the leave from the row just vacated cannot clobber the enter of the
+                // row just entered, whichever of the two fires last.
+                if *hovered {
+                    if ui.s.picks.hovered != Some(i) {
+                        ui.s.picks.hovered = Some(i);
+                        ui.sync(w, cx);
+                    }
+                } else if ui.s.picks.hovered == Some(i) {
+                    ui.s.picks.hovered = None;
+                    ui.sync(w, cx);
+                }
+            }))
+            .into_any_element()
+        });
         let entries = col()
             .flex_1()
             .min_h_0()
@@ -102,47 +175,7 @@ impl Desktop {
                     .text_center(),
                 )
             })
-            .children(rows.into_iter().enumerate().map(|(i, e)| {
-                let name = text(&e["name"]);
-                let dir = e["kind"] == "dir";
-                let selected = s.picks.chosen.contains(name);
-                let title =
-                    if let Some(model) = e["model"].as_str() { format!("{model} · {name}") } else { name.to_owned() };
-                let line = row()
-                    .flex_none()
-                    .h(px(36.))
-                    .rounded(px(8.))
-                    .pr(px(12.))
-                    .when(selected, |d| d.bg(rgb(HOVER)))
-                    .when(s.picks.cursor == Some(i), |d| d.border_1().border_color(rgb(SOFT)))
-                    .child(
-                        control(
-                            if dir {
-                                "folder"
-                            } else if selected {
-                                "check"
-                            } else {
-                                "file"
-                            },
-                            title,
-                        )
-                        .flex_1()
-                        .min_w_0(),
-                    )
-                    .when(!dir && e["size"].is_number(), |d| d.child(label(bytes(number(&e["size"])), 12., SOFT)));
-                if !dir && !s.accepts_file(e) {
-                    return line.opacity(0.45).into_any_element();
-                }
-                line.debug_selector(move || format!("entry-{i}"))
-                    .id(("entry", i))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |ui, ev: &ClickEvent, w, cx| {
-                        let m = ev.modifiers();
-                        ui.s.pick_row(i, m.shift, m.platform || m.control, ev.click_count() > 1);
-                        ui.sync(w, cx);
-                    }))
-                    .into_any_element()
-            }));
+            .when(!empty, |d| d.child(rows::even(count, 36., build).gap(2.)));
         let count = s.picks.chosen.len();
         let ready = !slow
             && s.error.is_empty()
@@ -184,11 +217,11 @@ impl Desktop {
             _ => "Pick a folder to work in",
         };
         // this computer is "this Mac" or "this PC", never its network name; a remote machine is called by its name
-        let this = if cfg!(target_os = "macos") { "This Mac" } else { "This PC" };
+        let kind = if cfg!(target_os = "macos") { "Mac" } else { "PC" };
         let there = if (pack || server) && s.machine["kind"] != "local" { Some(s.name().to_owned()) } else { None };
         let location = match &there {
             Some(name) => format!("On {name}"),
-            None => format!("On {}", this.to_lowercase()),
+            None => format!("On this {kind}"),
         };
         let cancel = |s: &mut State| {
             s.modal = None;
@@ -205,7 +238,7 @@ impl Desktop {
             .child(div().flex_1())
             .child(icon_button(cx, "close-modal", "x", "Close", cancel));
         let crumbs = list(&listing["crumbs"]);
-        let root = there.clone().unwrap_or_else(|| this.to_owned());
+        let root = there.clone().unwrap_or_else(|| format!("This {kind}"));
         let bar = row()
             .flex_none()
             .h(px(52.))

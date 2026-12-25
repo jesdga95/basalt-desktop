@@ -62,48 +62,47 @@ fn mark(state: Mark, size: f32) -> impl IntoElement {
     .flex_none()
 }
 
-/// A running mark: the hexagon outline plus a 22% dash that traverses it once
-/// every 1.4 seconds. The dash is driven by its own animation, so it moves
-/// even when nothing else re-renders the view, as while a tool call runs.
+/// A running mark: the hexagon outline plus a 22% dash that traverses it once every 1.4 seconds. It moves by itself,
+/// also while nothing else draws the window, as while a tool call runs.
 fn running(size: f32) -> impl IntoElement {
+    let still = reduce_motion();
+    let phase = if still { 0. } else { (EPOCH.elapsed().as_secs_f32() / 1.4).fract() };
+    div()
+        .size(px(size))
+        .flex_none()
+        .debug_selector(|| "spinner".into())
+        .child(dash(size, phase))
+        .when(!still, |d| d.child(tick()))
+}
+/// The running mark at `phase`, from 0 to 1, of its way round.
+fn dash(size: f32, phase: f32) -> impl IntoElement {
     let scale = (size - 2.) / 12.;
-    div().size(px(size)).flex_none().debug_selector(|| "spinner".into()).with_animation(
-        "spinner",
-        Animation::new(std::time::Duration::from_millis(1400)).repeat_synced(),
-        move |d, phase| {
-            d.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let center = bounds.center();
-                        let hex: Vec<Point<Pixels>> = HEX
-                            .iter()
-                            .map(|(x, y)| center + point(px((x - 5.) * scale), px((y - 5.5) * scale)))
-                            .collect();
-                        stroke(window, &hex, scale, rgb(0x4a4c52), true);
-                        let start = phase * 6.;
-                        let end = start + 0.22 * 6.;
-                        let at = |pos: f32| {
-                            let i = pos.floor() as usize % 6;
-                            hex[i] + (hex[(i + 1) % 6] - hex[i]) * pos.fract()
-                        };
-                        let mut dash = vec![at(start)];
-                        for i in start.floor() as usize + 1..end.ceil() as usize {
-                            dash.push(hex[i % 6])
-                        }
-                        dash.push(at(end));
-                        for (width, alpha) in [(4.6, 22), (2.6, 60), (1.1, 255)] {
-                            stroke(window, &dash, width * scale, rgba(0xffffff00 | alpha), false);
-                        }
-                    },
-                )
-                // A bare canvas has no intrinsic size; without this it paints
-                // at the top of the wrapper instead of centered in it.
-                .size(px(size))
-                .flex_none(),
-            )
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let hex = HEX.map(|(x, y)| center + point(px((x - 5.) * scale), px((y - 5.5) * scale)));
+            stroke(window, &hex, scale, rgb(0x4a4c52), true);
+            let start = phase * 6.;
+            let end = start + 0.22 * 6.;
+            let at = |pos: f32| {
+                let i = pos.floor() as usize % 6;
+                hex[i] + (hex[(i + 1) % 6] - hex[i]) * pos.fract()
+            };
+            let mut dash = vec![at(start)];
+            for i in start.floor() as usize + 1..end.ceil() as usize {
+                dash.push(hex[i % 6])
+            }
+            dash.push(at(end));
+            for (width, alpha) in [(4.6, 22), (2.6, 60), (1.1, 255)] {
+                stroke(window, &dash, width * scale, rgba(0xffffff00 | alpha), false);
+            }
         },
     )
+    // A bare canvas has no intrinsic size; without this it paints
+    // at the top of the wrapper instead of centered in it.
+    .size(px(size))
+    .flex_none()
 }
 pub fn installing() -> Div {
     row()
@@ -251,16 +250,41 @@ pub(super) fn save_indicator(color: u32) -> impl IntoElement {
     })
 }
 
+// A hexagon that moves by itself steps at TICK instead of every display frame: that is smooth at this size, and a
+// window with no other motion draws 20 times a second, not at the display's rate.
+const TICK: std::time::Duration = std::time::Duration::from_millis(50);
+const PULSE_PERIOD: f32 = 1.6;
+static EPOCH: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+#[derive(Default)]
+struct Ticking(bool);
+impl Global for Ticking {}
+
+fn pulse_opacity(elapsed: f32) -> f32 {
+    0.675 - 0.325 * (std::f32::consts::TAU * (elapsed / PULSE_PERIOD).fract()).cos()
+}
+/// Draws the window again after a tick, once for every hexagon on screen that asks.
+fn tick() -> impl IntoElement {
+    let schedule = |window: &Window, cx: &mut App| {
+        if std::mem::replace(&mut cx.default_global::<Ticking>().0, true) {
+            return;
+        }
+        let window = window.window_handle();
+        let timer = cx.background_executor().timer(TICK);
+        cx.spawn(async move |cx| {
+            timer.await;
+            cx.update(|cx| {
+                cx.default_global::<Ticking>().0 = false;
+                let _ = window.update(cx, |_, window, _| window.refresh());
+            })
+        })
+        .detach();
+    };
+    canvas(move |_, window, cx| schedule(window, cx), |_, _, _, _| {}).absolute().size_0()
+}
 pub(super) fn pulsing_hexagon(color: u32, width: f32, height: f32) -> AnyElement {
     let dot = filled_hexagon(color, width, height);
     if reduce_motion() {
         return dot.into_any_element();
     }
-    div()
-        .flex_none()
-        .child(dot)
-        .with_animation("starting", Animation::new(std::time::Duration::from_millis(1600)).repeat(), |d, phase| {
-            d.opacity(0.675 - 0.325 * (std::f32::consts::TAU * phase).cos())
-        })
-        .into_any_element()
+    div().flex_none().opacity(pulse_opacity(EPOCH.elapsed().as_secs_f32())).child(dot).child(tick()).into_any_element()
 }

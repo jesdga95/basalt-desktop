@@ -56,7 +56,7 @@ impl Part {
 }
 
 impl Setup {
-    pub fn loading(&self) -> bool {
+    fn loading(&self) -> bool {
         let p = &self.progress;
         p["engine_only"] != true && p["state"] == "running" && matches!(text(&p["step"]), "config" | "start" | "load")
     }

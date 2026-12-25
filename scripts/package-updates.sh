@@ -45,8 +45,7 @@ case "$channel" in
         # The app must be arm64, and the updater must run on arm64 (arm64 or universal).
         test "$(lipo -archs "$work/check/Basalt.app/Contents/MacOS/Basalt")" = arm64
         lipo -archs "$work/check/Basalt.app/Contents/MacOS/UpdateMac" | grep -qw arm64
-        hdiutil create -quiet -ov -format UDZO -volname Basalt -srcfolder "$work/check/Basalt.app" \
-            "target/release-assets/Basalt-$channel.dmg"
+        scripts/make-dmg.sh "$work/check/Basalt.app" "target/release-assets/Basalt-$channel.dmg"
         ;;
     linux-x64)
         cp "$work/vpk/"*.AppImage "target/release-assets/Basalt-$channel.AppImage"

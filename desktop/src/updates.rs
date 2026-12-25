@@ -107,7 +107,8 @@ impl State {
         }
         if [&self.chat, &self.salty].iter().any(|c| {
             c.streaming || c.answering || c.queued.is_some() || !c.approval.id.is_empty() || c.reading_files != 0
-        }) || self.setup.busy
+        }) || self.replies_running()
+            || self.setup.busy
             || self.editor.saving
             || self.switching()
             || self.bench.started.is_some()
@@ -121,6 +122,7 @@ impl State {
             || ["message", "salty", "edit-message", "edit-salty"].iter().any(|key| !self.field(key).is_empty())
             || !self.chat.files.is_empty()
             || !self.salty.files.is_empty()
+            || !self.deferred.is_empty()
         {
             self.error = "Save or clear your drafts before restarting Basalt.".into();
             return;

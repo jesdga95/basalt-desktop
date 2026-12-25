@@ -94,13 +94,17 @@ pub(super) fn cut_to_fit(text: &str, cut: &Cut, room: Pixels, line: &ShapedLine)
     format!("{head}…{tail}")
 }
 pub fn control(name: &'static str, title: impl Into<SharedString>) -> Div {
+    plain_control(name, title).hover(|d| d.bg(rgb(HOVER)))
+}
+/// A control without its own hover colour: the row around it colours instead, so a mouse
+/// crossing it does not notify twice for one highlight.
+pub fn plain_control(name: &'static str, title: impl Into<SharedString>) -> Div {
     let title = title.into();
     row()
         .gap(px(9.))
         .px(px(9.))
         .h(px(32.))
         .rounded(px(7.))
-        .hover(|d| d.bg(rgb(HOVER)))
         .when(!name.is_empty(), |d| d.child(icon(name)))
         .when(!title.is_empty(), |d| d.child(label(title, 14., FG).truncate()))
 }
@@ -218,7 +222,8 @@ impl Desktop {
                 .take(60)
                 .collect()
         };
-        let folder = if s.page == Chat { text(&s.chat.folder["name"]) } else { "" };
+        // a chat that has not begun says its project in the composer
+        let folder = if title.is_empty() { "" } else { text(&s.chat.folder["name"]) };
         let heading = row()
             .flex_1()
             .min_w_0()
@@ -290,14 +295,25 @@ impl Desktop {
         if let Some(mode) = s.modal.as_deref() {
             if matches!(
                 mode,
-                "mode" | "think" | "plus" | "branches" | "git-menu" | "chat-options" | "engine-model-menu"
+                "mode"
+                    | "think"
+                    | "plus"
+                    | "branches"
+                    | "git-menu"
+                    | "chat-options"
+                    | "project-options"
+                    | "project-menu"
+                    | "engine-model-menu"
             ) {
                 return root;
             }
             if matches!(mode, "rename-chat" | "delete-chat") {
                 return root.child(self.history_dialog(mode, cx));
             }
-            if matches!(mode, "server-folder" | "server-pack" | "folder" | "attach") {
+            if mode == "remove-project" {
+                return root.child(self.remove_project_dialog(cx));
+            }
+            if matches!(mode, "server-folder" | "server-pack" | "folder" | "project" | "attach") {
                 return root.child(self.picker_view(mode, window, cx));
             }
             if mode == "file-zoom" {
@@ -326,7 +342,7 @@ impl Desktop {
                 return root.child(self.switch_dialog(cx));
             }
             if mode == "uninstall" {
-                return root.child(self.uninstall_dialog(window, cx));
+                return root.child(self.uninstall_dialog(cx));
             }
             let dialog = match mode {
                 "model-fit" => self.fit_dialog(window, cx),

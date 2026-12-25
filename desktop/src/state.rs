@@ -108,13 +108,22 @@ pub struct State {
     pub bench: crate::benchmark::Benchmark,
     pub composer: crate::composer::Composer,
     pub chat: Conversation,
+    /// Every chat the Agent has told this app about, as of the last event seen.
+    pub(crate) live: HashMap<String, crate::groups::Live>,
+    /// What was typed in chats that are no longer open.
+    pub(crate) deferred: HashMap<String, crate::chat::Deferred>,
+    /// The chat being read from the Agent.
+    pub(crate) opening: Option<crate::chat::Opening>,
+    pub(crate) opened: u64,
     pub picks: crate::picker::Picker,
     pub project: crate::tree::Project,
     pub search: crate::search::Search,
     pub salty: Conversation,
     pub greeting: crate::salty::Greeting,
+    /// The chats and the projects as the Agent lists them; `set_chats` and `set_folders` change them.
     pub chats: V,
     pub folders: V,
+    pub groups: crate::groups::Groups,
     pub error: String,
     pub notice: String,
     pub fields: HashMap<&'static str, String>,
@@ -383,9 +392,11 @@ impl State {
         let old_salty = std::mem::take(&mut self.salty.id);
         self.discard_salty(&old_salty);
         self.reset_project();
+        self.opening = None;
+        self.leave();
         self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
-        self.chats = V::Null;
-        self.folders = V::Null;
+        self.set_chats(V::Null);
+        self.set_folders(V::Null);
         for key in ["message", "edit-message", "edit-salty", "salty-prefix", "salty-reason"] {
             self.fields.remove(key);
         }
@@ -475,6 +486,8 @@ impl State {
             self.modal = None;
             self.panel = Panel::Closed;
             self.page = Page::Repair;
+        } else if self.error.contains(crate::host::PAIR_AGAIN) {
+            self.error.clear();
         }
         self.call("machines:list", json!([]), |s, v| s.machines = v);
     }
@@ -661,6 +674,7 @@ mod tests {
         // a late stream error while pairing does not pull the page back
         s.receive(json!({"event":"stream:status","data":{"state":"reconnecting","error":gone}}));
         assert_eq!(s.page, Page::Ssh);
+        assert!(s.error.is_empty());
         // with a code: the code screen for that address
         let lan = json!({"id":"l","name":"studio","kind":"lan","host":"10.0.0.2","port":7443,"needsPairing":true});
         s.outbox.clear();

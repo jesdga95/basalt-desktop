@@ -30,7 +30,7 @@ impl State {
         self.cache.insert("folders-rev".into(), json!(rev));
         self.get("/a/v1/folders", move |s, v| {
             if s.data("folders-rev") == rev {
-                s.folders = v["folders"].clone()
+                s.set_folders(v["folders"].clone())
             }
         });
     }

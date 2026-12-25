@@ -1,25 +1,32 @@
 mod support;
 use basalt_desktop::{chat::held, host::Session, state::*};
 use serde_json::Value as V;
-use std::time::Duration;
+use std::{cell::RefCell, time::Duration};
 use support::Memory;
 
 #[test]
 #[ignore = "run with cargo xtask integration"]
 fn local_machine_to_approval() {
     let env = |key| std::env::var(key).unwrap();
-    let host = Session::start(env("BASALT_E2E_USER_DATA").into(), Box::<Memory>::default()).unwrap();
-    let output = host.events.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        while let Ok(v) = output.recv_blocking() {
-            if tx.send(v).is_err() {
-                break;
+    let keys = Memory::default();
+    let start = || {
+        let host = Session::start(env("BASALT_E2E_USER_DATA").into(), Box::new(keys.clone())).unwrap();
+        let output = host.events.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(v) = output.recv_blocking() {
+                if tx.send(v).is_err() {
+                    break;
+                }
             }
-        }
-    });
+        });
+        (host, rx)
+    };
+    let link = RefCell::new(Some(start()));
     let wait = |s: &mut State, tag: &str, done: fn(&State) -> bool| {
         let until = std::time::Instant::now() + Duration::from_secs(45);
+        let link = link.borrow();
+        let (host, rx) = link.as_ref().unwrap();
         loop {
             let mut fake_gpu = None;
             for request in s.outbox.drain(..) {
@@ -72,6 +79,27 @@ fn local_machine_to_approval() {
     assert!(parts.iter().all(|p| p.done && p.detail == "Already installed"));
     s.advance();
     assert_eq!(s.page, Page::Models);
+    // The Manager revokes this app: the app offers pairing again, and that replaces the old pairing.
+    s.go(Page::Settings);
+    wait(&mut s, "paired devices", |s| s.data("/m/v1/devices").is_array());
+    let revoked = s.machine.clone();
+    let id = text(&s.data("/m/v1/devices")[0]["id"]).to_owned();
+    assert_eq!(revoked["device"], id);
+    s.post("/m/v1/pair/code", V::Null, |s, v| {
+        s.cache.insert("new-code".into(), v["code"].clone());
+    });
+    wait(&mut s, "new pairing code", |s| s.data("new-code").is_string());
+    let code = text(s.data("new-code")).to_owned();
+    s.ask_removal(basalt_desktop::preferences::Removal::Device(s.data("/m/v1/devices")[0].clone()));
+    s.confirm_removal();
+    wait(&mut s, "revoked pairing", |s| s.page == Page::Repair && s.machines[0]["needsPairing"] == true);
+    s.repair(&revoked);
+    s.code(0, &code);
+    s.advance();
+    wait(&mut s, "pairing again", |s| s.page == Page::Paired);
+    s.advance();
+    wait(&mut s, "connected again", |s| s.page.shell() && s.connected && list(&s.machines).len() == 1);
+    assert_ne!(s.machine["id"], revoked["id"]);
     s.go(Page::Settings);
     wait(&mut s, "server settings", |s| {
         s.data("/m/v1/settings")["name"] == "Test server"
@@ -218,7 +246,7 @@ fn local_machine_to_approval() {
     wait(&mut s, "Salty hidden from history", |s| s.data("after-salty")["chats"].is_array());
     assert!(list(&s.data("after-salty")["chats"]).is_empty());
     s.show_panel(Panel::Closed);
-    s.modal = Some("folder".into());
+    s.modal = Some("project".into());
     s.browse(env("E2E_WORK_DIR"));
     wait(&mut s, "writable folder listing", |s| s.data("listing")["writable"] == true);
     s.confirm_picker();
@@ -351,6 +379,130 @@ fn local_machine_to_approval() {
     wait(&mut s, "stop reply", |s| !s.chat.streaming);
     assert_eq!(s.field("message"), "do not send");
     assert!(s.chat.queued.is_none());
+    // New chat and opening another chat leave a running reply alone. Both chats run at the same time in the Agent, each
+    // goes on when it is opened again, and both accept a new question afterwards.
+    s.cache.insert("first".into(), serde_json::json!(s.chat.id));
+    s.fields.insert("message", "[steady] first".into());
+    s.send(false);
+    wait(&mut s, "first reply streams", |s| {
+        s.chat.streaming && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("w2 "))
+    });
+    s.open_chat(String::new());
+    assert!(s.chat.id.is_empty() && s.chat.turns.is_empty());
+    assert_eq!(s.chat.folder["name"], "work", "a new chat stays in the project");
+    s.fields.insert("message", "[steady] second".into());
+    s.send(false);
+    wait(&mut s, "second reply streams while the first runs", |s| {
+        s.chat.streaming && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("w2 "))
+    });
+    s.cache.insert("second".into(), serde_json::json!(s.chat.id));
+    s.get("/a/v1/chats", |s, v| {
+        s.cache.insert("running".into(), v);
+    });
+    wait(&mut s, "chat list while both run", |s| s.data("running")["chats"].is_array());
+    let running: Vec<_> = list(&s.data("running")["chats"]).iter().filter(|c| c["streaming"] == true).collect();
+    assert_eq!(running.len(), 2, "{running:?}");
+    assert!(s.replies_running());
+    let first = text(s.data("first")).to_owned();
+    s.open_chat(first.clone());
+    wait(&mut s, "first chat again, still streaming", |s| {
+        s.chat.id == text(s.data("first")) && s.chat.streaming && !s.chat.turns.is_empty()
+    });
+    s.cache.insert("seen".into(), serde_json::json!(text(&s.chat.turns.last().unwrap()["content"]).len()));
+    wait(&mut s, "live text goes on after coming back", |s| {
+        s.chat.turns.last().is_some_and(|t| text(&t["content"]).len() as u64 > s.data("seen").as_u64().unwrap())
+    });
+    wait(&mut s, "first reply completes", |s| {
+        !s.chat.streaming && s.chat.turns.iter().any(|t| text(&t["content"]).contains("w79 "))
+    });
+    let words = |s: &State| text(&s.chat.turns.last().unwrap()["content"]).matches("w79 ").count();
+    assert_eq!(words(&s), 1, "nothing doubled");
+    s.fields.insert("message", "typing works again".into());
+    s.send(false);
+    wait(&mut s, "first chat answers a new question", |s| {
+        !s.chat.streaming
+            && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("Hello from the fake engine"))
+    });
+    let second = text(s.data("second")).to_owned();
+    s.open_chat(second);
+    wait(&mut s, "second chat finished in the background", |s| {
+        s.chat.id == text(s.data("second"))
+            && !s.chat.streaming
+            && s.chat.turns.iter().any(|t| text(&t["content"]).contains("w79 "))
+    });
+    assert_eq!(words(&s), 1, "nothing doubled");
+    s.fields.insert("message", "and here".into());
+    s.send(false);
+    wait(&mut s, "second chat answers a new question", |s| {
+        !s.chat.streaming
+            && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("Hello from the fake engine"))
+    });
+    assert!(!s.replies_running());
+    // Two projects with a chat running in each: removing one stops and deletes its chats, and nothing else.
+    let work = std::path::PathBuf::from(env("E2E_WORK_DIR"));
+    let other = work.with_file_name("other");
+    std::fs::create_dir(&other).unwrap();
+    s.picker("project");
+    s.browse(other.to_str().unwrap().into());
+    wait(&mut s, "second folder", |s| s.data("listing")["writable"] == true);
+    s.confirm_picker();
+    wait(&mut s, "second project", |s| s.chat.id.is_empty() && s.chat.folder["name"] == "other");
+    let names = |s: &State| s.groups().iter().map(|g| text(&g.folder["name"]).to_owned()).collect::<Vec<_>>();
+    assert_eq!(names(&s), ["other", "work"], "new ones on top");
+    s.fields.insert("message", "[slow] other".into());
+    s.send(false);
+    wait(&mut s, "reply in the second project", |s| {
+        s.chat.streaming && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("w2 "))
+    });
+    let kept = s.chat.id.clone();
+    let first = text(&s.groups()[1].folder["id"]).to_owned();
+    s.new_chat_in(&first);
+    s.fields.insert("message", "[run] here".into());
+    s.send(false);
+    wait(&mut s, "approval in the first project", |s| !s.chat.approval.id.is_empty());
+    use basalt_desktop::groups::Mark;
+    wait(&mut s, "both projects say what runs", |s| {
+        s.project_marks() == [Some(Mark::Running), Some(Mark::Waiting)] && s.project_chats(&s.groups()[1]) == (3, 1)
+    });
+    let held = s.chat.id.clone();
+    let saved = |id: &str| {
+        std::path::PathBuf::from(env("BASALT_E2E_USER_DATA")).join("chats").join(format!("{id}.json")).exists()
+    };
+    assert!(saved(&held) && saved(&kept));
+    s.open_project_menu(&first);
+    s.project_action(true);
+    s.confirm_remove_project();
+    wait(&mut s, "removed project", |s| s.groups().len() == 1 && s.chat.id.is_empty());
+    assert_eq!(names(&s), ["other"]);
+    assert_eq!(s.chat.folder["name"], "other");
+    assert!(!saved(&held) && saved(&kept));
+    assert_eq!(read(), "Hi world\n");
+    assert!(!work.join("ran.txt").exists());
+    s.open_chat(kept.clone());
+    wait(&mut s, "the other project's reply still runs", |s| s.chat.streaming && !s.chat.id.is_empty());
+    s.stop(false);
+    wait(&mut s, "and stops on request", |s| !s.chat.streaming);
+    // The app starts again: the same project, the same chat, and nothing of the removed one.
+    link.take();
+    link.replace(Some(start()));
+    s = State::default();
+    s.begin();
+    wait(&mut s, "second start", |s| s.page == Page::Chat && !s.chats.is_null() && !s.model().is_empty());
+    wait(&mut s, "projects after the start", |s| s.groups().len() == 1 && s.chat.folder["name"] == "other");
+    assert_eq!(s.project_chats(&s.groups()[0]), (1, 0));
+    assert!(!saved(&held));
+    s.open_chat(kept);
+    wait(&mut s, "chat after the start", |s| s.chat.turns.iter().any(|t| t["content"] == "[slow] other"));
+    s.fields.insert("message", "and on".into());
+    s.send(false);
+    wait(&mut s, "reply after the start", |s| {
+        !s.chat.streaming
+            && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("Hello from the fake engine"))
+    });
+    // opened again, the removed folder is a project without chats, and the web page below goes into it
+    s.add_project(env("E2E_WORK_DIR"));
+    wait(&mut s, "removed folder opened again", |s| s.chat.folder["name"] == "work" && s.groups().len() == 2);
+    assert_eq!((names(&s), s.project_chats(&s.groups()[0])), (vec!["work".to_owned(), "other".to_owned()], (0, 0)));
     #[cfg(target_os = "macos")]
     {
         let web = std::path::PathBuf::from(env("E2E_WORK_DIR")).join("web");
@@ -393,5 +545,5 @@ fn local_machine_to_approval() {
     left.sort();
     // the chats stay unless asked, and the paired boxes until Quit
     assert_eq!(left, ["chats", "paired-machines.json"]);
-    drop(host);
+    link.take();
 }

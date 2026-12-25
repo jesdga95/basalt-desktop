@@ -108,8 +108,8 @@ pub fn load(s: &mut State, f: &Value, scene: &str) {
     s.frame = f["frame"].clone();
     s.engine = a["/m/v1/engine"].clone();
     s.config = a["/m/v1/config"].clone();
-    s.chats = a["/a/v1/chats"]["chats"].clone();
-    s.folders = a["/a/v1/folders"]["folders"].clone();
+    s.set_chats(a["/a/v1/chats"]["chats"].clone());
+    s.set_folders(a["/a/v1/folders"]["folders"].clone());
     let c = &a["/a/v1/chats/demo"];
     s.chat.title = text(&c["title"]).into();
     s.chat.id = "demo".into();

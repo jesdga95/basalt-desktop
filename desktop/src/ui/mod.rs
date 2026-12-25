@@ -33,6 +33,7 @@ mod settings_view;
 mod share_view;
 mod shell;
 mod sidebar;
+mod start_view;
 mod steps;
 mod streaming;
 mod transcript;
@@ -40,6 +41,7 @@ mod uninstall_view;
 mod welcome;
 use basalt_desktop::{
     onboarding::{ASK, CODES},
+    picker::PickerRow,
     state::{list, *},
 };
 use dialog::*;
@@ -64,6 +66,7 @@ pub(crate) struct Desktop {
     log: kept::Kept<engine_view::Log>,
     diffs: kept::Kept<changes_panel::Diff>,
     model_rows: kept::Kept<Vec<model_list::Place>>,
+    picker_rows: kept::Kept<Vec<PickerRow>>,
     model_heights: rows::Heights,
     /// The staged files, the other changed files and the history.
     git_heights: [rows::Heights; 3],
@@ -377,6 +380,7 @@ impl Desktop {
             log: Default::default(),
             diffs: Default::default(),
             model_rows: Default::default(),
+            picker_rows: Default::default(),
             model_heights: Default::default(),
             git_heights: Default::default(),
             host: None,
@@ -435,6 +439,8 @@ impl Desktop {
                     Some(
                         "delete-chat"
                             | "chat-options"
+                            | "remove-project"
+                            | "project-options"
                             | "switch"
                             | "engine-confirm"
                             | "bench-confirm"
@@ -557,7 +563,7 @@ impl Desktop {
             && !m.shift
             && !m.alt
             && self.s.page.shell()
-            && matches!(self.s.modal.as_deref(), None | Some("chat-options"));
+            && matches!(self.s.modal.as_deref(), None | Some("chat-options" | "project-options"));
         match e.keystroke.key.as_str() {
             "q" if e.keystroke.modifiers.platform => cx.quit(),
             "k" if shortcut => {
@@ -588,12 +594,10 @@ impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         #[cfg(any(test, debug_assertions))]
         let started = Instant::now();
+        tally("draws", 1);
         #[cfg(target_os = "macos")]
         self.reconcile_preview();
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
-            w.request_animation_frame();
-        }
-        if self.s.page == Page::Settings && self.s.tab() == ServerTab::About && self.s.update_waiting() {
             w.request_animation_frame();
         }
         let shell = self.s.page.shell();
@@ -701,10 +705,28 @@ fn main_titlebar() -> TitlebarOptions {
         traffic_light_position: Some(point(px(18.), px(20.))),
     }
 }
-pub(crate) fn run() {
+pub(crate) fn run(raises: Option<async_channel::Receiver<basalt_desktop::host::Raise>>) {
     #[cfg(target_os = "linux")]
     basalt_desktop::launcher::check_at_startup();
-    launch(default_window_size(), true, Desktop::new)
+    launch(default_window_size(), true, move |window, cx| {
+        // a second start of Basalt asks for this window
+        if let Some(raises) = raises {
+            cx.spawn_in(window, async move |_, cx| {
+                while let Ok(raise) = raises.recv().await {
+                    let shown = cx.update(|window, cx| {
+                        cx.activate(true);
+                        window.activate_window();
+                    });
+                    if shown.is_err() {
+                        return;
+                    }
+                    raise.done();
+                }
+            })
+            .detach();
+        }
+        Desktop::new(window, cx)
+    })
 }
 pub(crate) fn launch(
     dimensions: Size<Pixels>,
@@ -753,13 +775,24 @@ pub(crate) fn launch(
             |window, cx| cx.new(|cx| build(window, cx)),
         );
         cx.spawn(async move |cx| {
-            window.await.expect("Could not open Basalt");
+            if let Err(e) = window.await {
+                eprintln!("{}", no_window(&e.to_string()));
+                std::process::exit(1);
+            }
             if activate {
                 cx.update(|cx| cx.activate(true));
             }
         })
         .detach();
     });
+}
+/// What the person reads when Basalt cannot open its window, which is nearly always a session without a screen
+/// (SSH without a display, a service, a container). The cause follows in brackets.
+fn no_window(cause: &str) -> String {
+    format!(
+        "Basalt needs a graphical desktop to open its window, and this session has none. Start it from the \
+         desktop of the computer, not from a remote shell or a service. ({cause})"
+    )
 }
 struct Icons;
 impl AssetSource for Icons {
@@ -769,6 +802,15 @@ impl AssetSource for Icons {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let data: Option<&'static str> = include!(concat!(env!("OUT_DIR"), "/icons.rs"));
         Ok(data.map(|s| Cow::Borrowed(s.as_bytes())))
+    }
+}
+#[cfg(test)]
+mod no_window_tests {
+    #[test]
+    fn a_missing_screen_is_explained_and_keeps_the_cause() {
+        let text = super::no_window("cannot open windows while headless");
+        assert!(text.starts_with("Basalt needs a graphical desktop"), "{text}");
+        assert!(text.ends_with("(cannot open windows while headless)"), "{text}");
     }
 }
 #[cfg(test)]

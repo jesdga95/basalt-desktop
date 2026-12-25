@@ -19,7 +19,7 @@ use crate::turns::Turns;
 pub(crate) type Script = Arc<Mutex<(Vec<String>, Vec<Value>)>>;
 
 /// A model that answers each request with the next scripted body (raw SSE text) and records the requests.
-async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
+pub(crate) async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
     let script: Script = Arc::new(Mutex::new((replies.into_iter().rev().map(String::from).collect(), vec![])));
     async fn chat(State(s): State<Script>, Json(b): Json<Value>) -> axum::response::Response {
         let mut g = s.lock().unwrap();
@@ -1047,7 +1047,7 @@ async fn a_call_to_view_image_without_the_tool_is_refused() {
 }
 
 #[tokio::test]
-async fn a_viewed_image_goes_to_the_model_as_a_user_part_after_the_tool_results() {
+async fn a_viewed_image_goes_to_the_model_in_its_tool_result() {
     let call = call_reply(&[("c1", "view_image", r#"{"path":"big.png"}"#), ("c2", "read", r#"{"path":"a.txt"}"#)]);
     let r = rig(vec![&call, &text_reply("I see blue")]).await;
     png_file(r.dir.path(), "big.png", 3000, 1000);
@@ -1063,10 +1063,10 @@ async fn a_viewed_image_goes_to_the_model_as_a_user_part_after_the_tool_results(
     let m = sent[1]["messages"].as_array().unwrap();
     assert_eq!(
         m.iter().map(|x| x["role"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["system", "user", "assistant", "tool", "tool", "user"]
+        ["system", "user", "assistant", "tool", "tool"]
     );
-    assert!(m[3]["content"].as_str().unwrap().starts_with("Image attached below: big.png"));
-    let parts = m[5]["content"].as_array().unwrap();
+    let parts = m[3]["content"].as_array().unwrap();
+    assert_eq!(parts[0]["text"], t[2]["content"]);
     assert_eq!(parts[1]["type"], "image_url");
     assert_eq!(parts[1]["image_url"]["url"], t[2]["image"]);
 }
@@ -1083,10 +1083,10 @@ fn an_old_image_result_is_shortened_to_its_line_and_its_picture_is_not_sent_agai
         ],
         None,
     );
-    let f = crate::work::Folder { id: "f".into(), path: ".".into(), name: "x".into(), allow: vec![], used: 0 };
+    let f = crate::work::Folder { id: "f".into(), path: ".".into(), name: "x".into(), allow: vec![] };
     let a = agents::work(&f, "box", false, true, &Settings::default());
     let before = turns.read(|t| messages(t, Some(&a)));
-    assert_eq!(before.iter().filter(|m| m["role"] == "user" && m["content"].is_array()).count(), 1);
+    assert_eq!(before.iter().filter(|m| m["role"] == "tool" && m["content"].is_array()).count(), 1);
     assert_eq!(compact(&turns, 1000), 1);
     let t = turns.snapshot();
     assert_eq!(t[2]["compacted"], true);
@@ -1246,4 +1246,24 @@ async fn suggest_config_adds_removes_and_moves_entries_and_declines_the_keys_set
     assert_eq!(out(5), format!("Error: suggest_config failed: {}", basalt_common::entry_edit::BY_HAND));
     assert!(t[5]["block"].is_null());
     assert!(out(6).starts_with("Error: suggest_config failed: The config has no model with the file"), "{}", out(6));
+}
+
+/// A reader that fell behind the event channel lost events: it is told to read again, not left to show a reply that
+/// ended as still running.
+#[tokio::test]
+async fn a_reader_that_missed_events_is_told_to_read_again() {
+    use futures_util::StreamExt;
+    basalt_common::fetch::install_tls_provider();
+    let data = tempfile::tempdir().unwrap();
+    let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(l, crate::api::router(app.clone()))));
+    let r = reqwest::Client::new().get(format!("{base}/a/v1/events")).bearer_auth("tok").send().await.unwrap();
+    for i in 0..5000 {
+        app.emit(json!({"type": "status", "chat": "c", "seq": i, "streaming": true}));
+    }
+    let mut bytes = r.bytes_stream();
+    let first = tokio::time::timeout(Duration::from_secs(5), bytes.next()).await.unwrap().unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&first).contains(r#""type":"resync""#), "{first:?}");
 }

@@ -46,10 +46,8 @@ pub fn build(target: &Path, dist: bool) -> Result<PathBuf> {
             )?;
             run(Command::new("codesign").args(["--force", "--sign", "-"]).arg(&bundle))?;
             if dist {
-                run(Command::new("hdiutil")
-                    .args(["create", "-ov", "-format", "UDZO", "-volname", "Basalt", "-srcfolder"])
-                    .arg(bundle)
-                    .arg(package.with_extension("dmg")))?;
+                // The same script as the release packaging, so both disk images look alike.
+                run(Command::new("scripts/make-dmg.sh").arg(&bundle).arg(package.with_extension("dmg")))?;
             }
             Ok(exe)
         }

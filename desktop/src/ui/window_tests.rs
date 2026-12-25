@@ -1,4 +1,4 @@
-use super::{CODES, Desktop, Page, input, json};
+use super::{CODES, Desktop, Page, V, input, json};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 pub(super) fn window(cx: &mut TestAppContext, page: Page) -> (Entity<Desktop>, &mut VisualTestContext) {
     cx.update(input::bindings);
@@ -477,6 +477,83 @@ fn fit_dialog_uses_the_selected_plan_and_closes_without_loading(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn picker_hover_colours_the_row_without_building_off_screen_rows(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Models);
+    let entries: Vec<serde_json::Value> =
+        (0..200).map(|i| json!({"kind": "file", "name": format!("file-{i:03}"), "size": 1000})).collect();
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.modal = Some("attach".into());
+            ui.s.fields.insert("path", "/demo".into());
+            ui.s.cache.insert("listing".into(), json!({"path": "/demo", "entries": entries}));
+            ui.s.focus = Some("filter");
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    // Only the rows on screen are built: the last entry is not drawn yet.
+    assert!(cx.debug_bounds("entry-0").is_some());
+    assert!(cx.debug_bounds("entry-199").is_none());
+    // Hovering a visible row repaints, but does not build the rows off screen either.
+    let at = cx.debug_bounds("entry-0").unwrap().center();
+    cx.simulate_mouse_move(at, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("entry-199").is_none());
+    // Moving to the next row hovers that one too.
+    let next = cx.debug_bounds("entry-1").unwrap().center();
+    cx.simulate_mouse_move(next, None, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.picks.hovered, Some(1)));
+    assert!(cx.debug_bounds("entry-199").is_none());
+    // A fast sweep across rows, without parking between moves, still ends on the last row.
+    for i in 2..6 {
+        let selector = Box::leak(format!("entry-{i}").into_boxed_str());
+        let at = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_mouse_move(at, None, Default::default());
+    }
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.picks.hovered, Some(5)));
+    assert!(cx.debug_bounds("entry-199").is_none());
+    // Leaving the row clears the hover.
+    cx.simulate_mouse_move(gpui::point(gpui::px(10.), gpui::px(10.)), None, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.picks.hovered, None));
+    // Clicking the hovered row still picks it.
+    cx.simulate_click(at, Default::default());
+    cx.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.picks.chosen.len(), 1);
+        assert!(s.picks.chosen.contains("file-000"));
+    });
+}
+
+#[gpui::test]
+fn picker_hover_colours_inert_files_in_folder_mode(cx: &mut TestAppContext) {
+    // In a folder mode no file is accepted, so every file row is inert. It still has to
+    // colour on hover, the way a directory does.
+    let (view, cx) = window(cx, Page::Models);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.modal = Some("folder".into());
+            ui.s.fields.insert("path", "/demo".into());
+            ui.s.cache.insert(
+                "listing".into(),
+                json!({"path": "/demo", "entries": [
+                    {"kind": "dir", "name": "sub"},
+                    {"kind": "file", "name": "note.txt", "size": 1000},
+                ]}),
+            );
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let at = cx.debug_bounds("entry-1").unwrap().center();
+    cx.simulate_mouse_move(at, None, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.picks.hovered, Some(1)));
+}
+
+#[gpui::test]
 fn pack_picker_accepts_only_basalt_files(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Models);
     cx.update(|w,app|view.update(app,|ui,cx|{
@@ -590,6 +667,22 @@ fn settings_reject_invalid_retention_and_escape_cancels_revoke(cx: &mut TestAppC
         assert!(s.data("settings-busy").is_null());
         assert_eq!(s.data("/m/v1/devices")[0]["name"], "Tablet");
     });
+}
+
+#[gpui::test]
+fn settings_offer_revoke_for_every_device_but_this_app(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Settings);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.machine = json!({"id":"m","name":"Studio","kind":"local","device":"d_app"});
+            let devices = json!([{"name":"Studio","id":"d_app"},{"name":"Tablet","id":"d_tablet"}]);
+            ui.s.cache.insert("/m/v1/devices".into(), devices);
+            ui.sync(w, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("revoke-0").is_none());
+    assert!(cx.debug_bounds("revoke-1").is_some());
 }
 
 #[gpui::test]
@@ -1398,4 +1491,109 @@ fn an_engine_config_card_saves_only_the_engine_block(cx: &mut TestAppContext) {
         let body: String = after.lines().filter(|l| !l.starts_with("//")).collect::<Vec<_>>().join("\n");
         assert_eq!(serde_json::from_str::<V>(&body).unwrap()["engine"], block);
     });
+}
+fn blocked(kind: &str) -> serde_json::Value {
+    let gpu = |sm: &str| json!([{"index":0,"name":"RTX","sm":sm}]);
+    match kind {
+        "nogpu" => json!({"os":"windows","arch":"x64","gpus":[],"blockers":["No NVIDIA GPU found"]}),
+        "machine" => {
+            json!({"os":"windows","arch":"x64","gpus":gpu("8.6"),"blockers":["GPU 0 is RTX (compute capability 8.6)"]})
+        }
+        "driver" => {
+            json!({"os":"windows","arch":"x64","driver":"551.23","gpus":gpu("12.0"),"blockers":["Driver 551.23 is too old"]})
+        }
+        _ => {
+            json!({"os":"windows","arch":"x64","gpus":gpu("12.0"),"blockers":[],"disks":[{"mount":"C:","free_mib":300}]})
+        }
+    }
+}
+static SEEN: std::sync::Mutex<Vec<(String, gpui::Bounds<gpui::Pixels>)>> = std::sync::Mutex::new(Vec::new());
+#[gpui::test]
+fn every_blocked_pc_screen_leads_to_another_computer(cx: &mut TestAppContext) {
+    cx.update(|app| app.set_global(super::LayoutObserver(|name, b| SEEN.lock().unwrap().push((name.into(), b)))));
+    for (kind, id) in [
+        ("nogpu", "primary"),
+        ("machine", "primary"),
+        ("driver", "Connect to another computer"),
+        ("storage", "Connect to another computer"),
+    ] {
+        let (view, cx) = window(cx, Page::Checking);
+        cx.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.machine = json!({"id":"here","kind":"local"});
+                ui.s.setup.machine = blocked(kind);
+                ui.s.models = json!({"dirs":[{"path":"C:/Models","writable":true}]});
+                ui.s.setup.ready = true;
+                ui.s.go(Page::Welcome);
+                assert!(ui.s.blocker().is_some(), "{kind}");
+                SEEN.lock().unwrap().clear();
+                ui.sync(w, cx)
+            })
+        });
+        cx.run_until_parked();
+        let at = SEEN.lock().unwrap().iter().rev().find(|(name, _)| name == id).map(|(_, b)| b.center());
+        cx.simulate_click(at.unwrap_or_else(|| panic!("{kind}: no {id}")), Default::default());
+        cx.update(|_, app| {
+            let s = &view.read(app).s;
+            assert_eq!(s.page, Page::Machines, "{kind}");
+            assert_eq!(s.setup.return_page, Some(Page::Welcome));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, app| {
+            let s = &view.read(app).s;
+            assert_eq!(
+                (s.page, s.blocker().is_some()),
+                (Page::Welcome, true),
+                "{kind}: Back returns to the same screen"
+            );
+        });
+    }
+}
+fn answer(s: &mut super::State, value: serde_json::Value) {
+    let id = s.outbox.last().unwrap()["id"].clone();
+    s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}));
+}
+#[test]
+fn a_blocked_local_pc_can_still_pair_by_address_code_and_ssh() {
+    let reply = json!({"id":"remote","kind":"lan","name":"spark","host":"10.0.0.5","port":7443});
+    let mut s = super::State::default();
+    s.machine = json!({"id":"here","kind":"local"});
+    s.machines = json!([s.machine]);
+    s.setup.machine = blocked("machine");
+    s.go(Page::Welcome);
+    assert!(s.blocker().is_some());
+    s.go(Page::Machines);
+    s.go(Page::Address);
+    s.fields.insert("address", "10.0.0.5".into());
+    s.advance();
+    assert_eq!((s.page, s.setup.host.as_str(), s.setup.port), (Page::Pair, "10.0.0.5", 7443));
+    for (key, part) in CODES.into_iter().zip(["ABC", "DEF", "GH2"]) {
+        s.fields.insert(key, part.into());
+    }
+    s.advance();
+    assert_eq!(s.outbox.last().unwrap()["channel"], "pair:lan");
+    assert_eq!(s.outbox.last().unwrap()["args"], json!(["10.0.0.5", 7443, "ABCDEFGH2"]));
+    answer(&mut s, reply.clone());
+    assert_eq!(s.page, Page::Paired);
+    s.advance();
+    assert_eq!(s.outbox.last().unwrap()["channel"], "machines:select");
+    answer(&mut s, V::Null);
+    assert_eq!(s.machine["id"], "remote");
+    assert_eq!(s.page, Page::Checking);
+    // the same from the blocked screen over SSH
+    let mut s = super::State::default();
+    s.machine = json!({"id":"here","kind":"local"});
+    s.setup.machine = blocked("driver");
+    s.go(Page::Welcome);
+    s.go(Page::Machines);
+    s.go(Page::Ssh);
+    s.fields.insert("target", "spark.local".into());
+    s.advance();
+    assert_eq!(s.outbox.last().unwrap()["channel"], "pair:ssh");
+    answer(&mut s, json!({"id":"ssh","kind":"ssh","name":"spark"}));
+    assert_eq!(s.page, Page::Install);
+    s.advance();
+    assert_eq!(s.outbox.last().unwrap()["channel"], "machines:select");
+    answer(&mut s, V::Null);
+    assert_eq!(s.machine["id"], "ssh");
 }

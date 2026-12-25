@@ -217,6 +217,25 @@ async fn starting_with_no_model_in_the_config_says_a_model_is_needed() {
 }
 
 #[tokio::test]
+async fn a_refused_start_writes_its_reason_to_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, owner, _) = serve_for_test(dir.path()).await;
+    let paths = Paths::new(dir.path().to_path_buf());
+    let eng = paths.engines().join("v0.7.4");
+    let bin = crate::engine::source::engine_binary(&eng);
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, "x").unwrap();
+    crate::engine::install::activate(&paths, "v0.7.4").unwrap();
+    std::fs::write(paths.config(), "{\"version\": 2, \"models\": []}\n").unwrap();
+    let c = basalt_common::fetch::client();
+    let r = c.post(format!("{url}/m/v1/server/start")).bearer_auth(&owner).send().await.unwrap();
+    assert!(r.status().is_client_error());
+    let logs: Value = c.get(format!("{url}/m/v1/logs")).bearer_auth(&owner).send().await.unwrap().json().await.unwrap();
+    let said = logs.to_string();
+    assert!(said.contains("the engine did not start") && said.contains(NO_MODEL), "the log says nothing: {said}");
+}
+
+#[tokio::test]
 async fn the_engines_docs_are_listed_and_served_as_plain_pages() {
     let dir = tempfile::tempdir().unwrap();
     let (url, owner, _) = serve_for_test(dir.path()).await;

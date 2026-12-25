@@ -177,6 +177,20 @@ pub fn choose(m: &Machine, tag: String, date: String, assets: Vec<Asset>) -> Rel
     }
 }
 
+/// What the app shows when the release list cannot be read: a plain sentence. The URL and the cause go to the log.
+fn plain(url: &str, cause: impl std::fmt::Display, sentence: &str) -> String {
+    eprintln!("basalt-manager: {url}: {cause}");
+    sentence.to_string()
+}
+
+const OFFLINE: &str =
+    "Basalt could not reach GitHub to find the engine. Check that this computer is online, then try again.";
+const ANSWER: &str = "GitHub did not give the list of engine versions. Try again in a few minutes.";
+
+const OFFLINE_MODELS: &str =
+    "Basalt could not reach GitHub to find the models. Check that this computer is online, then try again.";
+const ANSWER_MODELS: &str = "GitHub did not give the list of models. Try again in a few minutes.";
+
 pub async fn releases(http: &reqwest::Client, repo: &str, m: &Machine) -> Result<Vec<Release>, String> {
     // every published release, newest first: GitHub pages them a hundred at a time
     let mut out = Vec::new();
@@ -187,12 +201,12 @@ pub async fn releases(http: &reqwest::Client, repo: &str, m: &Machine) -> Result
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .map_err(|e| format!("{url}: {e}"))?;
+            .map_err(|e| plain(&url, e, OFFLINE))?;
         if !resp.status().is_success() {
-            return Err(format!("{url}: HTTP {}", resp.status()));
+            return Err(plain(&url, format!("HTTP {}", resp.status()), ANSWER));
         }
-        let api: Value = resp.json().await.map_err(|e| format!("{url}: {e}"))?;
-        let n = api.as_array().ok_or_else(|| format!("{url}: expected a release list"))?.len();
+        let api: Value = resp.json().await.map_err(|e| plain(&url, e, ANSWER))?;
+        let n = api.as_array().ok_or_else(|| plain(&url, "expected a release list", ANSWER))?.len();
         let notes: std::collections::HashMap<&str, String> = api
             .as_array()
             .into_iter()
@@ -553,11 +567,11 @@ pub async fn catalog(http: &reqwest::Client, repo: &str, engine: Option<&Path>) 
         return models_json(dir);
     }
     let url = format!("https://raw.githubusercontent.com/{repo}/main/docs/models/models.json");
-    let resp = http.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
+    let resp = http.get(&url).send().await.map_err(|e| plain(&url, e, OFFLINE_MODELS))?;
     if !resp.status().is_success() {
-        return Err(format!("{url}: HTTP {}", resp.status()));
+        return Err(plain(&url, format!("HTTP {}", resp.status()), ANSWER_MODELS));
     }
-    resp.json().await.map_err(|e| format!("{url}: {e}"))
+    resp.json().await.map_err(|e| plain(&url, e, ANSWER_MODELS))
 }
 
 pub fn config_schema(dir: &Path) -> Option<Value> {
@@ -567,6 +581,12 @@ pub fn config_schema(dir: &Path) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unreadable_release_list_is_a_plain_sentence_without_the_url() {
+        let url = "https://api.github.com/repos/x/y/releases?per_page=100&page=1";
+        let shown = super::plain(url, "error sending request", super::OFFLINE);
+        assert!(shown.contains("online") && !shown.contains("http") && !shown.contains("error sending"), "{shown}");
+    }
     use super::*;
     use crate::hw::Gpu;
 

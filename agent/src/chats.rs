@@ -1,6 +1,6 @@
 //! Conversations kept on this computer: one JSON file per chat, listed newest first. The files keep the shape the app
 //! has always written: id, title, folder, updated (ms), named, and the turns.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
@@ -82,10 +82,10 @@ impl ChatStore {
         Ok(self.dir.join(format!("{id}.json")))
     }
 
-    /// Every chat, newest first; a file is parsed again only when its time changed.
-    fn all(&self) -> Vec<(Summary, String)> {
+    /// The chats on the disk; a file is parsed again only when its time changed.
+    fn read(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cached>> {
         let mut cache = self.cache.lock().unwrap();
-        let mut seen = Vec::new();
+        let mut seen = HashSet::new();
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if !name.ends_with(".json") {
@@ -97,7 +97,7 @@ impl ChatStore {
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
-            seen.push(name.clone());
+            seen.insert(name.clone());
             if cache.get(&name).is_some_and(|c| c.mtime == mtime) {
                 continue;
             }
@@ -118,13 +118,14 @@ impl ChatStore {
             cache.insert(name, Cached { mtime, summary, text: text.join("\n") });
         }
         cache.retain(|k, _| seen.contains(k));
-        let mut v: Vec<_> = cache.values().map(|c| (c.summary.clone(), c.text.clone())).collect();
-        v.sort_by_key(|c| std::cmp::Reverse(c.0.updated));
-        v
+        cache
     }
 
+    /// Every chat, newest first.
     pub fn list(&self) -> Vec<Summary> {
-        self.all().into_iter().map(|c| c.0).collect()
+        let mut v: Vec<_> = self.read().values().map(|c| c.summary.clone()).collect();
+        v.sort_by_key(|c| std::cmp::Reverse(c.updated));
+        v
     }
 
     /// Chats whose title or messages hold every word of `q` (case ignored), newest first, with the text around the
@@ -132,7 +133,10 @@ impl ChatStore {
     pub fn search(&self, q: &str, limit: usize) -> Vec<Hit> {
         let words: Vec<String> = q.to_lowercase().split_whitespace().map(String::from).collect();
         let mut out = Vec::new();
-        for (summary, text) in self.all() {
+        let read = self.read();
+        let mut chats: Vec<_> = read.values().collect();
+        chats.sort_by_key(|c| std::cmp::Reverse(c.summary.updated));
+        for Cached { summary, text, .. } in chats {
             let low = text.to_lowercase();
             if !words.iter().all(|w| low.contains(w.as_str())) {
                 continue;
@@ -141,13 +145,13 @@ impl ChatStore {
             // positions are bytes of the lowercase text; snippets are cut on character boundaries of the original
             let snippet = match at {
                 Some(at) if at >= summary.title.len() && low.len() == text.len() => {
-                    let from = floor(&text, at.saturating_sub(40));
-                    let to = floor(&text, (at + 80).min(text.len()));
+                    let from = floor(text, at.saturating_sub(40));
+                    let to = floor(text, (at + 80).min(text.len()));
                     text[from..to].split_whitespace().collect::<Vec<_>>().join(" ")
                 }
                 _ => String::new(),
             };
-            out.push(Hit { summary, snippet });
+            out.push(Hit { summary: summary.clone(), snippet });
             if out.len() >= limit {
                 break;
             }

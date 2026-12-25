@@ -56,12 +56,9 @@ impl Desktop {
             ))
     }
 
-    pub(super) fn uninstall_dialog(&self, window: &Window, cx: &Cx) -> Div {
+    pub(super) fn uninstall_dialog(&self, cx: &Cx) -> Div {
         let u = &self.s.uninstall;
         let done = u.phase == Phase::Done;
-        if u.phase == Phase::Running || (u.plan.is_null() && u.phase == Phase::Form) {
-            window.request_animation_frame();
-        }
         let title = if done { un::done_title(&u.result) } else { "Remove Basalt".into() };
         let header = row()
             .flex_none()

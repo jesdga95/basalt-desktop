@@ -24,13 +24,35 @@ pub struct Folder {
     /// Command prefixes the user allowed always in this folder: a command they start runs without asking.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
-    /// When a chat last picked it, in Unix milliseconds: the new-chat picker lists the most recent first.
-    #[serde(default)]
-    pub used: u64,
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+/// A folder as `folders.json` holds it. The file is in the order the app shows, new folders first. A file with `used`
+/// (when a chat last picked the folder) was written oldest first: it is read in the order of that time, latest first.
+#[derive(Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    folder: Folder,
+    used: Option<u64>,
+}
+
+/// The list to find a saved path in. Made once for many chats: a path is looked up on the disk at most once.
+pub struct Places {
+    folders: Vec<Folder>,
+    seen: HashMap<PathBuf, Option<usize>>,
+}
+
+impl Places {
+    /// The folder a saved path belongs to: the one with that path, else the one its real path leads to now (as `add`
+    /// would find it).
+    pub fn of(&mut self, path: &Path) -> Option<&Folder> {
+        let folders = &self.folders;
+        let at = *self.seen.entry(path.to_path_buf()).or_insert_with(|| {
+            let at = |p: &Path| folders.iter().position(|f| f.path == p);
+            at(&basalt_common::realpath::plain(path.to_path_buf()))
+                .or_else(|| at(&basalt_common::realpath::real_path(path).ok()?))
+        });
+        at.map(|i| &self.folders[i])
+    }
 }
 
 /// A write or a command the model asked for, held until the user approves or denies it.
@@ -53,28 +75,30 @@ impl Action {
 }
 
 /// Saved folders with `\\?\` paths (kept by earlier versions) in their plain form, and folders that became the same
-/// path merged into the most recently used one, which keeps its id and the commands allowed in either.
-fn normalized(list: Vec<Folder>) -> Vec<Folder> {
+/// path merged into the first of them, which keeps its id and the commands allowed in either.
+fn normalized(mut list: Vec<Saved>) -> Vec<Folder> {
+    list.sort_by_key(|f| std::cmp::Reverse(f.used));
     let mut out: Vec<Folder> = Vec::new();
-    for mut f in list {
+    for mut f in list.into_iter().map(|f| f.folder) {
         f.path = basalt_common::realpath::plain(f.path);
         match out.iter_mut().find(|o| o.path == f.path) {
             Some(o) => {
-                let mut allow = std::mem::take(&mut o.allow);
-                for a in std::mem::take(&mut f.allow) {
-                    if !allow.contains(&a) {
-                        allow.push(a);
+                for a in f.allow {
+                    if !o.allow.contains(&a) {
+                        o.allow.push(a);
                     }
                 }
-                if f.used > o.used {
-                    std::mem::swap(o, &mut f);
-                }
-                o.allow = allow;
             }
             None => out.push(f),
         }
     }
     out
+}
+
+/// A new entry for the folder at `path`.
+fn named(path: PathBuf) -> Folder {
+    let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
+    Folder { id: format!("f_{}", &basalt_common::util::random_token()[..12]), path, name, allow: Vec::new() }
 }
 
 pub struct Work {
@@ -111,14 +135,33 @@ impl Work {
         write_atomic(&self.file, serde_json::to_string_pretty(list).map_err(|e| e.to_string())?.as_bytes())
     }
 
-    /// The open folders, the most recently picked first.
+    /// The open folders, the newest first. Working in one does not move it.
     pub fn folders(&self) -> Vec<Folder> {
-        let mut v = self.folders.lock().unwrap().clone();
-        v.sort_by_key(|f| std::cmp::Reverse(f.used));
-        v
+        self.folders.lock().unwrap().clone()
     }
 
-    /// Open an existing folder (by absolute path); opening it again answers the same entry.
+    pub fn places(&self) -> Places {
+        Places { folders: self.folders(), seen: HashMap::new() }
+    }
+
+    /// Put the folders of these saved paths that are not in the list at its end, as given. They are written with the
+    /// next change; until then every start finds the same ones.
+    pub fn adopt<'a>(&self, paths: impl Iterator<Item = &'a Path>) {
+        let mut places = self.places();
+        for path in paths {
+            if places.of(path).is_some() {
+                continue;
+            }
+            let real = basalt_common::realpath::real_path(path)
+                .unwrap_or_else(|_| basalt_common::realpath::plain(path.to_path_buf()));
+            let f = named(real);
+            self.folders.lock().unwrap().push(f.clone());
+            places.folders.push(f);
+            places.seen.clear();
+        }
+    }
+
+    /// Open an existing folder (by absolute path): a new one goes on top; opening it again answers the same entry.
     pub fn add(&self, path: &str) -> Result<Folder, String> {
         let p = Path::new(path);
         if !p.is_absolute() {
@@ -129,29 +172,21 @@ impl Work {
             return Err(format!("{path} is not a folder"));
         }
         let mut list = self.folders.lock().unwrap();
-        if let Some(f) = list.iter_mut().find(|f| f.path == real) {
-            f.used = now_ms();
-            let f = f.clone();
-            self.save(&list)?;
-            return Ok(f);
+        if let Some(f) = list.iter().find(|f| f.path == real) {
+            return Ok(f.clone());
         }
-        let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
-        let f = Folder {
-            id: format!("f_{}", &basalt_common::util::random_token()[..12]),
-            path: real,
-            name,
-            allow: Vec::new(),
-            used: now_ms(),
-        };
-        list.push(f.clone());
+        let f = named(real);
+        list.insert(0, f.clone());
         self.save(&list)?;
         Ok(f)
     }
 
+    /// Forget a folder and the commands allowed in it. The list keeps it when it cannot be written.
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let mut list = self.folders.lock().unwrap();
-        list.retain(|f| f.id != id);
-        self.save(&list)?;
+        let left: Vec<_> = list.iter().filter(|f| f.id != id).cloned().collect();
+        self.save(&left)?;
+        *list = left;
         self.pending.lock().unwrap().retain(|_, (folder, _)| folder != id);
         Ok(())
     }
@@ -327,33 +362,93 @@ mod tests {
     const LIM: run::Limits = run::Limits { timeout: Some(std::time::Duration::from_secs(600)), output_max: 16 << 10 };
 
     #[test]
-    fn folders_list_the_last_picked_first() {
+    fn new_folders_go_on_top_and_opening_one_again_does_not_move_it() {
         let data = tempfile::tempdir().unwrap();
         let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let w = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
         let fa = w.add(a.path().to_str().unwrap()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(5));
         let fb = w.add(b.path().to_str().unwrap()).unwrap();
-        assert_eq!(w.folders()[0].id, fb.id);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        w.add(a.path().to_str().unwrap()).unwrap();
-        assert_eq!(w.folders().iter().map(|f| f.id.clone()).collect::<Vec<_>>(), vec![fa.id, fb.id]);
+        assert_eq!(w.add(a.path().to_str().unwrap()).unwrap(), fa);
+        assert_eq!(w.folders(), vec![fb.clone(), fa.clone()]);
         // kept across a restart
         let again = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
-        assert_eq!(again.folders()[0].path, basalt_common::realpath::real_path(a.path()).unwrap());
+        assert_eq!(again.folders(), vec![fb, fa]);
+    }
+
+    #[test]
+    fn folders_saved_with_a_time_keep_the_order_they_were_shown_in() {
+        let data = tempfile::tempdir().unwrap();
+        let paths = Paths::new(data.path().to_path_buf(), None);
+        let ids = |w: &Work| w.folders().into_iter().map(|f| f.id).collect::<Vec<_>>();
+        std::fs::write(
+            paths.folders(),
+            r#"[{"id":"f_1","path":"/x/one","name":"one","used":5},
+                {"id":"f_2","path":"/x/two","name":"two","allow":["make"],"used":9},
+                {"id":"f_3","path":"/x/three","name":"three"},{"id":"f_4","path":"/x/four","name":"four","used":0}]"#,
+        )
+        .unwrap();
+        let w = Work::load(&paths).unwrap();
+        assert_eq!(ids(&w), ["f_2", "f_1", "f_4", "f_3"]);
+        assert_eq!(w.folder("f_2").unwrap().allow, ["make"]);
+        // the first change writes that order, and it holds from then on
+        w.allow("f_4", "ls").unwrap();
+        assert!(!std::fs::read_to_string(paths.folders()).unwrap().contains("used"));
+        assert_eq!(ids(&Work::load(&paths).unwrap()), ["f_2", "f_1", "f_4", "f_3"]);
+    }
+
+    #[test]
+    fn a_saved_path_finds_its_folder_as_opening_it_would() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let w = Work::load(&Paths::new(data.path().to_path_buf(), None)).unwrap();
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        let f = w.add(dir.path().join("a").to_str().unwrap()).unwrap();
+        let of = |p: PathBuf| w.places().of(&p).map(|f| f.id.clone());
+        assert_eq!(of(f.path.clone()), Some(f.id.clone()));
+        assert_eq!(of(f.path.join("")), Some(f.id.clone()), "a trailing separator");
+        assert_eq!(of(dir.path().join("a/../a")), Some(f.id.clone()), "a path that leads there");
+        assert_eq!(of(dir.path().join("b")), None);
+        assert_eq!(of(dir.path().to_path_buf()), None, "the folder above is another one");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&f.path, dir.path().join("link")).unwrap();
+            assert_eq!(of(dir.path().join("link")), Some(f.id.clone()));
+        }
+        // the folder is gone from the disk: its own path still finds it
+        std::fs::remove_dir(&f.path).unwrap();
+        assert_eq!(of(f.path.clone()), Some(f.id));
+    }
+
+    #[test]
+    fn a_verbatim_path_finds_the_plain_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let paths = Paths::new(data.path().to_path_buf(), None);
+        std::fs::write(paths.folders(), r#"[{"id":"f_1","path":"C:\\Users\\alex\\Docs","name":"Docs"}]"#).unwrap();
+        let w = Work::load(&paths).unwrap();
+        assert!(w.places().of(Path::new(r"\\?\C:\Users\alex\Docs")).is_some());
+        #[cfg(windows)]
+        assert!(w.places().of(Path::new(r"C:/Users/alex/Docs/")).is_some());
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_written_keeps_the_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = data.path().join("agent");
+        std::fs::create_dir(&root).unwrap();
+        let w = Work::load(&Paths::new(root.clone(), None)).unwrap();
+        let f = w.add(dir.path().to_str().unwrap()).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::write(&root, "in the way").unwrap();
+        assert!(w.remove(&f.id).is_err());
+        assert_eq!(w.folders(), vec![f]);
     }
 
     #[test]
     fn saved_verbatim_folders_load_plain_and_merge() {
         let data = tempfile::tempdir().unwrap();
         let paths = Paths::new(data.path().to_path_buf(), None);
-        let folder = |id: &str, path: &str, allow: &[&str], used| Folder {
-            id: id.into(),
-            path: PathBuf::from(path),
-            name: "Documents".into(),
-            allow: allow.iter().map(|s| s.to_string()).collect(),
-            used,
-        };
+        let folder = |id: &str, path: &str, allow: &[&str], used: u64| json!({"id": id, "path": path, "name": "Documents", "allow": allow, "used": used});
         let saved = vec![
             folder("f_old", r"\\?\C:\Users\alex\Documents", &["git status"], 5),
             folder("f_new", r"C:\Users\alex\Documents", &["cargo test", "git status"], 9),
@@ -366,7 +461,7 @@ mod tests {
         assert_eq!(got.len(), 3);
         let docs = got.iter().find(|f| f.id == "f_new").unwrap();
         assert_eq!(docs.path, PathBuf::from(r"C:\Users\alex\Documents"));
-        assert_eq!(docs.allow, vec!["git status".to_string(), "cargo test".to_string()]);
+        assert_eq!(docs.allow, vec!["cargo test".to_string(), "git status".to_string()]);
         assert_eq!(got.iter().find(|f| f.id == "f_net").unwrap().path, PathBuf::from(r"\\srv\share\x"));
         assert_eq!(got.iter().find(|f| f.id == "f_odd").unwrap().path, PathBuf::from(r"\\?\C:\a\nul"));
     }

@@ -738,7 +738,17 @@ fn has_model(text: &str) -> bool {
         .is_ok_and(|v| v["models"].as_array().is_some_and(|m| m.iter().any(|e| e["model"].is_string())))
 }
 
+/// Start the engine; a start that is refused says why in the log too, so the Log tab shows it (the reply alone
+/// reaches only whoever asked).
 pub(crate) async fn start_engine(app: &App) -> Result<(), String> {
+    let r = try_start_engine(app).await;
+    if let Err(e) = &r {
+        app.hub.log("manager", &format!("the engine did not start: {e}"));
+    }
+    r
+}
+
+async fn try_start_engine(app: &App) -> Result<(), String> {
     let (tag, dir) = install::active(&app.paths).ok_or("no engine installed yet: install one from the Engine page")?;
     let st = switch::config_for(&app.paths, &tag);
     let text = st.read()?;
