@@ -75,7 +75,7 @@ impl Desktop {
             && self.s.data("preview-html").is_string()
             && self.s.data("view-source") != true
         {
-            super::panels::panel_width(compact_panel(&self.s, window)) + 20.
+            super::panels::panel_width(&self.s, window, cx) + 20.
         } else {
             20.
         };

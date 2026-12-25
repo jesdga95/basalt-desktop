@@ -18,11 +18,12 @@ pub struct Picture {
 struct SvgTarget {
     density: f32,
     zoom: bool,
+    panel_width: f32,
 }
 impl SvgTarget {
     fn scale(self, width: f32, height: f32) -> f32 {
-        // The panel can grow from compact to regular without reopening the file.
-        let fit = if self.zoom { 1. } else { (panels::preview_width(false) / width).min(2.) };
+        // The panel can be resized without reopening the file.
+        let fit = if self.zoom { 1. } else { (panels::preview_width(self.panel_width) / width).min(2.) };
         (fit * self.density).min(4096. / width.max(height))
     }
 }
@@ -147,7 +148,7 @@ impl Desktop {
         cx.notify();
     }
 
-    pub fn sync_file(&mut self, density: f32, cx: &mut Cx) {
+    pub fn sync_file(&mut self, density: f32, window: &Window, cx: &mut Cx) {
         let v = self.s.data("viewer");
         let generation = self.s.project.viewer_generation;
         if v.is_null() {
@@ -158,7 +159,8 @@ impl Desktop {
             return;
         }
         let zoom = self.s.modal.as_deref() == Some("file-zoom");
-        let svg = panels::svg_file(&self.s).then_some(SvgTarget { density, zoom });
+        let panel_w = panels::panel_width(&self.s, window, cx);
+        let svg = panels::svg_file(&self.s).then_some(SvgTarget { density, zoom, panel_width: panel_w });
         if self.file_image.generation != Some(generation) {
             self.file_image.reset(Some(generation));
             let raw = text(&v["text"]);
@@ -169,7 +171,7 @@ impl Desktop {
                 return;
             }
             let Some(Ok(preview)) = &self.file_image.result else { return };
-            if preview.width as f32 <= panels::preview_width(false) {
+            if preview.width as f32 <= panels::preview_width(panel_w) {
                 return;
             }
         }
@@ -240,7 +242,7 @@ pub fn checks() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::{Picture, SvgTarget, px, size, vector};
-    const PANEL: SvgTarget = SvgTarget { density: 2., zoom: false };
+    const PANEL: SvgTarget = SvgTarget { density: 2., zoom: false, panel_width: 400. };
 
     #[test]
     fn displacement_uses_the_svg_scale_once_at_each_display_density() {
@@ -252,7 +254,7 @@ mod tests {
             <rect x="16" y="16" width="20" height="20" filter="url(#shift)"/>
         </svg>"##;
         for density in [1, 2] {
-            let target = SvgTarget { density: density as f32, zoom: true };
+            let target = SvgTarget { density: density as f32, zoom: true, panel_width: 400. };
             let (image, _, _) = vector(svg, target).unwrap();
             let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
             let first = pixels.iter().position(|pixel| pixel[3] > 128).unwrap();
@@ -327,7 +329,8 @@ mod tests {
         let caption = r##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="60">
             <text x="300" y="42" text-anchor="middle" font-family="Georgia, serif" font-size="22" fill="#4a6b3f">A pelican riding a bicycle 🚲</text>
             </svg>"##;
-        let (image, _, _) = vector(caption.as_bytes(), SvgTarget { density: 4., zoom: true }).unwrap();
+        let (image, _, _) =
+            vector(caption.as_bytes(), SvgTarget { density: 4., zoom: true, panel_width: 400. }).unwrap();
         let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
         let mut ink = [false; 600];
         let mut color = false;

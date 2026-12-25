@@ -208,8 +208,8 @@ fn header(s: &State, width: f32, cx: &Cx) -> Div {
 impl Desktop {
     pub fn server_page(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
-        let pad = if workspace_width(s, window) < 680. { 16. } else { 32. };
-        let width = (workspace_width(s, window) - 2. * pad).clamp(1., 936.);
+        let pad = if workspace_width(s, window, cx) < 680. { 16. } else { 32. };
+        let width = (workspace_width(s, window, cx) - 2. * pad).clamp(1., 936.);
         let body = match s.page {
             Page::Models => self.models(width, cx),
             Page::Engine => self.engine(width, window, cx),

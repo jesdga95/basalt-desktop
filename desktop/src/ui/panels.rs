@@ -1,14 +1,36 @@
 use super::{shell::*, *};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use gpui::CursorStyle;
 
 const DIM: u32 = 0x74777e;
 
-pub fn panel_width(compact: bool) -> f32 {
-    if compact { 360. } else { 400. }
+/// Width before the first drag sets an absolute one. Only a seed: the
+/// resolver clamps it against the derived minimum and room, like a drag.
+const PANEL_DEFAULT: f32 = 400.;
+/// The fixed chrome of the panel's header: padding plus the buttons and
+/// icons that do not truncate. Breadcrumbs, folder and branch names all
+/// truncate, so they add nothing. Tool buttons are 36 wide, glyphs 28.
+pub fn panel_min_width(s: &State) -> f32 {
+    match s.panel {
+        Panel::Salty => 16. + 10. + 36.,
+        Panel::Files if !s.data("viewer").is_null() => 8. + 10. + 36. + 8. + 4. * 36. + 3. * 2.,
+        Panel::Files => 16. + 10. + 16. + 8. + 16. + 8.,
+        Panel::Changes => 16. + 10. + (16. + 8. + 16. + 16.) + 3. * 28. + 2. * 2.,
+        Panel::Closed => 0.,
+    }
+}
+pub fn panel_width_for(s: &State, window: &Window, cx: &Cx, requested: Option<f32>) -> f32 {
+    let viewport = f32::from(window.viewport_size().width);
+    let other = if s.side_off { 0. } else { sidebar::sidebar_width_for(s, window, cx, s.sidebar_width) };
+    let maximum = viewport - other - composer_reserve(s, cx);
+    resolve_width(requested.unwrap_or(PANEL_DEFAULT), panel_min_width(s), maximum)
+}
+pub fn panel_width(s: &State, window: &Window, cx: &Cx) -> f32 {
+    panel_width_for(s, window, cx, s.panel_width)
 }
 
-pub(super) fn preview_width(compact: bool) -> f32 {
-    panel_width(compact) - 44.
+pub(super) fn preview_width(panel: f32) -> f32 {
+    panel - 44.
 }
 
 pub fn svg_file(s: &State) -> bool {
@@ -69,9 +91,8 @@ fn save_file(s: &State, cx: &mut Cx) {
 impl Desktop {
     pub fn panel(&self, window: &Window, cx: &Cx) -> Div {
         let height = window.viewport_size().height.into();
-        let compact = compact_panel(&self.s, window);
         let s = &self.s;
-        let width = panel_width(compact);
+        let width = panel_width(s, window, cx);
         let header = row()
             .measure("panel-heading", cx)
             .flex_none()
@@ -88,7 +109,7 @@ impl Desktop {
                 self.conversation(true, window, cx),
             ),
             Panel::Files if !s.data("viewer").is_null() => {
-                (self.file_header(header, cx), self.viewer(compact, height, cx))
+                (self.file_header(header, cx), self.viewer(width, height, cx))
             }
             Panel::Files => {
                 let folder = text(&s.chat.folder["name"]);
@@ -108,7 +129,42 @@ impl Desktop {
             Panel::Changes => (self.git_header(header, cx), self.changes(width, cx)),
             Panel::Closed => unreachable!(),
         };
-        col().measure("panel", cx).w(px(width)).h_full().min_h_0().flex_none().bg(rgb(SIDE)).child(header).child(body)
+        col()
+            .measure("panel", cx)
+            .relative()
+            .w(px(width))
+            .h_full()
+            .min_h_0()
+            .flex_none()
+            .bg(rgb(SIDE))
+            .child(header)
+            .child(body)
+            .child(self.panel_resize_handle(cx))
+    }
+    /// Drag strip on the panel's inner edge; moves and release are handled
+    /// on the root, so the drag keeps working outside the strip.
+    fn panel_resize_handle(&self, cx: &Cx) -> Div {
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(6.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .hover(|d| d.bg(rgba(0xffffff14)))
+            .debug_selector(|| "panel-resize".into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|ui, e: &MouseDownEvent, w, cx| {
+                    ui.resize_drag = Some(ResizeDrag {
+                        side: ResizeSide::Right,
+                        start_x: e.position.x,
+                        start_width: panel_width_for(&ui.s, w, cx, ui.s.panel_width),
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
     }
 
     fn file_header(&self, header: Div, cx: &Cx) -> Div {
@@ -185,7 +241,7 @@ impl Desktop {
             })
     }
 
-    fn viewer(&self, compact: bool, height: f32, cx: &Cx) -> Div {
+    fn viewer(&self, width: f32, height: f32, cx: &Cx) -> Div {
         let s = &self.s;
         let v = s.data("viewer");
         let area = col().flex_1().min_h_0().px(px(10.)).pb(px(12.));
@@ -209,7 +265,7 @@ impl Desktop {
                     Some(Err(e)) => return message(area, format!("Could not preview this image. {e}")),
                     None => return area,
                 };
-                let fitted = picture.fitted(preview_width(compact), height - 52. - 44. - 12. - 24. - 19.375 - 8., 2.);
+                let fitted = picture.fitted(preview_width(width), height - 52. - 44. - 12. - 24. - 19.375 - 8., 2.);
                 let meta = format!("{} × {} px · {}", picture.width, picture.height, file_size(picture.bytes as f64));
                 let tile = div()
                     .relative()

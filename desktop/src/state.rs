@@ -75,6 +75,9 @@ pub struct State {
     pub parked: Panel,
     pub buddy: crate::buddy::Setup,
     pub side_off: bool,
+    /// User-dragged widths; None until the first drag, then clamped on every render.
+    pub sidebar_width: Option<f32>,
+    pub panel_width: Option<f32>,
     pub menu: bool,
     selecting: bool,
     pub machines: V,
