@@ -740,7 +740,7 @@ fn open_model_menu(view: &Entity<Desktop>, cx: &mut VisualTestContext, models: s
             ui.s.server = json!({"state":"running"});
             ui.s.frame = json!({ "models": models });
             ui.s.pick_model(pick);
-            ui.s.modal = Some("plus".into());
+            ui.s.modal = Some("model".into());
             ui.sync(w, cx)
         })
     });
@@ -755,17 +755,13 @@ fn model_menu_icons_and_names_share_one_centre_line(cx: &mut TestAppContext) {
         {"id":"gemma","status":{"value":"unloaded"}}
     ]);
     open_model_menu(&view, cx, models, "Qwen4-35B-A3B");
-    let rows = [
-        ("pick-model-0-icon", "pick-model-0-name"),
-        ("pick-model-1-icon", "pick-model-1-name"),
-        ("attach-icon", "attach-name"),
-        ("agent-settings-icon", "agent-settings-name"),
-    ]
-    .map(|(icon, name)| (cx.debug_bounds(icon).unwrap(), cx.debug_bounds(name).unwrap()));
+    // The model rows now live in the model dropdown, not the + menu.
+    let rows = [("pick-model-0-icon", "pick-model-0-name"), ("pick-model-1-icon", "pick-model-1-name")]
+        .map(|(icon, name)| (cx.debug_bounds(icon).unwrap(), cx.debug_bounds(name).unwrap()));
     let (first_icon, first_name) = rows[0];
     for (icon, name) in rows {
         assert_eq!(icon.size, gpui::size(gpui::px(17.), gpui::px(17.)), "one icon box");
-        assert_eq!(icon.center().x, first_icon.center().x, "check, cube, clip and sliders share one column");
+        assert_eq!(icon.center().x, first_icon.center().x, "check, cube share one column");
         assert!((icon.center().y - name.center().y).abs() <= gpui::px(0.5), "icon {icon:?} and text {name:?}");
         assert_eq!(name.left(), first_name.left(), "names start in one column");
     }
@@ -779,6 +775,62 @@ fn model_menu_icons_and_names_share_one_centre_line(cx: &mut TestAppContext) {
     let menu = cx.debug_bounds("composer-menu").unwrap();
     assert_eq!(menu.right() - state.right(), first_icon.left() - menu.left());
     assert_eq!(menu.size.width, gpui::px(270.), "short names keep the narrow menu");
+}
+
+#[gpui::test]
+fn model_dropdown_sits_between_plus_and_auto_and_names_the_current_model(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    let models = json!([
+        {"id":"Qwen4-35B-A3B","status":{"value":"loaded"}},
+        {"id":"gemma","status":{"value":"unloaded"}}
+    ]);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({ "models": models });
+            ui.s.pick_model("Qwen4-35B-A3B");
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let plus = cx.debug_bounds("menu-plus").unwrap();
+    let model = cx.debug_bounds("menu-model").unwrap();
+    let mode = cx.debug_bounds("menu-mode").unwrap();
+    assert!(plus.right() <= model.left(), "the model dropdown comes after +");
+    assert!(model.right() <= mode.left(), "the model dropdown comes before Auto");
+    assert_eq!(model.size.height, plus.size.height, "one row tall, like the others");
+    // The trigger names the current model: it is wider than for a short-named model.
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.pick_model("gemma");
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let short = cx.debug_bounds("menu-model").unwrap().size.width;
+    assert!(model.size.width > short, "the trigger names the current model");
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.pick_model("Qwen4-35B-A3B");
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    // Clicking the trigger opens the model list, not the + menu.
+    cx.simulate_click(model.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("model")));
+    assert!(cx.debug_bounds("pick-model-0-name").is_some());
+    // The + menu no longer carries the models.
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.modal = Some("plus".into());
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("pick-model-0-name").is_none());
+    assert!(cx.debug_bounds("attach-name").is_some());
 }
 
 #[gpui::test]

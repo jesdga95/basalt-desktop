@@ -70,10 +70,13 @@ fn effort_copy(id: &str) -> (String, &'static str) {
     (name.to_owned(), description)
 }
 
-fn composer_trigger(symbol: &'static str, title: &str) -> Div {
-    composer_button(symbol, title, if title.is_empty() { 0x5f6268 } else { SOFT })
+fn composer_trigger(symbol: &'static str, title: impl Into<String>) -> Div {
+    let title = title.into();
+    let ink = if title.is_empty() { 0x5f6268 } else { SOFT };
+    composer_button(symbol, title, ink)
 }
-fn composer_button(symbol: &'static str, title: &str, ink: u32) -> Div {
+fn composer_button(symbol: &'static str, title: impl Into<String>, ink: u32) -> Div {
+    let title = title.into();
     let add = title.is_empty();
     row()
         .group("compose-trigger")
@@ -93,9 +96,10 @@ fn composer_button(symbol: &'static str, title: &str, ink: u32) -> Div {
         )
         .when(!add, |d| {
             d.child(
-                label(title.to_owned(), 13., ink)
+                label(title, 13., ink)
                     .line_height(px(20.15))
                     .max_w(px(140.))
+                    .whitespace_nowrap()
                     .truncate()
                     .group_hover("compose-trigger", |d| d.text_color(rgb(0xe9eaec))),
             )
@@ -368,6 +372,8 @@ impl Desktop {
                     && (!s.field(key).trim().is_empty() || !c.files.is_empty());
                 let auto = s.field("mode") == "auto";
                 // beside a panel in a small window the controls take a second line
+                let models = self.menu_models();
+                let current = models.iter().find(|m| m.id == s.chat_model());
                 let controls = row()
                     .gap(px(2.))
                     .flex_1()
@@ -381,6 +387,17 @@ impl Desktop {
                             cx,
                         ))
                     })
+                    .child(
+                        self.composer_menu(
+                            "model",
+                            composer_trigger(
+                                "cube",
+                                current.map(|m| m.name.clone()).unwrap_or_else(|| "Pick a model".into()),
+                            )
+                            .min_w(px(64.)),
+                            cx,
+                        ),
+                    )
                     .child(self.composer_menu(
                         "mode",
                         composer_trigger(
@@ -526,60 +543,21 @@ impl Desktop {
                         .absolute()
                         .bottom(px(40.))
                         .left_0()
-                        .w(px(if mode == "plus" { self.plus_menu_width(cx) } else { 300. }))
+                        .w(px(if matches!(mode, "model" | "plus") { self.plus_menu_width(cx) } else { 300. }))
                         .child(overlays::popover(content, cx).w_full().measure("composer-menu", cx)),
                 ))
             })
     }
     fn composer_options(&self, mode: &str, cx: &Cx) -> Div {
         let s = &self.s;
+        if mode == "model" {
+            return self.model_menu(cx);
+        }
         if mode == "plus" {
-            let models = self.menu_models();
-            let mut d = col().gap(px(2.));
-            if models.len() > 1 {
-                let room = self.plus_menu_width(cx) - PLUS_ROW_CHROME;
-                let names = models.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
-                d = d.child(scroll("chat-models").flex_initial().max_h(px(270.)).gap(px(2.)).children(
-                    models.into_iter().enumerate().map(|(i, m)| {
-                        let key = format!("pick-model-{i}");
-                        let mark =
-                            if s.chat_model() == m.id { icon("check").text_color(rgb(ACCENT)) } else { icon("cube") };
-                        let cut = text_width(cx, &m.name, 14.) > room;
-                        let full = SharedString::from(m.name.clone());
-                        let name = div()
-                            .id(SharedString::from(format!("{key}-name")))
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(ellipsized_apart(m.name, names.clone(), "Geist", 14., FG))
-                            .when(cut, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(full.clone())).into()))
-                            .measure(format!("{key}-name"), cx);
-                        let color = engine_view::status_color(m.status);
-                        let hex = div()
-                            .id(SharedString::from(format!("{key}-state")))
-                            .flex()
-                            .flex_none()
-                            .size(px(17.))
-                            .items_center()
-                            .justify_center()
-                            .child(if m.status == "Loading" {
-                                steps::pulsing_hexagon(color, 10., 11.)
-                            } else {
-                                steps::status_hexagon(color).into_any_element()
-                            })
-                            .tooltip(move |_, cx| cx.new(|_| Tip(m.status.into())).into())
-                            .measure(format!("{key}-state"), cx);
-                        let id = m.id;
-                        let face = plus_row(cx, &key, mark, name).child(hex);
-                        action(cx, ("pick-model", i), face, move |s| s.pick_model(&id))
-                    }),
-                ));
-                // the same rule as the sidebar menu's, between the models and the actions
-                d = d.child(div().h(px(1.)).my(px(4.)).mx(px(2.)).bg(rgb(HOVER)).flex_none());
-            }
             let text =
                 |key: &str, title: &'static str| label(title, 14., FG).truncate().measure(format!("{key}-name"), cx);
-            return d
+            return col()
+                .gap(px(2.))
                 .child(action(
                     cx,
                     "attach",
@@ -634,6 +612,51 @@ impl Desktop {
                 move |s| s.choose_composer(key, value),
             )
         }))
+    }
+    /// The models the chat can run, one row each with its state hex. Shown from the model
+    /// dropdown next to the "+" trigger; a single model gets no dropdown of its own.
+    fn model_menu(&self, cx: &Cx) -> Div {
+        let s = &self.s;
+        let models = self.menu_models();
+        if models.len() <= 1 {
+            return col().gap(px(2.)).child(label("No other model is available", 14., SOFT));
+        }
+        let room = self.plus_menu_width(cx) - PLUS_ROW_CHROME;
+        let names = models.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+        col().gap(px(2.)).child(scroll("chat-models").flex_initial().max_h(px(270.)).gap(px(2.)).children(
+            models.into_iter().enumerate().map(|(i, m)| {
+                let key = format!("pick-model-{i}");
+                let mark = if s.chat_model() == m.id { icon("check").text_color(rgb(ACCENT)) } else { icon("cube") };
+                let cut = text_width(cx, &m.name, 14.) > room;
+                let full = SharedString::from(m.name.clone());
+                let name = div()
+                    .id(SharedString::from(format!("{key}-name")))
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(ellipsized_apart(m.name, names.clone(), "Geist", 14., FG))
+                    .when(cut, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(full.clone())).into()))
+                    .measure(format!("{key}-name"), cx);
+                let color = engine_view::status_color(m.status);
+                let hex = div()
+                    .id(SharedString::from(format!("{key}-state")))
+                    .flex()
+                    .flex_none()
+                    .size(px(17.))
+                    .items_center()
+                    .justify_center()
+                    .child(if m.status == "Loading" {
+                        steps::pulsing_hexagon(color, 10., 11.)
+                    } else {
+                        steps::status_hexagon(color).into_any_element()
+                    })
+                    .tooltip(move |_, cx| cx.new(|_| Tip(m.status.into())).into())
+                    .measure(format!("{key}-state"), cx);
+                let id = m.id;
+                let face = plus_row(cx, &key, mark, name).child(hex);
+                action(cx, ("pick-model", i), face, move |s| s.pick_model(&id))
+            }),
+        ))
     }
 }
 /// The "+" menu's row: one 17px icon column, the name, then whatever ends the row.
