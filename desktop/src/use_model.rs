@@ -6,6 +6,8 @@ use serde_json::{Value as V, json};
 const WANT: &str = "want-model";
 const CHOSEN: &str = "chosen-model";
 const LOADING: &str = "loading-model";
+/// The wanted model only comes back after a restart: the person stays on the page they are on.
+const STAY: &str = "want-stay";
 
 /// The alias of the model a list of models holds, whatever its case.
 fn find<'a>(models: &'a [V], alias: &str) -> Option<&'a V> {
@@ -101,6 +103,7 @@ impl State {
         }
         self.choose_model(alias);
         self.cache.insert(WANT.into(), json!(alias));
+        self.cache.remove(STAY);
         self.cache.remove("want-sent");
         self.cache.remove("want-started");
         if self.server["state"] == "running"
@@ -122,6 +125,18 @@ impl State {
     pub(crate) fn restart_for_model(&mut self) {
         self.cache.insert("want-started".into(), json!(false));
         self.server_op_for("stop", None);
+    }
+    /// The engine is about to start again: load `alias` once it runs. The engine itself starts with the first entry.
+    pub(crate) fn keep_model(&mut self, alias: &str) {
+        // what the engine reported before it stopped says nothing about the next start
+        self.frame = V::Null;
+        if !self.in_config(alias) {
+            return;
+        }
+        self.cache.insert(WANT.into(), json!(alias));
+        self.cache.insert(STAY.into(), json!(true));
+        self.cache.insert("want-started".into(), json!(true));
+        self.cache.remove("want-sent");
     }
     /// Move the chosen model along, one step per engine report: start the engine, load the model, then open a chat.
     pub fn drive_model(&mut self) {
@@ -159,6 +174,9 @@ impl State {
                     "loaded" if m["asleep"] == true => self.ask_engine_for("wake", Some(&id)),
                     "loaded" => {
                         self.cache.remove(WANT);
+                        if self.cache.remove(STAY).is_some() {
+                            return;
+                        }
                         self.open_chat(String::new());
                         self.chat.picked = id;
                     }
@@ -262,6 +280,48 @@ mod tests {
         s.server = json!({"state":"stopped"});
         s.drive_model();
         assert_eq!(posts(&s)[1], json!(["POST", "/m/v1/server/start"]));
+    }
+    #[test]
+    fn a_restart_for_new_settings_brings_back_the_loaded_model_and_stays_on_the_page() {
+        let qwen4_first = json!({"models":[
+            {"id":"qwen4","status":{"value":"loaded"}},
+            {"id":"qwen3","status":{"value":"unloaded"}}]});
+        // qwen3 runs; or nothing does, because the settings just changed kept it from loading
+        for (qwen3, edited) in [("loaded", "qwen4"), ("failed", "qwen3")] {
+            let mut s = state(json!([
+                {"id":"qwen4","status":{"value":"unloaded"}},
+                {"id":"qwen3","status":{"value":qwen3}}]));
+            s.page = Page::Models;
+            s.restart_engine(edited);
+            let answer = |s: &mut State, state: &str| {
+                let id = s.outbox.last().unwrap()["id"].clone();
+                s.receive(json!({"id":id,"reply":{"ok":true,"value":{"state":state}}}));
+            };
+            answer(&mut s, "stopped");
+            assert_eq!(posts(&s)[1], json!(["POST", "/m/v1/server/start"]));
+            answer(&mut s, "starting");
+            s.server = json!({"state":"running"});
+            s.frame = qwen4_first.clone();
+            s.drive_model();
+            assert_eq!(*posts(&s).last().unwrap(), json!(["POST", "/v1/load", {"model":"qwen3"}]));
+            s.cache.remove("engine-busy");
+            s.frame = json!({"models":[
+                {"id":"qwen4","status":{"value":"unloaded"}},
+                {"id":"qwen3","status":{"value":"loaded"}}]});
+            s.drive_model();
+            assert!(s.data("want-model").is_null());
+            assert!(s.page == Page::Models, "no chat opens");
+        }
+        // the first entry was loaded: the engine starts with it by itself
+        let mut s = state(json!([{"id":"qwen4","status":{"value":"loaded"}}]));
+        s.restart_engine("");
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":{"state":"stopped"}}}));
+        s.cache.remove("engine-busy");
+        s.server = json!({"state":"running"});
+        s.frame = qwen4_first;
+        s.drive_model();
+        assert!(posts(&s).iter().all(|p| p[1] != "/v1/load"));
     }
     #[test]
     fn a_new_pack_is_planned_first_and_added_once_at_the_context_that_fits() {

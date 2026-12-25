@@ -212,12 +212,18 @@ impl State {
         let args = json!(["PUT", "/m/v1/config", body]);
         self.write_config(args, self.server["state"] == "running");
     }
-    pub(crate) fn restart_engine(&mut self) {
+    /// Stop the engine and start it again with the model that is loaded now, or with `edited` when none is.
+    pub(crate) fn restart_engine(&mut self, edited: &str) {
+        let loaded = self.model();
+        let back = if loaded.is_empty() { edited } else { loaded }.to_owned();
         self.cache.insert("engine-busy".into(), json!(true));
-        self.request("manager:request", json!(["POST", "/m/v1/server/stop"]), |s, r| {
+        self.request("manager:request", json!(["POST", "/m/v1/server/stop"]), move |s, r| {
             s.cache.remove("engine-busy");
             match r {
-                Ok(_) => s.server_op("start"),
+                Ok(_) => {
+                    s.keep_model(&back);
+                    s.server_op("start")
+                }
                 Err(e) => {
                     s.error = format!("Config saved, but the engine could not stop. {e}");
                     s.get("/m/v1/server", |s, v| s.server = v)
@@ -260,7 +266,7 @@ impl State {
             s.refresh_config();
             s.fetch("/m/v1/config/history");
             if restart {
-                s.restart_engine()
+                s.restart_engine("")
             }
         });
     }
