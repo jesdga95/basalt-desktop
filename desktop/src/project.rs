@@ -114,6 +114,15 @@ impl State {
         }
     }
     pub fn show_panel(&mut self, panel: Panel) {
+        if std::mem::take(&mut self.buddy.opening) {
+            if panel == Panel::Salty {
+                return;
+            }
+        } else if panel == Panel::Salty && self.buddy.in_the_way {
+            // the panel makes the text field narrower: Salty leaves it first
+            self.buddy.opening = true;
+            return;
+        }
         self.panel = if self.panel == panel { Panel::Closed } else { panel };
         self.refresh_panel();
     }

@@ -46,6 +46,7 @@ impl State {
         }
         self.side_off = v["side_off"] == true;
         self.load_folds(&v["folded"]);
+        self.load_buddy(&v);
         self.composer.file = Some(file);
         self.composer.choices = v;
     }

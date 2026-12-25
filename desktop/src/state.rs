@@ -73,6 +73,7 @@ pub struct State {
     pub page: Page,
     pub panel: Panel,
     pub parked: Panel,
+    pub buddy: crate::buddy::Setup,
     pub side_off: bool,
     pub menu: bool,
     selecting: bool,
