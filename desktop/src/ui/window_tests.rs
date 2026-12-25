@@ -560,6 +560,22 @@ fn settings_reject_invalid_retention_and_escape_cancels_revoke(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn settings_offer_revoke_for_every_device_but_this_app(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Settings);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.machine = json!({"id":"m","name":"Studio","kind":"local","device":"d_app"});
+            let devices = json!([{"name":"Studio","id":"d_app"},{"name":"Tablet","id":"d_tablet"}]);
+            ui.s.cache.insert("/m/v1/devices".into(), devices);
+            ui.sync(w, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("revoke-0").is_none());
+    assert!(cx.debug_bounds("revoke-1").is_some());
+}
+
+#[gpui::test]
 fn salty_panel_has_its_own_composer_and_reset_keeps_the_project(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Chat);
     cx.update(|w, app| {

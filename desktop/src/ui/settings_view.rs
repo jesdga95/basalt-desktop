@@ -345,7 +345,14 @@ impl Desktop {
                             text(&d["name"]).to_owned(),
                             format!("Paired {} · seen {}", date(&d["created"]), date(&d["last_seen"])),
                         )
-                        .child(action(cx, ("revoke", i), face("Revoke"), move |s| s.ask_removal(target.clone())))
+                        // Revoking this app's own pairing would only lock it out. Forget ends it.
+                        .child(if d["id"] == s.machine["device"] {
+                            label("This app", 13., SOFT).into_any_element()
+                        } else {
+                            action(cx, ("revoke", i), face("Revoke"), move |s| s.ask_removal(target.clone()))
+                                .debug_selector(move || format!("revoke-{i}"))
+                                .into_any_element()
+                        })
                     })),
             )
             .child(empty("A revoked device needs a new pairing code to come back."));

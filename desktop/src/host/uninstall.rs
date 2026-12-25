@@ -496,6 +496,26 @@ mod tests {
         host.stop_children().await;
     }
 
+    #[tokio::test]
+    async fn this_computer_pairs_again_after_its_own_pairing_is_revoked() {
+        let t = tempfile::tempdir().unwrap();
+        let p = profile(t.path());
+        let (manager, _data) = own_manager(t.path());
+        let (host, _events) = host_with(&p, manager);
+        let old = pair_here(&host).await;
+        let device = format!("/m/v1/devices/{}", text(&old["device"]));
+        host.call("manager:request", &json!(["DELETE", device, null])).await.unwrap();
+        let e = host.call("manager:request", &json!(["GET", "/m/v1/devices", null])).await.unwrap_err();
+        assert_eq!(e.to_string(), PAIR_AGAIN);
+        // the next start opens it as a machine that needs pairing
+        assert_eq!(host.call("machines:current", &json!([])).await.unwrap()["needsPairing"], true);
+        let new = pair_here(&host).await;
+        assert_ne!(new["device"], old["device"]);
+        assert_eq!(list(&host.call("machines:list", &json!([])).await.unwrap()).len(), 1);
+        host.call("manager:request", &json!(["GET", "/m/v1/devices", null])).await.unwrap();
+        host.stop_children().await;
+    }
+
     fn left_in(data: &Path) -> Vec<String> {
         let mut left: Vec<String> =
             fs::read_dir(data).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();

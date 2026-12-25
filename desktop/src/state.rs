@@ -486,6 +486,8 @@ impl State {
             self.modal = None;
             self.panel = Panel::Closed;
             self.page = Page::Repair;
+        } else if self.error.contains(crate::host::PAIR_AGAIN) {
+            self.error.clear();
         }
         self.call("machines:list", json!([]), |s, v| s.machines = v);
     }
@@ -672,6 +674,7 @@ mod tests {
         // a late stream error while pairing does not pull the page back
         s.receive(json!({"event":"stream:status","data":{"state":"reconnecting","error":gone}}));
         assert_eq!(s.page, Page::Ssh);
+        assert!(s.error.is_empty());
         // with a code: the code screen for that address
         let lan = json!({"id":"l","name":"studio","kind":"lan","host":"10.0.0.2","port":7443,"needsPairing":true});
         s.outbox.clear();

@@ -18,7 +18,7 @@ pub enum Keychain {
     Locked,
     Unavailable,
 }
-/// The machine's token is no longer in the OS keychain.
+/// The machine's token is no longer in the OS keychain, or its Manager no longer accepts it.
 pub const PAIR_AGAIN: &str = "This machine needs pairing again.";
 #[cfg(target_os = "macos")]
 pub const KEYRING_LOCKED: &str = "The login keychain is locked.";
@@ -375,15 +375,27 @@ impl Store {
             Err(e) => Keychain::plain(e),
         };
         if Keychain::of(&e) == Keychain::Gone {
-            let mut doc = self.doc.clone();
-            for m in doc["machines"].as_array_mut().into_iter().flatten().filter(|m| m["id"] == id) {
-                m["needsPairing"] = json!(true);
-            }
-            if let Err(e) = self.write(doc) {
-                eprintln!("Could not save the machine list: {e:#}");
-            }
+            self.mark(id);
         }
         Err(e)
+    }
+    fn mark(&mut self, id: &str) {
+        let mut doc = self.doc.clone();
+        for m in doc["machines"].as_array_mut().into_iter().flatten().filter(|m| m["id"] == id) {
+            m["needsPairing"] = json!(true);
+        }
+        if let Err(e) = self.write(doc) {
+            eprintln!("Could not save the machine list: {e:#}");
+        }
+    }
+    /// The machine's Manager refused its token: drop the token and mark the machine, as for one the keychain lost.
+    pub fn refused(&mut self, id: &str) {
+        if self.find(id).is_ok_and(|m| m["needsPairing"] != true) {
+            if let Err(e) = self.vault.remove(id) {
+                eprintln!("Keychain: {e:#}");
+            }
+            self.mark(id);
+        }
     }
     pub fn prepare(&self) -> Result<()> {
         self.vault.prepare().map_err(Keychain::plain)
@@ -569,6 +581,29 @@ mod tests {
         s.change(&current, true).unwrap();
         assert_eq!(s.current()["id"], b.as_str());
         assert_eq!(s.token(&b).unwrap(), "b");
+    }
+    #[test]
+    fn a_refused_token_is_dropped_and_its_machine_needs_pairing_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = std::sync::Arc::new(Tokens::default());
+        let mut s = Store::new(dir.path(), Box::new(vault.clone())).unwrap();
+        let mut add = |token: &str, fp: &str| {
+            let m = s.add(json!({"token":token,"fingerprint":fp.repeat(64),"kind":"local"})).unwrap();
+            text(&m["id"]).to_owned()
+        };
+        let (a, b) = (add("a", "a"), add("b", "b"));
+        s.refused(&a);
+        assert_eq!(s.token(&a).unwrap_err().to_string(), PAIR_AGAIN);
+        assert_eq!(s.token(&b).unwrap(), "b");
+        assert_eq!(vault.tokens.lock().unwrap().keys().collect::<Vec<_>>(), [&b]);
+        // the mark is saved for the next start, and pairing again replaces the row
+        let mut again = Store::new(dir.path(), Box::new(vault.clone())).unwrap();
+        assert_eq!(again.find(&a).unwrap()["needsPairing"], true);
+        again.add(json!({"token":"a2","fingerprint":"a".repeat(64),"kind":"local"})).unwrap();
+        assert_eq!(list(&again.doc["machines"]).len(), 2);
+        // a machine that is gone from the list changes nothing
+        again.refused("missing");
+        assert_eq!(list(&again.doc["machines"]).len(), 2);
     }
     #[test]
     fn locked_keychain_never_stores_plaintext() {

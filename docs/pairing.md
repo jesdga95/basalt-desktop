@@ -13,6 +13,8 @@ Manager over loopback with the owner secret in `owner.token` (mode 600) and prin
 
 The app runs it inside the SSH session it already trusts (remote) or as a child process (local mode). In local mode, if the keychain refuses the token, the app revokes the new device and reports the error, so no unused pairing stays on the Manager.
 
+When the Manager refuses a token (401), because the device was revoked there, the app deletes the token and offers to pair again.
+
 ## With a short code (LAN)
 
 `basalt-manager pair` on the box prints the code that is open, and makes a new one when none is. It prints a code of 9 characters from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, shown as

@@ -208,7 +208,7 @@ impl Desktop {
                 let m = s.machine.clone();
                 let id = text(&m["id"]).to_owned();
                 let lead = format!(
-                    "The pairing key is no longer in {}, so Basalt can't connect. Pair again, or remove this machine from your list.",
+                    "The pairing key is gone from {}, or this machine no longer accepts it. Pair again, or remove it from your list.",
                     keychain()
                 );
                 l.intro(format!("Pair {} again.", machine_name(&m)), lead).child(
