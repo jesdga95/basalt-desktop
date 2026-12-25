@@ -1047,7 +1047,7 @@ async fn a_call_to_view_image_without_the_tool_is_refused() {
 }
 
 #[tokio::test]
-async fn a_viewed_image_goes_to_the_model_as_a_user_part_after_the_tool_results() {
+async fn a_viewed_image_goes_to_the_model_in_its_tool_result() {
     let call = call_reply(&[("c1", "view_image", r#"{"path":"big.png"}"#), ("c2", "read", r#"{"path":"a.txt"}"#)]);
     let r = rig(vec![&call, &text_reply("I see blue")]).await;
     png_file(r.dir.path(), "big.png", 3000, 1000);
@@ -1063,10 +1063,10 @@ async fn a_viewed_image_goes_to_the_model_as_a_user_part_after_the_tool_results(
     let m = sent[1]["messages"].as_array().unwrap();
     assert_eq!(
         m.iter().map(|x| x["role"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["system", "user", "assistant", "tool", "tool", "user"]
+        ["system", "user", "assistant", "tool", "tool"]
     );
-    assert!(m[3]["content"].as_str().unwrap().starts_with("Image attached below: big.png"));
-    let parts = m[5]["content"].as_array().unwrap();
+    let parts = m[3]["content"].as_array().unwrap();
+    assert_eq!(parts[0]["text"], t[2]["content"]);
     assert_eq!(parts[1]["type"], "image_url");
     assert_eq!(parts[1]["image_url"]["url"], t[2]["image"]);
 }
@@ -1086,7 +1086,7 @@ fn an_old_image_result_is_shortened_to_its_line_and_its_picture_is_not_sent_agai
     let f = crate::work::Folder { id: "f".into(), path: ".".into(), name: "x".into(), allow: vec![] };
     let a = agents::work(&f, "box", false, true, &Settings::default());
     let before = turns.read(|t| messages(t, Some(&a)));
-    assert_eq!(before.iter().filter(|m| m["role"] == "user" && m["content"].is_array()).count(), 1);
+    assert_eq!(before.iter().filter(|m| m["role"] == "tool" && m["content"].is_array()).count(), 1);
     assert_eq!(compact(&turns, 1000), 1);
     let t = turns.snapshot();
     assert_eq!(t[2]["compacted"], true);

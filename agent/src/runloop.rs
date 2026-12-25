@@ -183,12 +183,7 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
         out.push(json!({"role": "assistant", "content": crate::compact::ACKNOWLEDGED}));
     }
     let mut allowed: Option<HashSet<String>> = None;
-    // a tool message cannot carry a picture: the ones looked at go in one user message after the batch's results
-    let mut seen: Vec<Value> = Vec::new();
     for (i, m) in turns.iter().enumerate() {
-        if s(m, "role") != "tool" && !seen.is_empty() {
-            out.push(json!({"role": "user", "content": std::mem::take(&mut seen)}));
-        }
         match s(m, "role") {
             "user" => {
                 allowed = None;
@@ -215,18 +210,18 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
             "tool" if agent.is_some() => {
                 let id = s(m, "tool_call_id");
                 if allowed.as_mut().is_some_and(|a| a.remove(id)) {
-                    out.push(json!({"role": "tool", "tool_call_id": id, "content": s(m, "content")}));
-                    if !s(m, "image").is_empty() && m["compacted"] != true {
-                        seen.push(json!({"type": "text", "text": s(m, "content")}));
-                        seen.push(json!({"type": "image_url", "image_url": {"url": m["image"]}}));
-                    }
+                    // a picture goes in the result itself: in a user message the model takes it for one the user sent
+                    let content = if s(m, "image").is_empty() || m["compacted"] == true {
+                        json!(s(m, "content"))
+                    } else {
+                        json!([{"type": "text", "text": s(m, "content")},
+                               {"type": "image_url", "image_url": {"url": m["image"]}}])
+                    };
+                    out.push(json!({"role": "tool", "tool_call_id": id, "content": content}));
                 }
             }
             _ => {}
         }
-    }
-    if !seen.is_empty() {
-        out.push(json!({"role": "user", "content": seen}));
     }
     out
 }
