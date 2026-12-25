@@ -529,7 +529,6 @@ mod tests {
             assert_eq!(linux::kind(&e), Keychain::Locked, "{e}");
         }
         assert_eq!(linux::kind(&Error::IO(std::io::Error::other("x"))), Keychain::Unavailable);
-        linux::retry();
         // the token file: no file and no entry both miss, a broken file is unavailable
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("device-tokens.json");
