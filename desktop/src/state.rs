@@ -108,8 +108,8 @@ pub struct State {
     pub bench: crate::benchmark::Benchmark,
     pub composer: crate::composer::Composer,
     pub chat: Conversation,
-    /// Every chat the Agent has told this app about: the number of the last status event seen, and whether a reply runs.
-    pub(crate) live: HashMap<String, (u64, bool)>,
+    /// Every chat the Agent has told this app about, as of the last event seen.
+    pub(crate) live: HashMap<String, crate::groups::Live>,
     /// What was typed in chats that are no longer open.
     pub(crate) deferred: HashMap<String, crate::chat::Deferred>,
     /// The chat being read from the Agent.
@@ -120,8 +120,10 @@ pub struct State {
     pub search: crate::search::Search,
     pub salty: Conversation,
     pub greeting: crate::salty::Greeting,
+    /// The chats and the projects as the Agent lists them; `set_chats` and `set_folders` change them.
     pub chats: V,
     pub folders: V,
+    pub groups: crate::groups::Groups,
     pub error: String,
     pub notice: String,
     pub fields: HashMap<&'static str, String>,
@@ -393,8 +395,8 @@ impl State {
         self.opening = None;
         self.leave();
         self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
-        self.chats = V::Null;
-        self.folders = V::Null;
+        self.set_chats(V::Null);
+        self.set_folders(V::Null);
         for key in ["message", "edit-message", "edit-salty", "salty-prefix", "salty-reason"] {
             self.fields.remove(key);
         }

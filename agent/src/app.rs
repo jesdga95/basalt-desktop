@@ -34,7 +34,7 @@ pub struct App {
     pub work: Work,
     pub settings: SettingsStore,
     pub chats: ChatStore,
-    /// Serialize reloading a chat with its final write or deletion.
+    /// Serialize creating and reloading a chat with its final write or deletion. Taken after `replies`.
     pub chat_io: Mutex<()>,
     pub clients: Clients,
     pub events: broadcast::Sender<Value>,
@@ -54,6 +54,7 @@ impl App {
         let work = Work::load(&paths)?;
         let settings = SettingsStore::load(paths.settings())?;
         let chats = ChatStore::new(paths.chats())?;
+        crate::projects::adopt(&work, &chats);
         Ok(Arc::new(App {
             work,
             settings,

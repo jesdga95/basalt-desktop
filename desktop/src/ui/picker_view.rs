@@ -184,11 +184,11 @@ impl Desktop {
             _ => "Pick a folder to work in",
         };
         // this computer is "this Mac" or "this PC", never its network name; a remote machine is called by its name
-        let this = if cfg!(target_os = "macos") { "This Mac" } else { "This PC" };
+        let kind = if cfg!(target_os = "macos") { "Mac" } else { "PC" };
         let there = if (pack || server) && s.machine["kind"] != "local" { Some(s.name().to_owned()) } else { None };
         let location = match &there {
             Some(name) => format!("On {name}"),
-            None => format!("On {}", this.to_lowercase()),
+            None => format!("On this {kind}"),
         };
         let cancel = |s: &mut State| {
             s.modal = None;
@@ -205,7 +205,7 @@ impl Desktop {
             .child(div().flex_1())
             .child(icon_button(cx, "close-modal", "x", "Close", cancel));
         let crumbs = list(&listing["crumbs"]);
-        let root = there.clone().unwrap_or_else(|| this.to_owned());
+        let root = there.clone().unwrap_or_else(|| format!("This {kind}"));
         let bar = row()
             .flex_none()
             .h(px(52.))

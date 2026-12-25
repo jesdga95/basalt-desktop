@@ -22,6 +22,7 @@ use crate::agents::{self, Agent};
 use crate::app::{App, Sess};
 use crate::chats::{self, Record};
 use crate::model::Endpoint;
+use crate::projects;
 use crate::runloop::{run, Ctx, Decision, Model, Outcome};
 use crate::turns::Turns;
 
@@ -136,32 +137,26 @@ async fn list(State(app): S, Query(q): Query<ListQ>) -> R {
     }))
 }
 
-/// The saved chats, each open one with whether a reply runs in it and the number of its last event (as in `view`).
+/// The saved chats, each with the project it belongs to. An open one says whether a reply runs in it, whether that
+/// reply waits for an approval, and the number of its last event (as in `view`).
 fn listed(app: &App) -> Vec<Value> {
+    let mut places = app.work.places();
     app.chats
         .list()
         .into_iter()
-        .map(|c| {
+        .map(|mut c| {
+            c.folder = projects::placed(&mut places, c.folder);
             let mut v = json!(c);
             if let Some(s) = app.session(&c.id) {
-                let (streaming, seq) = s.turns.observe(|_| s.running.lock().unwrap().is_some());
+                let ((streaming, held), seq) =
+                    s.turns.observe(|t| (s.running.lock().unwrap().is_some(), crate::turns::waiting(t)));
                 v["streaming"] = json!(streaming);
+                v["waiting"] = json!(streaming && held);
                 v["seq"] = json!(seq);
             }
             v
         })
         .collect()
-}
-
-/// The folder as a chat keeps it: opened (again) by path, so its id is the one this agent knows now.
-fn folder_of(app: &App, f: &Value) -> Result<Value, String> {
-    if f.is_null() {
-        return Ok(Value::Null);
-    }
-    let p = f["path"].as_str().ok_or("the folder has no path")?;
-    let o = app.work.add(p)?;
-    app.emit(json!({"type": "folders"}));
-    Ok(json!({"id": o.id, "name": o.name, "path": o.path}))
 }
 
 /// The chat as the app reads it. `seq` is the number of the last event this state includes: the app applies the events
@@ -194,7 +189,7 @@ fn session(app: &App, id: &str) -> Result<Arc<Sess>, Bad> {
         return Ok(s);
     }
     let mut rec = app.chats.get(id).map_err(|e| Bad(StatusCode::NOT_FOUND, e))?;
-    rec.folder = folder_of(app, &rec.folder).unwrap_or(rec.folder);
+    rec.folder = projects::placed(&mut app.work.places(), rec.folder);
     Ok(register(app, id.to_string(), rec, false))
 }
 
@@ -212,11 +207,15 @@ struct New {
 }
 
 async fn create(State(app): S, Json(b): Json<New>) -> R {
-    let folder = folder_of(&app, &b.folder)?;
     let id = if b.ephemeral { format!("e_{}", &basalt_common::util::random_token()[..16]) } else { chats::new_id() };
     let named = !b.title.is_empty();
     let title = if named { b.title.clone() } else { chats::title_of(&b.turns) };
-    let s = register(&app, id, Record { title, folder, turns: b.turns, named, ..Record::default() }, b.ephemeral);
+    let s = {
+        // in one step, so a project that is being removed takes the chat with it or is opened anew
+        let _io = app.chat_io.lock().unwrap();
+        let folder = projects::open(&app, &b.folder)?;
+        register(&app, id, Record { title, folder, turns: b.turns, named, ..Record::default() }, b.ephemeral)
+    };
     if !b.ephemeral && !s.turns.snapshot().is_empty() {
         app.save(&s)?;
     }
@@ -242,7 +241,8 @@ struct Change {
 async fn change(State(app): S, Path(id): Path<String>, Json(b): Json<Change>) -> R {
     let s = session(&app, &id)?;
     if let Some(f) = &b.folder {
-        *s.folder.lock().unwrap() = folder_of(&app, f)?;
+        let _io = app.chat_io.lock().unwrap();
+        *s.folder.lock().unwrap() = projects::open(&app, f)?;
     }
     if let Some(t) = b.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
         *s.title.lock().unwrap() = t.clone();
@@ -256,14 +256,8 @@ async fn change(State(app): S, Path(id): Path<String>, Json(b): Json<Change>) ->
 }
 
 async fn remove(State(app): S, Path(id): Path<String>) -> R {
-    let _registration = app.replies.lock().unwrap();
-    let _guard = app.chat_io.lock().unwrap();
-    if let Some(s) = app.sessions.lock().unwrap().remove(&id) {
-        if let Some(c) = s.running.lock().unwrap().as_ref() {
-            c.stop();
-        }
-    }
-    app.chats.remove(&id).or_else(|e| if id.starts_with("e_") { Ok(()) } else { Err(e) })?;
+    // an unsaved chat that is no longer held is already gone
+    projects::remove_chat(&app, &id).or_else(|e| if id.starts_with("e_") { Ok(()) } else { Err(e) })?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -370,16 +364,11 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
     let settings = app.settings.get();
     // Salty answers with the server's model too, through the same endpoint as the chat, with his own prompt and tools
     let ep = b.endpoint.clone().ok_or_else(|| "no machine to ask: pair one first".to_string())?;
-    let folder = if b.agent == "work" { Some(folder_of(&app, &s.folder.lock().unwrap().clone())?) } else { None };
+    let saved = s.folder.lock().unwrap().clone();
+    let folder = if b.agent == "work" { projects::work_folder(&app, &saved)? } else { None };
     let agent: Option<Agent> = match (b.agent.as_str(), folder) {
         ("salty", _) => Some(agents::salty()),
-        ("work", Some(f)) if !f.is_null() => Some(agents::work(
-            &app.work.folder(f["id"].as_str().unwrap_or(""))?,
-            &app.name,
-            b.mode == "auto",
-            b.vision,
-            &settings,
-        )),
+        ("work", Some(f)) => Some(agents::work(&f, &app.name, b.mode == "auto", b.vision, &settings)),
         _ => None,
     };
     let model = Model {

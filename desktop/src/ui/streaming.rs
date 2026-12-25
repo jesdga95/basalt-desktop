@@ -120,7 +120,14 @@ impl Desktop {
         let sample =
             packet["event"] == "stream:message" && matches!(event["type"].as_str(), Some("state" | "hardware"));
         let shown = if sample { model_list::live_view(&self.s) } else { None };
+        // text of a chat that is not open shows nowhere: only what its row says can change
+        let chat = text(&event["chat"]).to_owned();
+        let unseen = self.s.page.shell() && packet["event"] == "agent:event" && event["type"] == "turns" && !patch;
+        let mark = self.s.chat_mark(&chat);
         self.s.receive(packet);
+        if unseen && self.s.outbox.is_empty() && mark == self.s.chat_mark(&chat) {
+            return;
+        }
         if shown.is_some() && self.s.outbox.is_empty() && shown == model_list::live_view(&self.s) {
             return;
         }

@@ -71,8 +71,7 @@ async fn add(State(app): S, Json(b): Json<AddBody>) -> R {
 }
 
 async fn remove(State(app): S, UrlPath(id): UrlPath<String>) -> R {
-    app.work.remove(&id)?;
-    Ok(Json(json!({"ok": true})))
+    Ok(Json(json!({"chats": crate::projects::remove(&app, &id)?})))
 }
 
 #[derive(Deserialize)]

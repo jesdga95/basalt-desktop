@@ -12,6 +12,9 @@ mod folders;
 mod loop_tests;
 mod model;
 mod paths;
+#[cfg(test)]
+mod project_tests;
+mod projects;
 mod runloop;
 mod salty;
 mod settings;

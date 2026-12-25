@@ -24,6 +24,8 @@ pub struct Turns {
     /// locked: what a snapshot read under the same lock has seen is exactly the events up to its number. The app
     /// drops an event it has already seen and reads the chat again when one is missing.
     seq: AtomicU64,
+    /// Whether a reply runs, as the last status event said.
+    live: AtomicBool,
 }
 
 /// How much of a step's result a task turn keeps for the screen: the full text stays with the subagent.
@@ -75,6 +77,16 @@ pub fn steps_of(v: &[Value]) -> Vec<Value> {
     out
 }
 
+/// Whether an edit or a command of the latest question (or of a subagent working on it) waits for the user.
+pub fn waiting(turns: &[Value]) -> bool {
+    let held = |t: &Value| t["pending"].is_object() && t["decided"].is_null();
+    turns
+        .iter()
+        .rev()
+        .take_while(|t| t["role"] != "user")
+        .any(|t| held(t) || t["steps"].as_array().is_some_and(|s| s.iter().any(|s| held(&s["res"]))))
+}
+
 impl Turns {
     pub fn new(initial: Vec<Value>, emit: Option<(broadcast::Sender<Value>, String)>) -> Arc<Self> {
         Arc::new(Turns {
@@ -84,6 +96,7 @@ impl Turns {
             emit,
             follow: None,
             seq: AtomicU64::new(0),
+            live: AtomicBool::new(false),
         })
     }
 
@@ -96,6 +109,7 @@ impl Turns {
             emit: None,
             follow: Some((parent.clone(), at)),
             seq: AtomicU64::new(0),
+            live: AtomicBool::new(false),
         })
     }
 
@@ -130,12 +144,13 @@ impl Turns {
 
     /// Change what a status event reports (`change`, under the same lock a snapshot takes) and send the event.
     pub fn status(&self, streaming: bool, stopped: bool, change: impl FnOnce()) {
-        let _v = self.v.lock().unwrap();
+        let v = self.v.lock().unwrap();
         change();
+        self.live.store(streaming, Ordering::SeqCst);
         let Some((tx, chat)) = &self.emit else { return };
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let _ =
-            tx.send(json!({"type": "status", "chat": chat, "seq": seq, "streaming": streaming, "stopped": stopped}));
+        let _ = tx.send(json!({"type": "status", "chat": chat, "seq": seq, "streaming": streaming, "stopped": stopped,
+                               "waiting": streaming && waiting(&v)}));
     }
 
     /// Add a turn; answers its index.
@@ -221,10 +236,11 @@ impl Turns {
         let Some(from) = self.dirty.lock().unwrap().take() else { return };
         let v = self.v.lock().unwrap();
         let from = from.min(v.len());
+        let live = self.live.load(Ordering::SeqCst);
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let _ = tx.send(
-            json!({"type": "turns", "chat": chat, "seq": seq, "from": from, "len": v.len(), "turns": &v[from..]}),
-        );
+        let _ = tx
+            .send(json!({"type": "turns", "chat": chat, "seq": seq, "from": from, "len": v.len(), "turns": &v[from..],
+                   "streaming": live, "waiting": live && waiting(&v)}));
     }
 }
 

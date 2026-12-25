@@ -13,6 +13,7 @@ pub mod engine;
 pub mod entry;
 pub mod fit;
 pub mod git_actions;
+pub mod groups;
 pub mod html;
 #[cfg(target_os = "linux")]
 pub mod launcher;

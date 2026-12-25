@@ -33,6 +33,7 @@ mod settings_view;
 mod share_view;
 mod shell;
 mod sidebar;
+mod start_view;
 mod steps;
 mod streaming;
 mod transcript;
@@ -437,6 +438,8 @@ impl Desktop {
                     Some(
                         "delete-chat"
                             | "chat-options"
+                            | "remove-project"
+                            | "project-options"
                             | "switch"
                             | "engine-confirm"
                             | "bench-confirm"
@@ -559,7 +562,7 @@ impl Desktop {
             && !m.shift
             && !m.alt
             && self.s.page.shell()
-            && matches!(self.s.modal.as_deref(), None | Some("chat-options"));
+            && matches!(self.s.modal.as_deref(), None | Some("chat-options" | "project-options"));
         match e.keystroke.key.as_str() {
             "q" if e.keystroke.modifiers.platform => cx.quit(),
             "k" if shortcut => {
@@ -590,6 +593,7 @@ impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         #[cfg(any(test, debug_assertions))]
         let started = Instant::now();
+        tally("draws", 1);
         #[cfg(target_os = "macos")]
         self.reconcile_preview();
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {

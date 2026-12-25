@@ -220,16 +220,49 @@ pub(super) fn save_indicator(color: u32) -> impl IntoElement {
     })
 }
 
+// A hexagon that moves by itself steps at TICK instead of every display frame: that is smooth at this size, and a
+// window with no other motion draws 20 times a second, not at the display's rate.
+const TICK: std::time::Duration = std::time::Duration::from_millis(50);
+const PULSE_PERIOD: f32 = 1.6;
+static EPOCH: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+#[derive(Default)]
+struct Ticking(bool);
+impl Global for Ticking {}
+
+fn pulse_opacity(elapsed: f32) -> f32 {
+    0.675 - 0.325 * (std::f32::consts::TAU * (elapsed / PULSE_PERIOD).fract()).cos()
+}
+/// Draws the window again after a tick, once for every hexagon on screen that asks.
+fn tick() -> impl IntoElement {
+    let schedule = |window: &Window, cx: &mut App| {
+        if std::mem::replace(&mut cx.default_global::<Ticking>().0, true) {
+            return;
+        }
+        let window = window.window_handle();
+        let timer = cx.background_executor().timer(TICK);
+        cx.spawn(async move |cx| {
+            timer.await;
+            cx.update(|cx| {
+                cx.default_global::<Ticking>().0 = false;
+                let _ = window.update(cx, |_, window, _| window.refresh());
+            })
+        })
+        .detach();
+    };
+    canvas(move |_, window, cx| schedule(window, cx), |_, _, _, _| {}).absolute().size_0()
+}
+/// The loader at the size of a status mark: something runs here.
+pub(super) fn running_hexagon() -> AnyElement {
+    if reduce_motion() {
+        return small_spinner(0.).into_any_element();
+    }
+    div().flex_none().child(small_spinner(EPOCH.elapsed().as_secs_f32())).child(tick()).into_any_element()
+}
+
 pub(super) fn pulsing_hexagon(color: u32, width: f32, height: f32) -> AnyElement {
     let dot = filled_hexagon(color, width, height);
     if reduce_motion() {
         return dot.into_any_element();
     }
-    div()
-        .flex_none()
-        .child(dot)
-        .with_animation("starting", Animation::new(std::time::Duration::from_millis(1600)).repeat(), |d, phase| {
-            d.opacity(0.675 - 0.325 * (std::f32::consts::TAU * phase).cos())
-        })
-        .into_any_element()
+    div().flex_none().opacity(pulse_opacity(EPOCH.elapsed().as_secs_f32())).child(dot).child(tick()).into_any_element()
 }

@@ -1,15 +1,60 @@
 use super::{shell::*, *};
 use Page::*;
-use chrono::Local;
+use basalt_desktop::groups::{Mark, Row};
 
 const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x74777e;
 const ICON: u32 = 0x5f6268;
 const SELECTED: u32 = 0x1e1f23;
 const SIDEBAR_INSET: f32 = 10.;
-const CHAT_HEIGHT: f32 = 39.25;
+/// A row of the list with the gap above it.
+const ROW_HEIGHT: f32 = 38.;
 const DOTS: f32 = 28.;
-const DOTS_TOP: f32 = (CHAT_HEIGHT - DOTS) * 0.5;
+const DOTS_TOP: f32 = (ROW_HEIGHT - 2. - DOTS) * 0.5;
+
+type Press = Box<dyn Fn(&mut State)>;
+/// What a row of the list does and says, besides its face.
+struct Item {
+    id: String,
+    tip: String,
+    active: bool,
+    menu: Option<Div>,
+    mark: Option<Mark>,
+    press: Press,
+    options: Option<Press>,
+}
+/// Projects stand apart: a little below a folded one, more below the last chat of an open one.
+fn room_below(row: &Row) -> f32 {
+    match row {
+        Row::Project { open: false, .. } => 2.,
+        Row::Chat { last: true, .. } | Row::More { .. } | Row::Less { .. } => 10.,
+        _ => 0.,
+    }
+}
+fn more_row(cx: &Cx, group: usize, title: String, keyboard: bool) -> Stateful<Div> {
+    let face = row()
+        .mt(px(2.))
+        .h(px(ROW_HEIGHT - 2.))
+        .flex_none()
+        .pl(px(39.))
+        .rounded(px(8.))
+        .text_size(px(15.))
+        .line_height(px(23.25))
+        .text_color(rgb(DIM))
+        .hover(|d| d.bg(rgb(CARD)).text_color(rgb(INK)))
+        .child(title);
+    tab_stop(action(cx, ("more-chats", group), face, move |s| s.toggle_whole(group)), keyboard)
+}
+/// A line of a small menu, up to its text.
+pub(super) fn menu_row(symbol: &'static str) -> Div {
+    row()
+        .px(px(10.))
+        .py(px(8.))
+        .gap(px(10.))
+        .rounded(px(7.))
+        .hover(|d| d.bg(rgb(HOVER)))
+        .child(icon(symbol).size(px(16.)).text_color(rgb(DIM)))
+}
 
 pub(super) fn sidebar_width(s: &State, window: &Window) -> Pixels {
     px(if compact_panel(s, window) { 220. } else { 260. })
@@ -151,54 +196,41 @@ impl Desktop {
                     tab_stop(action(cx, title, nav_item(symbol, title, s.page == page), move |s| s.go(page)), keyboard)
                 },
             ));
-        let now = Local::now();
-        let today = now
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_local_timezone(Local)
-            .earliest()
-            .unwrap_or(now)
-            .timestamp_millis();
-        let mut groups = [vec![], vec![], vec![]];
-        for (i, c) in list(&s.chats).iter().enumerate() {
-            let t = c["updated"].as_i64().unwrap_or_default();
-            groups[if t >= today {
-                0
-            } else if t >= today - 86_400_000 {
-                1
-            } else {
-                2
-            }]
-            .push(i);
-        }
-        // a title, or a chat by its place in the list
-        let mut rows = vec![];
-        for (name, chats) in ["Today", "Yesterday", "Earlier"].into_iter().zip(groups) {
-            if !chats.is_empty() {
-                rows.push(Err(name));
-                rows.extend(chats.into_iter().map(Ok));
-            }
-        }
+        let projects = row()
+            .flex_none()
+            .h(px(34.))
+            .pl(px(12.))
+            .pr(px(4.))
+            .child(label("Projects", 13., DIM).line_height(px(20.15)).flex_1().measure("projects", cx))
+            .child(
+                tab_stop(
+                    action(cx, "add-project", icon_control("fplus", 28., 28., 17., HOVER), |s| s.picker("project")),
+                    keyboard,
+                )
+                .debug_selector(|| "add-project".into())
+                .tooltip(|_, cx| cx.new(|_| Tip("Add a folder".into())).into()),
+            );
+        let rows = s.sidebar_rows();
+        let marks = s.project_marks();
         let width = f32::from(sidebar_width(s, window)) - 2. * SIDEBAR_INSET;
-        let keys = rows.iter().map(|row| u64::from(row.is_ok())).collect::<Vec<_>>();
-        let build = cx.processor(move |ui: &mut Desktop, i: usize, _, cx| match rows[i] {
-            Ok(at) => match list(&ui.s.chats).get(at) {
-                Some(chat) => ui.history_row(chat, cx).into_any_element(),
-                None => Empty.into_any_element(),
-            },
-            Err(name) => label(name, 13., DIM)
-                .line_height(px(20.15))
-                .px(px(12.))
-                .pt(px(10.))
-                .pb(px(4.))
-                .flex_none()
-                .measure(format!("group-{name}"), cx)
-                .into_any_element(),
+        // rows of one height share a key: folding a project moves the others and measures none of them again
+        let keys = rows.iter().map(|row| (ROW_HEIGHT + room_below(row)) as u64).collect::<Vec<_>>();
+        let build = cx.processor(move |ui: &mut Desktop, i: usize, _, cx| {
+            let row = &rows[i];
+            let body = match *row {
+                Row::Project { group, open } => ui.project_row(group, open, marks.get(group).copied(), cx),
+                Row::Chat { at, .. } => ui.history_row(at, cx),
+                Row::More { group, count } => {
+                    more_row(cx, group, format!("Show {count} more"), ui.sidebar_keys.keyboard)
+                }
+                Row::Less { group } => more_row(cx, group, "Show less".into(), ui.sidebar_keys.keyboard),
+            };
+            div().mb(px(room_below(row))).child(body).into_any_element()
         });
-        // the Tab key goes through every chat
+        // the Tab key goes through every row
         let history = scroll("history")
             .measure("chat-list", cx)
+            .mb(px(8.))
             .child(rows::measured(&self.sidebar_keys.heights, width, keys.into_iter(), build).all(keyboard));
         col()
             .measure("sidebar", cx)
@@ -210,6 +242,7 @@ impl Desktop {
             .pb(px(12.))
             .child(header)
             .child(nav)
+            .child(projects)
             .child(history)
             .when_some(self.manager_update_row(window, cx), Div::child)
             .when(s.update_ready(), |d| {
@@ -246,44 +279,60 @@ impl Desktop {
             _ => None,
         }
     }
-    fn history_row(&self, chat: &V, cx: &Cx) -> Stateful<Div> {
-        let s = &self.s;
-        let id = text(&chat["id"]).to_owned();
-        let title = text(&chat["title"]).to_owned();
-        let active = s.page == Chat && s.chat.id == id;
-        let open = s.modal.as_deref() == Some("chat-options") && s.data("selected-chat")["id"] == id;
+    /// A row of the list: its face, then at the end what it has to say, or its menu while it is the open chat, under
+    /// the pointer, or in use.
+    fn list_row(&self, item: Item, face: Div, cx: &Cx) -> Stateful<Div> {
+        let Item { id, tip, active, menu, mark, press, options } = item;
+        let open = menu.is_some();
         let hovered = self.sidebar_keys.hovered.as_ref() == Some(&id);
         let key = self.sidebar_keys.keyboard;
-        let text_button = row()
+        let full = open || hovered || active || mark.is_some();
+        let face = face
             .size_full()
             .rounded(px(8.))
-            .pl(px(12.))
-            .pr(px(if open || hovered { 36. } else { 12. }))
+            .pr(px(if full && options.is_some() { 36. } else { 12. }))
             .when(active, |d| d.bg(rgb(SELECTED)))
-            .when(!active, |d| d.group_hover("recent", |d| d.bg(rgb(CARD))))
-            .child(ellipsized(title.clone(), "Geist", 15., if active || hovered { INK } else { SOFT }));
-        let chat_id = id.clone();
-        let button = tab_stop(
-            action(cx, SharedString::from(format!("chat-{id}")), text_button, move |s| s.open_chat(chat_id.clone())),
-            key,
-        )
-        .tooltip(move |_, cx| cx.new(|_| Tip(title.clone().into())).into());
-        let dots = icon_control("dots", DOTS, DOTS, 16., HOVER)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .absolute()
-            .right(px(4.))
-            .top(px(DOTS_TOP))
-            .rounded(px(7.))
-            .when(open || hovered, |d| d.measure(format!("options-{id}"), cx))
-            .when(!open, |d| d.opacity(0.).group_hover("recent", |d| d.opacity(1.)));
-        let target = id.clone();
-        let more = overlays::menu_trigger(cx, format!("more-{id}"), dots, open, move |s| s.open_chat_menu(&target))
-            .tab_index(0)
-            .when(key, |d| d.focus(|d| focus_ring(d.opacity(1.))));
+            .when(!active, |d| d.group_hover("recent", |d| d.bg(rgb(CARD))));
+        let name = id.clone();
+        let button = tab_stop(action(cx, SharedString::from(id.clone()), face, press), key)
+            .debug_selector(move || name)
+            .when(!tip.is_empty(), |d| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into()));
+        let slot = || row().absolute().right(px(4.)).top(px(DOTS_TOP)).size(px(DOTS)).justify_center();
+        let more = options.map(|options| {
+            let ink = if open { INK } else { ICON };
+            let dots = row()
+                .size(px(DOTS))
+                .justify_center()
+                .group("sidebar-icon")
+                .hover(|d| d.bg(rgb(HOVER)))
+                .child(
+                    icon("dots")
+                        .size(px(16.))
+                        .text_color(rgb(ink))
+                        .group_hover("sidebar-icon", |d| d.text_color(rgb(INK))),
+                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .absolute()
+                .right(px(4.))
+                .top(px(DOTS_TOP))
+                .rounded(px(7.))
+                .when(open, |d| d.bg(rgb(HOVER)))
+                .when(open || hovered, |d| d.measure(format!("options-{id}"), cx))
+                .when(!open && !active, |d| d.opacity(0.).group_hover("recent", |d| d.opacity(1.)));
+            overlays::menu_trigger(cx, format!("more-{id}"), dots, open, options)
+                .tab_index(0)
+                .when(key, |d| d.focus(|d| focus_ring(d.opacity(1.))))
+        });
+        let mark = mark.filter(|_| !active && !open && !hovered).map(|mark| {
+            slot().measure(format!("mark-{id}"), cx).child(match mark {
+                Mark::Waiting => steps::pulsing_hexagon(WARN, 10., 11.),
+                Mark::Running => steps::running_hexagon(),
+            })
+        });
         div()
             .relative()
             .mt(px(2.))
-            .h(px(CHAT_HEIGHT))
+            .h(px(ROW_HEIGHT - 2.))
             .flex_none()
             .group("recent")
             .id(SharedString::from(format!("recent-{id}")))
@@ -297,36 +346,134 @@ impl Desktop {
                 cx.notify()
             }))
             .child(button)
-            .child(more)
-            .when(open, |d| {
+            .children(mark)
+            .children(more)
+            .when_some(menu, |d, items| {
                 d.child(
                     div().absolute().top(px(DOTS_TOP + DOTS + 4.)).right(px(4.)).child(deferred(
                         anchored()
                             .anchor(Anchor::TopRight)
                             .snap_to_window_with_margin(Edges { bottom: px(11.6), ..Default::default() })
-                            .child(self.history_menu(cx)),
+                            .child(items),
                     )),
                 )
             })
     }
-    fn history_menu(&self, cx: &Cx) -> Div {
-        let items = col().gap(px(1.)).children(
-            [("rename-chat", "edit", "Rename"), ("delete-chat", "trash", "Delete")].into_iter().enumerate().map(
-                |(i, (id, symbol, title))| {
-                    let body = row()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .gap(px(10.))
-                        .rounded(px(7.))
-                        .hover(|d| d.bg(rgb(HOVER)))
-                        .when(self.sidebar_keys.keyboard && self.sidebar_keys.index == i, |d| d.shadow(focus_shadow()))
-                        .child(icon(symbol).size(px(16.)).text_color(rgb(DIM)))
-                        .child(label(title, 14., INK).line_height(px(21.7)));
-                    action(cx, id, body, move |s| s.chat_action(i == 1))
-                },
-            ),
-        );
+    fn history_row(&self, at: usize, cx: &Cx) -> Stateful<Div> {
+        let s = &self.s;
+        let chat = &s.chats[at];
+        let id = text(&chat["id"]).to_owned();
+        let title = text(&chat["title"]).to_owned();
+        let active = s.page == Chat && s.chat.id == id;
+        let open = s.modal.as_deref() == Some("chat-options") && s.data("selected-chat")["id"] == id;
+        let row_id = format!("chat-{id}");
+        let ink = if active || self.sidebar_keys.hovered.as_ref() == Some(&row_id) { INK } else { SOFT };
+        let face = row().pl(px(39.)).child(ellipsized(title.clone(), "Geist", 15., ink));
+        let target = id.clone();
+        let item = Item {
+            tip: title,
+            active,
+            menu: open.then(|| {
+                self.row_menu(
+                    [("rename-chat", "edit", "Rename"), ("delete-chat", "trash", "Delete")],
+                    State::chat_action,
+                    cx,
+                )
+            }),
+            mark: s.chat_mark(&id),
+            press: Box::new(move |s| s.open_chat(id.clone())),
+            options: Some(Box::new(move |s| s.open_chat_menu(&target))),
+            id: row_id,
+        };
+        self.list_row(item, face, cx)
+    }
+    fn project_row(&self, group: usize, open: bool, mark: Option<Option<Mark>>, cx: &Cx) -> Stateful<Div> {
+        let s = &self.s;
+        let g = &s.groups()[group];
+        let id = text(&g.folder["id"]).to_owned();
+        // chats saved without a folder are kept together, and leave one by one
+        let loose = g.folder.is_null();
+        let name = if loose { "No folder" } else { text(&g.folder["name"]) }.to_owned();
+        let face = row()
+            .gap(px(10.))
+            .pl(px(12.))
+            .child(icon(if open { "folder-open" } else { "folder" }).text_color(rgb(ICON)))
+            .map(|d| {
+                if g.parent.is_empty() {
+                    return d.child(ellipsized(name, "Geist", 15., INK));
+                }
+                d.child(label(name, 15., INK).line_height(px(23.25)).min_w_0().truncate()).child(
+                    label(g.parent.clone(), 15., DIM)
+                        .line_height(px(23.25))
+                        .flex_none()
+                        .max_w(relative(0.45))
+                        .truncate(),
+                )
+            });
+        let menu = s.modal.as_deref() == Some("project-options") && s.groups.selected == id && !loose;
+        let target = id.clone();
+        let item = Item {
+            id: format!("project-{id}"),
+            tip: start_view::project_path(text(&g.folder["path"])),
+            active: false,
+            menu: menu.then(|| {
+                self.row_menu(
+                    [("new-chat-here", "plusc", "New chat here"), ("remove-project", "trash", "Remove")],
+                    State::project_action,
+                    cx,
+                )
+            }),
+            // an open project shows its chats, and they say it themselves
+            mark: mark.flatten().filter(|_| !open),
+            press: Box::new(move |s| s.toggle_fold(group)),
+            options: (!loose).then(|| Box::new(move |s: &mut State| s.open_project_menu(&target)) as Press),
+        };
+        self.list_row(item, face, cx)
+    }
+    /// The menu of a row: two choices, the second one told by `true`.
+    fn row_menu(
+        &self,
+        choices: [(&'static str, &'static str, &'static str); 2],
+        pick: fn(&mut State, bool),
+        cx: &Cx,
+    ) -> Div {
+        let items = col().gap(px(1.)).children(choices.into_iter().enumerate().map(|(i, (id, symbol, title))| {
+            let body = menu_row(symbol)
+                .when(self.sidebar_keys.keyboard && self.sidebar_keys.index == i, |d| d.shadow(focus_shadow()))
+                .child(label(title, 14., INK).line_height(px(21.7)));
+            action(cx, id, body, move |s| pick(s, i == 1)).debug_selector(move || id.into())
+        }));
         overlays::popover(items, cx).w(px(200.)).measure("chat-menu", cx)
+    }
+    pub(super) fn remove_project_dialog(&self, cx: &Cx) -> Div {
+        let s = &self.s;
+        let Some(g) = s.selected_project() else { return div() };
+        let (chats, running) = s.project_chats(g);
+        let its = match chats {
+            0 => String::new(),
+            1 => "1 chat and ".into(),
+            n => format!("{n} chats and "),
+        };
+        let end = match running {
+            0 => String::new(),
+            1 => " One chat is still running and will stop.".into(),
+            n => format!(" {n} chats are still running and will stop."),
+        };
+        let body = dialog_body()
+            .child(dialog_heading(format!("Remove {}?", text(&g.folder["name"]))).measure("dialog-heading", cx))
+            .child(dialog_summary(format!(
+                "Its {its}allowed commands are deleted from Basalt. The files in the folder stay.{end}"
+            )));
+        let actions = dialog_actions()
+            .child(self.dialog_action(cx, "chat-cancel", dialog_cancel(), false, |s| s.modal = None))
+            .child(self.dialog_action(
+                cx,
+                "chat-confirm",
+                dialog_danger("Remove"),
+                true,
+                State::confirm_remove_project,
+            ));
+        action_dialog(dialog_card().measure("chat-dialog", cx), body, actions, cx)
     }
     pub(super) fn history_dialog(&self, mode: &str, cx: &Cx) -> Div {
         let deleting = mode == "delete-chat";
@@ -539,11 +686,13 @@ impl Desktop {
         keys.server_open = self.s.menu;
         if self.s.modal != self.focused_modal {
             match self.s.modal.as_deref() {
-                Some("chat-options") => {
+                Some("chat-options" | "project-options") => {
                     keys.index = 0;
                     self.focus.focus(w, cx);
                 }
-                Some("delete-chat" | "bench-confirm" | "bench-failed" | "switch") => keys.confirm.focus(w, cx),
+                Some("delete-chat" | "remove-project" | "bench-confirm" | "bench-failed" | "switch") => {
+                    keys.confirm.focus(w, cx)
+                }
                 Some("bench-running" | "engine-confirm") => keys.cancel.focus(w, cx),
                 _ => (),
             }
@@ -619,12 +768,14 @@ impl Desktop {
             }
             return true;
         }
-        if matches!(modal, Some("rename-chat" | "delete-chat")) {
+        if matches!(modal, Some("rename-chat" | "delete-chat" | "remove-project")) {
             match key {
                 "tab" => self.dialog_tab(shift, w, cx),
                 "enter" | "space" => {
                     if k.cancel.is_focused(w) {
                         s.modal = None
+                    } else if modal == Some("remove-project") {
+                        s.confirm_remove_project()
                     } else {
                         s.confirm_chat_action()
                     }
@@ -633,13 +784,14 @@ impl Desktop {
             }
             return true;
         }
-        if modal == Some("chat-options") {
+        if matches!(modal, Some("chat-options" | "project-options")) {
             match key {
                 "tab" => {
                     k.index = if k.keyboard { 1 - k.index } else { usize::from(shift) };
                     k.keyboard = true;
                 }
-                "enter" | "space" if k.keyboard => s.chat_action(k.index == 1),
+                "enter" | "space" if k.keyboard && modal == Some("chat-options") => s.chat_action(k.index == 1),
+                "enter" | "space" if k.keyboard => s.project_action(k.index == 1),
                 _ => return false,
             }
             return true;

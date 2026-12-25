@@ -86,11 +86,17 @@ fn chat(ui: &mut Desktop) {
         json!({"engine":{"model":"qwen4","max_context":262144},"models":[{"id":"qwen4","status":{"value":"loaded"}}]});
     s.chat.id = "long".into();
     s.chat.title = "The scheduler".into();
-    s.chat.folder = json!({"id":"work","name":"basalt","path":"/work/basalt"});
+    s.chat.folder = json!({"id":"f7","name":"project-7","path":"/work/project-7"});
     s.chat.turns = conversation();
-    s.chats = (0..200)
-        .map(|n| json!({"id":format!("c{n}"),"title":format!("Chat {n} about the engine"),"updated":n}))
-        .collect();
+    let folder =
+        |n: usize| json!({"id":format!("f{n}"),"name":format!("project-{n}"),"path":format!("/work/project-{n}")});
+    s.set_folders((0..50).map(folder).collect());
+    s.set_chats(
+        (0..2000)
+            .map(|n| json!({"id":format!("c{n}"),"title":format!("Chat {n} about the engine"),"folder":folder(n % 50),"seq":1,
+                "streaming":n % 400 == 0,"waiting":n % 800 == 0}))
+            .collect(),
+    );
 }
 
 fn models(ui: &mut Desktop) {
@@ -307,6 +313,28 @@ fn conversation_while_a_reply_streams(cx: &mut TestAppContext) {
             true
         },
     );
+}
+
+#[gpui::test]
+fn sidebar_with_many_projects_while_replies_stream(cx: &mut TestAppContext) {
+    let limits = || Limits { median_ms: 400., counts: &[("rows", 90), ("draws", 2), ("blocks", 40)] };
+    let mut text = answer(0);
+    let mut list = bench(cx, "sidebar, streaming", Page::Chat, (120., 500.), |ui| {
+        chat(ui);
+        ui.s.chat.streaming = true;
+    });
+    list.run(4000., limits(), |n, ui| {
+        stream(n, ui, &mut text);
+        true
+    });
+    // all chats of a project of its own length
+    let mut list = bench(cx, "sidebar, 2000 chats shown", Page::Chat, (120., 500.), |ui| {
+        chat(ui);
+        for group in 0..50 {
+            ui.s.toggle_whole(group);
+        }
+    });
+    list.run(30000., limits(), |_, _| false);
 }
 
 #[gpui::test]

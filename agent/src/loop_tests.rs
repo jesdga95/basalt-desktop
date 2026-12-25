@@ -19,7 +19,7 @@ use crate::turns::Turns;
 pub(crate) type Script = Arc<Mutex<(Vec<String>, Vec<Value>)>>;
 
 /// A model that answers each request with the next scripted body (raw SSE text) and records the requests.
-async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
+pub(crate) async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
     let script: Script = Arc::new(Mutex::new((replies.into_iter().rev().map(String::from).collect(), vec![])));
     async fn chat(State(s): State<Script>, Json(b): Json<Value>) -> axum::response::Response {
         let mut g = s.lock().unwrap();
@@ -1083,7 +1083,7 @@ fn an_old_image_result_is_shortened_to_its_line_and_its_picture_is_not_sent_agai
         ],
         None,
     );
-    let f = crate::work::Folder { id: "f".into(), path: ".".into(), name: "x".into(), allow: vec![], used: 0 };
+    let f = crate::work::Folder { id: "f".into(), path: ".".into(), name: "x".into(), allow: vec![] };
     let a = agents::work(&f, "box", false, true, &Settings::default());
     let before = turns.read(|t| messages(t, Some(&a)));
     assert_eq!(before.iter().filter(|m| m["role"] == "user" && m["content"].is_array()).count(), 1);

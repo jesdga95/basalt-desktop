@@ -45,16 +45,21 @@ impl State {
             self.fields.insert("mode", "auto".into());
         }
         self.side_off = v["side_off"] == true;
+        self.load_folds(&v["folded"]);
         self.composer.file = Some(file);
         self.composer.choices = v;
     }
     pub fn toggle_sidebar(&mut self) {
         self.side_off = !self.side_off;
         self.menu = false;
-        if self.modal.as_deref() == Some("chat-options") {
+        if matches!(self.modal.as_deref(), Some("chat-options" | "project-options")) {
             self.modal = None;
         }
-        self.composer.choices["side_off"] = json!(self.side_off);
+        self.store_choice("side_off", json!(self.side_off));
+    }
+    /// Remember how the window is set up.
+    pub(crate) fn store_choice(&mut self, key: &str, value: V) {
+        self.composer.choices[key] = value;
         if let Err(e) = self.composer.store() {
             self.error = e.to_string();
         }

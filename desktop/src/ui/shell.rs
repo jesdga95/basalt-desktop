@@ -218,7 +218,8 @@ impl Desktop {
                 .take(60)
                 .collect()
         };
-        let folder = if s.page == Chat { text(&s.chat.folder["name"]) } else { "" };
+        // a chat that has not begun says its project in the composer
+        let folder = if title.is_empty() { "" } else { text(&s.chat.folder["name"]) };
         let heading = row()
             .flex_1()
             .min_w_0()
@@ -290,14 +291,25 @@ impl Desktop {
         if let Some(mode) = s.modal.as_deref() {
             if matches!(
                 mode,
-                "mode" | "think" | "plus" | "branches" | "git-menu" | "chat-options" | "engine-model-menu"
+                "mode"
+                    | "think"
+                    | "plus"
+                    | "branches"
+                    | "git-menu"
+                    | "chat-options"
+                    | "project-options"
+                    | "project-menu"
+                    | "engine-model-menu"
             ) {
                 return root;
             }
             if matches!(mode, "rename-chat" | "delete-chat") {
                 return root.child(self.history_dialog(mode, cx));
             }
-            if matches!(mode, "server-folder" | "server-pack" | "folder" | "attach") {
+            if mode == "remove-project" {
+                return root.child(self.remove_project_dialog(cx));
+            }
+            if matches!(mode, "server-folder" | "server-pack" | "folder" | "project" | "attach") {
                 return root.child(self.picker_view(mode, window, cx));
             }
             if mode == "file-zoom" {

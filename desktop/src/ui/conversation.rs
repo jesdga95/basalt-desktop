@@ -20,44 +20,6 @@ fn message_action(name: &'static str) -> Div {
                 .group_hover("message-action", |d| d.text_color(rgb(0xe9eaec))),
         )
 }
-fn project_path(path: &str) -> String {
-    shorten_home(path, dirs::home_dir().as_deref().and_then(|h| h.to_str()))
-}
-/// A path under this user's own home folder written with `~`; any other path, such as `/Users/Shared/work` on a Mac
-/// where home is `/Users/geoff`, is shown in full.
-fn shorten_home(path: &str, home: Option<&str>) -> String {
-    let Some(home) = home.map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| !h.is_empty()) else {
-        return path.into();
-    };
-    match path.strip_prefix(home) {
-        Some("") => "~".into(),
-        Some(rest) if rest.starts_with(['/', '\\']) => format!("~{rest}"),
-        _ => path.into(),
-    }
-}
-fn folder_row(symbol: &'static str, title: &str, selected: bool) -> Div {
-    let other = symbol == "plus";
-    row()
-        .relative()
-        .gap(px(12.))
-        .px(px(16.))
-        .h(px(49.25))
-        .flex_none()
-        .rounded(px(10.))
-        .bg(rgb(if selected { 0x1e1f23 } else { CARD }))
-        .hover(|d| d.bg(rgb(0x1e1f23)))
-        .when(selected, |d| {
-            d.child(div().absolute().inset_0().border_1().border_color(rgba(0xff7a3d73)).rounded(px(10.)))
-        })
-        .child(icon(symbol).size(px(16.)).text_color(rgb(0x5f6268)))
-        .child(
-            label(title.to_owned(), 15., if other { SOFT } else { 0xe9eaec })
-                .line_height(px(23.25))
-                .when(!other, |d| d.font_family("BasaltMedium").max_w(relative(0.5)))
-                .flex_none()
-                .truncate(),
-        )
-}
 fn composer_submit(cx: &Cx, salty: bool, ready: bool, streaming: bool) -> AnyElement {
     let id = if salty { "salty-submit" } else { "send" };
     let (symbol, ink, fill) = if streaming {
@@ -131,64 +93,13 @@ fn composer_trigger(symbol: &'static str, title: &str) -> Div {
             d.child(
                 label(title.to_owned(), 13., ink)
                     .line_height(px(20.15))
-                    .whitespace_nowrap()
+                    .max_w(px(140.))
+                    .truncate()
                     .group_hover("compose-trigger", |d| d.text_color(rgb(0xe9eaec))),
             )
         })
 }
 impl Desktop {
-    fn recent_folders(&self, cx: &Cx) -> Div {
-        let s = &self.s;
-        let mut entries = list(&s.folders).iter().take(5).collect::<Vec<_>>();
-        if s.chat.folder.is_object() && !entries.iter().any(|f| f["path"] == s.chat.folder["path"]) {
-            entries.insert(0, &s.chat.folder);
-        }
-        col()
-            .gap(px(6.))
-            .children(entries.into_iter().enumerate().map(|(i, f)| {
-                let path = text(&f["path"]).to_owned();
-                let body = folder_row("folder", text(&f["name"]), s.chat.folder["path"] == path)
-                    .when(i == 0, |d| d.measure("pick-first", cx))
-                    .child(
-                        label(project_path(&path), 13., 0x74777e)
-                            .flex_1()
-                            .text_right()
-                            .min_w_0()
-                            .font_family("Geist Mono")
-                            .truncate(),
-                    );
-                action(cx, ("folder", i), body, move |s| s.folder(path.clone()))
-            }))
-            .child(action(cx, "pick-other", folder_row("plus", "Choose another folder", false), |s| s.picker("folder")))
-    }
-    fn empty_chat(&self, cx: &Cx) -> Div {
-        let s = &self.s;
-        let name = (!s.chat_model().is_empty()).then(|| engine_view::display_name(s, s.chat_model(), ""));
-        let who = name.as_deref().unwrap_or("the model");
-        let start = s.configured() && s.server["state"] != "running" && s.server["state"] != "starting";
-        col()
-            .max_w(px(520.)).flex_none()
-            .child(label("What are we working on?",30.,0xe9eaec).measure("pick-title",cx).line_height(px(33.)).font_family("BasaltDisplay").text_center())
-            .child(label(format!("Pick the folder {who} works in. It reads and edits files only there."), 15., SOFT).line_height(px(23.25)).measure("pick-sub",cx).text_center().mt(px(10.)).mb(px(28.)))
-            .child(self.recent_folders(cx))
-            .when(s.chat_model().is_empty(), |d| {
-                d.child(label(
-                    if start {
-                        "The engine is not running. Start it here. You can type your first message while the model loads."
-                    } else if s.model_coming() {
-                        "The model is loading. Your first message goes as soon as it is ready."
-                    } else {
-                        "Pick a model in Models."
-                    },
-                    14.,
-                    MUTED,
-                ).text_center().mt(px(22.)).mb(px(12.)))
-                .when(start, |d| d.child(row().justify_center().child(primary_button(cx, "Start the engine", State::start_engine))))
-                .when(!start && !s.model_coming(), |d| {
-                    d.child(row().justify_center().child(primary_button(cx, "Open Models", |s| s.go(Page::Models))))
-                })
-            })
-    }
     pub fn turn(&self, salty: bool, i: usize, end: usize, width: f32, cx: &Cx) -> Div {
         let c = self.s.conv(salty);
         let t = &c.turns[i];
@@ -392,7 +303,9 @@ impl Desktop {
         if empty {
             messages = messages
                 .when(salty, |d| d.justify_center().child(self.salty_greeting(cx)))
-                .when(!salty, |d| d.pt(px(height * 0.14 + 12.)).child(self.empty_chat(cx)));
+                .when(!salty && c.folder.is_null(), |d| d.pt(px(height * 0.14 + 12.)))
+                .when(!salty && !c.folder.is_null(), |d| d.justify_center())
+                .when(!salty, |d| d.child(self.empty_chat(cx)));
         } else {
             let column = (width - 2. * inset).clamp(1., 704.);
             messages = messages.child(
@@ -452,10 +365,20 @@ impl Desktop {
                     && (!s.chat_model().is_empty() || s.model_coming())
                     && (!s.field(key).trim().is_empty() || !c.files.is_empty());
                 let auto = s.field("mode") == "auto";
+                // beside a panel in a small window the controls take a second line
                 let controls = row()
                     .gap(px(2.))
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
                     .child(self.composer_menu("plus", composer_trigger("plus", ""), cx))
+                    .when(empty && !c.streaming && !c.folder.is_null(), |d| {
+                        d.child(self.composer_menu(
+                            "project-menu",
+                            composer_trigger("folder", text(&c.folder["name"])),
+                            cx,
+                        ))
+                    })
                     .child(self.composer_menu(
                         "mode",
                         composer_trigger(
@@ -524,7 +447,6 @@ impl Desktop {
                                 .mt(px(4.))
                                 .gap(px(8.))
                                 .child(controls)
-                                .child(div().flex_1())
                                 .when_some(read.usage, |d, usage| d.child(context_ring(usage, false)))
                                 .child(composer_submit(cx, false, ready, c.streaming)),
                         ),
@@ -654,6 +576,9 @@ impl Desktop {
                     plus_row(cx, "agent-settings", icon("sliders"), text("agent-settings", "Agent settings")),
                     State::agent_settings,
                 ));
+        }
+        if mode == "project-menu" {
+            return self.projects_menu(cx);
         }
         if mode == "think" {
             let basalt_desktop::composer::Thinking::Efforts { efforts, selected, default } = s.thinking() else {
@@ -964,18 +889,5 @@ mod effort_tests {
             assert_eq!(title, name);
             assert!(!hint.is_empty() && descriptions.insert(hint));
         }
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::shorten_home;
-    #[test]
-    fn only_the_users_own_home_becomes_a_tilde() {
-        assert_eq!(shorten_home("/Users/geoff/work/app", Some("/Users/geoff")), "~/work/app");
-        assert_eq!(shorten_home("/Users/geoff", Some("/Users/geoff/")), "~");
-        assert_eq!(shorten_home("/Users/Shared/duckwerks", Some("/Users/geoff")), "/Users/Shared/duckwerks");
-        assert_eq!(shorten_home("/Users/geoffrey/x", Some("/Users/geoff")), "/Users/geoffrey/x");
-        assert_eq!(shorten_home("C:\\Users\\jo\\code", Some("C:\\Users\\jo")), "~\\code");
-        assert_eq!(shorten_home("/srv/app", None), "/srv/app");
     }
 }

@@ -218,7 +218,8 @@ impl State {
             }
             return;
         }
-        if !matches!(self.modal.as_deref(), Some("server-folder" | "folder")) || listing["writable"] != true {
+        if !matches!(self.modal.as_deref(), Some("server-folder" | "folder" | "project")) || listing["writable"] != true
+        {
             return;
         }
         self.picks.checking = true;
@@ -231,12 +232,10 @@ impl State {
                 s.error = "Choose a writable folder.".into();
                 return;
             }
-            let server = s.modal.as_deref() == Some("server-folder");
-            s.modal = None;
-            if server {
-                s.patch_preferences(json!({"model_dir":path}))
-            } else {
-                s.folder(path);
+            match s.modal.take().as_deref() {
+                Some("server-folder") => s.patch_preferences(json!({"model_dir":path})),
+                Some("project") => s.add_project(path),
+                _ => s.move_to_folder(path),
             }
         });
     }

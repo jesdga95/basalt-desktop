@@ -1,4 +1,4 @@
-use crate::state::*;
+use crate::{groups::Live, state::*};
 use serde_json::{Value as V, json};
 
 #[derive(Default)]
@@ -27,6 +27,11 @@ pub struct Opening {
     fresh: bool,
     ticket: u64,
     events: Vec<V>,
+}
+impl Opening {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 /// A message of a chat that is no longer open.
 pub struct Deferred {
@@ -94,27 +99,19 @@ impl State {
         let args = if delete { json!(["DELETE", route]) } else { json!(["PATCH",route,{"title":title}]) };
         self.call("agent:request", args, move |s, _| {
             if delete {
-                s.live.remove(&id);
-                s.deferred.remove(&id);
-            }
-            if s.chat.id == id {
-                if delete {
-                    s.clear_chat();
-                } else {
-                    s.chat.title = title;
-                }
+                s.forget_chats(|c| c == id);
+            } else if s.chat.id == id {
+                s.chat.title = title;
             }
             s.load_chats()
         });
     }
     pub fn load_chats(&mut self) {
-        self.get("/a/v1/chats", |s, v| {
-            s.merge_listed(&v["chats"]);
-            s.chats = v["chats"].clone();
-        });
+        self.get("/a/v1/chats", |s, v| s.set_chats(v["chats"].clone()));
         self.load_folders();
     }
-    pub fn folder(&mut self, path: String) {
+    /// Give the open chat, which has none, the folder at `path`.
+    pub fn move_to_folder(&mut self, path: String) {
         let generation = self.chat.generation;
         self.post("/a/v1/folders", json!({"path":path}), move |s, v| {
             if s.chat.generation != generation {
@@ -143,7 +140,7 @@ impl State {
             }
         });
     }
-    fn clear_chat(&mut self) {
+    pub(crate) fn clear_chat(&mut self) {
         self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
         self.fields.remove("message");
         self.fields.remove("edit-message");
@@ -157,8 +154,7 @@ impl State {
         if id.is_empty() || self.chat.id == id {
             self.opening = None;
             if id.is_empty() {
-                self.leave();
-                self.clear_chat();
+                self.new_chat();
             }
             return;
         }
@@ -215,6 +211,7 @@ impl State {
                 }
             }
             if fresh {
+                s.unfold_for(&s.chat.folder.clone());
                 s.refresh_panel();
                 s.focus = Some("message");
             }
@@ -248,15 +245,16 @@ impl State {
     }
     /// Whether a reply runs in any chat the Agent knows, the open ones included.
     pub fn replies_running(&self) -> bool {
-        self.live.values().any(|(_, running)| *running)
+        self.live.values().any(|l| l.running)
     }
-    fn note_status(&mut self, id: &str, v: &V) {
-        let running = v["streaming"] == true;
-        let known = self.live.get(id).map(|l| l.0);
+    /// Every numbered event says how its chat stands after it.
+    fn note_event(&mut self, id: &str, v: &V) {
+        let (running, waiting) = (v["streaming"] == true, v["waiting"] == true);
+        let known = self.live.get(id).map(|l| l.seq);
         match (known, v["seq"].as_u64()) {
             (Some(old), Some(n)) if n <= old => {}
             (old, n) => {
-                self.live.insert(id.into(), (n.or(old).unwrap_or_default(), running));
+                self.live.insert(id.into(), Live { seq: n.or(old).unwrap_or_default(), running, waiting });
             }
         }
     }
@@ -266,8 +264,9 @@ impl State {
         for c in list(chats) {
             let Some(seq) = c["seq"].as_u64() else { continue };
             let id = text(&c["id"]);
-            if self.live.get(id).is_none_or(|l| seq > l.0) {
-                self.live.insert(id.into(), (seq, c["streaming"] == true));
+            if self.live.get(id).is_none_or(|l| seq > l.seq) {
+                let live = Live { seq, running: c["streaming"] == true, waiting: c["waiting"] == true };
+                self.live.insert(id.into(), live);
             }
         }
     }
@@ -400,6 +399,9 @@ impl State {
                         Ok(v) => {
                             s.conv_mut(salty).id = text(&v["id"]).into();
                             s.conv_mut(salty).seq = v["seq"].as_u64().unwrap_or_default();
+                            if !salty {
+                                s.unfold_for(&s.chat.folder.clone());
+                            }
                             s.transmit(salty);
                         }
                         Err(e) => s.unsent(salty, e),
@@ -458,7 +460,12 @@ impl State {
         let picked = self.conv(salty).picked.clone();
         let args = json!(["POST", format!("/a/v1/chats/{id}/send"), body, true]);
         self.request("agent:request", args, move |s, r| {
-            let Err(e) = r else { return };
+            let Err(e) = r else {
+                // the chat is the newest of its project now
+                return if !salty {
+                    s.load_chats()
+                };
+            };
             if s.conv(salty).id == id {
                 s.conv_mut(salty).queued = Some(body);
                 s.unsent(salty, e)
@@ -497,7 +504,7 @@ impl State {
         self.complete(false, model, vision, &mut body);
         let args = json!(["POST", format!("/a/v1/chats/{id}/send"), body, true]);
         self.request("agent:request", args, move |s, r| {
-            let Err(e) = r else { return };
+            let Err(e) = r else { return s.load_chats() };
             if s.chat.id == id {
                 s.chat.queued = Some(body);
                 s.unsent(false, e)
@@ -572,8 +579,8 @@ impl State {
             self.conversation_event(true, v);
             return;
         }
-        if kind == "status" {
-            self.note_status(id, v);
+        if v["streaming"].is_boolean() {
+            self.note_event(id, v);
         }
         if let Some(opening) = self.opening.as_mut().filter(|o| o.id == id) {
             opening.events.push(v.clone());
