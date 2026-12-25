@@ -217,3 +217,23 @@ fn a_chat_read_to_its_end_stays_there(cx: &mut TestAppContext) {
         assert!(seen.iter().all(|(room, left)| *room > px(500.) && *left <= px(1.)), "folded {folded}: {seen:?}");
     }
 }
+
+#[gpui::test]
+fn settings_has_the_zoom_too(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Settings);
+    win.simulate_resize(size(px(1280.), px(900.)));
+    win.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.s.open_tab(ServerTab::About);
+            ui.sync(w, cx);
+        })
+    });
+    let click = |win: &mut VisualTestContext, id: &'static str| {
+        win.run_until_parked();
+        let at = win.debug_bounds(id).unwrap().center();
+        win.simulate_click(at, Default::default());
+        win.update(|_, app| view.read(app).s.zoom)
+    };
+    assert_eq!(click(win, "zoom-in"), Zoom(110));
+    assert_eq!(click(win, "zoom-out"), Zoom(100));
+}

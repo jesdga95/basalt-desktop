@@ -89,9 +89,12 @@ impl Desktop {
     pub fn settings(&self, width: f32, cx: &Cx) -> Div {
         match self.s.tab() {
             ServerTab::Api => self.share_section(cx),
-            ServerTab::About => {
-                col().gap(px(30.)).child(self.version_card(cx)).child(support(cx)).child(self.uninstall_entry(cx))
-            }
+            ServerTab::About => col()
+                .gap(px(30.))
+                .child(self.version_card(cx))
+                .child(self.zoom_card(cx))
+                .child(support(cx))
+                .child(self.uninstall_entry(cx)),
             _ => self.server_details(width, cx),
         }
     }
@@ -177,6 +180,25 @@ impl Desktop {
                 ))
             })
             .child(self.buddy_setting(cx))
+    }
+    fn zoom_card(&self, cx: &Cx) -> Div {
+        let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let step = |id: &'static str, title: &'static str, f: fn(&mut State)| {
+            action(cx, id, face(title).w(px(32.)).px(px(0.)).justify_center().measure(id, cx), f)
+        };
+        pages::card().child(
+            row()
+                .gap(px(8.))
+                .px(px(20.))
+                .py(px(12.))
+                .child(pages::line_text(
+                    "Zoom",
+                    format!("{key} with + or - on any page, {key} with 0 for the normal size"),
+                ))
+                .child(step("zoom-out", "-", State::zoom_out))
+                .child(label(format!("{}%", self.s.zoom.0), 14., INK).w(px(48.)).text_center().flex_none())
+                .child(step("zoom-in", "+", State::zoom_in)),
+        )
     }
     pub(super) fn storage_page(&self, cx: &Cx) -> Div {
         let s = &self.s;
