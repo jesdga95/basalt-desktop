@@ -30,7 +30,20 @@ impl Stat {
     fn render(self, width: f32, index: usize, selected: usize, cx: &Cx) -> Stateful<Div> {
         let size = (width * 0.16).clamp(18., 32.);
         let on = selected == index;
+        // the figure picks what the graph shows, so it looks like a button: lit under the pointer and while picked
+        let group = SharedString::from(format!("engine-stat-{index}"));
+        let back = div()
+            .absolute()
+            .top(px(-7.))
+            .bottom(px(-5.))
+            .left(px(-9.))
+            .right(px(5.))
+            .rounded(px(7.))
+            .when(on, |d| d.bg(rgb(SELECTED)))
+            .group_hover(group.clone(), |d| d.bg(rgb(HOVER)));
         let face = col()
+            .relative()
+            .group(group)
             .w(px(width))
             .min_w_0()
             .flex_none()
@@ -38,6 +51,7 @@ impl Stat {
             .pr(px(8.))
             .when(index < 2, |d| d.border_r_1().border_color(rgb(0x292a2d)))
             .measure(format!("engine-stat-{index}"), cx)
+            .child(back)
             .child(
                 row()
                     .gap(px(7.))
@@ -192,6 +206,7 @@ pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
     controls = controls.child(icon_button(cx, "pause-graph", symbol, title, |s| s.history.toggle()).size(px(26.)));
     let stats = [speed("Writing", writing, dec), speed("Reading", reading, pre), third];
     let unit = stats[index].unit;
+    let name = format!("{}, {unit}", stats[index].title);
     let metrics = row()
         .flex_none()
         .gap(px(gap))
@@ -202,7 +217,12 @@ pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
     } else {
         col().gap(px(10.)).child(metrics).child(row().justify_end().child(controls.when(has_map, |d| d.w_full())))
     };
-    let plot = |height| super::chart::plot(s, index, range * 60, unit, height, cx);
+    let plot = |height: f32| {
+        col()
+            .w_full()
+            .child(label(name, 12., SOFT).line_height(px(18.)).measure("engine-chart-name", cx))
+            .child(super::chart::plot(s, index, range * 60, unit, height - 18., cx))
+    };
     let view = if both {
         row()
             .items_start()
@@ -212,7 +232,7 @@ pub(super) fn summary(s: &State, width: f32, cx: &Cx) -> Div {
     } else if map_only {
         row().child(super::experts::map(s, 191., cx))
     } else {
-        row().child(plot(151.))
+        row().child(plot(169.))
     };
     col().flex_none().gap(px(15.)).child(top).child(view)
 }
