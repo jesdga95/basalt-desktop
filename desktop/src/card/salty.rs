@@ -1,57 +1,36 @@
+// The pixel Salty on a trading card. The sheet holds a row of FRAMES cells for each pose, in the order below, and under them the
+// grounds, the whole card's each. It comes from tools/salty_cards.py of the engine repository. A picture pixel is ART card pixels.
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use image::RgbaImage;
+
+pub(super) const ART: u32 = 8;
+pub(super) const GROUND: (u32, u32) = (150, 79);
+const CELL: u32 = 64;
+const FRAMES: usize = 48;
+/// Where his cell lies on the ground.
+const SALTY: (u32, u32) = (86, 1);
 
 struct Pose {
     name: &'static str,
-    art: &'static [u8],
-    bounds: [u16; 4],
     flavor: &'static str,
-    seed: u32,
+    /// Frames a second on screen.
+    fps: u32,
+    /// The frame in the image to share, and with reduced motion.
+    still: usize,
 }
 
 const POSES: [Pose; 6] = [
-    Pose {
-        name: "Spark Wave",
-        art: include_bytes!("../../assets/benchmark/salty-card-wave.webp"),
-        bounds: [12, 25, 389, 392],
-        flavor: "Waves hello, then answers before you finish typing.",
-        seed: 26971,
-    },
-    Pose {
-        name: "Hex Conjurer",
-        art: include_bytes!("../../assets/benchmark/salty-card-hex.webp"),
-        bounds: [24, 81, 369, 341],
-        flavor: "Conjures a token from every hexagon of basalt.",
-        seed: 25994,
-    },
-    Pose {
-        name: "Deep Focus",
-        art: include_bytes!("../../assets/benchmark/salty-card-focus.webp"),
-        bounds: [54, 67, 313, 362],
-        flavor: "Breathes in. Reads 16K tokens. Breathes out.",
-        seed: 27948,
-    },
+    Pose { name: "Spark Wave", flavor: "Waves hello, then answers before you finish typing.", fps: 16, still: 0 },
+    Pose { name: "Hex Conjurer", flavor: "Conjures a token from every hexagon of basalt.", fps: 16, still: 18 },
+    Pose { name: "Deep Focus", flavor: "Breathes in. Reads 16K tokens. Breathes out.", fps: 12, still: 10 },
     Pose {
         name: "Rune Reader",
-        art: include_bytes!("../../assets/benchmark/salty-card-rune.webp"),
-        bounds: [21, 64, 352, 408],
         flavor: "Reads a whole novel's worth of prompt before your coffee cools.",
-        seed: 26971,
+        fps: 16,
+        still: 6,
     },
-    Pose {
-        name: "Orb Juggler",
-        art: include_bytes!("../../assets/benchmark/salty-card-orbs.webp"),
-        bounds: [13, 74, 373, 349],
-        flavor: "Juggles JSON braces without dropping a single one.",
-        seed: 26971,
-    },
-    Pose {
-        name: "Overcharge",
-        art: include_bytes!("../../assets/benchmark/salty-card-overcharge.webp"),
-        bounds: [44, 0, 326, 477],
-        flavor: "Every lava crack running at full power.",
-        seed: 32833,
-    },
+    Pose { name: "Orb Juggler", flavor: "Juggles JSON braces without dropping a single one.", fps: 18, still: 5 },
+    Pose { name: "Overcharge", flavor: "Every lava crack running at full power.", fps: 24, still: 3 },
 ];
 
 const ICONS: [&str; 4] = [
@@ -68,61 +47,76 @@ pub fn next_pose(last: Option<usize>) -> usize {
     }
 }
 
-fn background(pose: &Pose) -> Result<String> {
+fn sheet() -> &'static RgbaImage {
+    static SHEET: LazyLock<RgbaImage> = LazyLock::new(|| {
+        let bytes = include_bytes!("../../assets/benchmark/salty-cards.webp");
+        image::load_from_memory(bytes).expect("the bundled Salty cards").to_rgba8()
+    });
+    &SHEET
+}
+
+/// A pose on screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    pose: usize,
+    frame: usize,
+}
+impl Motion {
+    pub fn new(pose: usize) -> Self {
+        Self { pose, frame: POSES[pose].still }
+    }
+    pub fn step(&mut self) {
+        self.frame = (self.frame + 1) % FRAMES;
+    }
+    pub fn delay(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(1) / POSES[self.pose].fps
+    }
+    /// Him as runs of one colour: left, top and width in picture pixels of the card, and 0xRRGGBBAA.
+    pub fn runs(&self) -> Vec<(u32, u32, u32, u32)> {
+        let (left, top) = (self.frame as u32 * CELL, self.pose as u32 * CELL);
+        let mut runs: Vec<(u32, u32, u32, u32)> = vec![];
+        for y in 0..CELL {
+            let mut last = 0;
+            for x in 0..CELL {
+                let color = u32::from_be_bytes(sheet().get_pixel(left + x, top + y).0);
+                if color & 0xff > 0 {
+                    match runs.last_mut() {
+                        Some(run) if color == last => run.2 += 1,
+                        _ => runs.push((SALTY.0 + x, SALTY.1 + y, 1, color)),
+                    }
+                }
+                last = color;
+            }
+        }
+        runs
+    }
+}
+
+/// The ground, with him on it if `salty` says how, at `k` whole pixels to a picture pixel: nothing is smoothed.
+pub(super) fn ground(pixels: &mut tiny_skia::Pixmap, pose: usize, k: u32, salty: Option<Motion>) {
+    let (left, top) = (pose as u32 * GROUND.0, POSES.len() as u32 * CELL);
+    let mut art = image::imageops::crop_imm(sheet(), left, top, GROUND.0, GROUND.1).to_image();
+    for (x, y, w, color) in salty.iter().flat_map(Motion::runs) {
+        (x..x + w).for_each(|x| art.put_pixel(x, y, image::Rgba(color.to_be_bytes())));
+    }
+    let width = pixels.width();
+    for (i, pixel) in (0..).zip(pixels.data_mut().as_chunks_mut::<4>().0) {
+        *pixel = art.get_pixel(i % width / k, i / width / k).0;
+    }
+}
+
+pub(super) fn artwork(data: &Card, index: usize) -> Result<String> {
+    let pose = POSES.get(index).context("Unknown Salty pose")?;
     let mut doc = String::from(
         r##"
     <defs>
-      <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="970" cy="285" r="640">
-        <stop stop-color="#F2662B" stop-opacity=".95"/>
-        <stop offset=".22" stop-color="#B8401A" stop-opacity=".75"/>
-        <stop offset=".5" stop-color="#3A1A10" stop-opacity=".55"/>
-        <stop offset="1" stop-color="#12161A" stop-opacity="0"/>
-      </radialGradient>
-      <radialGradient id="rays" gradientUnits="userSpaceOnUse" cx="970" cy="285" r="700">
-        <stop stop-color="#FFF1D6" stop-opacity=".1"/>
-        <stop offset="1" stop-color="#FFF1D6" stop-opacity="0"/>
-      </radialGradient>
       <path id="spark" d="M0 -1Q0 0 1 0Q0 0 0 1Q0 0 -1 0Q0 0 0 -1Z"/>
       <linearGradient id="trail">
         <stop stop-color="#FFC566"/><stop offset=".35" stop-color="#F2662B"/>
         <stop offset="1" stop-color="#F2662B" stop-opacity="0"/>
       </linearGradient>
-    </defs>
-    <rect width="1200" height="630" fill="#12161A"/>
-    <rect width="1200" height="630" fill="url(#glow)"/>"##,
+    </defs>"##,
     );
-    for angle in (0..360).step_by(15) {
-        write!(doc, r##"<path transform="rotate({angle} 970 285)" d="M970 285h1400l-5 122Z" fill="url(#rays)"/>"##)?;
-    }
-    let mut random = terrain::mulberry(pose.seed);
-    for _ in 0..26 {
-        let (x, y) = (20. + random() * 1160., 20. + random() * 590.);
-        let near = (1. - (x - 970.).hypot(y - 285.) / 700.).max(0.);
-        if random() < 0.4 && x > 700. {
-            let size = 4. + random() * 6.;
-            write!(
-                doc,
-                r##"<use xlink:href="#spark" transform="translate({x} {y}) scale({size})" fill="#FFC566" opacity="{}"/>"##,
-                0.22 + 0.45 * near
-            )?;
-        } else {
-            let size = 1. + random() * 1.8;
-            write!(doc, r##"<circle cx="{x}" cy="{y}" r="{size}" fill="#FFB547" opacity="{}"/>"##, 0.2 + 0.4 * near)?;
-        }
-    }
-    let [x, y, w, h] = pose.bounds;
-    write!(
-        doc,
-        r##"<image transform="translate(736.55 1.95) scale(1.15)" x="{x}" y="{y}" width="{w}" height="{h}"
-        preserveAspectRatio="none" xlink:href="data:image/webp;base64,{}"/>"##,
-        STANDARD.encode(pose.art)
-    )?;
-    Ok(doc)
-}
-
-pub(super) fn artwork(data: &Card, index: usize) -> Result<String> {
-    let pose = POSES.get(index).context("Unknown Salty pose")?;
-    let mut doc = background(pose)?;
     let name = pose.name.to_uppercase().chars().map(|c| c.to_string()).collect::<Vec<_>>().join("\u{200a}");
     let badge = width(&name, 700, 13)? + 18.;
     let gpu = &data.gpu;
@@ -184,26 +178,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_pose_renders_artwork_and_switches_to_a_different_pose() {
+    fn every_pose_is_drawn_in_whole_pixels_and_switches_to_a_different_one() {
+        assert_eq!(sheet().dimensions(), (FRAMES as u32 * CELL, POSES.len() as u32 * CELL + GROUND.1));
+        let result = serde_json::json!({"model":"qwen4"});
         for (i, pose) in POSES.iter().enumerate() {
             let next = next_pose(Some(i));
             assert!(next < POSES.len());
             assert_ne!(next, i);
-            let png = render(&serde_json::json!({"model":"qwen4"}), Some(i), 0).unwrap();
-            let card = tiny_skia::Pixmap::decode_png(&png).unwrap();
-            assert_eq!((card.width(), card.height()), (1200, 630));
-            // The ember backdrop alone has no bright white pixels in this region.
-            let highlights = card
-                .pixels()
-                .as_chunks::<1200>()
-                .0
-                .iter()
-                .skip(60)
-                .take(480)
-                .flat_map(|row| &row[720..])
-                .filter(|pixel| pixel.blue() > 180)
-                .count();
-            assert!(highlights > 100, "missing artwork for {}", pose.name);
+            let card = tiny_skia::Pixmap::decode_png(&render(&result, Some(i), 0).unwrap()).unwrap();
+            assert_eq!((card.width(), card.height()), (WIDTH, HEIGHT));
+            // The image to share has his still frame, every picture pixel a block of ART x ART.
+            let still = Motion::new(i);
+            assert!(still.runs().len() > 300, "{}", pose.name);
+            for (x, y, w, color) in still.runs() {
+                for (dx, dy) in [(0, 0), (w * ART - 1, ART - 1)] {
+                    let p = card.pixel(x * ART + dx, y * ART + dy).unwrap().demultiply();
+                    let found = u32::from_be_bytes([p.red(), p.green(), p.blue(), p.alpha()]);
+                    assert_eq!(found, color, "{} at {x}, {y}", pose.name);
+                }
+            }
+            assert_eq!(screen(&result, i, 5).unwrap().dimensions(), (750, 394));
+            let mut moving = still;
+            (0..FRAMES).for_each(|_| moving.step());
+            assert_eq!(moving, still);
         }
     }
 }

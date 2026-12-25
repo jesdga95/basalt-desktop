@@ -1,4 +1,5 @@
-// Render once off the UI thread. Preview, copy and save share the resulting PNG.
+// Render once off the UI thread. Copy and save share the resulting PNG. Salty's card has a second rendering for the screen, in its
+// own pixels, over which he moves.
 mod salty;
 mod terrain;
 
@@ -8,7 +9,7 @@ use resvg::{tiny_skia, usvg};
 use serde_json::Value;
 use std::{fmt::Write, sync::LazyLock};
 
-pub use salty::next_pose;
+pub use salty::{Motion, next_pose};
 pub const WIDTH: u32 = 1200;
 pub const HEIGHT: u32 = 630;
 const ROWS: [(&str, &str); 4] =
@@ -140,7 +141,10 @@ pub fn render(result: &Value, pose: Option<usize>, seed: u32) -> Result<Vec<u8>>
     let data = Card::new(result);
     let mut pixels = tiny_skia::Pixmap::new(WIDTH, HEIGHT).context("Cannot allocate the benchmark card")?;
     let art = match pose {
-        Some(index) => salty::artwork(&data, index)?,
+        Some(index) => {
+            salty::ground(&mut pixels, index, salty::ART, Some(Motion::new(index)));
+            salty::artwork(&data, index)?
+        }
         None => {
             terrain::draw(&mut pixels, seed);
             data.standard()?
@@ -148,6 +152,26 @@ pub fn render(result: &Value, pose: Option<usize>, seed: u32) -> Result<Vec<u8>>
     };
     resvg::render(&tree(&art)?, tiny_skia::Transform::identity(), &mut pixels.as_mut());
     Ok(pixels.encode_png()?)
+}
+
+/// How many screen pixels a picture pixel gets on a card about `width` screen pixels wide.
+pub fn zoom(width: f32) -> u32 {
+    ((width / salty::GROUND.0 as f32 + 0.15) as u32).max(1)
+}
+/// The card's size on screen at that zoom.
+pub fn screen_size(zoom: u32) -> (u32, u32) {
+    (salty::GROUND.0 * zoom, (HEIGHT * zoom).div_ceil(salty::ART))
+}
+
+/// The card on screen without Salty, who moves over it.
+pub fn screen(result: &Value, pose: usize, zoom: u32) -> Result<image::RgbaImage> {
+    let (width, height) = screen_size(zoom);
+    let mut pixels = tiny_skia::Pixmap::new(width, height).context("Cannot allocate the benchmark card")?;
+    salty::ground(&mut pixels, pose, zoom, None);
+    let scale = zoom as f32 / salty::ART as f32;
+    let art = salty::artwork(&Card::new(result), pose)?;
+    resvg::render(&tree(&art)?, tiny_skia::Transform::from_scale(scale, scale), &mut pixels.as_mut());
+    image::RgbaImage::from_raw(width, height, pixels.take()).context("The benchmark card has the wrong size")
 }
 
 #[cfg(test)]
