@@ -176,6 +176,7 @@ impl Desktop {
                     State::toggle_updates,
                 ))
             })
+            .child(self.buddy_setting(cx))
     }
     pub(super) fn storage_page(&self, cx: &Cx) -> Div {
         let s = &self.s;

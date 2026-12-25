@@ -1,6 +1,7 @@
 mod agent_view;
 mod attachments;
 mod bench_view;
+mod buddy;
 mod caption;
 mod card_view;
 mod changes_panel;
@@ -48,7 +49,7 @@ use dialog::*;
 use gpui::{prelude::*, *};
 use input::{Input, InputEvent};
 use serde_json::{Value as V, json};
-use std::{borrow::Cow, collections::HashMap, sync::Arc, time::Instant};
+use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 type Cx<'a> = Context<'a, Desktop>;
 pub(crate) struct Desktop {
     #[cfg(target_os = "macos")]
@@ -85,7 +86,9 @@ pub(crate) struct Desktop {
     recheck: Option<Task<()>>,
     settings_clock: Option<Task<()>>,
     notifications: overlays::Notifications,
-    salty_art: Arc<RenderImage>,
+    /// Salty on the text fields, and where they are.
+    buddy: Option<Entity<buddy::Buddy>>,
+    stage: Rc<buddy::Stage>,
     art: Arc<RenderImage>,
     logo: Arc<RenderImage>,
     inputs: HashMap<&'static str, Entity<Input>>,
@@ -281,6 +284,10 @@ impl Desktop {
                                 })
                                 .detach();
                             }
+                            if let Some(buddy) = ui.buddy.as_ref().filter(|_| matches!(key, "message" | "salty")) {
+                                let caret = field.read(cx).caret_x();
+                                buddy.update(cx, |b, cx| b.typed(key == "salty", caret, w.scale_factor(), cx));
+                            }
                             if key == "filter" {
                                 ui.s.reset_filter_cursor();
                             }
@@ -402,7 +409,8 @@ impl Desktop {
             chat_press: [None, None],
             sidebar_keys: sidebar::Keys::new(cx),
             notifications: Default::default(),
-            salty_art: artwork(ImageFormat::Webp, include_bytes!("../../assets/benchmark/salty-card-rune.webp")),
+            buddy: None,
+            stage: Default::default(),
             art: artwork(ImageFormat::Png, include_bytes!("../../assets/contours.png")),
             logo: artwork(ImageFormat::Png, include_bytes!("../../assets/brand/mark-128.png")),
         }
@@ -500,6 +508,9 @@ impl Desktop {
                 });
             }));
         }
+        if let Some(buddy) = &self.buddy {
+            buddy.update(cx, |buddy, cx| buddy.observe(&self.s, cx));
+        }
         if self.s.quit {
             cx.quit();
             return;
@@ -555,6 +566,16 @@ impl Desktop {
             _ => {}
         }
     }
+    /// The panel opens in a moment: what is typed until then goes to its field.
+    fn type_ahead(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        let m = e.keystroke.modifiers;
+        if !self.s.buddy.opening || m.control || m.platform || e.keystroke.key == "escape" {
+            return;
+        }
+        cx.stop_propagation();
+        self.s.type_ahead(&e.keystroke.key, e.keystroke.key_char.as_deref());
+        self.sync(w, cx);
+    }
     fn keyboard(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         if self.sidebar_key(e, w, cx) {
             cx.stop_propagation();
@@ -603,6 +624,7 @@ impl Render for Desktop {
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
             w.request_animation_frame();
         }
+        self.stage.clear();
         let shell = self.s.page.shell();
         let body = if shell { self.shell(w, cx) } else { self.welcome(w, cx) };
         // Pages with a top bar carry the caption buttons in it; the others get a standalone strip.
@@ -619,6 +641,7 @@ impl Render for Desktop {
             .bg(rgb(BG))
             .capture_any_mouse_down(cx.listener(Self::mouse_sidebar))
             .capture_key_up(cx.listener(Self::sidebar_key_up))
+            .capture_key_down(cx.listener(Self::type_ahead))
             .on_key_down(cx.listener(Self::keyboard))
             .child(body)
             .children(linux_edges(w));
@@ -780,7 +803,10 @@ pub(crate) fn launch(
                 app_id: Some("com.basaltllm.desktop".into()),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| build(window, cx)),
+            |window, cx| {
+                let desktop = cx.new(|cx| build(window, cx));
+                cx.new(|cx| buddy::Root::new(desktop, window, cx))
+            },
         );
         cx.spawn(async move |cx| {
             if let Err(e) = window.await {

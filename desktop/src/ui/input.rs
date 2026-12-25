@@ -112,6 +112,10 @@ impl Input {
         self.buffer.text()
     }
 
+    /// Where the caret was drawn last, from the left of the window.
+    pub fn caret_x(&self) -> Option<Pixels> {
+        Some(self.layout.as_ref()?.caret_x(self.buffer.caret()))
+    }
     // Silent writes allow forms to normalize a value in response to Changed.
     pub fn set_text(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
         if self.buffer.reset(value.into()) {

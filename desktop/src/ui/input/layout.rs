@@ -85,6 +85,12 @@ impl Layout {
         point(self.x(&self.text.rows[i], index), self.height * i)
     }
 
+    /// Where the caret at `index` stands in the window; the text may have grown since it was laid out.
+    pub fn caret_x(&self, index: usize) -> Pixels {
+        let end = self.text.rows.last().map_or(0, |row| row.bytes.end);
+        self.bounds.left() + self.position(index.min(end)).x - self.scroll.x
+    }
+
     fn reveal(&mut self, index: usize) {
         let p = self.position(index);
         self.scroll.x = follow(self.scroll.x, p.x, CARET, self.bounds.size.width).min(self.max_scroll.x);

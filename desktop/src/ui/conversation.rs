@@ -345,7 +345,7 @@ impl Desktop {
                 .when(!salty, |d| d.child(self.empty_chat(cx)));
         } else {
             let column = (width - 2. * inset).clamp(1., 704.);
-            messages = messages.child(
+            messages = messages.pb(self.stage.below(window)).child(
                 col()
                     // The scroll range comes from the first layout pass. Wrap text at
                     // its final column width there, before measuring the stack height.
@@ -356,6 +356,7 @@ impl Desktop {
             );
         }
         let ready = !c.streaming && (!s.field("salty").trim().is_empty() || !c.files.is_empty()) && pending.is_empty();
+        let docked = !pending.is_empty() || !salty && c.folder.is_null() && !empty;
         let composer = col()
             .flex_none()
             .w_full()
@@ -365,9 +366,8 @@ impl Desktop {
             .gap(px(8.))
             .when(!pending.is_empty(), |d| d.child(self.approval(&pending, salty, cx)))
             .when_some(c.queued.as_ref(), |d, q| {
-                d.child(action(cx, "restore", control("undo", format!("Queued · {}", text(&q["text"]))), move |s| {
-                    s.restore_queue(salty)
-                }))
+                let title = control("undo", format!("Queued · {}", text(&q["text"])));
+                d.child(self.stage.beside_him(salty, action(cx, "restore", title, move |s| s.restore_queue(salty))))
             })
             .when(salty, |d| {
                 d.child(
@@ -495,7 +495,7 @@ impl Desktop {
             .when(!salty, |d| d.h_full())
             .items_center()
             .child(messages)
-            .child(composer)
+            .child(self.stage.field(salty, width, docked, composer))
             .when(!salty, |d| {
                 // GPUI finds nothing under the pointer after a key press until the mouse moves, and a file dragged in
                 // from another app does not count as a move: without one of our own the drop would be lost.
@@ -767,7 +767,7 @@ impl Desktop {
             .flex_none()
             .measure("salty-greeting", cx)
             .items_center()
-            .child(img(self.salty_art.clone()).object_fit(ObjectFit::Contain).size(px(132.)).mb(px(6.75)));
+            .child(div().mb(px(6.75)).flex_none().child(self.stage.slot()));
         if s.model().is_empty() {
             if s.config["text"].is_string() && !s.configured() {
                 return body.child(label("Salty needs a model. The server needs a model before it can start. Add one on the Models page.", 14., SOFT).text_center().line_height(px(21.7)).mb(px(16.))).child(button(
