@@ -52,8 +52,9 @@ fn refusal(path: &Path, e: std::io::Error) -> Refusal {
     Refusal { status, message: format!("{}: {why}", path.display()) }
 }
 
-/// One folder's entries: folders first, then files, each by name; names starting with a dot are left out. The
-/// folder's links are resolved first, so the answer names where the files really are.
+/// One folder's entries: folders first, then files, each by name. Folders starting with a dot come after the other
+/// folders (downloads often live in `.cache`); files starting with one are left out. The folder's links are resolved
+/// first, so the answer names where the files really are.
 ///
 /// A folder that does not exist opens its nearest existing parent instead (the home folder when none does), so a
 /// remembered or default path that is not there yet never leaves the picker on an error page.
@@ -83,19 +84,16 @@ fn list_exact(path: &Path) -> Result<Listing, Refusal> {
     let mut entries = Vec::new();
     for e in std::fs::read_dir(&dir).map_err(|e| refusal(&dir, e))?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
         // follows a link; a broken one has nothing to show
         let Ok(meta) = std::fs::metadata(e.path()) else { continue };
         if meta.is_dir() {
             entries.push(Entry { name, kind: "dir", size: None, model: None });
-        } else {
+        } else if !name.starts_with('.') {
             let model = if name.ends_with(".basalt") { pack_name(&e.path()) } else { None };
             entries.push(Entry { name, kind: "file", size: Some(meta.len()), model });
         }
     }
-    entries.sort_by_key(|e| (e.kind != "dir", e.name.to_lowercase()));
+    entries.sort_by_key(|e| (e.kind != "dir", e.name.starts_with('.'), e.name.to_lowercase()));
     let crumbs = dir
         .ancestors()
         .collect::<Vec<_>>()
@@ -531,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_one_level_folders_first_without_hidden_files() {
+    fn lists_one_level_folders_first_and_no_hidden_files() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("b-folder/deep/deeper")).unwrap();
         std::fs::create_dir(d.path().join("A-folder")).unwrap();
@@ -544,10 +542,16 @@ mod tests {
         let names: Vec<(&str, &str)> = l.entries.iter().map(|e| (e.name.as_str(), e.kind)).collect();
         assert_eq!(
             names,
-            [("A-folder", "dir"), ("b-folder", "dir"), ("Alpha.gguf", "file"), ("notes.txt", "file")],
-            "one level, folders first, by name, dotfiles left out"
+            [
+                ("A-folder", "dir"),
+                ("b-folder", "dir"),
+                (".cache", "dir"),
+                ("Alpha.gguf", "file"),
+                ("notes.txt", "file")
+            ],
+            "one level, folders first, by name, dot folders after the others, dotfiles left out"
         );
-        assert_eq!(l.entries[3].size, Some(5));
+        assert_eq!(l.entries[4].size, Some(5));
         assert!(l.writable);
         assert_eq!(l.crumbs.last().unwrap().path, crate::realpath::plain(std::fs::canonicalize(d.path()).unwrap()));
         assert_eq!(l.parent.as_deref(), crate::realpath::plain(std::fs::canonicalize(d.path()).unwrap()).parent());

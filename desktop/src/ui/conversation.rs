@@ -20,6 +20,10 @@ fn message_action(name: &'static str) -> Div {
                 .group_hover("message-action", |d| d.text_color(rgb(0xe9eaec))),
         )
 }
+/// Names an icon under a message while the pointer rests on it.
+fn named(icon: Stateful<Div>, name: &'static str) -> Stateful<Div> {
+    icon.debug_selector(move || format!("message-{name}")).tooltip(move |_, cx| cx.new(|_| Tip(name.into())).into())
+}
 fn composer_submit(cx: &Cx, salty: bool, ready: bool, streaming: bool) -> AnyElement {
     let id = if salty { "salty-submit" } else { "send" };
     let (symbol, ink, fill) = if streaming {
@@ -158,14 +162,15 @@ impl Desktop {
                             .group_hover("turn", |d| d.opacity(1.))
                             .gap(px(2.))
                             .when(mine && (salty || (!c.streaming && c.queued.is_none())), |d| {
-                                d.child(action(
+                                let edit = action(
                                     cx,
                                     (if salty { "salty-edit" } else { "edit" }, i),
                                     message_action("edit"),
                                     move |s| s.begin_edit(salty, i),
-                                ))
+                                );
+                                d.child(named(edit, "Edit"))
                             })
-                            .child(
+                            .child(named(
                                 message_action("copy")
                                     .id((if salty { "salty-copy" } else { "copy" }, i))
                                     .cursor_pointer()
@@ -173,23 +178,26 @@ impl Desktop {
                                     .on_click(cx.listener(move |ui, _, _, cx| {
                                         ui.copy_text(content.clone(), "Copied.", cx);
                                     })),
-                            )
+                                "Copy",
+                            ))
                             .when(!mine && !c.streaming && c.queued.is_none(), |d| {
-                                d.child(action(
+                                let retry = action(
                                     cx,
                                     (if salty { "salty-regen" } else { "regen" }, i),
                                     control("redo", ""),
                                     move |s| s.regenerate(salty, i),
-                                ))
+                                );
+                                d.child(named(retry, "Retry"))
                             })
                             .when(!mine && !salty && !c.streaming, |d| {
-                                d.child(action(cx, ("branch", i), control("fork", ""), move |s| {
+                                let branch = action(cx, ("branch", i), control("fork", ""), move |s| {
                                     s.post(
                                         "/a/v1/chats",
                                         json!({"folder":s.chat.folder,"turns":&s.chat.turns[..end]}),
                                         |s, v| s.open_chat(text(&v["id"]).to_owned()),
                                     )
-                                }))
+                                });
+                                d.child(named(branch, "Branch: opens a copy of the chat up to here"))
                             })
                             // Salty's replies have their speed on a line of its own.
                             .when(!salty, |d| d.child(label(text(&t["stats"]).to_owned(), 12., SOFT))),

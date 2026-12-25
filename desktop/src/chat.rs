@@ -353,7 +353,7 @@ impl State {
             return;
         }
         if files.iter().any(|f| f["image"].is_string()) && self.model_images(model) == Some(false) {
-            self.error = "The selected model does not read images.".into();
+            self.error = self.no_images(model);
             return;
         }
         if from.is_none() {
@@ -452,8 +452,9 @@ impl State {
         }
         let vision = self.model_images(model).unwrap_or_default();
         if !vision && list(&body["files"]).iter().any(|f| f["image"].is_string()) {
+            let error = self.no_images(model);
             self.conv_mut(salty).queued = Some(body);
-            self.unsent(salty, "The selected model does not read images.".into());
+            self.unsent(salty, error);
             return;
         }
         self.complete(salty, model.to_owned(), vision, &mut body);
@@ -490,14 +491,14 @@ impl State {
         let model = self.model_of(&picked).to_owned();
         let vision = self.model_images(&model).unwrap_or_default();
         let error = if model.is_empty() && !self.model_coming() {
-            "Choose a model in Models or start the engine before sending."
+            "Choose a model in Models or start the engine before sending.".into()
         } else if !vision && list(&body["files"]).iter().any(|f| f["image"].is_string()) {
-            "The selected model does not read images."
+            self.no_images(&model)
         } else {
-            ""
+            String::new()
         };
         if !error.is_empty() {
-            self.error = error.into();
+            self.error = error;
             self.deferred.insert(id, Deferred { body, picked, waiting: false });
             return;
         }

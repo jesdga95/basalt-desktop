@@ -387,6 +387,31 @@ fn changes_panel_keeps_both_sides_of_a_partially_staged_file(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_icons_under_a_reply_say_what_they_do(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.id = "c".into();
+            ui.s.chat.turns =
+                vec![json!({"role":"user","content":"Hi"}), json!({"role":"assistant","content":"Hello"})];
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    for icon in ["message-Edit", "message-Copy", "message-Retry", "message-Branch: opens a copy of the chat up to here"]
+    {
+        cx.simulate_mouse_move(gpui::point(gpui::px(1.), gpui::px(1.)), None, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tooltip").is_none());
+        let at = cx.debug_bounds(icon).expect(icon).center();
+        cx.simulate_mouse_move(at, None, Default::default());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tooltip").is_some(), "{icon}");
+    }
+}
+
+#[gpui::test]
 fn grouped_reply_renders_nested_steps_and_a_live_thought(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Chat);
     cx.update(|w,app|view.update(app,|ui,cx|{
