@@ -1,6 +1,6 @@
 //! A stand-in for the Basalt engine, for the end-to-end tests that run without a GPU: `basalt serve --config C
 //! --api-key-file K --host H --port P`. It reports one loaded model and answers chat completions by the markers in the
-//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [sweep], [task], [code], [mix], [fast], [think], [docs]; anything else gets a
+//! last question: [slow], [cut], [diff], [create], [edit], [run], [reads], [sweep], [task], [code], [mix], [fast], [think], [docs], [steady]; anything else gets a
 //! short greeting. `GET /v1/fake/log` lists every chat request as `{id, started_ms, ended_ms, end}` where `end` is "done" or
 //! "cancelled" (its client went away before the reply was whole), null while it runs. `POST /v1/answer_now` ends a running reply's thinking, by its `x-client-request-id`. A request without streaming that asks for a commit message gets one, and one that asks to compress a long conversation gets a short summary.
 use std::convert::Infallible;
@@ -579,6 +579,10 @@ fn decide(b: &Value) -> Step {
             cut: false,
             think,
         };
+    }
+    if q.contains("[steady]") {
+        // a reply of about eight seconds: long enough to open another chat meanwhile, short enough to wait for
+        return Step::Say { words: (0..80).map(|i| format!("w{i} ")).collect(), delay: 100, cut: false, think: vec![] };
     }
     if q.contains("[slow]") {
         return Step::Say {

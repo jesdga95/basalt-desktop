@@ -149,7 +149,11 @@ impl Host {
         transport::decode(self.agent(text(&args[0]), text(&args[1]), &body).await?).await
     }
     pub async fn events(&self) -> Result<()> {
-        let mut stream = self.agent("GET", "/a/v1/events", &V::Null).await?.error_for_status()?.bytes_stream();
+        let response = self.agent("GET", "/a/v1/events", &V::Null).await?.error_for_status()?;
+        // The Agent subscribed before it answered: whatever happened before this point is not in the stream, so the app
+        // reads again what it shows (after a lost connection or a restarted Agent it is out of date).
+        push(&self.out, "agent:event", json!({"type":"resync"})).await?;
+        let mut stream = response.bytes_stream();
         let mut buf = Vec::new();
         while let Some(chunk) = stream.next().await {
             buf.extend_from_slice(&chunk?);

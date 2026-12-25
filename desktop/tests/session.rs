@@ -351,6 +351,66 @@ fn local_machine_to_approval() {
     wait(&mut s, "stop reply", |s| !s.chat.streaming);
     assert_eq!(s.field("message"), "do not send");
     assert!(s.chat.queued.is_none());
+    // New chat and opening another chat leave a running reply alone. Both chats run at the same time in the Agent, each
+    // goes on when it is opened again, and both accept a new question afterwards.
+    s.cache.insert("first".into(), serde_json::json!(s.chat.id));
+    s.fields.insert("message", "[steady] first".into());
+    s.send(false);
+    wait(&mut s, "first reply streams", |s| {
+        s.chat.streaming && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("w2 "))
+    });
+    s.open_chat(String::new());
+    assert!(s.chat.id.is_empty() && s.chat.turns.is_empty());
+    s.folder(env("E2E_WORK_DIR"));
+    wait(&mut s, "folder of the new chat", |s| s.chat.folder.is_object());
+    s.fields.insert("message", "[steady] second".into());
+    s.send(false);
+    wait(&mut s, "second reply streams while the first runs", |s| {
+        s.chat.streaming && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("w2 "))
+    });
+    s.cache.insert("second".into(), serde_json::json!(s.chat.id));
+    s.get("/a/v1/chats", |s, v| {
+        s.cache.insert("running".into(), v);
+    });
+    wait(&mut s, "chat list while both run", |s| s.data("running")["chats"].is_array());
+    let running: Vec<_> = list(&s.data("running")["chats"]).iter().filter(|c| c["streaming"] == true).collect();
+    assert_eq!(running.len(), 2, "{running:?}");
+    assert!(s.replies_running());
+    let first = text(s.data("first")).to_owned();
+    s.open_chat(first.clone());
+    wait(&mut s, "first chat again, still streaming", |s| {
+        s.chat.id == text(s.data("first")) && s.chat.streaming && !s.chat.turns.is_empty()
+    });
+    s.cache.insert("seen".into(), serde_json::json!(text(&s.chat.turns.last().unwrap()["content"]).len()));
+    wait(&mut s, "live text goes on after coming back", |s| {
+        s.chat.turns.last().is_some_and(|t| text(&t["content"]).len() as u64 > s.data("seen").as_u64().unwrap())
+    });
+    wait(&mut s, "first reply completes", |s| {
+        !s.chat.streaming && s.chat.turns.iter().any(|t| text(&t["content"]).contains("w79 "))
+    });
+    let words = |s: &State| text(&s.chat.turns.last().unwrap()["content"]).matches("w79 ").count();
+    assert_eq!(words(&s), 1, "nothing doubled");
+    s.fields.insert("message", "typing works again".into());
+    s.send(false);
+    wait(&mut s, "first chat answers a new question", |s| {
+        !s.chat.streaming
+            && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("Hello from the fake engine"))
+    });
+    let second = text(s.data("second")).to_owned();
+    s.open_chat(second);
+    wait(&mut s, "second chat finished in the background", |s| {
+        s.chat.id == text(s.data("second"))
+            && !s.chat.streaming
+            && s.chat.turns.iter().any(|t| text(&t["content"]).contains("w79 "))
+    });
+    assert_eq!(words(&s), 1, "nothing doubled");
+    s.fields.insert("message", "and here".into());
+    s.send(false);
+    wait(&mut s, "second chat answers a new question", |s| {
+        !s.chat.streaming
+            && s.chat.turns.last().is_some_and(|t| text(&t["content"]).contains("Hello from the fake engine"))
+    });
+    assert!(!s.replies_running());
     #[cfg(target_os = "macos")]
     {
         let web = std::path::PathBuf::from(env("E2E_WORK_DIR")).join("web");

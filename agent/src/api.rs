@@ -116,8 +116,11 @@ async fn hello() -> Json<Value> {
 
 async fn events(State(app): S) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = app.events.subscribe();
-    let s = BroadcastStream::new(rx)
-        .filter_map(|m| async move { m.ok().map(|v| Ok(Event::default().data(v.to_string()))) });
+    // A reader that fell behind lost events: it is told so and reads again what it shows.
+    let s = BroadcastStream::new(rx).map(|m| {
+        let v = m.unwrap_or_else(|_| json!({"type": "resync"}));
+        Ok(Event::default().data(v.to_string()))
+    });
     Sse::new(s).keep_alive(KeepAlive::default())
 }
 
@@ -129,8 +132,25 @@ struct ListQ {
 async fn list(State(app): S, Query(q): Query<ListQ>) -> R {
     Ok(Json(match q.q {
         Some(q) => json!({"chats": app.chats.search(&q, 30)}),
-        None => json!({"chats": app.chats.list()}),
+        None => json!({"chats": listed(&app)}),
     }))
+}
+
+/// The saved chats, each open one with whether a reply runs in it and the number of its last event (as in `view`).
+fn listed(app: &App) -> Vec<Value> {
+    app.chats
+        .list()
+        .into_iter()
+        .map(|c| {
+            let mut v = json!(c);
+            if let Some(s) = app.session(&c.id) {
+                let (streaming, seq) = s.turns.observe(|_| s.running.lock().unwrap().is_some());
+                v["streaming"] = json!(streaming);
+                v["seq"] = json!(seq);
+            }
+            v
+        })
+        .collect()
 }
 
 /// The folder as a chat keeps it: opened (again) by path, so its id is the one this agent knows now.
@@ -144,9 +164,13 @@ fn folder_of(app: &App, f: &Value) -> Result<Value, String> {
     Ok(json!({"id": o.id, "name": o.name, "path": o.path}))
 }
 
+/// The chat as the app reads it. `seq` is the number of the last event this state includes: the app applies the events
+/// numbered above it and no others, so a reply that ends or a patch that lands while it reads is neither lost nor
+/// counted twice.
 fn view(app: &App, s: &Sess) -> Value {
+    let ((turns, streaming), seq) = s.turns.observe(|t| (t.to_vec(), s.running.lock().unwrap().is_some()));
     json!({"id": s.id, "title": *s.title.lock().unwrap(), "named": *s.named.lock().unwrap(), "folder": *s.folder.lock().unwrap(),
-           "turns": s.turns.snapshot(), "streaming": s.running.lock().unwrap().is_some(), "ephemeral": s.ephemeral, "name": app.name})
+           "turns": turns, "streaming": streaming, "seq": seq, "ephemeral": s.ephemeral, "name": app.name})
 }
 
 fn register(app: &App, id: String, rec: Record, ephemeral: bool) -> Arc<Sess> {
@@ -272,10 +296,6 @@ struct Send {
     mode: String,
 }
 
-fn status(app: &App, s: &Sess, streaming: bool, stopped: bool) {
-    app.emit(json!({"type": "status", "chat": s.id, "streaming": streaming, "stopped": stopped}));
-}
-
 /// Answer now: the engine closes the running reply's thinking and goes on to its answer (`POST /v1/answer_now`).
 async fn answer_now(State(app): S, Path(id): Path<String>) -> R {
     let s = session(&app, &id)?;
@@ -371,8 +391,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
         auto: b.mode == "auto",
     };
     let ctx = Ctx::new(app.clone(), model, settings);
-    *s.running.lock().unwrap() = Some(ctx.clone());
-    status(&app, &s, true, false);
+    s.turns.status(true, false, || *s.running.lock().unwrap() = Some(ctx.clone()));
     let (a, s2) = (app.clone(), s.clone());
     replies.spawn(async move {
         let started = std::time::Instant::now();
@@ -382,9 +401,9 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
             s2.turns.edit(last, |t| t["took"] = json!(started.elapsed().as_secs_f64()));
         }
         s2.turns.flush();
-        *s2.running.lock().unwrap() = None;
         let _ = a.save(&s2);
-        status(&a, &s2, false, out == Outcome::Stopped && ctx.cancel.is_cancelled());
+        let stopped = out == Outcome::Stopped && ctx.cancel.is_cancelled();
+        s2.turns.status(false, stopped, || *s2.running.lock().unwrap() = None);
         if out == Outcome::Done || out == Outcome::Capped {
             tokio::spawn(async move { name_chat(&a, &s2, &ep, &b.model).await });
         }

@@ -1247,3 +1247,23 @@ async fn suggest_config_adds_removes_and_moves_entries_and_declines_the_keys_set
     assert!(t[5]["block"].is_null());
     assert!(out(6).starts_with("Error: suggest_config failed: The config has no model with the file"), "{}", out(6));
 }
+
+/// A reader that fell behind the event channel lost events: it is told to read again, not left to show a reply that
+/// ended as still running.
+#[tokio::test]
+async fn a_reader_that_missed_events_is_told_to_read_again() {
+    use futures_util::StreamExt;
+    basalt_common::fetch::install_tls_provider();
+    let data = tempfile::tempdir().unwrap();
+    let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(l, crate::api::router(app.clone()))));
+    let r = reqwest::Client::new().get(format!("{base}/a/v1/events")).bearer_auth("tok").send().await.unwrap();
+    for i in 0..5000 {
+        app.emit(json!({"type": "status", "chat": "c", "seq": i, "streaming": true}));
+    }
+    let mut bytes = r.bytes_stream();
+    let first = tokio::time::timeout(Duration::from_secs(5), bytes.next()).await.unwrap().unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&first).contains(r#""type":"resync""#), "{first:?}");
+}

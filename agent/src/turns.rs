@@ -3,7 +3,7 @@
 //! A turn is one JSON object in the OpenAI message shape plus display fields (reasoning, stats, pending, ...), the same
 //! shape the chat files hold. Edits mark the first turn they touched; a patch carries everything from there on, at
 //! most every 30 ms while a reply streams.
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +20,10 @@ pub struct Turns {
     emit: Option<(broadcast::Sender<Value>, String)>,
     /// A subagent's turns show their tool steps on the task turn of the chat they belong to: (that chat's turns, the turn).
     follow: Option<(Arc<Turns>, usize)>,
+    /// The number of the last event this chat sent (turn patches and status changes), counted while the turns are
+    /// locked: what a snapshot read under the same lock has seen is exactly the events up to its number. The app
+    /// drops an event it has already seen and reads the chat again when one is missing.
+    seq: AtomicU64,
 }
 
 /// How much of a step's result a task turn keeps for the screen: the full text stays with the subagent.
@@ -79,6 +83,7 @@ impl Turns {
             scheduled: AtomicBool::new(false),
             emit,
             follow: None,
+            seq: AtomicU64::new(0),
         })
     }
 
@@ -90,6 +95,7 @@ impl Turns {
             scheduled: AtomicBool::new(false),
             emit: None,
             follow: Some((parent.clone(), at)),
+            seq: AtomicU64::new(0),
         })
     }
 
@@ -112,6 +118,24 @@ impl Turns {
     /// Run `f` on the turns without marking anything changed.
     pub fn read<T>(&self, f: impl FnOnce(&[Value]) -> T) -> T {
         f(&self.v.lock().unwrap())
+    }
+
+    /// Run `f` on the turns, and answer with the number of the last event sent up to this state: an event numbered
+    /// above it is news to the reader, one at or below it is already in what `f` saw. `f` may take the chat's other
+    /// locks (they are never held while waiting for the turns).
+    pub fn observe<T>(&self, f: impl FnOnce(&[Value]) -> T) -> (T, u64) {
+        let v = self.v.lock().unwrap();
+        (f(&v), self.seq.load(Ordering::SeqCst))
+    }
+
+    /// Change what a status event reports (`change`, under the same lock a snapshot takes) and send the event.
+    pub fn status(&self, streaming: bool, stopped: bool, change: impl FnOnce()) {
+        let _v = self.v.lock().unwrap();
+        change();
+        let Some((tx, chat)) = &self.emit else { return };
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ =
+            tx.send(json!({"type": "status", "chat": chat, "seq": seq, "streaming": streaming, "stopped": stopped}));
     }
 
     /// Add a turn; answers its index.
@@ -197,7 +221,10 @@ impl Turns {
         let Some(from) = self.dirty.lock().unwrap().take() else { return };
         let v = self.v.lock().unwrap();
         let from = from.min(v.len());
-        let _ = tx.send(json!({"type": "turns", "chat": chat, "from": from, "len": v.len(), "turns": &v[from..]}));
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = tx.send(
+            json!({"type": "turns", "chat": chat, "seq": seq, "from": from, "len": v.len(), "turns": &v[from..]}),
+        );
     }
 }
 
@@ -220,5 +247,24 @@ mod tests {
             (p["from"].as_u64(), p["len"].as_u64(), p["turns"].as_array().unwrap().len()),
             (Some(1), Some(1), 0)
         );
+    }
+    #[tokio::test]
+    async fn every_event_has_the_next_number_and_a_read_says_where_they_stand() {
+        let (tx, mut rx) = broadcast::channel(16);
+        let t = Turns::new(vec![], Some((tx, "c".into())));
+        assert_eq!(t.observe(|v| v.len()), (0, 0));
+        let i = t.push(json!({"role": "assistant", "content": "a"}));
+        t.flush();
+        let running = std::sync::Mutex::new(false);
+        t.status(true, false, || *running.lock().unwrap() = true);
+        t.edit(i, |m| m["content"] = json!("ab"));
+        // the read sees the edit, which no event has carried yet, and the two events sent so far
+        assert_eq!(t.observe(|v| (v[0]["content"].clone(), *running.lock().unwrap())), ((json!("ab"), true), 2));
+        t.flush();
+        t.status(false, true, || *running.lock().unwrap() = false);
+        let seen: Vec<_> = (0..4).map(|_| rx.try_recv().unwrap()).collect();
+        let order: Vec<_> = seen.iter().map(|e| (e["type"].as_str().unwrap(), e["seq"].as_u64().unwrap())).collect();
+        assert_eq!(order, [("turns", 1), ("status", 2), ("turns", 3), ("status", 4)]);
+        assert_eq!((seen[1]["streaming"].clone(), seen[3]["stopped"].clone()), (json!(true), json!(true)));
     }
 }

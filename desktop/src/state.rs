@@ -108,6 +108,13 @@ pub struct State {
     pub bench: crate::benchmark::Benchmark,
     pub composer: crate::composer::Composer,
     pub chat: Conversation,
+    /// Every chat the Agent has told this app about: the number of the last status event seen, and whether a reply runs.
+    pub(crate) live: HashMap<String, (u64, bool)>,
+    /// What was typed in chats that are no longer open.
+    pub(crate) deferred: HashMap<String, crate::chat::Deferred>,
+    /// The chat being read from the Agent.
+    pub(crate) opening: Option<crate::chat::Opening>,
+    pub(crate) opened: u64,
     pub picks: crate::picker::Picker,
     pub project: crate::tree::Project,
     pub search: crate::search::Search,
@@ -383,6 +390,8 @@ impl State {
         let old_salty = std::mem::take(&mut self.salty.id);
         self.discard_salty(&old_salty);
         self.reset_project();
+        self.opening = None;
+        self.leave();
         self.chat = Conversation { generation: self.chat.generation + 1, ..Default::default() };
         self.chats = V::Null;
         self.folders = V::Null;

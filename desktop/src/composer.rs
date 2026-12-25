@@ -60,7 +60,10 @@ impl State {
         }
     }
     pub fn chat_model(&self) -> &str {
-        let id = &self.chat.picked;
+        self.model_of(&self.chat.picked)
+    }
+    /// The model a chat that picked `id` asks: that one while the engine lists it, else the loaded one.
+    pub(crate) fn model_of<'a>(&'a self, id: &'a str) -> &'a str {
         if !id.is_empty() && list(&self.frame["models"]).iter().any(|m| m["id"] == *id) { id } else { self.model() }
     }
     pub fn pick_model(&mut self, id: &str) {
