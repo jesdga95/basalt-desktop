@@ -150,14 +150,21 @@ impl State {
     /// Show a chat. The one that was open keeps running (and keeps its queued message) in the Agent: only Stop, deleting
     /// it, or quitting ends a reply.
     pub fn open_chat(&mut self, id: String) {
-        self.go(Page::Chat);
         if id.is_empty() || self.chat.id == id {
+            self.go(Page::Chat);
             self.opening = None;
             if id.is_empty() {
                 self.new_chat();
             }
             return;
         }
+        // A switch keeps the current chat on screen until the reply lands:
+        // navigating first would render the stale conversation (or, from
+        // Models or Engine, flip the page before the fetch resolves). The
+        // read navigates once it has the chat. The switcher and other
+        // overlays close at once, though.
+        self.menu = false;
+        self.modal = None;
         self.read_chat(id, true);
     }
     /// The open chat is left: a message that waits for its reply to end goes on waiting there.
@@ -214,6 +221,9 @@ impl State {
                 s.unfold_for(&s.chat.folder.clone());
                 s.refresh_panel();
                 s.focus = Some("message");
+                if s.page != Page::Chat {
+                    s.go(Page::Chat);
+                }
             }
             for event in events {
                 s.agent_event(&event);
