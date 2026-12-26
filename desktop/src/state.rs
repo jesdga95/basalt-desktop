@@ -96,6 +96,8 @@ pub struct State {
     pub removal: Option<crate::preferences::Removal>,
     pub uninstall: crate::uninstall::Uninstall,
     pub update: V,
+    /// The app said once that its own check for engine versions failed.
+    pub(crate) versions_warned: bool,
     /// Updates keep running when the user selects another machine.
     pub(crate) manager_updates: HashMap<String, V>,
     pub manual_updates: bool,

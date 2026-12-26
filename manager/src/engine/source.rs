@@ -3,7 +3,9 @@
 //! `bin/basalt doctor` text, docs/models/models.json and docs/configuration/basalt_config.schema.json. When Basalt ships
 //! new catalog formats, the bodies here change. Signed archive verification lives in manifest.rs.
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use basalt_common::util::GITHUB_LIMIT;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -191,29 +193,75 @@ const OFFLINE_MODELS: &str =
     "Basalt could not reach GitHub to find the models. Check that this computer is online, then try again.";
 const ANSWER_MODELS: &str = "GitHub did not give the list of models. Try again in a few minutes.";
 
-pub async fn releases(http: &reqwest::Client, repo: &str, m: &Machine) -> Result<Vec<Release>, String> {
+/// Why the release list could not be read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unread {
+    /// GitHub takes no more requests from this network for this long.
+    Limited(Duration),
+    Failed(String),
+}
+impl From<String> for Unread {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Limited(wait) => {
+                let minutes = wait.as_secs().div_ceil(60).max(1);
+                write!(f, "{GITHUB_LIMIT} Try again in {minutes} minute{}.", if minutes == 1 { "" } else { "s" })
+            }
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+/// How long GitHub's answer says to wait, when it refused because of its request limit.
+fn limited(resp: &reqwest::Response) -> Option<Duration> {
+    if !matches!(resp.status().as_u16(), 403 | 429) {
+        return None;
+    }
+    let number = |name: &str| resp.headers().get(name)?.to_str().ok()?.parse::<u64>().ok();
+    let wait = match number("retry-after") {
+        Some(seconds) => seconds,
+        None if number("x-ratelimit-remaining") == Some(0) => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            number("x-ratelimit-reset").map_or(3600, |at| at.saturating_sub(now))
+        }
+        None => return None,
+    };
+    // GitHub counts by the hour, and this computer's clock may be wrong
+    Some(Duration::from_secs(wait.clamp(60, 3600)))
+}
+
+pub async fn releases(http: &reqwest::Client, api: &str, repo: &str, m: &Machine) -> Result<Vec<Release>, Unread> {
     // every published release, newest first: GitHub pages them a hundred at a time
     let mut out = Vec::new();
     for page in 1..=5 {
-        let url = format!("https://api.github.com/repos/{repo}/releases?per_page=100&page={page}");
+        let url = format!("{api}/repos/{repo}/releases?per_page=100&page={page}");
         let resp = http
             .get(&url)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
             .map_err(|e| plain(&url, e, OFFLINE))?;
-        if !resp.status().is_success() {
-            return Err(plain(&url, format!("HTTP {}", resp.status()), ANSWER));
+        if let Some(wait) = limited(&resp) {
+            eprintln!("basalt-manager: {url}: HTTP {}, the request limit", resp.status());
+            return Err(Unread::Limited(wait));
         }
-        let api: Value = resp.json().await.map_err(|e| plain(&url, e, ANSWER))?;
-        let n = api.as_array().ok_or_else(|| plain(&url, "expected a release list", ANSWER))?.len();
-        let notes: std::collections::HashMap<&str, String> = api
+        if !resp.status().is_success() {
+            return Err(plain(&url, format!("HTTP {}", resp.status()), ANSWER).into());
+        }
+        let list: Value = resp.json().await.map_err(|e| plain(&url, e, ANSWER))?;
+        let n = list.as_array().ok_or_else(|| plain(&url, "expected a release list", ANSWER))?.len();
+        let notes: std::collections::HashMap<&str, String> = list
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|r| Some((r["tag_name"].as_str()?, note_line(r["body"].as_str().unwrap_or("")))))
             .collect();
-        out.extend(parse_releases(&api).into_iter().map(|(t, d, a)| {
+        out.extend(parse_releases(&list).into_iter().map(|(t, d, a)| {
             let note = notes.get(t.as_str()).cloned().unwrap_or_default();
             Release { notes: note, ..choose(m, t, d, a) }
         }));
@@ -589,6 +637,42 @@ mod tests {
     }
     use super::*;
     use crate::hw::Gpu;
+
+    /// GitHub's refusal as it came on 2026-12-25, with another reset time.
+    #[tokio::test]
+    async fn githubs_limit_is_told_apart_from_other_failures() {
+        use axum::{http::StatusCode, routing::get};
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let refused = [
+            ("x-ratelimit-limit", "60".to_owned()),
+            ("x-ratelimit-remaining", "0".to_owned()),
+            ("x-ratelimit-reset", (now + 840).to_string()),
+        ];
+        let body = r#"{"message":"API rate limit exceeded"}"#;
+        let app = axum::Router::new()
+            .route("/repos/o/limit/releases", get(move || async move { (StatusCode::FORBIDDEN, refused, body) }))
+            .route(
+                "/repos/o/later/releases",
+                get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "90")]) }),
+            )
+            .route(
+                "/repos/o/private/releases",
+                get(|| async { (StatusCode::FORBIDDEN, [("x-ratelimit-remaining", "41")]) }),
+            )
+            .route("/repos/o/down/releases", get(|| async { StatusCode::BAD_GATEWAY }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let http = basalt_common::fetch::client();
+        let ask = async |repo: &str| releases(&http, &api, repo, &machine()).await.unwrap_err();
+        let limit = ask("o/limit").await;
+        assert!(matches!(limit, Unread::Limited(wait) if (835..=840).contains(&wait.as_secs())), "{limit:?}");
+        assert_eq!(limit.to_string(), format!("{GITHUB_LIMIT} Try again in 14 minutes."));
+        assert_eq!(ask("o/later").await, Unread::Limited(Duration::from_secs(90)));
+        for repo in ["o/private", "o/down"] {
+            assert_eq!(ask(repo).await, Unread::Failed(ANSWER.into()), "{repo}");
+        }
+    }
 
     #[test]
     fn the_ram_label_is_in_capitals() {

@@ -498,10 +498,13 @@ async fn published(app: &App, refresh: bool) -> Result<Vec<source::Release>, Api
     app.releases
         .get(refresh, async {
             let repo = app.settings.read().unwrap().engine_repo.clone();
-            source::releases(&app.http, &repo, &probe().await).await
+            source::releases(&app.http, crate::runs::GITHUB_API, &repo, &probe().await).await
         })
         .await
-        .map_err(fail)
+        .map_err(|e| match e {
+            source::Unread::Limited(_) => ApiError(StatusCode::TOO_MANY_REQUESTS, e.to_string()),
+            source::Unread::Failed(reason) => fail(reason),
+        })
 }
 
 #[derive(Deserialize)]

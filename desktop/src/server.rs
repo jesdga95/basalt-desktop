@@ -68,7 +68,13 @@ impl State {
                 }
                 other if s.page == Page::Engine => {
                     let reason = other.err().unwrap_or_else(|| "The Manager returned an invalid list.".into());
-                    s.error = format!("Could not refresh versions. {reason}");
+                    // nobody asked for the check that comes with the page: it says once that it failed, and nothing
+                    // when GitHub only wants a pause
+                    let limit = reason.starts_with(basalt_common::util::GITHUB_LIMIT);
+                    if refresh || !limit && !s.versions_warned {
+                        s.error = format!("Could not refresh versions. {reason}");
+                    }
+                    s.versions_warned |= !limit;
                 }
                 _ => {}
             }
