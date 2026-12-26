@@ -1,6 +1,7 @@
 use super::{shell::*, *};
 use Page::*;
 use basalt_desktop::groups::{Mark, Row};
+use gpui::CursorStyle;
 
 const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x74777e;
@@ -56,8 +57,29 @@ pub(super) fn menu_row(symbol: &'static str) -> Div {
         .child(icon(symbol).size(px(16.)).text_color(rgb(DIM)))
 }
 
-pub(super) fn sidebar_width(s: &State, window: &Window) -> Pixels {
-    px(if compact_panel(s, window) { 220. } else { 260. })
+/// Width before the first drag sets an absolute one. Only a seed: the
+/// resolver clamps it against the derived minimum and room, like a drag.
+const SIDEBAR_DEFAULT: f32 = 260.;
+/// The widest fixed row in the sidebar: a nav item (its longest label, icon,
+/// padding and gaps) or the machine row (icon, status mark, settings button).
+/// Chat titles truncate and the machine name truncates, so they add nothing.
+pub(super) fn sidebar_min_width(cx: &Cx) -> f32 {
+    let nav = ["New chat", "Models", "Engine"]
+        .iter()
+        .map(|title| super::conversation::text_width(cx, title, 15.))
+        .fold(0., f32::max);
+    let nav = 2. * SIDEBAR_INSET + 2. * 12. + 17. + 10. + nav;
+    let machine = 2. * SIDEBAR_INSET + 2. * 12. + 20. + 12. + 17. + 34. + 4.;
+    nav.max(machine)
+}
+pub(super) fn sidebar_width_for(s: &State, window: &Window, cx: &Cx, requested: Option<f32>) -> f32 {
+    let viewport = f32::from(window.viewport_size().width);
+    let other = if s.panel == Panel::Closed { 0. } else { super::panels::panel_min_width(s) };
+    let maximum = viewport - other - composer_reserve(s, cx);
+    resolve_width(requested.unwrap_or(SIDEBAR_DEFAULT), sidebar_min_width(cx), maximum)
+}
+pub(super) fn sidebar_width(s: &State, window: &Window, cx: &Cx) -> Pixels {
+    px(sidebar_width_for(s, window, cx, s.sidebar_width))
 }
 
 pub(super) struct Keys {
@@ -212,7 +234,7 @@ impl Desktop {
             );
         let rows = s.sidebar_rows();
         let marks = s.project_marks();
-        let width = f32::from(sidebar_width(s, window)) - 2. * SIDEBAR_INSET;
+        let width = f32::from(sidebar_width(s, window, cx)) - 2. * SIDEBAR_INSET;
         // rows of one height share a key: folding a project moves the others and measures none of them again
         let keys = rows.iter().map(|row| (ROW_HEIGHT + room_below(row)) as u64).collect::<Vec<_>>();
         let build = cx.processor(move |ui: &mut Desktop, i: usize, _, cx| {
@@ -234,7 +256,8 @@ impl Desktop {
             .child(rows::measured(&self.sidebar_keys.heights, width, keys.into_iter(), build).all(keyboard));
         col()
             .measure("sidebar", cx)
-            .w(sidebar_width(s, window))
+            .relative()
+            .w(sidebar_width(s, window, cx))
             .h_full()
             .flex_none()
             .bg(rgb(SIDE))
@@ -255,6 +278,32 @@ impl Desktop {
                 ))
             })
             .child(self.machine_row(cx))
+            .child(self.sidebar_resize_handle(cx))
+    }
+    /// Drag strip on the sidebar's inner edge. The moves and release are
+    /// handled on the root, so the drag keeps working outside the strip.
+    fn sidebar_resize_handle(&self, cx: &Cx) -> Div {
+        div()
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .w(px(6.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .hover(|d| d.bg(rgba(0xffffff14)))
+            .debug_selector(|| "sidebar-resize".into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|ui, e: &MouseDownEvent, w, cx| {
+                    ui.resize_drag = Some(ResizeDrag {
+                        side: ResizeSide::Left,
+                        start_x: e.position.x,
+                        start_width: sidebar_width_for(&ui.s, w, cx, ui.s.sidebar_width),
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
     }
     /// While the current machine's Manager updates: a hex loader and the version it installs. While it waits for the
     /// engine: that it is pending, or what to do, opening the Engine page.
@@ -655,7 +704,7 @@ impl Desktop {
             .absolute()
             .bottom(px(61.25))
             .left(px(SIDEBAR_INSET))
-            .w(sidebar_width(s, window) - px(2. * SIDEBAR_INSET))
+            .w(sidebar_width(s, window, cx) - px(2. * SIDEBAR_INSET))
             .measure("server-menu", cx)
             .child(
                 overlays::popover(div().child(content), cx)

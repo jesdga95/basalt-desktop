@@ -47,6 +47,9 @@ impl State {
         self.side_off = v["side_off"] == true;
         self.load_folds(&v["folded"]);
         self.load_buddy(&v);
+        let saved_width = |key: &str| v[key].as_f64().filter(|w| w.is_finite() && *w > 0.).map(|w| w as f32);
+        self.sidebar_width = saved_width("sidebar_width");
+        self.panel_width = saved_width("panel_width");
         self.composer.file = Some(file);
         self.composer.choices = v;
     }
@@ -63,6 +66,23 @@ impl State {
         self.composer.choices[key] = value;
         if let Err(e) = self.composer.store() {
             self.error = e.to_string();
+        }
+    }
+    /// Persist the width a drag just set; the drag itself only updates the field.
+    pub fn save_sidebar_width(&mut self) {
+        if let Some(width) = self.sidebar_width {
+            self.composer.choices["sidebar_width"] = json!(width);
+            if let Err(e) = self.composer.store() {
+                self.error = e.to_string();
+            }
+        }
+    }
+    pub fn save_panel_width(&mut self) {
+        if let Some(width) = self.panel_width {
+            self.composer.choices["panel_width"] = json!(width);
+            if let Err(e) = self.composer.store() {
+                self.error = e.to_string();
+            }
         }
     }
     pub fn chat_model(&self) -> &str {

@@ -76,6 +76,7 @@ pub(crate) struct Desktop {
     /// Where a press on a chat surface landed, by pane; a release that stays
     /// put focuses that pane's composer, one that travelled selects text.
     chat_press: [Option<Point<Pixels>>; 2],
+    resize_drag: Option<shell::ResizeDrag>,
     sidebar_keys: sidebar::Keys,
     pub(crate) transcripts: [ScrollHandle; 2],
     engine_log: ScrollHandle,
@@ -407,6 +408,7 @@ impl Desktop {
             focus,
             focused_modal: None,
             chat_press: [None, None],
+            resize_drag: None,
             sidebar_keys: sidebar::Keys::new(cx),
             notifications: Default::default(),
             buddy: None,
@@ -429,7 +431,7 @@ impl Desktop {
         for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
             clock.observe(&mut self.s, index == 1);
         }
-        self.sync_file(w.scale_factor(), cx);
+        self.sync_file(w.scale_factor(), w, cx);
         self.sync_toast(cx);
         self.inputs["commit"].update(cx, |i, cx| i.placeholder(self.s.commit_hint(), cx));
         self.inputs["message"].update(cx, |i, cx| i.placeholder(self.s.message_hint(), cx));
@@ -643,6 +645,9 @@ impl Render for Desktop {
             .capture_key_up(cx.listener(Self::sidebar_key_up))
             .capture_key_down(cx.listener(Self::type_ahead))
             .on_key_down(cx.listener(Self::keyboard))
+            // Sidebar drags continue outside their thin handles.
+            .on_mouse_move(cx.listener(Self::resize_drag_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::resize_drag_up))
             .child(body)
             .children(linux_edges(w));
         #[cfg(any(test, debug_assertions))]
