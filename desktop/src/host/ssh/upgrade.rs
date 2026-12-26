@@ -128,13 +128,7 @@ pub(in crate::host) async fn negotiate(host: &Host, m: &V, remote: &Remote) -> R
             // Start only a previously installed service. Never overwrite an unreachable server.
             let target = Target::new(text(&m["sshTarget"]), &m["sshArgs"])?;
             let (os, _) = target.detect().await?;
-            if os == "windows" {
-                target
-                    .run("$ErrorActionPreference='Stop'; Start-ScheduledTask -TaskName 'Basalt Manager'", true)
-                    .await?;
-            } else {
-                target.run(&format!("{USER_SYSTEMD}; systemctl --user start basalt-manager.service"), false).await?;
-            }
+            target.start_service(os == "windows", text(&m["name"])).await?;
             let mut result = Err(e);
             for _ in 0..10 {
                 sleep(Duration::from_millis(250)).await;

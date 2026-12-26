@@ -82,6 +82,13 @@ pub struct State {
     pub gpu_here: bool,
     pub connected: bool,
     pub(crate) stream_failed: bool,
+    /// What the stream's last failed try said. A retry that fails the same way does not say it again.
+    stream_error: String,
+    /// The newest request when that was last shown. Requests up to it that fail the same way do not repeat it.
+    stream_error_shown: u64,
+    /// The current machine did not answer, and the page that says so is still open: its own, or the list of machines.
+    /// When it answers, the app opens it.
+    pub(crate) awaited: bool,
     pub server: V,
     pub frame: V,
     pub history: crate::engine::History,
@@ -212,7 +219,16 @@ impl State {
             if let Some(cb) = self.pending.remove(&id) {
                 let r = &packet["reply"];
                 let error = (r["ok"] != true).then(|| text(&r["error"]).to_owned());
+                let before = self.error.clone();
                 cb(self, error.clone().map_or_else(|| Ok(r["value"].clone()), Err));
+                // A page asks for several things at once, and with the machine away each fails seconds after the last.
+                if self.page.shell() && !self.stream_error.is_empty() && self.error == self.stream_error {
+                    if id <= self.stream_error_shown {
+                        self.error = before;
+                    } else {
+                        self.stream_error_shown = self.next;
+                    }
+                }
                 if error.is_some_and(|e| e.contains(crate::host::PAIR_AGAIN)) {
                     self.unpaired();
                 }
@@ -227,6 +243,12 @@ impl State {
             "stream:status" => {
                 self.connected = v["state"] == "open";
                 self.stream_failed = !self.connected && !text(&v["error"]).is_empty();
+                if self.connected && self.error == std::mem::take(&mut self.stream_error) {
+                    self.error.clear();
+                }
+                if self.connected && std::mem::take(&mut self.awaited) {
+                    self.select(self.machine.clone());
+                }
                 if self.connected && self.plans.waiting_frame && self.page == Page::Models {
                     self.refresh_models();
                 }
@@ -234,8 +256,15 @@ impl State {
                     self.plans.waiting_frame = true;
                     self.invalidate_fit(false);
                     self.clear_engine_models();
-                    self.error = text(&v["error"]).into();
-                    if self.error.contains(crate::host::PAIR_AGAIN) {
+                    let error = text(&v["error"]);
+                    // while a machine opens, its startup requests say what failed
+                    let opening = self.page == Page::Checking && !self.started;
+                    if error.is_empty() || error != self.stream_error && !opening {
+                        self.error = error.into();
+                        self.stream_error = error.into();
+                        self.stream_error_shown = self.next;
+                    }
+                    if error.contains(crate::host::PAIR_AGAIN) {
                         self.unpaired();
                     }
                 }
@@ -328,6 +357,7 @@ impl State {
             return;
         }
         self.page = Page::Checking;
+        self.awaited = false;
         self.error.clear();
         self.cache.insert("pairing-here".into(), json!(true));
         self.request("pair:local", json!([]), |s, r| match r {
@@ -388,6 +418,8 @@ impl State {
         self.page = Page::Checking;
         self.connected = false;
         self.stream_failed = false;
+        self.stream_error.clear();
+        self.awaited = false;
         self.started = false;
         self.setup = Setup::default();
         let old_salty = std::mem::take(&mut self.salty.id);
@@ -454,13 +486,28 @@ impl State {
                         "config" => s.config = v,
                         _ => s.setup.progress = v,
                     },
-                    Err(e) => s.error = e,
+                    Err(e) => {
+                        s.error = e;
+                        // The machine does not answer: offer the others, with the reason. The other requests would each
+                        // take seconds to fail the same way.
+                        let own_page = s.keyring_locked()
+                            || s.error.contains(crate::host::PAIR_AGAIN)
+                            || s.manager_updating().is_some();
+                        if !own_page && list(&s.machines).len() > 1 {
+                            s.started = true;
+                            let error = std::mem::take(&mut s.error);
+                            s.discover();
+                            s.error = error;
+                            s.awaited = true;
+                            return;
+                        }
+                    }
                 }
                 s.connecting -= 1;
                 if s.connecting == 0 && !s.started {
                     s.started = true;
                     if !s.error.is_empty() {
-                        s.page = Page::Checking;
+                        s.awaited = true;
                         return;
                     }
                     let start = s.start_page();
@@ -536,6 +583,7 @@ impl State {
         }
     }
     pub fn go(&mut self, page: Page) {
+        self.awaited &= page == self.page;
         self.cache.remove("pairing-here");
         self.close_benchmark();
         if self.page == Page::Settings {
@@ -593,6 +641,90 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_machine_that_does_not_answer_leads_to_the_others_and_says_why_once() {
+        let away = "“box” does not answer over SSH.";
+        let fail = |machines: V, error: &str| {
+            let mut s = State::default();
+            s.connect(json!({"id":"m","name":"box"}));
+            s.machines = machines;
+            s.receive(json!({"event":"stream:status","data":{"state":"reconnecting","error":error}}));
+            assert_eq!((s.page, s.error.as_str()), (Page::Checking, ""), "still reading the machine");
+            let ids: Vec<V> =
+                s.outbox.iter().filter(|p| p["channel"] == "manager:startup").map(|p| p["id"].clone()).collect();
+            s.receive(json!({"id":ids[0],"reply":{"ok":false,"error":error}}));
+            let first = s.page;
+            for id in &ids[1..] {
+                s.receive(json!({"id":id,"reply":{"ok":false,"error":error}}));
+            }
+            assert_eq!(s.page, first, "the first failure decides");
+            s
+        };
+        let one = json!([{"id":"m"}]);
+        let two = json!([{"id":"m"},{"id":"n"}]);
+        assert_eq!(fail(one.clone(), away).page, Page::Checking);
+        assert_eq!(fail(two.clone(), crate::host::KEYRING_LOCKED).page, Page::Checking);
+        let mut gone = State::default();
+        gone.connect(json!({"id":"m","name":"box"}));
+        gone.machines = two.clone();
+        let id = gone.outbox.iter().find(|p| p["channel"] == "manager:startup").unwrap()["id"].clone();
+        gone.receive(json!({"id":id,"reply":{"ok":false,"error":crate::host::PAIR_AGAIN}}));
+        assert_eq!(gone.page, Page::Repair);
+        // the machine comes back: the app opens it, unless the user went on or opened the list
+        let back = |s: &mut State| {
+            s.outbox.clear();
+            s.receive(json!({"event":"stream:status","data":{"state":"open"}}));
+            s.outbox.iter().any(|p| p["channel"] == "machines:select" && p["args"] == json!(["m"]))
+        };
+        let mut s = fail(two.clone(), away);
+        s.go(Page::Machines);
+        assert!(back(&mut s), "looking again keeps waiting");
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":null}}));
+        assert_eq!(s.page, Page::Checking);
+        assert!(!back(&mut s));
+        assert!(back(&mut fail(one.clone(), away)), "the only machine, on its own page");
+        let mut s = fail(two.clone(), away);
+        s.local();
+        assert!(!back(&mut s), "pairing this PC goes on");
+        let mut s = fail(two.clone(), away);
+        s.go(Page::Ssh);
+        s.go(Page::Machines);
+        assert!(!back(&mut s));
+        let mut s = fail(two, away);
+        assert_eq!((s.page, s.error.as_str()), (Page::Machines, away));
+        let status = |s: &mut State, state: &str, error: &str| {
+            s.receive(json!({"event":"stream:status","data":{"state":state,"error":error}}))
+        };
+        status(&mut s, "reconnecting", away);
+        s.error.clear();
+        status(&mut s, "reconnecting", away);
+        assert!(s.error.is_empty(), "the same failure is not repeated");
+        assert!(s.stream_failed);
+        status(&mut s, "reconnecting", "Another reason.");
+        assert_eq!(s.error, "Another reason.");
+        // requests of one click say it once, a later click says it again
+        s.page = Page::Settings;
+        for _ in 0..2 {
+            s.error.clear();
+            s.fetch("/a");
+            s.fetch("/b");
+            let last = s.next;
+            for (id, shown) in [(last - 1, true), (last, false)] {
+                s.receive(json!({"id":id,"reply":{"ok":false,"error":"Another reason."}}));
+                assert_eq!(!s.error.is_empty(), shown);
+                s.error.clear();
+            }
+        }
+        s.fetch("/c");
+        s.receive(json!({"id":s.next,"reply":{"ok":false,"error":"Something else."}}));
+        assert_eq!(s.error, "Something else.");
+        s.error = "Another reason.".into();
+        status(&mut s, "open", "");
+        assert!(s.error.is_empty() && s.connected);
+        status(&mut s, "reconnecting", "Another reason.");
+        assert_eq!(s.error, "Another reason.", "a new outage says so again");
+    }
     #[test]
     fn sizes_below_a_megabyte_are_kilobytes() {
         assert_eq!(bytes(1000.), "1 KB");

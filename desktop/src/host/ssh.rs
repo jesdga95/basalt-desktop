@@ -104,6 +104,26 @@ fn ps(script: &str) -> String {
     let bytes = script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
     format!("powershell -NoProfile -NonInteractive -EncodedCommand {}", STANDARD.encode(bytes))
 }
+/// What PowerShell said on stderr. Over SSH it writes its errors as CLIXML; keep the message, without the position and
+/// category lines after it.
+fn powershell_error(stderr: &str) -> String {
+    let Some((_, xml)) = stderr.split_once("#< CLIXML") else { return stderr.trim().into() };
+    let said: String =
+        xml.split("<S S=\"Error\">").skip(1).filter_map(|part| part.split_once("</S>")).map(|(s, _)| s).collect();
+    let said = said.replace("_x000D_", "").replace("_x000A_", "\n");
+    let said = said.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
+    let lines = said.lines().map(str::trim).take_while(|l| !l.starts_with("At line:") && !l.starts_with('+'));
+    lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+}
+/// Start the Manager's installed service, or print NO_SERVICE where there is none: the Manager runs inside the app there.
+/// Printed, as a PowerShell login shell turns every exit code of a command into 1.
+const NO_SERVICE: &str = "no-service";
+const START_SERVICE_WINDOWS: &str = r#"$ErrorActionPreference='Stop'
+if (Get-ScheduledTask -TaskName 'Basalt Manager' -ErrorAction SilentlyContinue) {
+    Start-ScheduledTask -TaskName 'Basalt Manager'
+} else { 'no-service' }"#;
+const START_SERVICE_LINUX: &str = "if systemctl --user cat basalt-manager.service >/dev/null 2>&1; \
+    then systemctl --user start basalt-manager.service; else echo no-service; fi";
 struct Target<'a> {
     name: &'a str,
     args: Vec<&'a str>,
@@ -141,13 +161,30 @@ impl<'a> Target<'a> {
                     bail!("“{host}” refused the connection. Check that SSH is running and the port is correct.");
                 }
             }
-            ensure!(!stderr.trim().is_empty(), "SSH failed on “{host}” ({}).", o.status);
-            bail!("{}", stderr.trim());
+            let said = powershell_error(&stderr);
+            ensure!(!said.is_empty(), "SSH failed on “{host}” ({}).", o.status);
+            bail!("{said}");
         }
         Ok(String::from_utf8(o.stdout)?.trim().into())
     }
     async fn run(&self, script: &str, windows: bool) -> Result<String> {
         self.answer(self.execute(script, windows).await?)
+    }
+    /// Start the Manager's installed service on the machine called `name`.
+    async fn start_service(&self, windows: bool, name: &str) -> Result<()> {
+        let script =
+            if windows { START_SERVICE_WINDOWS.into() } else { format!("{USER_SYSTEMD}; {START_SERVICE_LINUX}") };
+        let o = self.execute(&script, windows).await?;
+        let connected = !matches!(o.status.code(), Some(255) | None);
+        match self.answer(o) {
+            Ok(said) => ensure!(said != NO_SERVICE, "Basalt is not running on “{name}”. Open it on that computer."),
+            Err(e) if connected => {
+                eprintln!("Start the Manager on {name}: {e}");
+                bail!("The Manager on “{name}” did not start. Its service log on that computer says why.");
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
     }
     async fn upload(&self, bin: &Path, path: &str) -> Result<()> {
         let o = self.cmd(true).arg(bin).arg(format!("{}:{path}", self.name)).output().await?;
@@ -186,13 +223,15 @@ pub async fn tunnel(m: &V) -> Result<(u16, Child)> {
         .args(["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-L", &forward, target.name])
         .spawn()?;
     for _ in 0..200 {
-        ensure!(child.try_wait()?.is_none(), "The SSH tunnel closed. Check the host and your SSH key.");
+        if child.try_wait()?.is_some() {
+            break;
+        }
         if TcpStream::connect(("127.0.0.1", local)).await.is_ok() {
             return Ok((local, child));
         }
         sleep(Duration::from_millis(100)).await;
     }
-    bail!("The SSH tunnel did not open in time.")
+    bail!("“{}” does not answer over SSH. Check that it is on and that your SSH key works.", text(&m["name"]))
 }
 pub async fn install(host: &Host, a: &V) -> Result<V> {
     let t = Target::new(text(&a[0]), &a[1])?;
@@ -362,6 +401,18 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    #[test]
+    fn powershell_errors_are_shown_without_their_xml() {
+        let xml = concat!(
+            "#< CLIXML\r\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">",
+            "<Obj S=\"progress\" RefId=\"0\"><MS><PR N=\"Record\"><AV>Preparing modules for first use.</AV></PR></MS></Obj>",
+            "<S S=\"Error\">Start-ScheduledTask : The system cannot find the file &quot;a&amp;b&quot;._x000D__x000A_</S>",
+            "<S S=\"Error\">At line:1 char:32_x000D__x000A_</S><S S=\"Error\">+ ... Start-ScheduledTask_x000D__x000A_</S>",
+            "<S S=\"Error\">    + CategoryInfo          : ObjectNotFound_x000D__x000A_</S></Objs>"
+        );
+        assert_eq!(powershell_error(xml), "Start-ScheduledTask : The system cannot find the file \"a&b\".");
+        assert_eq!(powershell_error(" plain text\n"), "plain text");
+    }
     #[test]
     fn only_a_complete_install_is_kept_and_anything_less_is_repaired() {
         let home = tempfile::tempdir().unwrap();
