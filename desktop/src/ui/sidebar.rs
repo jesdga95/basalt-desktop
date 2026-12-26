@@ -159,6 +159,7 @@ impl Desktop {
         let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
         let body = icon_control("side", 36., 36., 20., CARD)
             .when(show, |d| d.mr(px(4.)))
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         tab_stop(
             action(cx, if show { "expand" } else { "hide" }, body, State::toggle_sidebar),
@@ -171,6 +172,8 @@ impl Desktop {
         let keyboard = self.sidebar_keys.keyboard;
         let show_logo = !cfg!(target_os = "macos") || window.is_fullscreen();
         let header = drag()
+            // Windows moves and maximizes the window itself, where this says so; the button occludes it
+            .when(cfg!(windows), |d| d.window_control_area(WindowControlArea::Drag))
             .pl(px(if show_logo { 6. } else { 88. }))
             .gap(px(10.))
             .when(show_logo, |d| d.child(img(self.logo.clone()).size(px(20.))))
