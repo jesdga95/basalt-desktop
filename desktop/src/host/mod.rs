@@ -79,6 +79,18 @@ struct Host {
     connections: Mutex<HashMap<String, Arc<Mutex<Option<Connection>>>>>,
     /// Set once Remove Basalt starts: nothing reconnects to a Manager or starts the Agent again.
     removing: std::sync::atomic::AtomicBool,
+    /// Whether another Basalt Desktop instance is running; `stop_local` leaves
+    /// the Manager running while one is. Tests inject their own answer.
+    other_instance_alive: Box<dyn Fn() -> bool + Send + Sync>,
+    /// This run's identity in the Manager owner file, distinct per `Host`
+    /// even when two are built in one process (tests).
+    instance_id: u64,
+}
+
+fn instance_id() -> u64 {
+    let nanos =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    nanos ^ (std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 impl Host {
     fn removing(&self) -> bool {
@@ -446,6 +458,8 @@ impl Session {
             store: Mutex::new(store),
             connections: Mutex::default(),
             removing: Default::default(),
+            other_instance_alive: Box::new(process::another_desktop_instance_alive),
+            instance_id: instance_id(),
         });
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build()?;
         let (handle, services) = (rt.handle().clone(), host.clone());

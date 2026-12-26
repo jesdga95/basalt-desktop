@@ -94,6 +94,49 @@ pub struct Agent {
     token: String,
     client: reqwest::Client,
 }
+/// A Basalt Desktop process, by either its name (the inner binary, even under
+/// an AppImage) or its executable path. The Manager and Agent are excluded:
+/// their names contain "basalt" too, and they run beside every instance.
+fn is_desktop_process(name: &str, exe: &str) -> bool {
+    let exact = |s: &str| s.eq_ignore_ascii_case("basalt-desktop") || s.eq_ignore_ascii_case("basalt-desktop.exe");
+    exact(name)
+        || exact(exe)
+        || (exe.to_ascii_lowercase().contains("basalt") && exe.to_ascii_lowercase().ends_with(".appimage"))
+}
+fn another_instance_alive<'a>(
+    mut processes: impl Iterator<Item = (u32, &'a str, &'a str, bool)>,
+    own_pid: u32,
+) -> bool {
+    // `alive` excludes zombies: a quitting instance whose parent has not
+    // reaped it yet is already gone, and counting it orphans the Manager.
+    processes.any(|(pid, name, exe, alive)| pid != own_pid && alive && is_desktop_process(name, exe))
+}
+fn pid_alive(pid: u32) -> bool {
+    let Ok(mut sys) = sysinfo::System::new() else { return false };
+    let p = sysinfo::Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&[p]),
+        true,
+        sysinfo::ProcessRefreshKind::nothing(),
+    );
+    sys.process(p).is_some_and(|p| p.status() != sysinfo::ProcessStatus::Zombie)
+}
+/// Whether another Basalt Desktop process is running.
+pub(super) fn another_desktop_instance_alive() -> bool {
+    let Ok(mut sys) = sysinfo::System::new() else { return false };
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    another_instance_alive(
+        sys.processes().values().map(|p| {
+            (
+                p.pid().as_u32(),
+                std::ffi::OsStr::to_str(p.name()).unwrap_or_default(),
+                p.exe().and_then(|p| p.file_name()).and_then(std::ffi::OsStr::to_str).unwrap_or_default(),
+                p.status() != sysinfo::ProcessStatus::Zombie,
+            )
+        }),
+        std::process::id(),
+    )
+}
 impl Host {
     async fn agent(&self, method: &str, path: &str, body: &V) -> Result<reqwest::Response> {
         ensure!(path.starts_with("/a/v1/"), "Invalid Agent route.");
@@ -193,6 +236,7 @@ impl Host {
                 let child = service(&bin, &self.profile).args(&self.local_manager.options).arg("serve").spawn()?;
                 bind(&child);
                 *slot = Some(child);
+                self.claim_manager_owner();
             }
             for _ in 0..100 {
                 if let Some(status) = slot.as_mut().unwrap().try_wait()? {
@@ -238,24 +282,42 @@ impl Host {
             connections.remove(&id);
         }
     }
-    /// Leave nothing of this computer's Basalt running: end the Agent, then ask the local Manager (started by this
-    /// run or found already running) to stop its engine and exit, and wait until it has. Other machines are left alone.
+    /// End this run's Agent, and the local Manager when this is the last instance
+    /// running. Whether this run started it or found it already running does not
+    /// matter: if the owner was killed, the last instance to quit must still stop
+    /// the Manager, or it would be left orphaned. Other machines are left alone.
     pub async fn stop_local(&self) {
         self.stop_agent().await;
-        let ids: Vec<(String, V)> = {
-            let mut store = self.store.lock().await;
-            let local: Vec<V> = list(&store.doc["machines"]).iter().filter(|m| m["kind"] == "local").cloned().collect();
-            local
-                .into_iter()
-                .filter_map(|m| {
-                    let token = store.token(text(&m["id"])).ok()?;
-                    Some((
-                        text(&m["id"]).to_owned(),
-                        json!({"host":m["host"],"port":m["port"],"fingerprint":m["fingerprint"],"token":token}),
-                    ))
-                })
-                .collect()
+        let owned = {
+            let mut guard = self.local.lock().await;
+            match guard.as_mut() {
+                Some(c) => c.try_wait().ok().flatten().is_none(),
+                None => false,
+            }
         };
+        if owned && (self.other_instance_alive)() {
+            // Another instance still uses the Manager. Release ownership
+            // first, so the other instance knows it may shut the Manager
+            // down when it is the last one, then detach its child handle:
+            // dropping it would kill the Manager (kill_on_drop), and
+            // leaking the handle is what keeps it running.
+            eprintln!("Another Basalt Desktop instance is still running; detaching from the local Manager.");
+            self.release_manager_owner();
+            if let Some(child) = self.local.lock().await.take() {
+                std::mem::forget(child);
+            }
+            self.drop_local_connections().await;
+            return;
+        }
+        if !owned && self.owner_still_running() {
+            // The owner is still alive and holds the Manager. Quitting
+            // here must not stop its engine; it shuts down when it is last.
+            eprintln!("Another Basalt Desktop instance still owns the local Manager; leaving it running.");
+            self.drop_local_connections().await;
+            return;
+        }
+        let child = self.local.lock().await.take();
+        let ids = self.local_machine_ids().await;
         for (_, ep) in &ids {
             let asked = async {
                 let remote = Remote::new(ep.clone())?;
@@ -267,13 +329,13 @@ impl Host {
                 eprintln!("Could not stop the local Manager: {e:#}");
             }
         }
-        let child = self.local.lock().await.take();
         if let Some(mut c) = child {
             if tokio::time::timeout(Duration::from_secs(10), c.wait()).await.is_err() {
                 let _ = c.kill().await;
             }
         } else if let Some((_, ep)) = ids.first() {
-            // a Manager this run did not start: wait until its port stops answering
+            // A Manager this run did not start (its owner was killed): wait
+            // until its port stops answering after the shutdown request.
             let probe = Remote::new(json!({"host":ep["host"],"port":ep["port"]}));
             for _ in 0..50 {
                 match &probe {
@@ -284,10 +346,51 @@ impl Host {
                 }
             }
         }
+        self.drop_local_connections().await;
+    }
+    fn owner_file(&self) -> PathBuf {
+        self.profile.join("manager-owner")
+    }
+    fn claim_manager_owner(&self) {
+        let _ = std::fs::write(self.owner_file(), format!("{}:{}", std::process::id(), self.instance_id));
+    }
+    fn release_manager_owner(&self) {
+        if let Ok(current) = std::fs::read_to_string(self.owner_file())
+            && current.trim() == format!("{}:{}", std::process::id(), self.instance_id)
+        {
+            let _ = std::fs::remove_file(self.owner_file());
+        }
+    }
+    /// Whether the owner file names a different, still-running instance.
+    /// A missing, unparsable, or dead owner's file means this instance is
+    /// the last one and must stop the Manager, or it would be orphaned.
+    fn owner_still_running(&self) -> bool {
+        let Ok(current) = std::fs::read_to_string(self.owner_file()) else { return false };
+        let Some((pid, id)) = current.trim().split_once(':') else { return false };
+        if id == self.instance_id.to_string() {
+            return false;
+        }
+        pid.parse::<u32>().is_ok_and(pid_alive)
+    }
+    async fn drop_local_connections(&self) {
         let mut connections = self.connections.lock().await;
-        for (id, _) in ids {
+        for (id, _) in self.local_machine_ids().await {
             connections.remove(&id);
         }
+    }
+    async fn local_machine_ids(&self) -> Vec<(String, V)> {
+        let mut store = self.store.lock().await;
+        let local: Vec<V> = list(&store.doc["machines"]).iter().filter(|m| m["kind"] == "local").cloned().collect();
+        local
+            .into_iter()
+            .filter_map(|m| {
+                let token = store.token(text(&m["id"])).ok()?;
+                Some((
+                    text(&m["id"]).to_owned(),
+                    json!({"host":m["host"],"port":m["port"],"fingerprint":m["fingerprint"],"token":token}),
+                ))
+            })
+            .collect()
     }
     pub async fn pair_local(&self) -> Result<V> {
         self.store.lock().await.prepare()?;
@@ -326,6 +429,60 @@ pub fn pair_reply(bytes: &[u8]) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The scan tests spawn processes named `basalt-desktop`: run them one at
+    /// a time, or each one's scan sees the other's process.
+    static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    fn a_running_process_named_basalt_desktop_is_seen() {
+        let _lock = SCAN_LOCK.lock().unwrap();
+        // A real app instance may be running beside the tests: compare against
+        // the scan before spawning, not against an assumed empty process list.
+        let before = another_desktop_instance_alive();
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("basalt-desktop");
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe).arg("30").spawn().unwrap();
+        assert!(another_desktop_instance_alive(), "a live basalt-desktop process must be seen");
+        child.kill().unwrap();
+        let _ = child.wait();
+        for _ in 0..50 {
+            if another_desktop_instance_alive() == before {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the killed process is still seen");
+    }
+    #[test]
+    fn a_killed_but_unreaped_process_is_not_seen_as_alive() {
+        let _lock = SCAN_LOCK.lock().unwrap();
+        // A real app instance may be running beside the tests: compare
+        // against the scan before spawning, not an assumed empty list.
+        let before = another_desktop_instance_alive();
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("basalt-desktop");
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe).arg("30").spawn().unwrap();
+        child.kill().unwrap();
+        // Deliberately do not wait(): the child is a zombie until reaped, and
+        // the scan must not count it as a still-running instance.
+        assert_eq!(another_desktop_instance_alive(), before, "a zombie is not a running instance");
+        let _ = child.wait();
+    }
+    #[test]
+    fn another_instance_alive_only_for_a_different_desktop_process() {
+        assert!(another_instance_alive([(7, "basalt-desktop", "basalt-desktop", true)].into_iter(), 1));
+        assert!(another_instance_alive([(7, "Basalt-Desktop.EXE", "Basalt-Desktop.EXE", true)].into_iter(), 1));
+        // An AppImage reports its file as the exe, but the inner binary as the name.
+        assert!(another_instance_alive([(7, "basalt-desktop", "Basalt-0.1.1.AppImage", true)].into_iter(), 1));
+        assert!(another_instance_alive([(7, "AppImage", "Basalt-0.1.1.AppImage", true)].into_iter(), 1));
+        assert!(!another_instance_alive([(7, "basalt-desktop", "basalt-desktop", false)].into_iter(), 1));
+        assert!(!another_instance_alive([(1, "basalt-desktop", "basalt-desktop", true)].into_iter(), 1));
+        assert!(!another_instance_alive([(7, "basalt_desktop-abc123", "basalt_desktop-abc123", true)].into_iter(), 1));
+        assert!(!another_instance_alive([(7, "basalt-manager", "basalt-manager", true)].into_iter(), 1));
+        assert!(!another_instance_alive([(7, "basalt-agent", "basalt-agent", true)].into_iter(), 1));
+        assert!(!another_instance_alive(std::iter::empty(), 1));
+    }
 
     #[tokio::test]
     async fn a_service_starts_in_the_data_folder_not_where_the_app_was_launched() {
