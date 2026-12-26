@@ -221,7 +221,7 @@ impl Desktop {
             }
             Checking if keyring(s) => {
                 let title = if cfg!(target_os = "macos") {
-                    "Unlock your login keychain."
+                    "Basalt can't access your keychain."
                 } else if cfg!(windows) {
                     "Credential Manager can't be read."
                 } else {
@@ -234,6 +234,8 @@ impl Desktop {
                 } else {
                     format!("Basalt keeps the pairing key for {} in {}.", machine_name(&s.machine), keychain())
                 };
+                let lead =
+                    if cfg!(target_os = "macos") { format!("{lead} Click Try again and allow access.") } else { lead };
                 l.intro(title, lead).child(
                     l.actions()
                         .child(primary(cx, "Try again", State::retry_keyring))

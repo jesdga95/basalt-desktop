@@ -21,7 +21,7 @@ pub enum Keychain {
 /// The machine's token is no longer in the OS keychain, or its Manager no longer accepts it.
 pub const PAIR_AGAIN: &str = "This machine needs pairing again.";
 #[cfg(target_os = "macos")]
-pub const KEYRING_LOCKED: &str = "The login keychain is locked.";
+pub const KEYRING_LOCKED: &str = "The login keychain did not allow access.";
 #[cfg(target_os = "macos")]
 pub const KEYRING_UNAVAILABLE: &str = "Could not read the login keychain.";
 #[cfg(windows)]
@@ -79,14 +79,42 @@ fn keychain(e: security_framework::base::Error) -> anyhow::Error {
     Keychain::osstatus(e.code()).into()
 }
 #[cfg(target_os = "macos")]
+pub(super) mod mac {
+    use super::*;
+    use security_framework::base::Error;
+    use std::{collections::BTreeSet, sync::Mutex};
+    /// Machines whose keychain prompt the user denied. The app retries its connections in the background, so after a
+    /// Deny no further prompt opens for that machine until the user picks it or asks with Try again.
+    static DENIED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    /// The user picked machine `id`: its next read may open the prompt again.
+    pub fn allow(id: &str) {
+        DENIED.lock().unwrap().remove(id);
+    }
+    /// Try again: every machine's next read may open the prompt again.
+    pub fn retry() {
+        DENIED.lock().unwrap().clear();
+    }
+    /// Run `read`, a keychain read for machine `id`, unless the user denied the last one.
+    pub(super) fn ask(id: &str, read: impl FnOnce() -> Result<Vec<u8>, Error>) -> Result<Vec<u8>> {
+        ensure!(!DENIED.lock().unwrap().contains(id), Keychain::Locked);
+        read().map_err(|e| {
+            // userCanceled, errSecAuthFailed. A keychain that is only locked is read again.
+            if matches!(e.code(), -128 | -25293) {
+                DENIED.lock().unwrap().insert(id.into());
+            }
+            keychain(e)
+        })
+    }
+}
+#[cfg(target_os = "macos")]
 impl Vault for System {
     fn put(&self, id: &str, token: &str) -> Result<()> {
         security_framework::passwords::set_generic_password("com.basaltllm.desktop.manager", id, token.as_bytes())
             .map_err(keychain)
     }
     fn get(&self, id: &str) -> Result<String> {
-        let bytes = security_framework::passwords::get_generic_password("com.basaltllm.desktop.manager", id)
-            .map_err(keychain)?;
+        let bytes =
+            mac::ask(id, || security_framework::passwords::get_generic_password("com.basaltllm.desktop.manager", id))?;
         String::from_utf8(bytes).map_err(|e| Keychain::plain(e.into()))
     }
     fn remove(&self, id: &str) -> Result<()> {
@@ -614,6 +642,36 @@ mod tests {
         // a machine that is gone from the list changes nothing
         again.refused("missing");
         assert_eq!(list(&again.doc["machines"]).len(), 2);
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_denied_keychain_prompt_stays_closed_until_the_user_picks_the_machine() {
+        let reads = std::cell::Cell::new(0);
+        let ask = |id: &str, code: i32| {
+            mac::ask(id, || {
+                reads.set(reads.get() + 1);
+                Err(security_framework::base::Error::from_code(code))
+            })
+            .unwrap_err()
+            .to_string()
+        };
+        for code in [-128, -25293] {
+            reads.set(0);
+            assert_eq!(ask("denied", code), KEYRING_LOCKED);
+            assert_eq!(ask("denied", code), KEYRING_LOCKED);
+            assert_eq!(reads.get(), 1, "no second prompt after {code}");
+            ask("other", -25300);
+            assert_eq!(reads.get(), 2, "another machine still asks");
+            mac::allow("denied");
+            ask("denied", code);
+            assert_eq!(reads.get(), 3);
+            mac::allow("denied");
+        }
+        // a locked keychain, as while the Mac sleeps, is read again without the user
+        reads.set(0);
+        ask("locked", -25308);
+        ask("locked", -25308);
+        assert_eq!(reads.get(), 2);
     }
     #[test]
     fn a_token_is_read_from_the_keychain_once_per_run() {
