@@ -86,6 +86,9 @@ pub struct State {
     stream_error: String,
     /// The newest request when that was last shown. Requests up to it that fail the same way do not repeat it.
     stream_error_shown: u64,
+    /// The current machine did not answer, and the page that says so is still open: its own, or the list of machines.
+    /// When it answers, the app opens it.
+    pub(crate) awaited: bool,
     pub server: V,
     pub frame: V,
     pub history: crate::engine::History,
@@ -243,6 +246,9 @@ impl State {
                 if self.connected && self.error == std::mem::take(&mut self.stream_error) {
                     self.error.clear();
                 }
+                if self.connected && std::mem::take(&mut self.awaited) {
+                    self.select(self.machine.clone());
+                }
                 if self.connected && self.plans.waiting_frame && self.page == Page::Models {
                     self.refresh_models();
                 }
@@ -351,6 +357,7 @@ impl State {
             return;
         }
         self.page = Page::Checking;
+        self.awaited = false;
         self.error.clear();
         self.cache.insert("pairing-here".into(), json!(true));
         self.request("pair:local", json!([]), |s, r| match r {
@@ -412,6 +419,7 @@ impl State {
         self.connected = false;
         self.stream_failed = false;
         self.stream_error.clear();
+        self.awaited = false;
         self.started = false;
         self.setup = Setup::default();
         let old_salty = std::mem::take(&mut self.salty.id);
@@ -490,6 +498,7 @@ impl State {
                             let error = std::mem::take(&mut s.error);
                             s.discover();
                             s.error = error;
+                            s.awaited = true;
                             return;
                         }
                     }
@@ -498,6 +507,7 @@ impl State {
                 if s.connecting == 0 && !s.started {
                     s.started = true;
                     if !s.error.is_empty() {
+                        s.awaited = true;
                         return;
                     }
                     let start = s.start_page();
@@ -573,6 +583,7 @@ impl State {
         }
     }
     pub fn go(&mut self, page: Page) {
+        self.awaited &= page == self.page;
         self.cache.remove("pairing-here");
         self.close_benchmark();
         if self.page == Page::Settings {
@@ -651,7 +662,7 @@ mod tests {
         };
         let one = json!([{"id":"m"}]);
         let two = json!([{"id":"m"},{"id":"n"}]);
-        assert_eq!(fail(one, away).page, Page::Checking);
+        assert_eq!(fail(one.clone(), away).page, Page::Checking);
         assert_eq!(fail(two.clone(), crate::host::KEYRING_LOCKED).page, Page::Checking);
         let mut gone = State::default();
         gone.connect(json!({"id":"m","name":"box"}));
@@ -659,6 +670,27 @@ mod tests {
         let id = gone.outbox.iter().find(|p| p["channel"] == "manager:startup").unwrap()["id"].clone();
         gone.receive(json!({"id":id,"reply":{"ok":false,"error":crate::host::PAIR_AGAIN}}));
         assert_eq!(gone.page, Page::Repair);
+        // the machine comes back: the app opens it, unless the user went on or opened the list
+        let back = |s: &mut State| {
+            s.outbox.clear();
+            s.receive(json!({"event":"stream:status","data":{"state":"open"}}));
+            s.outbox.iter().any(|p| p["channel"] == "machines:select" && p["args"] == json!(["m"]))
+        };
+        let mut s = fail(two.clone(), away);
+        s.go(Page::Machines);
+        assert!(back(&mut s), "looking again keeps waiting");
+        let id = s.outbox.last().unwrap()["id"].clone();
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":null}}));
+        assert_eq!(s.page, Page::Checking);
+        assert!(!back(&mut s));
+        assert!(back(&mut fail(one.clone(), away)), "the only machine, on its own page");
+        let mut s = fail(two.clone(), away);
+        s.local();
+        assert!(!back(&mut s), "pairing this PC goes on");
+        let mut s = fail(two.clone(), away);
+        s.go(Page::Ssh);
+        s.go(Page::Machines);
+        assert!(!back(&mut s));
         let mut s = fail(two, away);
         assert_eq!((s.page, s.error.as_str()), (Page::Machines, away));
         let status = |s: &mut State, state: &str, error: &str| {
