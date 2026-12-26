@@ -340,10 +340,19 @@ impl State {
     }
     pub fn select(&mut self, m: V) {
         self.menu = false;
-        if self.selecting || self.machine["id"] == m["id"] && self.page.shell() {
+        let current = self.machine["id"] == m["id"] && self.page.shell();
+        if self.selecting || current && !self.stream_failed {
             return;
         }
         if !self.can_switch() {
+            return;
+        }
+        if current {
+            // picking the current machine while it is offline connects at once and stays on the page; a keychain prompt
+            // the user closed may open again
+            self.call("keyring:retry", json!([]), |_, _| {});
+            self.call("machines:select", json!([m["id"]]), |_, _| {});
+            self.call("stream:subscribe", json!([]), |_, _| {});
             return;
         }
         self.selecting = true;
@@ -648,6 +657,20 @@ mod tests {
         let id = s.outbox.pop().unwrap()["id"].clone();
         s.receive(json!({"id":id,"reply":{"ok":true,"value":null}}));
         assert_eq!(s.outbox.last().unwrap()["channel"], "pair:local");
+    }
+    #[test]
+    fn picking_the_current_machine_connects_again_only_while_it_is_offline() {
+        let box_ = json!({"id":"m","name":"box"});
+        let mut s = State { page: Page::Settings, machine: box_.clone(), ..Default::default() };
+        s.select(box_.clone());
+        assert!(s.outbox.is_empty());
+        let locked = crate::host::KEYRING_LOCKED;
+        s.receive(json!({"event":"stream:status","data":{"state":"reconnecting","error":locked}}));
+        s.outbox.clear();
+        s.select(box_);
+        let channels: Vec<&str> = s.outbox.iter().map(|p| text(&p["channel"])).collect();
+        assert_eq!(channels, ["keyring:retry", "machines:select", "stream:subscribe"]);
+        assert_eq!(s.page, Page::Settings);
     }
     #[test]
     fn a_gone_token_offers_pairing_again_the_way_the_machine_was_paired() {

@@ -180,6 +180,8 @@ impl Host {
             "machines:current" => Ok(self.store.lock().await.current()),
             "machines:select" | "machines:remove" => {
                 let id = text(&args[0]);
+                #[cfg(target_os = "macos")]
+                vault::mac::allow(id);
                 self.store.lock().await.change(id, ch == "machines:remove")?;
                 self.connections.lock().await.remove(id);
                 Ok(V::Null)
@@ -240,6 +242,8 @@ impl Host {
             "keyring:retry" => {
                 #[cfg(target_os = "linux")]
                 vault::linux::retry();
+                #[cfg(target_os = "macos")]
+                vault::mac::retry();
                 Ok(V::Null)
             }
             _ => bail!("Unknown desktop operation."),
