@@ -330,6 +330,8 @@ mod windows {
 pub struct Store {
     file: PathBuf,
     vault: Box<dyn Vault>,
+    /// The tokens read in this run. The OS may ask the user for a password on every read.
+    read: HashMap<String, String>,
     pub doc: V,
 }
 impl Store {
@@ -350,7 +352,7 @@ impl Store {
                 obj.insert("needsPairing".into(), json!(true));
             }
         }
-        Ok(Self { file, vault, doc })
+        Ok(Self { file, vault, read: HashMap::new(), doc })
     }
     fn write(&mut self, doc: V) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(self.file.parent().unwrap())?;
@@ -370,8 +372,14 @@ impl Store {
     /// again, so the machines list and the next start offer that instead of a connection that cannot succeed.
     pub fn token(&mut self, id: &str) -> Result<String> {
         ensure!(self.find(id)?["needsPairing"] != true, Keychain::Gone);
+        if let Some(token) = self.read.get(id) {
+            return Ok(token.clone());
+        }
         let e = match self.vault.get(id) {
-            Ok(token) => return Ok(token),
+            Ok(token) => {
+                self.read.insert(id.into(), token.clone());
+                return Ok(token);
+            }
             Err(e) => Keychain::plain(e),
         };
         if Keychain::of(&e) == Keychain::Gone {
@@ -390,6 +398,7 @@ impl Store {
     }
     /// The machine's Manager refused its token: drop the token and mark the machine, as for one the keychain lost.
     pub fn refused(&mut self, id: &str) {
+        self.read.remove(id);
         if self.find(id).is_ok_and(|m| m["needsPairing"] != true) {
             if let Err(e) = self.vault.remove(id) {
                 eprintln!("Keychain: {e:#}");
@@ -424,7 +433,8 @@ impl Store {
     }
     /// Take every saved device token out of the OS keychain (Remove Basalt). The machine list file goes with the
     /// app's data folder.
-    pub fn forget_all(&self) -> Result<()> {
+    pub fn forget_all(&mut self) -> Result<()> {
+        self.read.clear();
         for m in list(&self.doc["machines"]).iter().filter(|m| m["needsPairing"] != true) {
             self.vault.remove(text(&m["id"]))?;
         }
@@ -449,6 +459,7 @@ impl Store {
                 self.write(old)?;
                 return Err(e);
             }
+            self.read.remove(id);
             Ok(())
         } else {
             // a machine that needs pairing again can be current: the window offers that pairing
@@ -603,6 +614,26 @@ mod tests {
         // a machine that is gone from the list changes nothing
         again.refused("missing");
         assert_eq!(list(&again.doc["machines"]).len(), 2);
+    }
+    #[test]
+    fn a_token_is_read_from_the_keychain_once_per_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = std::sync::Arc::new(Tokens::default());
+        let lock = |on| vault.locked.store(on, std::sync::atomic::Ordering::SeqCst);
+        let mut s = Store::new(dir.path(), Box::new(vault.clone())).unwrap();
+        let m = s.add(json!({"token":"a","fingerprint":"a".repeat(64),"kind":"lan","name":"A"})).unwrap();
+        let id = text(&m["id"]).to_owned();
+        lock(true);
+        assert_eq!(s.token(&id).unwrap_err().to_string(), KEYRING_LOCKED, "a failed read is tried again");
+        lock(false);
+        assert_eq!(s.token(&id).unwrap(), "a");
+        lock(true);
+        assert_eq!(s.token(&id).unwrap(), "a");
+        lock(false);
+        s.refused(&id);
+        assert_eq!(s.token(&id).unwrap_err().to_string(), PAIR_AGAIN);
+        // the next start reads it again
+        assert!(Store::new(dir.path(), Box::new(vault.clone())).unwrap().read.is_empty());
     }
     #[test]
     fn locked_keychain_never_stores_plaintext() {
