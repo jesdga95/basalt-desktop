@@ -152,7 +152,8 @@ impl Remote {
         };
         push(out, "stream:status", json!({"state":"open"})).await?;
         while let Some(packet) = ws.next().await {
-            let packet = packet?;
+            // a Manager that ends without closing the connection, as when its computer shuts down
+            let Ok(packet) = packet.inspect_err(|e| eprintln!("Manager stream: {e}")) else { break };
             if packet.is_text() || packet.is_binary() {
                 push(out, "stream:message", serde_json::from_slice(&packet.into_data())?).await?;
             }
