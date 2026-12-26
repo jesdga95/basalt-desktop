@@ -44,6 +44,10 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// How the Manager's answer begins when GitHub takes no more requests from this network for a while. The app keeps its
+/// own checks quiet then.
+pub const GITHUB_LIMIT: &str = "GitHub is limiting requests from your network.";
+
 /// 32 random bytes as hex.
 pub fn random_token() -> String {
     let b: [u8; 32] = rand::random();
