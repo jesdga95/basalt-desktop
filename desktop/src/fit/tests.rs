@@ -109,15 +109,15 @@ fn reads_context_and_card_names_from_the_engine() {
 }
 
 fn populate(s: &mut State) {
+    populate_with(
+        s,
+        json!({"configured":{},"local":[{"model":"local","path":"/a"}],
+        "catalog":{"models":[{"id":"remote","repo":"a/b"},{"id":"local"},{"id":"visible","repo":"a/c"},{"id":"remote","repo":"a/b"}]}}),
+    );
+}
+fn populate_with(s: &mut State, models: V) {
     s.go(Page::Models);
-    for (url, value) in [
-        ("/m/v1/config", json!({"text":"{\"models\":[]}"})),
-        (
-            "/m/v1/models",
-            json!({"configured":{},"local":[{"model":"local","path":"/a"}],
-            "catalog":{"models":[{"id":"remote","repo":"a/b"},{"id":"local"},{"id":"visible","repo":"a/c"},{"id":"remote","repo":"a/b"}]}}),
-        ),
-    ] {
+    for (url, value) in [("/m/v1/config", json!({"text":"{\"models\":[]}"})), ("/m/v1/models", models)] {
         let id = s.outbox.iter().rev().find(|q| q["args"][1] == url).unwrap()["id"].clone();
         s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}));
     }
@@ -213,8 +213,8 @@ fn reclaimable_usage_is_stable_and_other_apps_trigger_a_recheck() {
     s.fit_hardware(hardware(13000, 11000));
     assert!(s.plans.answers.contains_key("local"), "one sample is not enough");
     s.fit_hardware(hardware(13000, 11000));
-    assert!(s.plans.answers.is_empty());
     assert_eq!(s.plans.checking.as_deref(), Some("local"));
+    assert_eq!(s.plans.answers.len(), 3, "measured again in place");
     s.open_tab(ServerTab::Storage);
     assert!(!s.plans.pending);
     s.open_tab(ServerTab::Catalog);
@@ -236,8 +236,7 @@ fn sample(used: u64, ram_used: u64) -> V {
     json!({"ram_total_mib":64000,"ram_used_mib":ram_used,"gpus":[{"index":0,"name":"RTX 5090","vram_mib":32000,"used_mib":used}]})
 }
 fn reply_with(s: &mut State, plan: V) {
-    let req = s.outbox.last().unwrap();
-    assert_eq!(req["args"][1], "/m/v1/models/fit");
+    let req = s.outbox.iter().rev().find(|q| q["args"][1] == "/m/v1/models/fit").unwrap();
     s.receive(json!({"id":req["id"],"reply":{"ok":true,"value":plan}}));
 }
 fn tight() -> V {
@@ -361,4 +360,159 @@ fn hardware_config_engine_and_inventory_changes_measure_again() {
     s.receive(json!({"id":id,"reply":{"ok":true,"value":{"configured":{},"local":[],
         "catalog":{"models":[{"id":"remote","repo":"a/b"},{"id":"local","repo":"a/d"},{"id":"visible","repo":"a/c"}]}}}}));
     again(&mut s, "inventory");
+}
+
+fn settle(s: &mut State) {
+    while s.plans.pending {
+        reply_with(s, tight());
+    }
+}
+fn engine(s: &mut State, a: &str, b: &str) {
+    let models = json!([{"id":"a","status":{"value":a}},{"id":"b","status":{"value":b}}]);
+    let frame = json!({"type":"state","data":{"live":{"state":"ready"},"models":models}});
+    s.receive(json!({"event":"stream:message","data":frame}));
+}
+#[test]
+fn a_load_keeps_every_answer_and_measures_again_once_it_is_done() {
+    let mut s = State::default();
+    s.receive(json!({"event":"stream:message","data":{"type":"server","state":"running","pid":7}}));
+    engine(&mut s, "loaded", "unloaded");
+    s.fit_hardware(sample(2000, 30000));
+    populate(&mut s);
+    settle(&mut s);
+    assert_eq!(checks(&s), 3);
+    s.load_model("b");
+    // the cards empty and fill as one model goes and the other comes, and a card wakes
+    let mut woken = sample(9000, 30000);
+    woken["gpus"].as_array_mut().unwrap().push(json!({"index":1,"name":"RTX 5060 Ti","vram_mib":16000}));
+    for (a, b, hw) in [
+        ("loaded", "unloaded", sample(2000, 30000)),
+        ("unloaded", "loading", sample(600, 30000)),
+        ("unloaded", "loading", woken.clone()),
+    ] {
+        engine(&mut s, a, b);
+        s.fit_hardware(hw.clone());
+        s.fit_hardware(hw);
+        assert_eq!(s.plans.answers.len(), 3, "{a}/{b}: every row keeps its answer");
+        assert!(!s.plans.pending, "{a}/{b}: nothing is measured");
+    }
+    assert_eq!(checks(&s), 3);
+    engine(&mut s, "unloaded", "loaded");
+    assert!(s.plans.pending, "measured again once loaded");
+    while s.plans.pending {
+        assert_eq!(s.plans.answers.len(), 3, "each row shows its answer until the new one comes");
+        s.fit_hardware(woken.clone());
+        reply_with(&mut s, tight());
+    }
+    for _ in 0..5 {
+        engine(&mut s, "unloaded", "loaded");
+        s.fit_hardware(woken.clone());
+    }
+    assert_eq!(checks(&s), 6, "one round");
+    assert_eq!(s.plans.answers.len(), 3);
+}
+#[test]
+fn while_the_engine_settles_memory_neither_clears_the_answers_nor_starts_a_plan() {
+    let settling: [fn(&mut State); 6] = [
+        |s| s.server = json!({"state":"starting"}),
+        |s| s.server = json!({"state":"stopping"}),
+        |s| s.frame = json!({"live":{"state":"loading"}}),
+        |s| s.frame = json!({"models":[{"id":"b","status":{"value":"loading"}}]}),
+        |s| {
+            s.cache.insert("loading-model".into(), json!("b"));
+        },
+        |s| {
+            s.cache.insert("want-model".into(), json!("b"));
+            s.cache.insert("want-started".into(), json!(true));
+        },
+    ];
+    for (n, start) in settling.iter().enumerate() {
+        let mut s = State::default();
+        s.fit_hardware(sample(2000, 30000));
+        populate(&mut s);
+        settle(&mut s);
+        start(&mut s);
+        // more than the 200 MiB the answers leave, then a card more
+        s.fit_hardware(sample(2300, 30000));
+        s.fit_hardware(sample(2300, 30000));
+        let mut two = sample(2300, 30000);
+        two["gpus"].as_array_mut().unwrap().push(json!({"index":1,"name":"RTX 5060 Ti","vram_mib":16000}));
+        s.fit_hardware(two);
+        s.plans.answers.remove("visible");
+        s.plan_models();
+        assert_eq!((checks(&s), s.plans.answers.len()), (3, 2), "{n}");
+        (s.server, s.frame) = (V::Null, V::Null);
+        for key in ["loading-model", "want-model", "want-started"] {
+            s.cache.remove(key);
+        }
+        s.fit_hardware(sample(2300, 30000));
+        assert_eq!(s.plans.checking.as_deref(), Some("visible"), "{n}: what was held back is measured");
+        settle(&mut s);
+        assert_eq!(s.plans.answers.len(), 3);
+    }
+}
+#[test]
+fn a_new_measure_shows_the_old_answers_and_moves_no_row_until_the_next_visit() {
+    let models = json!({"configured":{},"local":[],"catalog":{"models":[
+        {"id":"big","repo":"a/b","packs":["B-Q8_0.basalt","B-NVFP4.basalt"]},{"id":"small","repo":"a/s"}]}});
+    let mut s = State::default();
+    s.cache.insert(
+        "/m/v1/speeds".into(),
+        json!({"speeds":[{"model":"big","quant":"Q8_0","tps":100},{"model":"big","quant":"NVFP4","tps":50},
+            {"model":"small","quant":"NVFP4","tps":70}]}),
+    );
+    s.fit_hardware(sample(2000, 30000));
+    populate_with(&mut s, models.clone());
+    let answer = |s: &mut State, big: V, small: V| {
+        while let Some(id) = s.plans.checking.clone() {
+            reply_with(s, if id == "big" { big.clone() } else { small.clone() });
+        }
+    };
+    let fits = |file: &str| json!({"recommended":file,"memory":{"verdict":"fits"}});
+    answer(&mut s, fits("B-Q8_0.basalt"), json!({"memory":{"verdict":"no"}}));
+    populate_with(&mut s, models.clone());
+    assert_eq!((s.placing_speed("big"), s.plans.ranked_out.len()), (100., 1));
+    let mut two = sample(2000, 30000);
+    two["gpus"].as_array_mut().unwrap().push(json!({"index":1,"name":"RTX 5060 Ti","vram_mib":16000}));
+    s.fit_hardware(two);
+    assert!(s.plans.pending);
+    assert_eq!(s.plans.answers["small"]["memory"]["verdict"], "no", "the old answer shows while it is measured");
+    answer(&mut s, fits("B-NVFP4.basalt"), json!({"memory":{"verdict":"fits"}}));
+    assert_eq!(s.reference_speed("big"), 50., "the row names its new version");
+    assert_eq!((s.placing_speed("big"), s.plans.ranked_out.len()), (100., 1), "and keeps its place");
+    populate_with(&mut s, models);
+    assert_eq!((s.placing_speed("big"), s.plans.ranked_out.len()), (50., 0), "the next visit places it anew");
+}
+#[test]
+fn an_answer_of_another_version_than_the_row_now_is_not_shown_again() {
+    let mut s = State::default();
+    s.page = Page::Models;
+    s.models = json!({"catalog":{"models":[{"id":"m","repo":"a/m"},{"id":"o","repo":"a/o"}]},
+        "local":[{"model":"m","path":"/2","file":"M-Q2.basalt"}]});
+    s.plans.inventory_ready = true;
+    s.plans.config_ready = true;
+    s.plans.answers.insert("m".into(), json!({"file":"M-Q1.basalt","memory":{"verdict":"fits"}}));
+    s.plans.answers.insert("o".into(), json!({"memory":{"verdict":"fits"}}));
+    s.remeasure_fit();
+    assert!(!s.plans.answers.contains_key("m"));
+    assert!(s.plans.answers.contains_key("o"));
+    settle(&mut s);
+    assert_eq!(checks(&s), 2, "both are measured again");
+}
+#[test]
+fn model_settings_previews_again_when_the_memory_moves() {
+    let mut s = State::default();
+    s.fit_hardware(sample(2000, 30000));
+    populate(&mut s);
+    settle(&mut s);
+    s.open_model("local");
+    reply_with(&mut s, tight());
+    assert!(s.editor.plan.is_object());
+    let sent = checks(&s);
+    let mut two = sample(2000, 30000);
+    two["gpus"].as_array_mut().unwrap().push(json!({"index":1,"name":"RTX 5060 Ti","vram_mib":16000}));
+    s.fit_hardware(two);
+    assert!(s.editor.plan.is_null());
+    assert_eq!(checks(&s), sent + 1, "the preview runs again");
+    assert_eq!(s.plans.answers.len(), 3);
 }

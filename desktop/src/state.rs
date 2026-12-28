@@ -316,11 +316,13 @@ impl State {
                 let model = self.model().to_owned();
                 let file_changed = self.frame["engine"]["model"] != v["data"]["engine"]["model"];
                 self.frame = v["data"].clone();
-                if std::mem::take(&mut self.plans.waiting_frame) || file_changed || model != self.model() {
-                    self.invalidate_fit(true);
-                }
+                let moved = std::mem::take(&mut self.plans.waiting_frame) || file_changed || model != self.model();
                 self.history.record(&self.frame, chrono::Local::now().timestamp());
                 self.drive_model();
+                // after drive_model lets go of a finished load, so a settled engine is measured at once
+                if moved {
+                    self.remeasure_fit();
+                }
             }
             "hardware" => self.fit_hardware(v["data"].clone()),
             "server" => {
@@ -336,7 +338,7 @@ impl State {
                 }
                 if changed || (self.plans.waiting_frame && v["state"] != "running") {
                     self.plans.waiting_frame = v["state"] == "running";
-                    self.invalidate_fit(!self.plans.waiting_frame);
+                    self.remeasure_fit();
                 }
                 self.resume_due();
                 self.drive_model();

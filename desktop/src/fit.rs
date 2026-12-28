@@ -88,6 +88,10 @@ impl Memory {
 #[derive(Default)]
 pub struct Plans {
     pub answers: HashMap<String, V>,
+    /// Rows whose answer is of the engine or memory as they were: measured again, and shown until then.
+    stale: HashSet<String>,
+    /// A plan was held back while the engine settled.
+    held: bool,
     queue: VecDeque<String>,
     pub(crate) serial: u64,
     pub(crate) pending: bool,
@@ -232,9 +236,25 @@ impl State {
         self.running_pack().is_some_and(|path| self.local_pack(id).is_some_and(|p| p["path"] == path))
     }
 
+    /// The engine starts, stops or loads a model, or the app asked it to start with one: memory moves until it has.
+    fn settling(&self) -> bool {
+        matches!(text(&self.server["state"]), "starting" | "stopping")
+            || matches!(text(&self.frame["live"]["state"]), "loading" | "starting")
+            || list(&self.frame["models"]).iter().any(|m| m["status"]["value"] == "loading")
+            || !self.loading_model().is_empty()
+            || !self.data("want-model").is_null() && self.data("want-started") == true
+    }
     pub(crate) fn fit_hardware(&mut self, hw: V) {
         let memory = Memory::read(&hw, self.server["state"] == "running");
         self.hardware = hw;
+        // What the memory settles to is measured once the engine has settled.
+        if self.settling() {
+            self.plans.idle = None;
+            return;
+        }
+        if std::mem::take(&mut self.plans.held) {
+            self.plan_models();
+        }
         let Some(start) = &self.plans.memory else {
             self.plans.memory = Some(memory);
             return;
@@ -249,7 +269,7 @@ impl State {
                 && start.flips(&memory, &self.plans.answers)
                 && idle.is_some_and(|last| start.flips(&last, &self.plans.answers)))
         {
-            self.invalidate_fit(true);
+            self.remeasure_fit();
         } else if !measuring {
             self.plans.idle = Some(memory);
         }
@@ -271,6 +291,8 @@ impl State {
     pub(crate) fn invalidate_fit(&mut self, refresh: bool) {
         self.invalidate_versions();
         self.plans.answers.clear();
+        self.plans.stale.clear();
+        self.plans.held = false;
         self.plans.started = None;
         self.plans.memory = None;
         self.plans.idle = None;
@@ -287,6 +309,20 @@ impl State {
         } else if refresh {
             self.plan_models();
         }
+    }
+    /// The engine or the memory moved: measure every row again. Each row keeps its answer until the new one comes, and
+    /// its place until the next visit.
+    pub(crate) fn remeasure_fit(&mut self) {
+        self.invalidate_versions();
+        self.plans.stale.extend(self.plans.answers.keys().cloned());
+        self.plans.started = None;
+        self.plans.memory = None;
+        self.plans.idle = None;
+        self.stop_plans();
+        if self.modal.as_deref() == Some("model-settings") {
+            self.editor.invalidate_preview();
+        }
+        self.resume_fit();
     }
     pub(crate) fn resume_fit(&mut self) {
         if !self.plans.inventory_ready || !self.plans.config_ready || self.plans.waiting_frame {
@@ -332,18 +368,30 @@ impl State {
             || self.tab() == ServerTab::Storage
             || self.plans.pending
             || self.plans.waiting_frame
-            || matches!(text(&self.server["state"]), "starting" | "stopping")
             || !self.plans.inventory_ready
             || !self.plans.config_ready
         {
             return;
         }
+        if self.settling() {
+            self.plans.held = true;
+            return;
+        }
         if self.plans.started.is_some_and(|t| t.elapsed() >= MAX_AGE) {
-            self.plans.answers.clear();
-            self.plans.ranked_out.clear();
+            self.plans.stale.extend(self.plans.answers.keys().cloned());
             self.plans.started = None;
         }
-        self.plans.answers.retain(|_, answer| answer["memory"].is_object());
+        // An answer of another version than the row's now is not the row's. A failed one is asked again.
+        for (id, answer) in std::mem::take(&mut self.plans.answers) {
+            if answer["file"].as_str().is_some_and(|f| self.sure_version(&id).is_some_and(|v| v != f)) {
+                self.plans.stale.remove(&id);
+                continue;
+            }
+            if !answer["memory"].is_object() {
+                self.plans.stale.insert(id.clone());
+            }
+            self.plans.answers.insert(id, answer);
+        }
         self.plans.started.get_or_insert_with(Instant::now);
         if self.plans.memory.is_none() && self.hardware.is_object() {
             self.plans.memory = Some(Memory::read(&self.hardware, self.server["state"] == "running"));
@@ -353,7 +401,8 @@ impl State {
             .iter()
             .filter_map(|m| {
                 let id = m["id"].as_str()?;
-                if id.is_empty() || !seen.insert(id) || self.plans.answers.contains_key(id) {
+                let current = self.plans.answers.contains_key(id) && !self.plans.stale.contains(id);
+                if id.is_empty() || !seen.insert(id) || current {
                     return None;
                 }
                 (m["repo"].is_string() || self.local_pack(id).is_some()).then(|| id.to_owned())
@@ -371,6 +420,7 @@ impl State {
             if !self.ambiguous_legacy_pack(&id) {
                 break id;
             }
+            self.plans.stale.remove(&id);
             self.plans.answers.insert(id, json!({"update":"Update the Manager to check a specific model file."}));
         };
         self.plans.checking = Some(id.clone());
@@ -395,6 +445,7 @@ impl State {
             }
             s.plans.pending = false;
             s.plans.checking = None;
+            s.plans.stale.remove(&id);
             s.plans.answers.insert(id, r.unwrap_or_else(|e| json!({"error":e})));
             s.next_plan();
         });
