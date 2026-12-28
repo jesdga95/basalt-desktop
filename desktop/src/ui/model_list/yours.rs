@@ -53,9 +53,9 @@ pub(super) fn offers(s: &State) -> Vec<Model<'_>> {
     more
 }
 
-/// The loaded model goes first in the list. One on its way stays where it was asked for until it is loaded.
-pub(super) fn leads(r: &Model) -> bool {
-    r.entry.as_ref().is_some_and(|e| e.standing == Standing::Loaded)
+/// The model that was loaded when the page was opened goes first in the list.
+pub(super) fn leads(s: &State, r: &Model) -> bool {
+    r.entry.as_ref().is_some_and(|e| s.leads(&e.alias))
 }
 
 /// A row's state in words and its colour. An unloaded model has none: its fit says what loading it would do.
@@ -110,24 +110,22 @@ fn lead(
         .on_click(|_, _, cx| cx.stop_propagation())
 }
 
-/// What can be done to the model of a row, the action it leads with first.
+/// What can be done to the model of a row. The action it leads with is the last, so it is in one column down a list.
 pub(in super::super) fn buttons(cx: &Cx, i: usize, entry: &ModelRow, name: &str) -> Vec<AnyElement> {
-    let load = |title| {
-        let row = entry.clone();
-        lead(cx, i, "load", title, move |s| s.load_row(&row)).into_any_element()
-    };
+    let row = entry.clone();
+    let load = move |s: &mut State| s.load_row(&row);
     let alias = entry.alias.clone();
     match &entry.standing {
         Standing::Loaded => {
             let (chat, unload) = (alias.clone(), alias);
             vec![
-                lead(cx, i, "chat", "Chat", move |s| s.chat_with(&chat)).into_any_element(),
                 row_button(cx, i, "bench", "bench", format!("Benchmark {name}"), State::open_benchmark)
                     .into_any_element(),
                 row_button(cx, i, "unload", "stop", format!("Unload {name}"), move |s| {
                     s.ask_engine_for("unload", Some(&unload))
                 })
                 .into_any_element(),
+                lead(cx, i, "chat", "Chat", move |s| s.chat_with(&chat)).into_any_element(),
             ]
         }
         Standing::Asleep => {
@@ -140,10 +138,11 @@ pub(in super::super) fn buttons(cx: &Cx, i: usize, entry: &ModelRow, name: &str)
                 .measure(format!("model-loading-{i}"), cx)
                 .into_any_element(),
         ],
-        Standing::Failed(_) => {
-            vec![lead(cx, i, "log", "Open log", |s| s.open_tab(ServerTab::Log)).into_any_element(), load("Load")]
-        }
-        Standing::Unloaded => vec![load("Load")],
+        Standing::Failed(_) => vec![
+            row_button(cx, i, "load", "redo", format!("Load {name} again"), load).into_any_element(),
+            lead(cx, i, "log", "Open log", |s| s.open_tab(ServerTab::Log)).into_any_element(),
+        ],
+        Standing::Unloaded => vec![lead(cx, i, "load", "Load", load).into_any_element()],
         Standing::Missing => vec![],
     }
 }
@@ -243,6 +242,7 @@ mod tests {
         win.update(|w, app| {
             view.update(app, |ui, cx| {
                 listed(&mut ui.s);
+                ui.s.go(Page::Models);
                 ui.s.outbox.clear();
                 ui.sync(w, cx)
             })
@@ -255,8 +255,9 @@ mod tests {
         assert!(win.debug_bounds("log-2").is_some() && win.debug_bounds("load-2").is_some(), "a failed one, both");
         assert!(win.debug_bounds("model-message-2").is_some(), "and the engine's reason");
         assert!(win.debug_bounds("model-message-1").is_none());
-        // a row without settings keeps their place, so the loads line up
-        assert_eq!(load.right(), win.debug_bounds("load-2").unwrap().right());
+        // the action a row leads with is in one column, with or without the settings after it
+        assert_eq!(load.right(), chat.right());
+        assert_eq!(load.right(), win.debug_bounds("log-2").unwrap().right());
         win.simulate_click(load.center(), Default::default());
         win.run_until_parked();
         win.update(|w, app| {
@@ -276,12 +277,24 @@ mod tests {
         });
         assert_eq!(win.debug_bounds("chat-0"), Some(chat), "and its row where it was pressed");
         assert!(win.debug_bounds("model-loading-1").is_some());
+        // loaded, it still does not move: the list is placed when the page is opened
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.frame["models"][0]["status"] = json!({"value":"loaded"});
+                ui.s.frame["models"][1]["status"] = json!({"value":"unloaded"});
+                ui.s.drive_model();
+                ui.sync(w, cx)
+            })
+        });
+        win.run_until_parked();
+        assert!(win.debug_bounds("chat-1").is_some() && win.debug_bounds("load-0").is_some());
+        let chat = win.debug_bounds("chat-1").unwrap();
         win.simulate_click(chat.center(), Default::default());
         win.run_until_parked();
         win.update(|_, app| {
             let s = &view.read(app).s;
             assert!(s.page == Page::Chat);
-            assert_eq!(s.chat.picked, "qwen4");
+            assert_eq!(s.chat.picked, "fast");
         });
     }
 }

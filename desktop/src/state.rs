@@ -667,6 +667,9 @@ impl State {
         self.page = page;
         self.server_tab = ServerTab::for_page(page).first().copied().unwrap_or_default();
         self.prefetch_salty();
+        if matches!(page, Page::Models | Page::Engine) {
+            self.place_models();
+        }
         match page {
             Page::Models => self.enter_models(),
             Page::Engine => self.refresh_engine(),

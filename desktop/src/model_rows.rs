@@ -3,6 +3,8 @@
 use crate::state::*;
 use serde_json::Value as V;
 
+const LEAD: &str = "lead-model";
+
 /// What a model that is on its way waits for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Step {
@@ -66,6 +68,16 @@ impl State {
             rows.push(ModelRow { alias: String::new(), path: path.to_owned(), configured: false, standing });
         }
         rows
+    }
+    /// The loaded model goes first in the lists of models, as it is when their page is opened: the rows are not moved
+    /// while the page is read.
+    pub(crate) fn place_models(&mut self) {
+        let lead = self.model().to_owned();
+        self.cache.insert(LEAD.into(), serde_json::json!(lead));
+    }
+    /// Whether the model `alias` was the loaded one when the page was opened.
+    pub fn leads(&self, alias: &str) -> bool {
+        !alias.is_empty() && text(self.data(LEAD)).eq_ignore_ascii_case(alias)
     }
     /// The engine's name for an entry: its alias, else the name the running engine launched its pack under.
     fn engine_name(&self, entry: &V, path: &str) -> String {
