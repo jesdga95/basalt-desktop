@@ -264,6 +264,7 @@ impl State {
     /// Move the chosen model along, one step per engine report: start the engine, then load the model.
     pub fn drive_model(&mut self) {
         self.recover_failed_switch();
+        self.note_failures();
         let loading = self.loading_model().to_owned();
         if !loading.is_empty()
             && find(list(&self.frame["models"]), &loading)

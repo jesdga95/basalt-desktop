@@ -4,6 +4,7 @@ use crate::state::*;
 use serde_json::Value as V;
 
 const LEAD: &str = "lead-model";
+const PAST: &str = "past-failures";
 
 /// What a model that is on its way waits for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -79,6 +80,28 @@ impl State {
     pub fn leads(&self, alias: &str) -> bool {
         !alias.is_empty() && text(self.data(LEAD)).eq_ignore_ascii_case(alias)
     }
+    /// The pages that list the models and what can be done to them.
+    pub(crate) fn lists_models(&self) -> bool {
+        matches!(self.page, Page::Models | Page::Engine)
+    }
+    /// The engine keeps a model's failure until that model is tried again. Once another model has been loaded since,
+    /// the failure is old news and no longer what the app says of the model.
+    pub fn old_failure(&self, alias: &str) -> bool {
+        list(self.data(PAST)).iter().any(|a| text(a).eq_ignore_ascii_case(alias)) || self.another_comes()
+    }
+    fn another_comes(&self) -> bool {
+        list(&self.frame["models"]).iter().any(|m| matches!(text(&m["status"]["value"]), "loaded" | "loading"))
+    }
+    /// With each report of the engine: the failures it lists beside a model that loads are behind us.
+    pub(crate) fn note_failures(&mut self) {
+        if !self.another_comes() {
+            return;
+        }
+        let failed: Vec<&V> =
+            list(&self.frame["models"]).iter().filter(|m| m["status"]["value"] == "failed").map(|m| &m["id"]).collect();
+        let failed = serde_json::json!(failed);
+        self.cache.insert(PAST.into(), failed);
+    }
     /// The engine's name for an entry: its alias, else the name the running engine launched its pack under.
     fn engine_name(&self, entry: &V, path: &str) -> String {
         let alias = text(&entry["alias"]);
@@ -119,10 +142,7 @@ impl State {
                     None => Step::Loading(live["load"]["percent"].as_u64()),
                 })
             }
-            // The engine keeps the failure until the model is tried again. A model loaded since makes it old news.
-            "failed"
-                if !asked && !models.iter().any(|m| matches!(text(&m["status"]["value"]), "loaded" | "loading")) =>
-            {
+            "failed" if !asked && !self.old_failure(alias) => {
                 Standing::Failed(text(&model["status"]["error"]).to_owned())
             }
             _ if asked && matches!(text(&live["state"]), "generating" | "reading" | "busy") => {
@@ -172,6 +192,19 @@ mod tests {
     }
 
     #[test]
+    fn a_benchmark_opens_from_either_page_that_lists_the_models() {
+        for page in [Page::Models, Page::Engine] {
+            let mut s = state();
+            s.page = page;
+            s.open_benchmark();
+            assert_eq!(s.modal.as_deref(), Some("bench-check"));
+        }
+        let mut s = state();
+        s.page = Page::Chat;
+        s.open_benchmark();
+        assert!(s.modal.is_none());
+    }
+    #[test]
     fn every_entry_is_a_row_and_so_is_a_pack_that_has_none() {
         let s = state();
         let rows: Vec<(String, String)> = s.model_rows().into_iter().map(|r| (r.alias, r.path)).collect();
@@ -216,7 +249,20 @@ mod tests {
             s.frame = frame(json!({"state":"idle"}), &[("qwen4", json!({"value":status})), ("fast", failed.clone())]);
             assert_eq!(standing(&s, "fast"), Standing::Unloaded, "{status}");
         }
+        // and it stays so when that other model is unloaded again
+        s.drive_model();
         s.frame = frame(json!({"state":"unloaded"}), &[("qwen4", unloaded.clone()), ("fast", failed.clone())]);
+        s.drive_model();
+        assert_eq!(standing(&s, "fast"), Standing::Unloaded);
+        // tried again and failed again, with nothing loaded since: that is news
+        s.load_model("fast");
+        s.frame =
+            frame(json!({"state":"loading"}), &[("qwen4", unloaded.clone()), ("fast", json!({"value":"loading"}))]);
+        s.cache.remove("engine-busy");
+        s.drive_model();
+        s.frame = frame(json!({"state":"unloaded"}), &[("qwen4", unloaded.clone()), ("fast", failed.clone())]);
+        s.drive_model();
+        assert!(matches!(standing(&s, "fast"), Standing::Failed(_)));
         // asked for again, it is on its way, not failed
         s.load_model("fast");
         assert_eq!(standing(&s, "fast"), Standing::Coming(Step::Loading(None)));

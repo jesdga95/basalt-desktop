@@ -106,6 +106,7 @@ fn live_rows(s: &State) -> Vec<Model> {
         }
         let status = match model_status(m) {
             "Unloaded" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
+            "Failed" if s.old_failure(id) => "Unloaded",
             status => status,
         };
         rows.push(Model { id: id.into(), name: s.display_name(id, ""), status });
