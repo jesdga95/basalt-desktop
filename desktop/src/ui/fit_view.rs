@@ -475,6 +475,9 @@ impl Desktop {
             .px(px(24.))
             .gap(px(22.))
             .measure("ms-plan", cx);
+        if e.id.is_empty() {
+            return body.child(word("No fit estimate for models outside the catalog.", 14., SOFT));
+        }
         if measuring || !m.is_object() {
             return body.child(empty(a, measuring, cx));
         }

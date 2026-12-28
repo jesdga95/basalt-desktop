@@ -257,7 +257,11 @@ impl State {
 
 impl State {
     pub fn open_model(&mut self, id: &str) {
-        let Some(p) = self.local_pack(id) else { return };
+        let Some(pack) = self.local_pack(id).cloned() else { return };
+        self.open_pack_settings(&pack);
+    }
+    pub fn open_pack_settings(&mut self, p: &V) {
+        let id = text(&p["model"]);
         let Some(source) = self.config["text"].as_str() else {
             self.error = "Wait for the model config to load.".into();
             return;
@@ -271,6 +275,10 @@ impl State {
         };
         let mut entries = list(&cfg["models"]).iter().filter(|e| self.inventory_path(e) == p["path"].as_str());
         let existing = entries.next();
+        if id.is_empty() && existing.is_none() {
+            self.error = "This pack is no longer in the config. Add the file again.".into();
+            return;
+        }
         if entries.next().is_some() {
             self.error = "This file has multiple aliases. Edit the intended alias in Engine > Config.".into();
             return;
@@ -391,7 +399,7 @@ impl State {
         self.stop_plans();
         self.editor.pending_since = None;
         self.editor.valid = self.validate_context();
-        if !self.editor.valid {
+        if !self.editor.valid || self.editor.id.is_empty() {
             return;
         }
         if self.ambiguous_legacy_pack(&self.editor.id) {
@@ -546,6 +554,30 @@ mod tests {
     fn reply(s: &mut State, value: V) {
         let id = s.outbox.last().unwrap()["id"].clone();
         s.receive(json!({"id":id,"reply":{"ok":true,"value":value}}))
+    }
+    #[test]
+    fn imported_settings_use_the_resolved_path_and_skip_fit() {
+        let mut s = State::default();
+        s.models = json!({"configured":{"local/a.basalt":"/srv/local/a.basalt"}});
+        s.config = json!({"text":json!({"models":[
+            {"alias":"other","model":"/other/a.basalt"},
+            {"alias":"mine","model":"local/a.basalt","max-context":8192,"kv":"int8"}
+        ]}).to_string()});
+        s.open_pack_settings(&json!({"path":"/srv/local/a.basalt","name":"Mine"}));
+        assert_eq!(s.field("model-context"), "8192");
+        s.choose_setting("max-context", "1");
+        assert!(!s.editor.valid);
+        s.choose_setting("max-context", "32768");
+        assert!(s.editor.valid && s.outbox.is_empty());
+        s.save_model();
+        let cfg = s.config.clone();
+        reply(&mut s, cfg);
+        let saved = config(text(&s.outbox.last().unwrap()["args"][2]["text"])).unwrap();
+        assert_eq!(
+            saved["models"][1],
+            json!({"alias":"mine","model":"local/a.basalt","max-context":32768,"kv":"int8"})
+        );
+        assert_eq!(saved["models"][0], json!({"alias":"other","model":"/other/a.basalt"}));
     }
     #[test]
     fn opening_an_unconfigured_pack_keeps_the_confirmed_split() {

@@ -588,13 +588,10 @@ impl Desktop {
                 let pack = p.clone();
                 acts = acts.child(row_button(cx, i, "use", "use", "Use this model", move |s| s.use_pack(&pack)));
             }
-            if !id.is_empty() {
-                let model = id.to_owned();
-                acts =
-                    acts.child(row_button(cx, i, "gear", "sliders", format!("Settings for {}", r.name()), move |s| {
-                        s.open_model(&model)
-                    }));
-            }
+            let pack = p.clone();
+            acts = acts.child(row_button(cx, i, "gear", "sliders", format!("Settings for {}", r.name()), move |s| {
+                s.open_pack_settings(&pack)
+            }));
         } else if r.published() {
             let model = id.to_owned();
             let resume = r.paused.map(|p| text(&p["file"]).to_owned());

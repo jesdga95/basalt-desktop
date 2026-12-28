@@ -325,7 +325,16 @@ fn an_imported_pack_can_be_used_from_its_installed_row(cx: &mut gpui::TestAppCon
         })
     });
     win.run_until_parked();
-    assert!(win.debug_bounds("gear-0").is_none());
+    let gear = win.debug_bounds("gear-0").expect("Settings");
+    win.simulate_click(gear.center(), Default::default());
+    win.run_until_parked();
+    win.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.editor.original["alias"], "custom");
+        assert!(s.outbox.is_empty());
+    });
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
     let button = win.debug_bounds("use-0").expect("Use this model");
     win.simulate_click(button.center(), Default::default());
     win.run_until_parked();

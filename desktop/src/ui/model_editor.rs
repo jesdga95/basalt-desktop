@@ -209,7 +209,10 @@ impl Desktop {
         let e = &s.editor;
         let m = s.catalog(&e.id);
         let max = m["maxContext"].as_u64().unwrap_or_default();
-        let title = m["name"].as_str().unwrap_or(&e.id).to_owned();
+        let title = m["name"]
+            .as_str()
+            .unwrap_or_else(|| if e.id.is_empty() { text(&e.original["alias"]) } else { &e.id })
+            .to_owned();
         let head = row()
             .items_start()
             .justify_between()
