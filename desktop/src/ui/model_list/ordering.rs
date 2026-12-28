@@ -114,6 +114,7 @@ pub(super) fn visible_models(s: &State) -> Vec<Model<'_>> {
     order(s, &mut rows);
     if yours {
         rows.sort_by_key(|m| !yours::leads(m));
+        rows.extend(yours::offers(s));
     } else {
         rows.sort_by_key(|m| m.active.is_none() && m.paused.is_none());
     }

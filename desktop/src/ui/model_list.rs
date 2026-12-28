@@ -27,6 +27,8 @@ struct Model<'a> {
     /// The config entry a row of Your Models is of, and the name it shows.
     entry: Option<ModelRow>,
     title: String,
+    /// Not here yet, and offered under the models that are.
+    offered: bool,
 }
 impl Model<'_> {
     fn id(&self) -> &str {
@@ -621,6 +623,7 @@ impl Desktop {
             .measure(format!("model-info-{i}"), cx)
             .min_w_0()
             .flex_1()
+            .when(r.offered, |d| d.opacity(0.55))
             .child(if versions > 1 {
                 // the name takes its own width, so the version sits beside it; a long one gives way
                 row()

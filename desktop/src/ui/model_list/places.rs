@@ -14,6 +14,7 @@ pub(in super::super) struct Place {
     loaded: bool,
     entry: Option<ModelRow>,
     title: String,
+    offered: bool,
 }
 impl Place {
     pub(super) fn of(m: &Model, s: &State) -> Self {
@@ -26,6 +27,7 @@ impl Place {
             loaded: m.loaded,
             entry: m.entry.clone(),
             title: m.title.clone(),
+            offered: m.offered,
         }
     }
     fn model<'a>(&self, s: &'a State) -> Model<'a> {
@@ -42,6 +44,7 @@ impl Place {
             loaded: self.loaded,
             entry: self.entry.clone(),
             title: self.title.clone(),
+            offered: self.offered,
         }
     }
 }

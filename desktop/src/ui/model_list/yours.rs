@@ -26,6 +26,33 @@ pub(super) fn rows(s: &State) -> Vec<Model<'_>> {
     rows
 }
 
+/// How many models that are not here the list offers under those that are.
+const OFFERS: usize = 3;
+
+/// The fastest models that fit this machine and are not here yet, to get from where the others are run. None while
+/// the list is searched: a search is for a model that is here.
+pub(super) fn offers(s: &State) -> Vec<Model<'_>> {
+    if !s.field("search").trim().is_empty() {
+        return Vec::new();
+    }
+    let mut more: Vec<Model> = inventory(s)
+        .into_iter()
+        .filter(|r| {
+            r.local.is_none()
+                && r.active.is_none()
+                && r.paused.is_none()
+                && r.published()
+                && s.plans.answers.get(r.id()).is_some_and(|p| fit_description(p).2 == GREEN)
+        })
+        .collect();
+    more.sort_by_cached_key(|m| fastest(s.placing_speed(m.id())));
+    more.truncate(OFFERS);
+    for m in &mut more {
+        m.offered = true;
+    }
+    more
+}
+
 /// The loaded model goes first in the list. One on its way stays where it was asked for until it is loaded.
 pub(super) fn leads(r: &Model) -> bool {
     r.entry.as_ref().is_some_and(|e| e.standing == Standing::Loaded)
@@ -162,6 +189,35 @@ mod tests {
             {"id":"fast","status":{"value":"unloaded"}},
             {"id":"qwen4","status":{"value":"loaded"}},
             {"id":"big","status":{"value":"failed","error":"out of device memory for 16384 MiB of weights on CUDA0"}}]});
+    }
+
+    #[test]
+    fn the_fastest_models_that_fit_and_are_not_here_are_offered_under_those_that_are() {
+        let mut s = State::default();
+        listed(&mut s);
+        let more = ["a", "b", "c", "d", "big"].map(|id| json!({"id":id,"name":id,"repo":format!("o/{id}")}));
+        s.models["catalog"]["models"].as_array_mut().unwrap().extend(more);
+        s.cache.insert(
+            "/m/v1/speeds".into(),
+            json!({"speeds":[
+            {"model":"a","quant":"NVFP4","tps":10},{"model":"b","quant":"NVFP4","tps":40},
+            {"model":"c","quant":"NVFP4","tps":30},{"model":"d","quant":"NVFP4","tps":20},
+            {"model":"big","quant":"NVFP4","tps":90}]}),
+        );
+        for id in ["a", "b", "c", "d"] {
+            s.plans.answers.insert(id.into(), json!({"memory":{"verdict":"fits"}}));
+        }
+        s.plans.answers.insert("big".into(), json!({"memory":{"verdict":"no"}}));
+        s.go(Page::Models);
+        let rows = visible_models(&s);
+        let names: Vec<_> = rows.iter().map(|r| (r.name(), r.offered)).collect();
+        assert_eq!(
+            names,
+            [("Qwen4", false), ("Tune", false), ("Big", false), ("b", true), ("c", true), ("d", true)],
+            "three at most, the fastest first, none that does not fit"
+        );
+        s.fields.insert("search", "tune".into());
+        assert!(visible_models(&s).iter().all(|r| !r.offered));
     }
 
     #[test]
