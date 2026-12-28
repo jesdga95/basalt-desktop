@@ -230,12 +230,19 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
         return body.child(heading(entries.len())).children(entries.into_iter().enumerate().map(|(i, entry)| {
             let name = pack_name(s, &entry.alias, &entry.path);
             let alias = Some(entry.alias.clone()).filter(|a| !a.is_empty() && *a != name);
-            let title = row()
+            let title = col()
                 .min_w_0()
                 .flex_1()
-                .gap(px(9.))
-                .child(pages::line_name(name.clone()).min_w_0())
-                .children(alias.map(|a| label(a, 13., SOFT).flex_none()));
+                .child(
+                    row()
+                        .min_w_0()
+                        .gap(px(9.))
+                        .child(pages::line_name(name.clone()).min_w_0())
+                        .children(alias.map(|a| label(a, 13., SOFT).flex_none())),
+                )
+                .children(model_list::message(&entry).map(|why| {
+                    label(why, 13., SOFT).line_height(px(20.15)).min_w_0().measure(format!("engine-message-{i}"), cx)
+                }));
             // an unloaded model says nothing: its Load does
             let state = model_list::state_word(s, &entry).map(|(word, color)| {
                 row().flex_none().gap(px(7.)).child(steps::status_hexagon(color)).child(label(word, 13., color))

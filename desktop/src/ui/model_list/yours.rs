@@ -82,7 +82,7 @@ pub(in super::super) fn state_word(s: &State, entry: &ModelRow) -> Option<(Strin
 }
 
 /// What a row adds under its details: why its model did not load, or the file its entry looks for.
-pub(super) fn message(entry: &ModelRow) -> Option<String> {
+pub(in super::super) fn message(entry: &ModelRow) -> Option<String> {
     match &entry.standing {
         Standing::Failed(reason) if !reason.is_empty() => Some(reason.clone()),
         Standing::Missing => Some(format!("{} is not on this machine.", entry.path)),
@@ -258,6 +258,9 @@ mod tests {
         // the action a row leads with is in one column, with or without the settings after it
         assert_eq!(load.right(), chat.right());
         assert_eq!(load.right(), win.debug_bounds("log-2").unwrap().right());
+        let fit =
+            |win: &mut gpui::VisualTestContext, i| win.debug_bounds(format!("model-fit-{i}").leak()).unwrap().left();
+        assert_eq!(fit(win, 0), fit(win, 2), "and the columns before the actions line up, whatever the actions");
         win.simulate_click(load.center(), Default::default());
         win.run_until_parked();
         win.update(|w, app| {

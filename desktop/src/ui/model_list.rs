@@ -10,7 +10,7 @@ mod places;
 mod yours;
 use basalt_desktop::model_rows::ModelRow;
 pub(super) use places::Place;
-pub(super) use yours::{buttons, state_word};
+pub(super) use yours::{buttons, message, state_word};
 
 const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x84878e;
@@ -398,7 +398,7 @@ pub(super) fn live_view(s: &State) -> Option<String> {
 }
 const WIDE: f32 = 735.;
 /// The width of a row's actions, the same on every row so the columns before them line up.
-const ACTIONS: f32 = 124.;
+const ACTIONS: f32 = 160.;
 impl Desktop {
     pub fn models(&self, width: f32, cx: &Cx) -> Div {
         let s = &self.s;
