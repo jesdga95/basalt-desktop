@@ -113,7 +113,7 @@ fn tabs(s: &State, width: f32, cx: &Cx) -> Div {
                     .hover(|d| d.text_color(rgb(0xffffff))),
             )
             .when(t == ServerTab::Versions && s.switching(), |d| d.child(steps::pulsing_hexagon(0xd9a35a, 10., 11.)))
-            .when(t == ServerTab::Downloads && s.unfinished().0 > 0, |d| {
+            .when(t == ServerTab::Catalog && s.unfinished().0 > 0, |d| {
                 let (count, running) = s.unfinished();
                 d.child(label(count.to_string(), 12., if running { ACCENT } else { SOFT }))
             });

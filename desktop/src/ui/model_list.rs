@@ -7,6 +7,8 @@ use basalt_desktop::{
 };
 
 mod places;
+mod yours;
+use basalt_desktop::model_rows::ModelRow;
 pub(super) use places::Place;
 
 const INK: u32 = 0xe9eaec;
@@ -21,12 +23,18 @@ struct Model<'a> {
     active: Option<(&'a str, &'a V)>,
     paused: Option<&'a V>,
     loaded: bool,
+    /// The config entry a row of Your Models is of, and the name it shows.
+    entry: Option<ModelRow>,
+    title: String,
 }
 impl Model<'_> {
     fn id(&self) -> &str {
         self.catalog.map_or("", |m| text(&m["id"]))
     }
     fn name(&self) -> &str {
+        if self.entry.is_some() {
+            return &self.title;
+        }
         if let Some(m) = self.catalog {
             return m["name"].as_str().unwrap_or(self.id());
         }
@@ -44,6 +52,9 @@ impl Model<'_> {
 
     fn matches(&self, q: &str) -> bool {
         let mut terms = vec![self.name()];
+        if let Some(entry) = &self.entry {
+            terms.push(&entry.alias);
+        }
         if let Some(model) = self.catalog {
             terms.push(self.id());
             terms.extend(list(&model["input"]).iter().map(text));
@@ -372,7 +383,14 @@ pub(super) fn live_view(s: &State) -> Option<String> {
         number(&s.frame["best"]["decode"]["tok_s"]).round(),
         s.server
     ]);
-    let plans = json!([s.plans.checking, s.plans.answers.len(), s.loading_model(), s.data("engine-busy")]);
+    let plans = json!([
+        s.plans.checking,
+        s.plans.answers.len(),
+        s.loading_model(),
+        s.wanted_model(),
+        s.frame["live"]["load"]["percent"],
+        s.data("engine-busy")
+    ]);
     Some(json!([engine, gpus, free, plans, s.connected, s.error, s.notice]).to_string())
 }
 const WIDE: f32 = 735.;
@@ -446,8 +464,8 @@ impl Desktop {
                             label(
                                 if gpu && s.plans.checking.is_some() {
                                     "Checking which models fit on GPU…"
-                                } else if s.tab() == ServerTab::Downloads && s.field("search").is_empty() && !gpu {
-                                    "No downloads in progress."
+                                } else if s.tab() == ServerTab::Yours && s.field("search").is_empty() && !gpu {
+                                    "No models here yet. Get models lists those that fit this machine."
                                 } else {
                                     "No model matches."
                                 },
@@ -513,6 +531,9 @@ impl Desktop {
     fn model_actions(&self, i: usize, r: &Model, cx: &Cx) -> Div {
         let s = &self.s;
         let id = r.id();
+        if let Some(entry) = &r.entry {
+            return self.entry_actions(i, r, entry, cx);
+        }
         let mut acts =
             row().measure(format!("model-actions-{i}"), cx).justify_end().flex_none().gap(px(3.)).min_w(px(ACTIONS));
         if let Some((file, t)) = r.active
@@ -531,25 +552,7 @@ impl Desktop {
             return acts;
         }
         if let Some(p) = r.local {
-            if r.loaded {
-                let alias = s.model().to_owned();
-                let face =
-                    label("Chat", 13., INK).px(px(9.)).line_height(px(30.)).rounded(px(6.)).hover(|d| d.bg(rgb(CARD)));
-                acts = acts.child(
-                    action(cx, SharedString::from(format!("model-chat-{i}")), face, move |s| s.chat_with(&alias))
-                        .debug_selector(move || format!("chat-{i}"))
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .tooltip(|_, cx| cx.new(|_| Tip("New chat with this model".into())).into()),
-                );
-                acts = acts.child(row_button(
-                    cx,
-                    i,
-                    "bench",
-                    "bench",
-                    format!("Benchmark {}", r.name()),
-                    State::open_benchmark,
-                ));
-            } else if r.catalog.is_some() {
+            if r.catalog.is_some() {
                 let pack = p.clone();
                 acts = acts.child(row_button(cx, i, "use", "use", "Use this model", move |s| s.use_pack(&pack)));
             }
@@ -599,7 +602,7 @@ impl Desktop {
         tally("model rows", 1);
         let s = &self.s;
         let id = r.id();
-        let versions = if r.published() { s.version_count(id) } else { 1 };
+        let versions = if r.entry.is_none() && r.published() { s.version_count(id) } else { 1 };
         let size = r.bytes(s);
         let wide = width >= WIDE;
         let detail = if let Some(m) = r.catalog
@@ -608,6 +611,10 @@ impl Desktop {
             format!("{} · up to {}", inputs(&m["input"]).replace(" and ", " & "), context(number(&m["maxContext"])))
         } else {
             r.details(s.name(), size)
+        };
+        let detail = match &r.entry {
+            Some(e) if !e.alias.is_empty() && e.alias != r.name() => format!("{} · {detail}", e.alias),
+            _ => detail,
         };
         let info = col()
             .measure(format!("model-info-{i}"), cx)
@@ -632,17 +639,23 @@ impl Desktop {
             .child(
                 row()
                     .min_w_0()
-                    .when(r.loaded, |d| {
-                        d.child(
-                            action(cx, ("loaded-model", i), label("Loaded", 13., GREEN), |s| {
-                                s.open_tab(ServerTab::Overview)
-                            })
-                            .on_click(|_, _, cx| cx.stop_propagation()),
-                        )
-                        .child(label(" · ", 13., SOFT))
-                    })
+                    .children(r.entry.as_ref().and_then(|e| yours::state_word(s, e)).map(|(word, color)| {
+                        row()
+                            .flex_none()
+                            .child(
+                                action(cx, ("model-state", i), label(word, 13., color), |s| {
+                                    s.open_tab(ServerTab::Overview)
+                                })
+                                .on_click(|_, _, cx| cx.stop_propagation()),
+                            )
+                            .child(label(" · ", 13., SOFT))
+                            .measure(format!("model-state-{i}"), cx)
+                    }))
                     .child(ellipsized(detail, "Geist", 13., SOFT)),
-            );
+            )
+            .children(r.entry.as_ref().and_then(yours::message).map(|why| {
+                label(why, 13., SOFT).line_height(px(20.15)).min_w_0().measure(format!("model-message-{i}"), cx)
+            }));
         let plan = s.plans.answers.get(id);
         let fit = fit_cell(i, s, r, cx);
         let fit = if versions > 1 && (r.loaded || plan.is_some_and(|p| p["memory"].is_object())) {

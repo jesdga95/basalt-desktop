@@ -44,6 +44,10 @@ impl State {
     pub fn choose_model(&mut self, alias: &str) {
         self.cache.insert(CHOSEN.into(), json!(alias));
     }
+    /// The model that is being brought up, through an engine start when it needs one.
+    pub fn wanted_model(&self) -> &str {
+        text(self.data(WANT))
+    }
     /// The model the models list shows as loading: asked for, and not yet reported by the engine.
     pub fn loading_model(&self) -> &str {
         text(self.data(LOADING))
