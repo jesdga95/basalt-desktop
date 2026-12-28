@@ -376,6 +376,8 @@ pub(super) fn live_view(s: &State) -> Option<String> {
     Some(json!([engine, gpus, free, plans, s.connected, s.error, s.notice]).to_string())
 }
 const WIDE: f32 = 735.;
+/// The width of a row's actions, the same on every row so the columns before them line up.
+const ACTIONS: f32 = 124.;
 impl Desktop {
     pub fn models(&self, width: f32, cx: &Cx) -> Div {
         let s = &self.s;
@@ -512,7 +514,7 @@ impl Desktop {
         let s = &self.s;
         let id = r.id();
         let mut acts =
-            row().measure(format!("model-actions-{i}"), cx).justify_end().flex_none().gap(px(3.)).min_w(px(100.));
+            row().measure(format!("model-actions-{i}"), cx).justify_end().flex_none().gap(px(3.)).min_w(px(ACTIONS));
         if let Some((file, t)) = r.active
             && !r.loaded
         {
@@ -530,6 +532,15 @@ impl Desktop {
         }
         if let Some(p) = r.local {
             if r.loaded {
+                let alias = s.model().to_owned();
+                let face =
+                    label("Chat", 13., INK).px(px(9.)).line_height(px(30.)).rounded(px(6.)).hover(|d| d.bg(rgb(CARD)));
+                acts = acts.child(
+                    action(cx, SharedString::from(format!("model-chat-{i}")), face, move |s| s.chat_with(&alias))
+                        .debug_selector(move || format!("chat-{i}"))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .tooltip(|_, cx| cx.new(|_| Tip("New chat with this model".into())).into()),
+                );
                 acts = acts.child(row_button(
                     cx,
                     i,

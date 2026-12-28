@@ -40,7 +40,7 @@ pub(super) fn header(s: &State, cx: &Cx) -> Div {
             s.cache.insert("models-sort".into(), json!(OPTIONS[next]));
         }));
     }
-    header.child(div().w(px(100.)).flex_none())
+    header.child(div().w(px(ACTIONS)).flex_none())
 }
 
 fn fit(plan: &V) -> Option<i64> {
