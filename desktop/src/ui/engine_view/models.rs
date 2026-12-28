@@ -1,5 +1,4 @@
 use super::*;
-use basalt_desktop::entry::config;
 
 struct Model {
     id: String,
@@ -97,64 +96,35 @@ pub(in super::super) fn status_color(status: &str) -> u32 {
     }
 }
 
-fn rows_for(s: &State, power: Power) -> Vec<Model> {
+/// The models the running engine lists, or the one it runs when it lists none.
+fn live_rows(s: &State) -> Vec<Model> {
     let mut rows = Vec::new();
-    if power == Power::Running {
-        for m in list(&s.frame["models"]) {
-            let id = text(&m["id"]);
-            if id.is_empty() {
-                continue;
-            }
-            let status = match model_status(m) {
-                "Unloaded" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
-                status => status,
-            };
-            rows.push(Model { id: id.into(), name: s.display_name(id, ""), status });
+    for m in list(&s.frame["models"]) {
+        let id = text(&m["id"]);
+        if id.is_empty() {
+            continue;
         }
-        if rows.is_empty() && !s.model().is_empty() {
-            rows.push(Model {
-                id: String::new(),
-                name: s.display_name(s.model(), text(&s.frame["engine"]["model"])),
-                status: "Loaded",
-            });
-        }
+        let status = match model_status(m) {
+            "Unloaded" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
+            status => status,
+        };
+        rows.push(Model { id: id.into(), name: s.display_name(id, ""), status });
     }
-    if rows.is_empty()
-        && let Ok(cfg) = config(text(&s.config["text"]))
-    {
-        for m in list(&cfg["models"]) {
-            let file = text(&m["model"]);
-            if file.is_empty() {
-                continue;
-            }
-            let name = s.display_name(text(&m["alias"]), file);
-            let status = match power {
-                Power::Running => "Unloaded",
-                Power::Starting => "Starting",
-                Power::Stopping => "Stopping",
-                _ => "Configured",
-            };
-            rows.push(Model { id: String::new(), name, status });
-        }
+    if rows.is_empty() && !s.model().is_empty() {
+        rows.push(Model {
+            id: String::new(),
+            name: s.display_name(s.model(), text(&s.frame["engine"]["model"])),
+            status: "Loaded",
+        });
     }
     rows
 }
 
 pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
-    let models = rows_for(s, power);
     let mut body = rows().measure("engine-status", cx);
     if power == Power::Failed {
         let msg = s.server["error"].as_str().filter(|m| !m.is_empty()).unwrap_or("The engine stopped with an error.");
         body = body.child(label(msg.to_owned(), 14., RED).mb(px(10.)));
-    }
-    if models.is_empty() {
-        return body.child(match power {
-            Power::Stopped | Power::Failed => {
-                line("No model configured", "Choose a model on the Models page to get started.")
-            }
-            Power::Running => fact("No model loaded", SOFT),
-            _ => fact(power.status().0, SOFT),
-        });
     }
     let heading = |count: usize| {
         row().gap(px(9.)).child(pages::section_title("Models")).child(label(count.to_string(), 12., SOFT))
@@ -192,6 +162,17 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
                     .children(model_list::buttons(cx, i, &entry, &name)),
             )
         }));
+    }
+    // an engine that runs models the config does not list: what it says of them, and nothing to press
+    let models = if power == Power::Running { live_rows(s) } else { Vec::new() };
+    if models.is_empty() {
+        return body.child(match power {
+            Power::Stopped | Power::Failed => {
+                line("No model configured", "Choose a model on the Models page to get started.")
+            }
+            Power::Running => fact("No model loaded", SOFT),
+            _ => fact(power.status().0, SOFT),
+        });
     }
     body.child(heading(models.len())).children(models.into_iter().enumerate().map(|(i, m)| {
         let color = status_color(m.status);
@@ -318,7 +299,7 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
     if !open {
         return root;
     }
-    let models = rows_for(s, Power::Running);
+    let models = live_rows(s);
     let items = scroll("engine-model-items")
         .flex_initial()
         .w_full()
@@ -371,7 +352,7 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Power, State, json, models_caption, question, row_actions, rows_for};
+    use super::{State, json, live_rows, models_caption, question, row_actions};
 
     #[test]
     fn a_switch_names_both_models_and_warns_about_the_measured_pack() {
@@ -472,21 +453,21 @@ mod tests {
             {"alias":"fast","model":"/m/Tune-NVFP4.basalt","gpu-mode":"tensor"},
             {"alias":"images","model":"/m/Tune-NVFP4.basalt","vision":"dynamic"},
             {"alias":"other","model":"/m/Other-NVFP4.basalt"}]}"#});
-        let names = |s: &State, power| rows_for(s, power).into_iter().map(|m| m.name).collect::<Vec<_>>();
-        assert_eq!(names(&s, Power::Stopped), ["fast", "images", "Other"]);
+        assert_eq!(["fast", "images", "other"].map(|alias| s.display_name(alias, "")), ["fast", "images", "Other"]);
         s.frame = json!({"models":[{"id":"fast"},{"id":"images"},{"id":"other"}]});
-        assert_eq!(names(&s, Power::Running), ["fast", "images", "Other"]);
+        let names = live_rows(&s).into_iter().map(|m| m.name).collect::<Vec<_>>();
+        assert_eq!(names, ["fast", "images", "Other"]);
     }
     #[test]
-    fn configured_models_and_live_models_are_separate_from_the_heading() {
+    fn an_entry_without_an_alias_is_named_by_its_pack_and_live_models_say_their_state() {
         let mut s = State::default();
         s.models = json!({"catalog":{"models":[{"id":"Qwen4-35B-A3B","name":"Qwen4 35B A3B"}]}});
         s.config = json!({"text":r#"{"models":[{"model":"Qwen4-35B-A3B.basalt"},{"model":"/models/Local-Pack-NVFP4.basalt"}]}"#});
-        let configured = rows_for(&s, Power::Stopped);
-        assert_eq!(configured[0].name, "Qwen4 35B A3B");
-        assert_eq!(configured[1].name, "Local Pack");
+        assert_eq!(s.display_name("", "Qwen4-35B-A3B.basalt"), "Qwen4 35B A3B");
+        assert_eq!(s.display_name("", "/models/Local-Pack-NVFP4.basalt"), "Local Pack");
+        assert!(live_rows(&s).is_empty());
         s.frame = json!({"models":[{"id":"qwen4","status":{"value":"loaded"}},{"id":"demo","status":{"value":"loaded"},"asleep":true}]});
-        let live = rows_for(&s, Power::Running);
+        let live = live_rows(&s);
         assert_eq!(live[0].status, "Loaded");
         assert_eq!(live[1].status, "Asleep");
         assert_eq!(live[1].id, "demo");
