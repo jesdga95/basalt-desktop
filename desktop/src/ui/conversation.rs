@@ -145,7 +145,14 @@ impl Desktop {
         let pending = if read.waits { held(&c.turns) } else { vec![] };
         let empty = c.turns.is_empty();
         let handle = &self.transcripts[usize::from(salty)];
-        let width = if salty { panels::panel_width(compact_panel(s, window)) } else { workspace_width(s, window) };
+        let detached = salty && self.pet.chatting();
+        let width = if detached {
+            f32::from(window.viewport_size().width)
+        } else if salty {
+            panels::panel_width(compact_panel(s, window))
+        } else {
+            workspace_width(s, window)
+        };
         let selecting = &self.selecting[usize::from(salty)];
         selecting.begin();
         // the text stays under the pointer that selects in it
@@ -231,7 +238,11 @@ impl Desktop {
             .when(!salty, |d| d.h_full())
             .items_center()
             .child(messages)
-            .child(self.stage.field(salty, width, docked, composer))
+            .child(if detached {
+                composer.into_any_element()
+            } else {
+                self.stage.field(salty, width, docked, composer).into_any_element()
+            })
             .child(self.select_events(salty, cx))
             .when(!salty, |d| {
                 // GPUI finds nothing under the pointer after a key press until the mouse moves, and a file dragged in
@@ -300,9 +311,18 @@ impl Desktop {
             .flex_none()
             .measure("salty-greeting", cx)
             .items_center()
-            .child(div().mb(px(6.75)).flex_none().child(self.stage.slot()));
+            .when(!self.pet.chatting(), |d| d.child(div().mb(px(6.75)).flex_none().child(self.stage.slot())));
         if s.model().is_empty() {
             if s.config["text"].is_string() && !s.configured() {
+                if self.pet.chatting() {
+                    return body.child(label("Salty needs a model.", 14., SOFT)).child(
+                        label("Open Models", 14., ACCENT)
+                            .mt(px(16.))
+                            .id("pet-models")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|ui, _, _, cx| ui.raise_main(cx, |s| s.go(Page::Models)))),
+                    );
+                }
                 return body.child(label("Salty needs a model. The server needs a model before it can start. Add one on the Models page.", 14., SOFT).text_center().line_height(px(21.7)).mb(px(16.))).child(button(
                     cx,
                     "Open Models",

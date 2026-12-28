@@ -78,6 +78,26 @@ fn work_shows_the_running_tool_and_an_approval_comes_first() {
     assert_eq!(shows(vec![json!({"role":"user","content":"Go"}), answer]), Some(Mood::Write));
 }
 #[test]
+fn detached_salty_can_follow_tools_and_approvals_without_the_panel() {
+    let start = Instant::now();
+    let mut s = state();
+    let mut mind = Mind::new(start);
+    mind.follow(&s, true);
+    s.salty.streaming = true;
+    s.salty.turns = call("search_docs", "");
+    mind.follow(&s, true);
+    mind.settle(start);
+    mind.settle(at(2100)(start));
+    assert_eq!(mind.mood(), Mood::Search);
+    s.salty.turns[2]["pending"] = json!({"id":"c","kind":"run"});
+    mind.follow(&s, true);
+    mind.settle(at(2110)(start));
+    assert_eq!(mind.mood(), Mood::Waiting);
+    assert_eq!(s.panel, Panel::Closed);
+    assert!(s.outbox.is_empty());
+}
+
+#[test]
 fn moods_follow_a_reply_and_quick_tools_do_not_make_him_twitch() {
     let start = Instant::now();
     let mut s = state();

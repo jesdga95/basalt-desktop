@@ -17,6 +17,11 @@ computer or on a GPU box elsewhere.
 - **Chat** streams as it is written, with the model's thought folded and a short title per chat. You can edit and
   resend, regenerate, branch from any reply, drop files and images in, and type ahead while a reply streams or the model
   loads. Ctrl+K searches every chat. Enter and Escape answer an approval, and Escape stops a reply.
+- **Desktop Salty** is optional. Enable it in Settings → About, then click Salty to chat, drag to move, double-click
+  for hearts or right-click for options. Escape collapses the popup without stopping a reply. Expand continues the same
+  conversation in Basalt. Salty can show activity without displaying message text. Settings include size, reduced
+  motion and optional wandering. On Wayland, pinning needs layer shell, the compositor controls regular window
+  placement and wandering is unavailable.
 - **Engine versions** sit side by side. The Engine page lists every release, and one click plus a confirm switches to
   one. A switch checks the config first, and rolls back by itself if the new version does not report healthy. The
   previous version stays one click away.

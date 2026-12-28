@@ -1,9 +1,9 @@
 // This target reuses the desktop window without starting a session or touching a profile.
-#[allow(dead_code)]
-#[path = "../src/ui/mod.rs"]
-mod desktop;
 #[path = "../tests/support/scenes.rs"]
 mod scenes;
+#[allow(dead_code)]
+#[path = "../src/ui/mod.rs"]
+mod ui;
 use gpui::{px, size};
 use serde_json::Value;
 #[cfg(target_os = "macos")]
@@ -13,9 +13,9 @@ fn main() {
     let dir = std::path::PathBuf::from(std::env::var_os("PARITY_DIR").unwrap());
     let [scene, width, height]: [String; 3] = std::env::args().skip(1).collect::<Vec<_>>().try_into().unwrap();
     let fixture = scenes::fixture(&dir);
-    desktop::launch(size(px(width.parse().unwrap()), px(height.parse().unwrap())), false, move |w, cx| {
+    ui::launch(size(px(width.parse().unwrap()), px(height.parse().unwrap())), false, move |w, cx| {
         #[cfg(debug_assertions)]
-        cx.set_global(desktop::LayoutObserver(|name, b| {
+        cx.set_global(ui::LayoutObserver(|name, b| {
             #[cfg(target_os = "macos")]
             if name == "bench-png" {
                 CARD_READY.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -28,7 +28,7 @@ fn main() {
                 ])
             );
         }));
-        let mut ui = desktop::Desktop::build(w, cx);
+        let mut ui = ui::Desktop::build(w, cx);
         let initial = match scene.as_str() {
             "saving-api" | "saving-key" => "settings-api",
             "saving-agent" => "agent-dialog",

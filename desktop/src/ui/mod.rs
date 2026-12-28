@@ -37,6 +37,7 @@ mod queue_view;
 mod replies;
 mod rows;
 mod select;
+mod session;
 mod settings_view;
 mod share_view;
 mod shell;
@@ -108,6 +109,7 @@ pub(crate) struct Desktop {
     notifications: overlays::Notifications,
     /// Salty on the text fields, and where they are.
     buddy: Option<Entity<buddy::Buddy>>,
+    pet: buddy::pet::Slot,
     stage: Rc<buddy::Stage>,
     art: Arc<RenderImage>,
     logo: Arc<RenderImage>,
@@ -164,53 +166,8 @@ const FIELDS: &[(&str, &str)] = &[
     ("rename", ""),
 ];
 impl Desktop {
-    fn new(window: &mut Window, cx: &mut Cx) -> Self {
-        let mut ui = Self::build(window, cx);
-        let Some(profile) = basalt_desktop::host::profile() else {
-            ui.s.error = "Could not locate the desktop data folder.".into();
-            return ui;
-        };
-        let host = match basalt_desktop::host::Session::start(profile.clone(), Box::new(basalt_desktop::host::System)) {
-            Ok(h) => h,
-            Err(e) => {
-                ui.s.error = format!("Could not start desktop services. {}", basalt_desktop::host::message(&e));
-                return ui;
-            }
-        };
-        cx.set_global(Closing(cx.weak_entity()));
-        window.on_window_should_close(cx, may_close);
-        let updates = host.updates.clone();
-        let quit = host.quit();
-        App::on_app_quit(cx, move |_| {
-            quit.stop_local();
-            if let Err(e) = updates.apply() {
-                eprintln!("Could not install Desktop update: {e:#}");
-            }
-            async {}
-        })
-        .detach();
-        ui.s.manual_updates = profile.join("manual-updates").exists();
-        ui.s.watch_updates();
-        let rx = host.events.clone();
-        ui.host = Some(host);
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok(packet) = rx.recv().await {
-                if this.update_in(cx, |ui, w, cx| ui.receive_packet(packet, w, cx)).is_err() {
-                    return;
-                }
-            }
-            let _ = cx.update(|_, cx| cx.quit());
-        })
-        .detach();
-        ui.s.load_composer(profile.join("composer.json"));
-        if let Err(e) = ui.s.bench.load(profile.join("benchmark.json")) {
-            ui.s.error = e;
-        }
-        ui.s.begin();
-        ui.sync(window, cx);
-        ui
-    }
     pub(crate) fn build(window: &mut Window, cx: &mut Cx) -> Self {
+        cx.observe_window_bounds(window, |ui, w, cx| ui.sync_pet(w, cx)).detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut inputs = HashMap::new();
@@ -503,6 +460,7 @@ impl Desktop {
             sidebar_keys: sidebar::Keys::new(cx),
             notifications: Default::default(),
             buddy: None,
+            pet: Default::default(),
             stage: Default::default(),
             art: artwork(ImageFormat::Png, include_bytes!("../../assets/contours.png")),
             logo: artwork(ImageFormat::Png, include_bytes!("../../assets/brand/mark-128.png")),
@@ -517,6 +475,7 @@ impl Desktop {
     }
     fn apply(&mut self, w: &mut Window, cx: &mut Cx) {
         self.frame_pending = false;
+        self.sync_pet(w, cx);
         self.changes += 1;
         self.observe_streams(cx);
         for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
@@ -566,7 +525,7 @@ impl Desktop {
         if let Some(k) = self.s.focus.take()
             && let Some(e) = self.inputs.get(k)
         {
-            e.focus_handle(cx).focus(w, cx);
+            self.pet.focus(k, e.focus_handle(cx), w, cx);
             if matches!(k, "rename" | "agent-rounds") {
                 e.update(cx, |i, cx| i.select_all(cx));
             }
@@ -903,7 +862,7 @@ pub(crate) fn launch(
             .expect("Embedded Geist fonts");
 
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            if !cx.windows().iter().any(|w| w.downcast::<buddy::Root>().is_some()) {
                 cx.quit()
             }
         })

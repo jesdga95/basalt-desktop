@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 basalt-common = { path = "../common" }
 gpui = "0.3.0"
+raw-window-handle = "0.6"
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["ico", "bmp"] }
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
@@ -59,11 +60,12 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility","NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility","NSWorkspace","NSView","NSWindow","NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry"] }
 wry = { version = "0.53", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_JobObjects", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_JobObjects", "Win32_Security", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6"
@@ -71,6 +73,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppl
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSArray"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["shape"] }
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 # The Secret Service client and executor GPUI already builds on Linux (D-Bus in Rust, no libsecret or libdbus).
 oo7 = { version = "0.5", default-features = false, features = ["async-std", "native_crypto"] }

@@ -10,6 +10,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 mod acts;
 mod lava;
 mod menu;
+pub(super) mod pet;
 mod pointer;
 mod sprites;
 mod stage;

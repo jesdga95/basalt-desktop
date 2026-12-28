@@ -105,7 +105,8 @@ impl Stream {
 impl Desktop {
     pub(super) fn observe_streams(&mut self, cx: &mut Cx) {
         for (pane, stream) in self.streams.iter_mut().enumerate() {
-            let shown = if pane == 1 { self.s.panel == Panel::Salty } else { self.s.page == Page::Chat };
+            let shown =
+                if pane == 1 { self.s.panel == Panel::Salty || self.pet.chatting() } else { self.s.page == Page::Chat };
             if !shown {
                 self.selecting[pane].clear();
             }
@@ -144,7 +145,17 @@ impl Desktop {
             self.observe_streams(cx);
             if !self.frame_pending {
                 self.frame_pending = true;
-                cx.on_next_frame(w, Self::present_stream);
+                if self.pet.visible() && !w.is_window_active() {
+                    // Minimized windows may not get a frame. Keep tool cues and Quick Chat
+                    // current while still coalescing the tokens of a fast reply.
+                    cx.spawn_in(w, async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(33)).await;
+                        let _ = this.update_in(cx, Self::present_stream);
+                    })
+                    .detach();
+                } else {
+                    cx.on_next_frame(w, Self::present_stream);
+                }
             }
         } else {
             self.sync(w, cx);

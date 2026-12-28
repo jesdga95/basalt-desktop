@@ -7,7 +7,9 @@ use crate::{
 use serde_json::{Value as V, json};
 use std::time::{Duration, Instant};
 
+mod pet;
 pub mod trip;
+pub use pet::PetSettings;
 
 /// Where he is: big in the panel's empty chat, or small on the text field of the panel or of the open chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,7 @@ impl Mood {
 /// How the user has set him up, kept with the other choices about the window.
 #[derive(Default)]
 pub struct Setup {
+    pub pet: PetSettings,
     pub hidden: bool,
     pub still: bool,
     pub met: bool,
@@ -71,6 +74,7 @@ impl State {
         }
     }
     pub(crate) fn load_buddy(&mut self, choices: &V) {
+        self.buddy.pet = PetSettings::load(&choices["desktop_salty"]);
         self.buddy.hidden = choices["salty_hidden"] == true;
         self.buddy.still = choices["salty_still"] == true;
         self.buddy.met = choices["salty_met"] == true;
@@ -212,11 +216,14 @@ impl Mind {
         self.since
     }
     pub fn observe(&mut self, s: &State) {
+        self.follow(s, s.panel == Panel::Salty);
+    }
+    pub fn follow(&mut self, s: &State, panel: bool) {
         let waited = self.main.work == Some(Mood::Waiting);
         self.main.observe(&s.chat, true);
         self.panel.observe(&s.salty, false);
         self.loading = s.model_coming();
-        if self.open != (s.panel == Panel::Salty) {
+        if self.open != panel {
             // a moment that passed while he was elsewhere is over
             self.open = !self.open;
             self.track().moment = None;
