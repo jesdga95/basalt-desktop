@@ -119,7 +119,12 @@ impl State {
                     None => Step::Loading(live["load"]["percent"].as_u64()),
                 })
             }
-            "failed" if !asked => Standing::Failed(text(&model["status"]["error"]).to_owned()),
+            // The engine keeps the failure until the model is tried again. A model loaded since makes it old news.
+            "failed"
+                if !asked && !models.iter().any(|m| matches!(text(&m["status"]["value"]), "loaded" | "loading")) =>
+            {
+                Standing::Failed(text(&model["status"]["error"]).to_owned())
+            }
             _ if asked && matches!(text(&live["state"]), "generating" | "reading" | "busy") => {
                 Standing::Coming(Step::Waiting)
             }
@@ -206,6 +211,12 @@ mod tests {
             standing(&s, "fast"),
             Standing::Failed("out of device memory for 16384 MiB of weights on CUDA0".into())
         );
+        // once another model is loading or loaded, the failure is no longer what the row says
+        for status in ["loading", "loaded"] {
+            s.frame = frame(json!({"state":"idle"}), &[("qwen4", json!({"value":status})), ("fast", failed.clone())]);
+            assert_eq!(standing(&s, "fast"), Standing::Unloaded, "{status}");
+        }
+        s.frame = frame(json!({"state":"unloaded"}), &[("qwen4", unloaded.clone()), ("fast", failed.clone())]);
         // asked for again, it is on its way, not failed
         s.load_model("fast");
         assert_eq!(standing(&s, "fast"), Standing::Coming(Step::Loading(None)));

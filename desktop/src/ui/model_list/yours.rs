@@ -248,19 +248,35 @@ mod tests {
             })
         });
         win.run_until_parked();
-        // the loaded one first, then as the config has them
-        let chat = win.debug_bounds("chat-0").expect("the loaded model offers a chat");
-        assert!(win.debug_bounds("unload-0").is_some() && win.debug_bounds("bench-0").is_some());
+        // nothing is loaded: the model that did not load says so, with its reason and the way to the log
+        let status = |win: &mut gpui::VisualTestContext, status: &str| {
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    ui.s.frame["models"][1]["status"] = json!({"value":status});
+                    ui.sync(w, cx)
+                })
+            });
+            win.run_until_parked();
+        };
+        let fit =
+            |win: &mut gpui::VisualTestContext, i| win.debug_bounds(format!("model-fit-{i}").leak()).unwrap().left();
+        status(win, "unloaded");
         let load = win.debug_bounds("load-1").expect("an unloaded model offers a load");
         assert!(win.debug_bounds("log-2").is_some() && win.debug_bounds("load-2").is_some(), "a failed one, both");
         assert!(win.debug_bounds("model-message-2").is_some(), "and the engine's reason");
         assert!(win.debug_bounds("model-message-1").is_none());
-        // the action a row leads with is in one column, with or without the settings after it
-        assert_eq!(load.right(), chat.right());
+        // the action a row leads with is in one column, and so are the columns before it, whatever the actions
         assert_eq!(load.right(), win.debug_bounds("log-2").unwrap().right());
-        let fit =
-            |win: &mut gpui::VisualTestContext, i| win.debug_bounds(format!("model-fit-{i}").leak()).unwrap().left();
-        assert_eq!(fit(win, 0), fit(win, 2), "and the columns before the actions line up, whatever the actions");
+        assert_eq!(fit(win, 1), fit(win, 2));
+        // a model loaded since: the failure is old news, and the row offers its load again
+        status(win, "loaded");
+        assert!(win.debug_bounds("log-2").is_none() && win.debug_bounds("model-message-2").is_none());
+        assert_eq!(win.debug_bounds("load-2").map(|b| b.right()), Some(load.right()));
+        // the loaded one first, then as the config has them
+        let chat = win.debug_bounds("chat-0").expect("the loaded model offers a chat");
+        assert!(win.debug_bounds("unload-0").is_some() && win.debug_bounds("bench-0").is_some());
+        assert_eq!(load.right(), chat.right());
+        assert_eq!(fit(win, 0), fit(win, 1));
         win.simulate_click(load.center(), Default::default());
         win.run_until_parked();
         win.update(|w, app| {
