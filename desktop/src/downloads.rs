@@ -10,6 +10,10 @@ pub struct Transfers {
     pub pausing: HashSet<String>,
     cancel_after_pause: HashSet<String>,
     removing: HashSet<String>,
+    /// The downloads this app asked for, by file: one that finishes gets its config entry.
+    ordered: HashSet<String>,
+    /// Those that finished, until the next inventory lists their pack.
+    finished: HashSet<String>,
     inventory: u64,
 }
 pub fn progress(v: &V) -> String {
@@ -53,10 +57,26 @@ impl State {
                         s.plans.inventory_ready = true;
                         s.resume_fit();
                     }
+                    s.configure_finished();
                 }
                 Err(e) => s.error = e,
             }
         });
+    }
+    /// Add the packs of the downloads that finished to the config, once each, as an import adds them.
+    fn configure_finished(&mut self) {
+        for file in std::mem::take(&mut self.transfers.finished) {
+            let Some(pack) = list(&self.models["local"]).iter().find(|p| p["file"] == file.as_str()) else {
+                continue;
+            };
+            let mut pack = pack.clone();
+            let name = self.catalog(text(&pack["model"]))["name"].as_str().unwrap_or(&file).to_owned();
+            pack["name"] = json!(name);
+            self.request("manager:request", json!(["GET", "/m/v1/config"]), move |s, r| match r {
+                Ok(cfg) => s.add_download(&cfg, &pack),
+                Err(e) => s.error = e,
+            });
+        }
     }
     pub fn paused(&self, file: &str) -> bool {
         !self.transfers.active.contains_key(file) && list(&self.models["paused"]).iter().any(|p| p["file"] == file)
@@ -123,6 +143,8 @@ impl State {
                 s.transfers.starting.remove(&id);
                 return;
             }
+            let name = name.to_owned();
+            s.transfers.ordered.insert(name.clone());
             s.request(
                 "manager:request",
                 json!(["POST","/m/v1/models/download",{"repo":repo,"file":file}]),
@@ -130,7 +152,10 @@ impl State {
                     s.transfers.starting.remove(&id);
                     match r {
                         Ok(_) => s.inventory(),
-                        Err(e) => s.error = e,
+                        Err(e) => {
+                            s.transfers.ordered.remove(&name);
+                            s.error = e;
+                        }
                     }
                 },
             );
@@ -210,11 +235,15 @@ impl State {
                 self.transfers.active.remove(id);
                 self.transfers.pausing.remove(id);
                 let cancel = self.transfers.cancel_after_pause.remove(id);
+                let ordered = self.transfers.ordered.remove(id);
                 if v["state"] == "failed" {
                     self.error = text(&v["error"]).into();
                 }
                 if cancel && v["state"] == "paused" && v["file"] == id {
                     self.remove_partial(id);
+                } else if ordered && v["state"] == "done" {
+                    self.transfers.finished.insert(id.into());
+                    self.inventory();
                 } else if self.page == Page::Models {
                     self.inventory();
                 }
@@ -312,6 +341,131 @@ mod tests {
         assert_eq!(s.unfinished(), (2, true));
         s.transfers.active.insert("test-F8.basalt".into(), json!({"state":"running"}));
         assert_eq!(s.unfinished(), (2, true), "a resumed one counts once");
+    }
+    const PACK: &str = "/m/test-F8.basalt";
+    /// Answer the last request to `route`.
+    fn answer(s: &mut State, route: &str, reply: V) {
+        let id = s.outbox.iter().rev().find(|q| q["args"][1] == route).expect(route)["id"].clone();
+        s.receive(json!({"id":id,"reply":reply}));
+    }
+    fn count(s: &State, method: &str, route: &str) -> usize {
+        s.outbox.iter().filter(|q| q["args"][0] == method && q["args"][1] == route).count()
+    }
+    /// A download this app asked for, running, with the config as `cfg`.
+    fn ordered(cfg: &str) -> State {
+        let mut s = sample();
+        s.models["catalog"]["models"][0]["name"] = json!("Test 8B");
+        s.config = json!({"text":cfg});
+        s.get_pack("test".into(), None);
+        answer(&mut s, "/m/v1/models/files?repo=org%2Fpacks", json!({"ok":true,"value":[{"file":"test-F8.basalt"}]}));
+        answer(&mut s, "/m/v1/models/download", json!({"ok":true,"value":"test-F8.basalt"}));
+        s.transfer_event(&json!({"id":"test-F8.basalt","file":"test-F8.basalt","state":"running"}));
+        s
+    }
+    /// The download ends, and the inventory lists its pack.
+    fn finish(s: &mut State) {
+        finish_with(s, json!([]));
+    }
+    /// The download ends, and the inventory lists its pack after the packs `here`.
+    fn finish_with(s: &mut State, here: V) {
+        s.transfer_event(&json!({"id":"test-F8.basalt","file":"test-F8.basalt","state":"done"}));
+        let mut local = here;
+        local.as_array_mut().unwrap().push(json!({"model":"test","file":"test-F8.basalt","path":PACK}));
+        let models = json!({"catalog":s.models["catalog"],"local":local,"configured":{},"downloading":[]});
+        answer(s, "/m/v1/models", json!({"ok":true,"value":models}));
+    }
+    #[test]
+    fn a_finished_download_is_added_to_the_config_once_at_the_context_that_fits_and_nothing_starts() {
+        let mut s = ordered(r#"{"engine":{"port":1},"models":[]}"#);
+        s.page = Page::Chat;
+        s.modal = Some("settings".into());
+        finish(&mut s);
+        let cfg = r#"{"engine":{"port":2},"models":[]}"#;
+        answer(&mut s, "/m/v1/config", json!({"ok":true,"value":{"text":cfg,"revision":"r1"}}));
+        assert_eq!(s.outbox.last().unwrap()["args"], json!(["POST","/m/v1/models/fit",{"model":"test","pack":PACK}]));
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 0, "the plan comes first");
+        let plan = json!({"memory":{"verdict":"fits","context":65536},"entry":{"gpu":"0","max-context":65536}});
+        answer(&mut s, "/m/v1/models/fit", json!({"ok":true,"value":plan}));
+        let put = s.outbox.iter().find(|q| q["args"][0] == "PUT").unwrap().clone();
+        assert_eq!(put["args"][2]["revision"], "r1");
+        assert_eq!(
+            crate::entry::config(text(&put["args"][2]["text"])).unwrap(),
+            json!({"engine":{"port":2},"models":[{"alias":"test","model":PACK,"gpu":"0","max-context":65536}]}),
+            "the entry goes into the config as it was read"
+        );
+        s.receive(json!({"id":put["id"],"reply":{"ok":true,"value":{"revision":"r2"}}}));
+        assert_eq!(s.notice, "Added Test 8B as test with 64K context.");
+        // the same download reported done again, and the inventories that follow, add nothing more
+        s.transfer_event(&json!({"id":"test-F8.basalt","file":"test-F8.basalt","state":"done"}));
+        s.inventory();
+        let models = s.models.clone();
+        answer(&mut s, "/m/v1/models", json!({"ok":true,"value":models}));
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 1);
+        assert!(s.outbox.iter().all(|q| !text(&q["args"][1]).contains("/server/") && q["args"][1] != "/v1/load"));
+        assert!(s.page == Page::Chat);
+        assert_eq!(s.modal.as_deref(), Some("settings"));
+    }
+    #[test]
+    fn another_version_of_a_configured_model_gets_an_entry_of_its_own_and_the_first_stays_as_written() {
+        let first = r#"{"alias":"test","gpu":"1","kv":"int8","max-context":1048576,"model":"/m/test-NVFP4.basalt"}"#;
+        let cfg = format!(r#"{{"models":[{first}]}}"#);
+        let mut s = ordered(&cfg);
+        finish_with(&mut s, json!([{"model":"test","file":"test-NVFP4.basalt","path":"/m/test-NVFP4.basalt"}]));
+        answer(&mut s, "/m/v1/config", json!({"ok":true,"value":{"text":cfg}}));
+        assert_eq!(s.outbox.last().unwrap()["args"][2], json!({"model":"test","pack":PACK}), "planned by its own file");
+        let plan = json!({"memory":{"verdict":"ram","context":32768},"entry":{"max-context":32768}});
+        answer(&mut s, "/m/v1/models/fit", json!({"ok":true,"value":plan}));
+        let put = s.outbox.iter().find(|q| q["args"][0] == "PUT").unwrap();
+        let models = crate::entry::config(text(&put["args"][2]["text"])).unwrap()["models"].clone();
+        assert_eq!(models[0].to_string(), first);
+        assert_eq!(models[1], json!({"alias":"test-2","model":PACK,"max-context":32768}));
+    }
+    #[test]
+    fn a_finished_download_already_in_the_config_or_not_asked_for_here_is_left_alone() {
+        let mut s = ordered(r#"{"models":[]}"#);
+        finish(&mut s);
+        let cfg = json!({"models":[{"alias":"mine","model":PACK}]}).to_string();
+        answer(&mut s, "/m/v1/config", json!({"ok":true,"value":{"text":cfg}}));
+        assert_eq!(count(&s, "POST", "/m/v1/models/fit"), 0);
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 0);
+        assert_eq!((s.notice.as_str(), s.error.as_str()), ("", ""));
+        // added elsewhere while its plan ran
+        let mut s = ordered(r#"{"models":[]}"#);
+        finish(&mut s);
+        answer(&mut s, "/m/v1/config", json!({"ok":true,"value":{"text":r#"{"models":[]}"#}}));
+        s.config = json!({"text":json!({"models":[{"alias":"mine","model":PACK}]}).to_string()});
+        answer(&mut s, "/m/v1/models/fit", json!({"ok":true,"value":{"memory":{"verdict":"fits","context":65536}}}));
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 0);
+        assert_eq!((s.notice.as_str(), s.error.as_str()), ("", ""));
+        // a download the first setup started writes its own entry
+        let mut s = sample();
+        s.page = Page::Models;
+        s.transfer_event(&json!({"id":"test-F8.basalt","file":"test-F8.basalt","state":"running"}));
+        finish(&mut s);
+        assert_eq!(count(&s, "GET", "/m/v1/config"), 0);
+    }
+    #[test]
+    fn a_config_that_cannot_be_read_or_written_is_told_and_not_tried_again() {
+        let mut s = ordered(r#"{"models":[]}"#);
+        finish(&mut s);
+        answer(&mut s, "/m/v1/config", json!({"ok":false,"error":"The Manager did not answer."}));
+        assert_eq!(s.error, "The Manager did not answer.");
+        let mut s = ordered(r#"{"models":[]}"#);
+        finish(&mut s);
+        answer(&mut s, "/m/v1/config", json!({"ok":true,"value":{"text":"{\"models\":7}"}}));
+        assert_eq!(s.error, "The config needs a models array.");
+        let mut s = ordered(r#"{"models":[]}"#);
+        finish(&mut s);
+        answer(&mut s, "/m/v1/config", json!({"ok":true,"value":{"text":r#"{"models":[]}"#}}));
+        answer(&mut s, "/m/v1/models/fit", json!({"ok":false,"error":"timed out"}));
+        answer(&mut s, "/m/v1/config", json!({"ok":false,"error":"The config has problems."}));
+        assert_eq!(s.error, "The config has problems.");
+        assert_eq!(count(&s, "PUT", "/m/v1/config"), 1);
+        let sent = s.outbox.len();
+        s.inventory();
+        let models = s.models.clone();
+        answer(&mut s, "/m/v1/models", json!({"ok":true,"value":models}));
+        assert_eq!(s.outbox.len(), sent + 1, "only the inventory is asked for");
     }
     #[test]
     fn checking_does_not_show_as_finished() {

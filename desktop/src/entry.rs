@@ -289,26 +289,55 @@ impl State {
         }
     }
     fn write_pack(&mut self, cfg: &Value, file: &Value) {
-        let source = text(&cfg["text"]);
-        let draft = match self.new_pack_draft(source, file) {
-            Ok(v) => v,
-            Err(e) => {
-                self.error = e;
-                return;
-            }
-        };
-        self.modal = None;
-        let path = text(&file["path"]).to_owned();
-        let name = text(&file["name"]).to_owned();
-        if entry_of(source, &path).is_some() {
+        if entry_of(text(&cfg["text"]), text(&file["path"])).is_some() {
+            self.modal = None;
             self.accept_config(cfg.clone());
-            self.notice = format!("{name} is already in the config.");
+            self.notice = format!("{} is already in the config.", text(&file["name"]));
             self.inventory();
             return;
         }
+        if self.put_pack(cfg, file) {
+            self.modal = None;
+        }
+    }
+    /// Add a pack that just downloaded to the config just read, `cfg`, as an import adds it. One that is in the config
+    /// by then is left as it is, and nothing the person has open closes.
+    pub(crate) fn add_download(&mut self, cfg: &Value, file: &Value) {
+        let Some(source) = cfg["text"].as_str() else {
+            self.error = "Could not read the current config. Open Settings to check it.".into();
+            return;
+        };
+        if let Err(e) = config(source) {
+            self.error = e;
+            return;
+        }
+        self.accept_config(cfg.clone());
+        let path = text(&file["path"]).to_owned();
+        if entry_of(source, &path).is_some() {
+            return;
+        }
+        let pack = file.clone();
+        self.with_plan(file, move |s| {
+            let cfg = s.config.clone();
+            if entry_of(text(&cfg["text"]), &path).is_none() {
+                s.put_pack(&cfg, &pack);
+            }
+        });
+    }
+    /// Write the pack's new entry into `cfg`, which has none for it: whether the write was sent.
+    fn put_pack(&mut self, cfg: &Value, file: &Value) -> bool {
+        let draft = match self.new_pack_draft(text(&cfg["text"]), file) {
+            Ok(v) => v,
+            Err(e) => {
+                self.error = e;
+                return false;
+            }
+        };
+        let path = text(&file["path"]).to_owned();
+        let name = text(&file["name"]).to_owned();
         let Some(added) = entry_of(&draft, &path) else {
             self.error = "The pack could not be added.".into();
-            return;
+            return false;
         };
         let context = crate::fit::context(crate::state::number(&added["max-context"]));
         let make = remake_pack(file, &added, &name);
@@ -320,6 +349,7 @@ impl State {
             s.refresh_config();
             s.inventory();
         });
+        true
     }
     pub fn add_pack(&mut self, file: &Value) {
         let pack = file.clone();
