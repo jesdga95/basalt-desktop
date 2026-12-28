@@ -25,6 +25,7 @@ pub mod jobs;
 pub mod launcher;
 pub mod machines;
 pub mod message_box;
+pub mod model_names;
 pub mod model_rows;
 pub mod model_settings;
 mod navigation;

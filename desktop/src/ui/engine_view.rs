@@ -12,7 +12,7 @@ pub(super) use hardware::{memory, system, vram};
 pub(super) use log::Log;
 #[cfg(test)]
 pub(super) use models::ModelCopied;
-pub(super) use models::{display_name, model_status, pack_name, status_color};
+pub(super) use models::{model_status, status_color};
 pub(super) use readouts::{request_info, slot_info};
 mod versions;
 const INK: u32 = 0xe9eaec;
@@ -200,7 +200,7 @@ fn starts_with(s: &State, power: Power) -> Option<String> {
         return None;
     }
     let (StartWith::Chosen(alias) | StartWith::First(alias)) = s.start_with()?;
-    Some(format!("· starts with {}", display_name(s, &alias, "")))
+    Some(format!("· starts with {}", s.display_name(&alias, "")))
 }
 
 pub(super) fn header(s: &State, _width: f32, cx: &Cx) -> (String, Div, Div) {

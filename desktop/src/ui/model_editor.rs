@@ -194,7 +194,7 @@ fn fields(s: &State, gap: Pixels, cx: &Cx) -> Div {
 /// A model's name for a button or a status, cut where a long one would push the others out.
 fn short_name(s: &State, alias: &str, file: &str) -> String {
     const LONGEST: usize = 24;
-    let name = engine_view::display_name(s, alias, file);
+    let name = s.display_name(alias, file);
     if name.chars().count() <= LONGEST {
         return name;
     }

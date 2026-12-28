@@ -1,74 +1,10 @@
 use super::*;
 use basalt_desktop::entry::config;
-use std::sync::LazyLock;
 
 struct Model {
     id: String,
     name: String,
     status: &'static str,
-}
-
-/// The pack file behind a model: the path the caller knows, else the one the engine launched under that alias, else
-/// the one the config gives it.
-fn pack_file(s: &State, id: &str, file: &str) -> String {
-    if !file.is_empty() {
-        return file.to_owned();
-    }
-    if let Some(path) = s.server["launched_packs"][id.to_ascii_lowercase()].as_str() {
-        return path.to_owned();
-    }
-    config(text(&s.config["text"]))
-        .ok()
-        .and_then(|cfg| {
-            list(&cfg["models"])
-                .iter()
-                .find(|m| text(&m["alias"]).eq_ignore_ascii_case(id))
-                .map(|m| text(&m["model"]).to_owned())
-        })
-        .unwrap_or_default()
-}
-
-/// The name a model shows in the app: its pack's, or its alias when another model of the config shows the same one.
-pub(in super::super) fn display_name(s: &State, id: &str, file: &str) -> String {
-    let name = pack_name(s, id, file);
-    let shared = !id.is_empty()
-        && config(text(&s.config["text"])).is_ok_and(|cfg| {
-            list(&cfg["models"]).iter().any(|m| {
-                let alias = text(&m["alias"]);
-                !alias.eq_ignore_ascii_case(id) && pack_name(s, alias, text(&m["model"])) == name
-            })
-        });
-    if shared { id.to_owned() } else { name }
-}
-
-/// The name of a pack, the one the Models page shows: the catalog's, else the one in the pack's own header, else its
-/// file name without the pack suffix.
-pub(in super::super) fn pack_name(s: &State, id: &str, file: &str) -> String {
-    let file = pack_file(s, id, file);
-    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
-    let catalog =
-        |id: &str| list(&s.models["catalog"]["models"]).iter().find(|m| m["id"] == id).and_then(|m| m["name"].as_str());
-    let mut same = list(&s.models["local"]).iter().filter(|p| !name.is_empty() && p["file"] == name);
-    let pack = list(&s.models["local"]).iter().find(|p| !file.is_empty() && p["path"] == file.as_str()).or_else(|| {
-        let first = same.next();
-        first.filter(|_| same.next().is_none())
-    });
-    if let Some(p) = pack {
-        if let Some(n) = p["model"].as_str().and_then(catalog) {
-            return n.into();
-        }
-        if let Some(n) = p["name"].as_str().filter(|n| !n.is_empty()) {
-            return n.into();
-        }
-    }
-    if let Some(n) = s.pack_model(name).and_then(|m| m["name"].as_str()) {
-        return n.into();
-    }
-    static PACK: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"(?i)[-_.](nvfp4|mxfp\d|fp\d+|bf16|f16|i?q\d\w*)([-_.].*)?$").unwrap());
-    let base = if name.is_empty() { id } else { name };
-    let base = base.strip_suffix(".basalt").unwrap_or(base);
-    PACK.replace(base, "").split(['-', '_']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// What the engine confirmation asks: its title, what happens, and the word on its button.
@@ -77,15 +13,15 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
     let model = request["target"].as_str().unwrap_or("the model");
     // the engine refuses both while it answers: the dialog says so and waits, in place of a refusal after the click
     let held = |then: &str| {
-        let name = request["target"].as_str().map_or_else(|| "The model".into(), |id| display_name(s, id, ""));
+        let name = request["target"].as_str().map_or_else(|| "The model".into(), |id| s.display_name(id, ""));
         format!("{name} is answering a request. It can be {then} when the reply ends.")
     };
     match text(&request["op"]) {
         "load" => {
-            let name = display_name(s, model, "");
+            let name = s.display_name(model, "");
             let current =
-                list(&request["loaded"]).iter().map(|id| display_name(s, text(id), "")).collect::<Vec<_>>().join(", ");
-            let risky = s.pack_fails_fit(&pack_file(s, model, ""));
+                list(&request["loaded"]).iter().map(|id| s.display_name(text(id), "")).collect::<Vec<_>>().join(", ");
+            let risky = s.pack_fails_fit(&s.pack_file(model, ""));
             let warning =
                 if risky { "This pack doesn’t fit the measured layout. Check Model settings first. " } else { "" };
             let wait = if s.answering() { " Wait for the reply to finish." } else { "" };
@@ -114,7 +50,7 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
             let effect = if running.is_empty() {
                 "This interrupts active requests.".into()
             } else {
-                format!("This unloads {} and interrupts active requests.", display_name(s, running, ""))
+                format!("This unloads {} and interrupts active requests.", s.display_name(running, ""))
             };
             (format!("Restart the engine with {}?", text(&request["name"])), effect, "Restart")
         }
@@ -173,12 +109,12 @@ fn rows_for(s: &State, power: Power) -> Vec<Model> {
                 "Unloaded" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
                 status => status,
             };
-            rows.push(Model { id: id.into(), name: display_name(s, id, ""), status });
+            rows.push(Model { id: id.into(), name: s.display_name(id, ""), status });
         }
         if rows.is_empty() && !s.model().is_empty() {
             rows.push(Model {
                 id: String::new(),
-                name: display_name(s, s.model(), text(&s.frame["engine"]["model"])),
+                name: s.display_name(s.model(), text(&s.frame["engine"]["model"])),
                 status: "Loaded",
             });
         }
@@ -191,7 +127,7 @@ fn rows_for(s: &State, power: Power) -> Vec<Model> {
             if file.is_empty() {
                 continue;
             }
-            let name = display_name(s, text(&m["alias"]), file);
+            let name = s.display_name(text(&m["alias"]), file);
             let status = match power {
                 Power::Running => "Unloaded",
                 Power::Starting => "Starting",
@@ -228,7 +164,7 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
     entries.sort_by_key(|r| !s.leads(&r.alias));
     if !entries.is_empty() {
         return body.child(heading(entries.len())).children(entries.into_iter().enumerate().map(|(i, entry)| {
-            let name = pack_name(s, &entry.alias, &entry.path);
+            let name = s.pack_name(&entry.alias, &entry.path);
             let alias = Some(entry.alias.clone()).filter(|a| !a.is_empty() && *a != name);
             let title = col()
                 .min_w_0()
@@ -435,7 +371,7 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Power, State, display_name, json, models_caption, question, row_actions, rows_for};
+    use super::{Power, State, json, models_caption, question, row_actions, rows_for};
 
     #[test]
     fn a_switch_names_both_models_and_warns_about_the_measured_pack() {
@@ -521,13 +457,13 @@ mod tests {
             {"alias":"gemma","model":"/m/Gemma-4-12B-it-F8.basalt"},
             {"alias":"mine","model":"/m/Mine.basalt"},
             {"alias":"other","model":"/m/Other-Tune-NVFP4.basalt"}]}"#});
-        assert_eq!(display_name(&s, "qwen3", ""), "Qwen3.8 27B");
-        assert_eq!(display_name(&s, "gemma", ""), "Gemma 4 12B");
-        assert_eq!(display_name(&s, "mine", ""), "My Tune");
-        assert_eq!(display_name(&s, "other", ""), "Other Tune");
+        assert_eq!(s.display_name("qwen3", ""), "Qwen3.8 27B");
+        assert_eq!(s.display_name("gemma", ""), "Gemma 4 12B");
+        assert_eq!(s.display_name("mine", ""), "My Tune");
+        assert_eq!(s.display_name("other", ""), "Other Tune");
         s.server = json!({"launched_packs":{"gemma":"/m/Swapped-In-NVFP4.basalt"}});
-        assert_eq!(display_name(&s, "gemma", ""), "Swapped In");
-        assert_eq!(display_name(&s, "unknown-alias", ""), "unknown alias");
+        assert_eq!(s.display_name("gemma", ""), "Swapped In");
+        assert_eq!(s.display_name("unknown-alias", ""), "unknown alias");
     }
     #[test]
     fn models_that_would_show_the_same_name_show_their_aliases() {

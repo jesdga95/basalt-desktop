@@ -236,7 +236,8 @@ impl State {
         }
         self.cache.remove(WANT);
         self.cache.remove(LOADING);
-        self.error = format!("{} Trying to restore {}.", crate::server::load_failed(&r.target), r.previous);
+        let (target, previous) = (self.display_name(&r.target, ""), self.display_name(&r.previous, ""));
+        self.error = format!("{} Trying to restore {previous}.", crate::server::load_failed(&target));
         self.load_now(&r.previous);
     }
 
@@ -305,7 +306,7 @@ impl State {
                     }
                     "failed" => {
                         self.cache.remove(WANT);
-                        self.error = crate::server::load_failed(&id);
+                        self.error = crate::server::load_failed(&self.display_name(&id, ""));
                     }
                     _ => {}
                 }
@@ -425,6 +426,22 @@ mod tests {
         s.chat_with("qwen3");
         assert!(s.page == Page::Chat);
         assert_eq!(s.chat.picked, "qwen3");
+    }
+    #[test]
+    fn a_model_that_did_not_load_is_named_as_the_app_names_it() {
+        let mut s = state(json!([
+            {"id":"qwen4","status":{"value":"loaded"}},
+            {"id":"qwen3","status":{"value":"unloaded"}}]));
+        s.models = json!({"catalog":{"models":[{"id":"Qwen3.8-27B","name":"Qwen3.8 27B"}]},
+            "local":[{"path":"/m/Qwen3.basalt","file":"Qwen3.basalt","model":"Qwen3.8-27B"}]});
+        s.use_pack(&json!({"path":"/m/Qwen3.basalt"}));
+        s.confirm_engine();
+        s.cache.remove("engine-busy");
+        s.frame = json!({"models":[
+            {"id":"qwen4","status":{"value":"unloaded"}},
+            {"id":"qwen3","status":{"value":"failed"}}]});
+        s.drive_model();
+        assert_eq!(s.error, "Qwen3.8 27B did not load. The Log on the Engine page says why. Trying to restore Qwen4.");
     }
     #[test]
     fn a_stopped_engine_starts_and_then_loads_the_chosen_model_not_the_first_entry() {

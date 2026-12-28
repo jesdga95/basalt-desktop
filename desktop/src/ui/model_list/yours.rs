@@ -16,7 +16,7 @@ pub(super) fn rows(s: &State) -> Vec<Model<'_>> {
                 catalog: model.and_then(|id| catalog.iter().find(|m| m["id"] == id)),
                 local,
                 loaded: entry.standing == Standing::Loaded,
-                title: engine_view::pack_name(s, &entry.alias, &entry.path),
+                title: s.pack_name(&entry.alias, &entry.path),
                 entry: Some(entry),
                 ..Default::default()
             }
@@ -72,7 +72,7 @@ pub(in super::super) fn state_word(s: &State, entry: &ModelRow) -> Option<(Strin
                 Step::StartingEngine => "Starting engine".into(),
                 Step::RestartingEngine => "Restarting engine".into(),
                 Step::Waiting => "Waiting for a reply".into(),
-                Step::Switching(from) => format!("Switching from {}", engine_view::display_name(s, from, "")),
+                Step::Switching(from) => format!("Switching from {}", s.display_name(from, "")),
                 Step::Loading(Some(percent)) => format!("Loading {percent}%"),
                 Step::Loading(None) => "Loading".into(),
             },

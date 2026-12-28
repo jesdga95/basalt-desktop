@@ -669,7 +669,7 @@ fn local_machine_to_approval() {
     wait(&mut s, "restart for the large model", |s| s.modal.as_deref() == Some("engine-confirm"));
     s.confirm_engine();
     wait(&mut s, "failed load", |s| !s.error.is_empty());
-    assert_eq!(s.error, "toobig did not load. The Log on the Engine page says why.");
+    assert_eq!(s.error, "TooBig did not load. The Log on the Engine page says why.");
     s.error.clear();
     s.use_pack(&second);
     wait(&mut s, "the model before, after a failed load", |s| s.model() == "second" && s.data("want-model").is_null());

@@ -459,7 +459,7 @@ impl Desktop {
     pub(super) fn menu_models(&self) -> Vec<MenuModel> {
         let s = &self.s;
         let models = list(&s.frame["models"]).iter().filter(|m| !text(&m["id"]).is_empty()).collect::<Vec<_>>();
-        let names = models.iter().map(|m| engine_view::display_name(s, text(&m["id"]), "")).collect::<Vec<_>>();
+        let names = models.iter().map(|m| s.display_name(text(&m["id"]), "")).collect::<Vec<_>>();
         models
             .iter()
             .zip(&names)
