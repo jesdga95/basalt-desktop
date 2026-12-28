@@ -14,6 +14,7 @@ pub(super) fn dismiss_dialog(s: &mut State) {
             s.cache.remove("picture");
         }
         Some("versions") => s.stop_versions(),
+        Some("engine-confirm") => s.cancel_engine(),
         _ => {}
     }
     s.error.clear();

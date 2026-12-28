@@ -223,6 +223,13 @@ impl State {
                     }
             })
     }
+    /// The engine confirmation was closed without its answer: nothing it asked about happens.
+    pub fn cancel_engine(&mut self) {
+        self.modal = None;
+        if self.cache.remove("engine-confirm").is_some_and(|asked| asked["op"] == "restart") {
+            self.forget_wanted();
+        }
+    }
     pub fn confirm_engine(&mut self) {
         if self.modal.as_deref() != Some("engine-confirm") || self.confirm_held() {
             return;

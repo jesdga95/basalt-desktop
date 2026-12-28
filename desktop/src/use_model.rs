@@ -168,6 +168,12 @@ impl State {
         }
         self.drive_model();
     }
+    /// The restart for the chosen model was not confirmed: it is no longer on its way.
+    pub(crate) fn forget_wanted(&mut self) {
+        for key in [WANT, "want-sent", "want-started"] {
+            self.cache.remove(key);
+        }
+    }
     /// What the engine confirmation does for a restart: stop it, and start again with the chosen model.
     pub(crate) fn restart_for_model(&mut self) {
         self.cache.insert("want-started".into(), json!(false));
@@ -442,6 +448,30 @@ mod tests {
             {"id":"qwen3","status":{"value":"failed"}}]});
         s.drive_model();
         assert_eq!(s.error, "Qwen3.8 27B did not load. The Log on the Engine page says why. Trying to restore Qwen4.");
+    }
+    #[test]
+    fn a_restart_that_is_not_confirmed_leaves_no_model_wanted() {
+        let mut s = state(json!([{"id":"qwen4","status":{"value":"loaded"}}]));
+        s.use_pack(&json!({"path":"/m/Qwen3.basalt","name":"Qwen3.8 27B"}));
+        assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
+        s.cancel_engine();
+        assert!(s.modal.is_none() && s.data("engine-confirm").is_null());
+        assert_eq!(s.wanted_model(), "");
+        // the engine is stopped later, for another reason: nothing starts it again
+        s.server = json!({"state":"stopped"});
+        s.frame = V::Null;
+        s.drive_model();
+        assert!(s.outbox.is_empty());
+        // a stop that is not confirmed leaves the model that is on its way alone
+        let mut s = state(json!([
+            {"id":"qwen4","status":{"value":"loaded"}},
+            {"id":"qwen3","status":{"value":"unloaded"}}]));
+        s.use_pack(&json!({"path":"/m/Qwen3.basalt"}));
+        s.confirm_engine();
+        s.cache.remove("engine-busy");
+        s.ask_engine("stop");
+        s.cancel_engine();
+        assert_eq!(s.wanted_model(), "qwen3");
     }
     #[test]
     fn a_stopped_engine_starts_and_then_loads_the_chosen_model_not_the_first_entry() {
