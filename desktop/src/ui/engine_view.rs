@@ -1,5 +1,6 @@
 pub(super) use self::core::Power;
 use super::{pages::line, shell::*, *};
+use basalt_desktop::engine::StartWith;
 mod chart;
 mod core;
 mod experts;
@@ -193,11 +194,29 @@ impl EngineState {
     }
 }
 
+/// What the header adds to a stopped engine's state: the model its start brings up.
+fn starts_with(s: &State, power: Power) -> Option<String> {
+    if !matches!(power, Power::Stopped | Power::Failed) {
+        return None;
+    }
+    let (StartWith::Chosen(alias) | StartWith::First(alias)) = s.start_with()?;
+    Some(format!("· starts with {}", display_name(s, &alias, "")))
+}
+
 pub(super) fn header(s: &State, _width: f32, cx: &Cx) -> (String, Div, Div) {
     let power = Power::read(s);
-    let (status, color) = EngineState::read(s).status();
+    let (status, color) = match EngineState::read(s) {
+        EngineState::NothingLoaded => ("No model loaded. Choose one below.", SOFT),
+        state => state.status(),
+    };
+    let note = starts_with(s, power);
+    // the note gives way to the version, rather than pushing it onto a line of its own
+    let wrap = note.is_none();
+    let state = row().min_w_0().gap(px(8.)).child(label(status, 13., color).flex_none()).when_some(note, |d, note| {
+        d.child(label(note, 13., SOFT).min_w_0().truncate().measure("engine-starts-with", cx))
+    });
     let version = text(&s.engine["active"]);
-    let meta = row().flex_wrap().gap(px(8.)).child(steps::status_hexagon(color)).child(label(status, 13., color)).when(
+    let meta = row().when(wrap, |d| d.flex_wrap()).gap(px(8.)).child(steps::status_hexagon(color)).child(state).when(
         !version.is_empty(),
         |d| {
             d.child(div().w(px(1.)).h(px(12.)).mx(px(3.)).bg(rgb(0x38393e))).child(pages::tab_link(
@@ -323,7 +342,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{advice, issues, json};
+    use super::{Power, State, advice, issues, json, starts_with};
 
     #[test]
     fn an_optional_part_that_is_missing_is_no_problem_and_its_guide_is_a_link() {
@@ -338,5 +357,29 @@ mod tests {
             advice("Free space (or choose another folder)"),
             ("Free space (or choose another folder)".into(), None)
         );
+    }
+
+    #[test]
+    fn a_stopped_engine_says_which_model_its_start_brings_up() {
+        let mut s = State::default();
+        let config = |server: &str| {
+            json!({"text":format!(r#"{{{server}"models":[
+                {{"alias":"qwen4","model":"/m/Qwen4-35B-A3B-NVFP4.basalt"}},
+                {{"alias":"mine","model":"/m/Mine-Tune-NVFP4.basalt"}}]}}"#)})
+        };
+        assert_eq!(starts_with(&s, Power::Stopped), None, "no model configured");
+        s.config = config("");
+        for power in [Power::Stopped, Power::Failed] {
+            assert_eq!(starts_with(&s, power).as_deref(), Some("· starts with Qwen4 35B A3B"));
+        }
+        for power in [Power::Running, Power::Starting, Power::Stopping, Power::Unknown] {
+            assert_eq!(starts_with(&s, power), None);
+        }
+        s.choose_model("mine");
+        assert_eq!(starts_with(&s, Power::Stopped).as_deref(), Some("· starts with Mine Tune"));
+        s.config = config(r#""server":{"lazy":true},"#);
+        assert_eq!(starts_with(&s, Power::Stopped).as_deref(), Some("· starts with Mine Tune"));
+        s.cache.remove("chosen-model");
+        assert_eq!(starts_with(&s, Power::Stopped), None, "a lazy engine loads nothing by itself");
     }
 }

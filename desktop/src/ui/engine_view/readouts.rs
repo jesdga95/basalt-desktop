@@ -104,7 +104,12 @@ fn writing_detail(f: &V, writing: f64) -> String {
 fn placement(s: &State) -> Stat {
     let f = &s.frame;
     if s.nothing_loaded() {
-        return Stat { title: "Weights in VRAM", value: String::new(), unit: "GiB", detail: "No model loaded".into() };
+        return Stat {
+            title: "Weights in VRAM",
+            value: String::new(),
+            unit: "GiB",
+            detail: "Choose a model below".into(),
+        };
     }
     if let Some([gpu, peer, cpu, disk]) = tiers(f) {
         let rest = [(peer, "on the second card"), (cpu, "in RAM"), (disk, "on disk")]
@@ -452,7 +457,7 @@ mod tests {
         s.frame = frame("loaded");
         assert_eq!((placement(&s).value.as_str(), placement(&s).detail.as_str()), ("20.0", "None in RAM"));
         s.frame = frame("failed");
-        assert_eq!((placement(&s).value.as_str(), placement(&s).detail.as_str()), ("", "No model loaded"));
+        assert_eq!((placement(&s).value.as_str(), placement(&s).detail.as_str()), ("", "Choose a model below"));
     }
     #[test]
     fn best_is_named_only_beside_a_writing_rate_it_has_not_been_passed_by() {
