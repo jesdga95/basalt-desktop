@@ -325,7 +325,7 @@ fn note(text: String) -> Div {
 // allocation with counters from the running process in the same bar.
 fn live_summary(frame: &V) -> String {
     let engine = &frame["engine"];
-    let mut info = vec!["Running".to_owned()];
+    let mut info = vec!["Loaded".to_owned()];
     if let Some(kv) = engine["kv"].as_str().filter(|k| !k.is_empty()) {
         info.push(format!("{} KV", kv.to_ascii_uppercase()));
     }
@@ -714,7 +714,7 @@ mod tests {
             "hardware_static":{"gpus":[{"index":3,"name":"GPU A"},{"index":1,"name":"GPU B"}]},
             "hardware":{"gpus":[{"index":1,"mem_total":8.*GIB,"mem_used":7.*GIB,"vram_parts":{"experts":3.*GIB,"kv":GIB}},
                 {"index":3,"mem_total":0,"mem_used":12}],"ram_total":48.*GIB,"ram_used":40.*GIB}});
-        assert_eq!(live_summary(&frame), "Running · INT8 KV · 262,144 token context");
+        assert_eq!(live_summary(&frame), "Loaded · INT8 KV · 262,144 token context");
         let rows = live_devices(&frame);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "GPU B");
@@ -724,7 +724,7 @@ mod tests {
             assert_eq!(r.parts.iter().map(|p| p.bytes).sum::<f64>(), r.total);
         }
         assert!(live_devices(&V::Null).is_empty());
-        assert_eq!(live_summary(&V::Null), "Running");
+        assert_eq!(live_summary(&V::Null), "Loaded");
     }
     #[test]
     fn the_kv_table_has_no_column_that_is_none_all_the_way_down() {

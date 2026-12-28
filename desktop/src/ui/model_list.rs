@@ -623,7 +623,7 @@ impl Desktop {
                     .min_w_0()
                     .when(r.loaded, |d| {
                         d.child(
-                            action(cx, ("running-model", i), label("Running", 13., GREEN), |s| {
+                            action(cx, ("loaded-model", i), label("Loaded", 13., GREEN), |s| {
                                 s.open_tab(ServerTab::Overview)
                             })
                             .on_click(|_, _, cx| cx.stop_propagation()),

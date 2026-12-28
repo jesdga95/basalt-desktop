@@ -142,7 +142,7 @@ fn failure_hint(s: &State, id: &str) -> String {
 /// A running engine's model state in words, as the Engine page and the composer's model menu show it.
 pub(in super::super) fn model_status(m: &V) -> &'static str {
     match text(&m["status"]["value"]) {
-        "loaded" if m["asleep"] == true => "Sleeping",
+        "loaded" if m["asleep"] == true => "Asleep",
         "loaded" => "Loaded",
         "loading" => "Loading",
         "failed" => "Failed",
@@ -156,7 +156,7 @@ pub(in super::super) fn status_color(status: &str) -> u32 {
     match status {
         "Loaded" => GREEN,
         "Failed" => RED,
-        "Starting" | "Stopping" | "Loading" | "Sleeping" => WARN,
+        "Starting" | "Stopping" | "Loading" | "Asleep" => WARN,
         _ => SOFT,
     }
 }
@@ -320,7 +320,7 @@ pub(super) fn models_caption(count: usize) -> String {
 pub(super) fn row_actions(status: &str) -> &'static [&'static str] {
     match status {
         "Loaded" => &["sleep", "unload"],
-        "Sleeping" => &["wake", "unload"],
+        "Asleep" => &["wake", "unload"],
         "Unloaded" | "Failed" => &["load"],
         _ => &[],
     }
@@ -466,7 +466,7 @@ mod tests {
     #[test]
     fn menu_rows_offer_actions_by_model_state() {
         assert_eq!(row_actions("Loaded"), ["sleep", "unload"]);
-        assert_eq!(row_actions("Sleeping"), ["wake", "unload"]);
+        assert_eq!(row_actions("Asleep"), ["wake", "unload"]);
         assert_eq!(row_actions("Unloaded"), ["load"]);
         assert_eq!(row_actions("Failed"), ["load"]);
         assert!(row_actions("Loading").is_empty());
@@ -520,7 +520,7 @@ mod tests {
         s.frame = json!({"models":[{"id":"qwen4","status":{"value":"loaded"}},{"id":"demo","status":{"value":"loaded"},"asleep":true}]});
         let live = rows_for(&s, Power::Running);
         assert_eq!(live[0].status, "Loaded");
-        assert_eq!(live[1].status, "Sleeping");
+        assert_eq!(live[1].status, "Asleep");
         assert_eq!(live[1].id, "demo");
     }
 }
