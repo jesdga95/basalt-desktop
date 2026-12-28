@@ -16,7 +16,7 @@ pub(super) fn rows(s: &State) -> Vec<Model<'_>> {
                 catalog: model.and_then(|id| catalog.iter().find(|m| m["id"] == id)),
                 local,
                 loaded: entry.standing == Standing::Loaded,
-                title: engine_view::display_name(s, &entry.alias, &entry.path),
+                title: engine_view::pack_name(s, &entry.alias, &entry.path),
                 entry: Some(entry),
                 ..Default::default()
             }
@@ -26,13 +26,13 @@ pub(super) fn rows(s: &State) -> Vec<Model<'_>> {
     rows
 }
 
-/// A model that is loaded or on its way goes first in the list.
+/// The loaded model goes first in the list. One on its way stays where it was asked for until it is loaded.
 pub(super) fn leads(r: &Model) -> bool {
-    r.entry.as_ref().is_some_and(|e| matches!(e.standing, Standing::Loaded | Standing::Coming(_)))
+    r.entry.as_ref().is_some_and(|e| e.standing == Standing::Loaded)
 }
 
 /// A row's state in words and its colour. An unloaded model has none: its fit says what loading it would do.
-pub(super) fn state_word(s: &State, entry: &ModelRow) -> Option<(String, u32)> {
+pub(in super::super) fn state_word(s: &State, entry: &ModelRow) -> Option<(String, u32)> {
     Some(match &entry.standing {
         Standing::Loaded => ("Loaded".into(), GREEN),
         Standing::Asleep => ("Asleep".into(), WARN),
@@ -83,43 +83,149 @@ fn lead(
         .on_click(|_, _, cx| cx.stop_propagation())
 }
 
+/// What can be done to the model of a row, the action it leads with first.
+pub(in super::super) fn buttons(cx: &Cx, i: usize, entry: &ModelRow, name: &str) -> Vec<AnyElement> {
+    let load = |title| {
+        let row = entry.clone();
+        lead(cx, i, "load", title, move |s| s.load_row(&row)).into_any_element()
+    };
+    let alias = entry.alias.clone();
+    match &entry.standing {
+        Standing::Loaded => {
+            let (chat, unload) = (alias.clone(), alias);
+            vec![
+                lead(cx, i, "chat", "Chat", move |s| s.chat_with(&chat)).into_any_element(),
+                row_button(cx, i, "bench", "bench", format!("Benchmark {name}"), State::open_benchmark)
+                    .into_any_element(),
+                row_button(cx, i, "unload", "stop", format!("Unload {name}"), move |s| {
+                    s.ask_engine_for("unload", Some(&unload))
+                })
+                .into_any_element(),
+            ]
+        }
+        Standing::Asleep => {
+            vec![lead(cx, i, "wake", "Wake", move |s| s.ask_engine_for("wake", Some(&alias))).into_any_element()]
+        }
+        Standing::Coming(_) => vec![
+            label("Loading…", 13., DIM)
+                .px(px(11.))
+                .line_height(px(30.))
+                .measure(format!("model-loading-{i}"), cx)
+                .into_any_element(),
+        ],
+        Standing::Failed(_) => {
+            vec![lead(cx, i, "log", "Open log", |s| s.open_tab(ServerTab::Log)).into_any_element(), load("Load")]
+        }
+        Standing::Unloaded => vec![load("Load")],
+        Standing::Missing => vec![],
+    }
+}
+
 impl Desktop {
     pub(super) fn entry_actions(&self, i: usize, r: &Model, entry: &ModelRow, cx: &Cx) -> Div {
-        let mut acts =
-            row().measure(format!("model-actions-{i}"), cx).justify_end().flex_none().gap(px(3.)).min_w(px(ACTIONS));
-        let load = |title| {
-            let row = entry.clone();
-            lead(cx, i, "load", title, move |s| s.load_row(&row))
-        };
-        let alias = entry.alias.clone();
-        acts = match &entry.standing {
-            Standing::Loaded => acts
-                .child({
-                    let alias = alias.clone();
-                    lead(cx, i, "chat", "Chat", move |s| s.chat_with(&alias))
-                })
-                .child(row_button(cx, i, "bench", "bench", format!("Benchmark {}", r.name()), State::open_benchmark))
-                .child(row_button(cx, i, "unload", "stop", format!("Unload {}", r.name()), move |s| {
-                    s.ask_engine_for("unload", Some(&alias))
-                })),
-            Standing::Asleep => {
-                acts.child(lead(cx, i, "wake", "Wake", move |s| s.ask_engine_for("wake", Some(&alias))))
+        let acts = row()
+            .measure(format!("model-actions-{i}"), cx)
+            .justify_end()
+            .flex_none()
+            .gap(px(3.))
+            .min_w(px(ACTIONS))
+            .children(buttons(cx, i, entry, r.name()));
+        // every row keeps the place of the settings, so the actions before it line up down the list
+        match Some(r.id()).filter(|id| !id.is_empty() && r.local.is_some()) {
+            Some(id) => {
+                let model = id.to_owned();
+                acts.child(row_button(cx, i, "gear", "sliders", format!("Settings for {}", r.name()), move |s| {
+                    s.open_model(&model)
+                }))
             }
-            Standing::Coming(_) => acts.child(
-                label("Loading…", 13., DIM).px(px(11.)).line_height(px(30.)).measure(format!("model-loading-{i}"), cx),
-            ),
-            Standing::Failed(_) => {
-                acts.child(lead(cx, i, "log", "Open log", |s| s.open_tab(ServerTab::Log))).child(load("Load"))
-            }
-            Standing::Unloaded => acts.child(load("Load")),
-            Standing::Missing => acts,
-        };
-        if let Some(id) = Some(r.id()).filter(|id| !id.is_empty() && r.local.is_some()) {
-            let model = id.to_owned();
-            acts = acts.child(row_button(cx, i, "gear", "sliders", format!("Settings for {}", r.name()), move |s| {
-                s.open_model(&model)
-            }));
+            None => acts.child(div().flex_none().w(px(30.))),
         }
-        acts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Page, ServerTab, State, json, px, visible_models};
+
+    /// Three models of the config on a running engine: one loaded, one unloaded, one that did not load.
+    fn listed(s: &mut State) {
+        s.config = json!({"text":r#"{"models":[
+            {"alias":"fast","model":"/m/Tune.basalt"},
+            {"alias":"qwen4","model":"/m/Qwen4.basalt"},
+            {"alias":"big","model":"/m/Big.basalt"}]}"#});
+        s.models = json!({"catalog":{"models":[{"id":"qwen","name":"Qwen4"},{"id":"tune","name":"Tune"}]},"local":[
+            {"path":"/m/Tune.basalt","file":"Tune.basalt","model":"tune"},
+            {"path":"/m/Qwen4.basalt","file":"Qwen4.basalt","model":"qwen"},
+            {"path":"/m/Big.basalt","file":"Big.basalt","name":"Big"}]});
+        s.server = json!({"state":"running"});
+        s.frame = json!({"live":{"state":"idle"},"models":[
+            {"id":"fast","status":{"value":"unloaded"}},
+            {"id":"qwen4","status":{"value":"loaded"}},
+            {"id":"big","status":{"value":"failed","error":"out of device memory for 16384 MiB of weights on CUDA0"}}]});
+    }
+
+    #[test]
+    fn the_loaded_model_leads_and_two_entries_of_one_file_keep_its_name() {
+        let mut s = State::default();
+        listed(&mut s);
+        s.go(Page::Models);
+        let names = |s: &State| visible_models(s).iter().map(|r| r.name().to_owned()).collect::<Vec<_>>();
+        assert_eq!(names(&s), ["Qwen4", "Tune", "Big"]);
+        s.config = json!({"text":r#"{"models":[
+            {"alias":"fast","model":"/m/Tune.basalt"},
+            {"alias":"images","model":"/m/Tune.basalt","vision":"dynamic"}]}"#});
+        assert_eq!(names(&s)[..2], ["Tune", "Tune"], "the alias under the name tells them apart");
+        assert_eq!(names(&s)[2..], ["Qwen4", "Big"], "packs without an entry are rows too");
+        s.open_tab(ServerTab::Catalog);
+        assert!(visible_models(&s).is_empty(), "what is here is not offered again");
+    }
+
+    #[gpui::test]
+    fn a_row_loads_its_model_where_the_person_is_and_a_loaded_one_offers_a_chat(cx: &mut gpui::TestAppContext) {
+        let (view, win) = super::super::super::window_tests::window(cx, Page::Models);
+        win.simulate_resize(gpui::size(px(1280.), px(900.)));
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                listed(&mut ui.s);
+                ui.s.outbox.clear();
+                ui.sync(w, cx)
+            })
+        });
+        win.run_until_parked();
+        // the loaded one first, then as the config has them
+        let chat = win.debug_bounds("chat-0").expect("the loaded model offers a chat");
+        assert!(win.debug_bounds("unload-0").is_some() && win.debug_bounds("bench-0").is_some());
+        let load = win.debug_bounds("load-1").expect("an unloaded model offers a load");
+        assert!(win.debug_bounds("log-2").is_some() && win.debug_bounds("load-2").is_some(), "a failed one, both");
+        assert!(win.debug_bounds("model-message-2").is_some(), "and the engine's reason");
+        assert!(win.debug_bounds("model-message-1").is_none());
+        // a row without settings keeps their place, so the loads line up
+        assert_eq!(load.right(), win.debug_bounds("load-2").unwrap().right());
+        win.simulate_click(load.center(), Default::default());
+        win.run_until_parked();
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                assert_eq!(ui.s.modal.as_deref(), Some("engine-confirm"), "a switch is asked about first");
+                ui.s.confirm_engine();
+                ui.sync(w, cx)
+            })
+        });
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            let loads: Vec<_> = s.outbox.iter().filter(|q| q["args"][1] == "/v1/load").collect();
+            assert_eq!(loads.len(), 1);
+            assert_eq!(loads[0]["args"][2], json!({"model":"fast"}));
+            assert!(s.page == Page::Models, "a load leaves the person on the page");
+        });
+        assert_eq!(win.debug_bounds("chat-0"), Some(chat), "and its row where it was pressed");
+        assert!(win.debug_bounds("model-loading-1").is_some());
+        win.simulate_click(chat.center(), Default::default());
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert!(s.page == Page::Chat);
+            assert_eq!(s.chat.picked, "qwen4");
+        });
     }
 }

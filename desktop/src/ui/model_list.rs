@@ -10,6 +10,7 @@ mod places;
 mod yours;
 use basalt_desktop::model_rows::ModelRow;
 pub(super) use places::Place;
+pub(super) use yours::{buttons, state_word};
 
 const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x84878e;

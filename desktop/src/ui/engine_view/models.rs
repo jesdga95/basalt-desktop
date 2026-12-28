@@ -1,5 +1,5 @@
 use super::*;
-use basalt_desktop::entry::config;
+use basalt_desktop::{entry::config, model_rows::Standing};
 use std::sync::LazyLock;
 
 struct Model {
@@ -43,7 +43,7 @@ pub(in super::super) fn display_name(s: &State, id: &str, file: &str) -> String 
 
 /// The name of a pack, the one the Models page shows: the catalog's, else the one in the pack's own header, else its
 /// file name without the pack suffix.
-fn pack_name(s: &State, id: &str, file: &str) -> String {
+pub(in super::super) fn pack_name(s: &State, id: &str, file: &str) -> String {
     let file = pack_file(s, id, file);
     let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
     let catalog =
@@ -220,12 +220,31 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
             _ => fact(power.status().0, SOFT),
         });
     }
-    body.child(row().gap(px(9.)).child(pages::section_title("Models")).child(label(
-        models.len().to_string(),
-        12.,
-        SOFT,
-    )))
-    .children(models.into_iter().enumerate().map(|(i, m)| {
+    let heading = |count: usize| {
+        row().gap(px(9.)).child(pages::section_title("Models")).child(label(count.to_string(), 12., SOFT))
+    };
+    // the models of the config, each with what the Models page offers for it
+    let mut entries: Vec<_> = s.model_rows().into_iter().filter(|r| r.configured).collect();
+    entries.sort_by_key(|r| r.standing != Standing::Loaded);
+    if !entries.is_empty() {
+        return body.child(heading(entries.len())).children(entries.into_iter().enumerate().map(|(i, entry)| {
+            let name = display_name(s, &entry.alias, &entry.path);
+            let (word, color) = model_list::state_word(s, &entry).unwrap_or(("Unloaded".into(), SOFT));
+            info_row()
+                .measure(format!("engine-model-{i}"), cx)
+                .child(pages::line_name(name.clone()).min_w_0().flex_1())
+                .child(row().flex_none().gap(px(7.)).child(steps::status_hexagon(color)).child(label(word, 13., color)))
+                .child(
+                    row()
+                        .flex_none()
+                        .justify_end()
+                        .gap(px(3.))
+                        .min_w(px(150.))
+                        .children(model_list::buttons(cx, i, &entry, &name)),
+                )
+        }));
+    }
+    body.child(heading(models.len())).children(models.into_iter().enumerate().map(|(i, m)| {
         let color = status_color(m.status);
         let row = info_row()
             .measure(format!("engine-model-{i}"), cx)
@@ -354,7 +373,7 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
     let items = scroll("engine-model-items")
         .flex_initial()
         .w_full()
-        .max_h(px(300.))
+        .max_h(px(600.))
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .when(models.is_empty(), |d| d.child(fact("No model loaded", SOFT).p(px(10.))))
         .children(models.into_iter().enumerate().map(|(i, m)| {

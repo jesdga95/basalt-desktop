@@ -36,6 +36,8 @@ pub struct ModelRow {
     pub alias: String,
     /// The pack file, as the machine names it.
     pub path: String,
+    /// Whether the config holds an entry for it.
+    pub configured: bool,
     pub standing: Standing,
 }
 
@@ -51,7 +53,7 @@ impl State {
                 let path = self.inventory_path(entry).filter(|p| !p.is_empty())?.to_owned();
                 let alias = self.engine_name(entry, &path);
                 let standing = if on_disk(&path) { self.standing(&alias) } else { Standing::Missing };
-                Some(ModelRow { alias, path, standing })
+                Some(ModelRow { alias, path, configured: true, standing })
             })
             .collect();
         for pack in here.map(Vec::as_slice).unwrap_or_default() {
@@ -61,7 +63,7 @@ impl State {
             }
             let standing =
                 if self.plans.adding.contains(path) { Standing::Coming(Step::Measuring) } else { Standing::Unloaded };
-            rows.push(ModelRow { alias: String::new(), path: path.to_owned(), standing });
+            rows.push(ModelRow { alias: String::new(), path: path.to_owned(), configured: false, standing });
         }
         rows
     }
@@ -200,7 +202,8 @@ mod tests {
     fn a_model_on_its_way_says_which_step_it_is_at() {
         let mut s = state();
         s.server = json!({"state":"stopped"});
-        s.load_row(&ModelRow { alias: "fast".into(), path: "/m/Tune.basalt".into(), standing: Standing::Unloaded });
+        let fast = s.model_rows().into_iter().find(|r| r.alias == "fast").unwrap();
+        s.load_row(&fast);
         assert_eq!(standing(&s, "fast"), Standing::Coming(Step::StartingEngine));
         assert_eq!(standing(&s, "qwen4"), Standing::Unloaded);
         s.server = json!({"state":"starting"});
