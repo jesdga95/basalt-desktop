@@ -616,6 +616,16 @@ impl Desktop {
             .when(s.menu, |d| d.bg(rgb(CARD)))
             .when(keys.keyboard, |d| d.in_focus(|d| d.bg(rgb(CARD))))
             .child(trigger)
+            .when(cx.has_global::<tray::Tray>(), |d| {
+                let button = icon_control("tray", 32., 32., 18., HOVER)
+                    .id("minimize-to-tray")
+                    .debug_selector(|| "minimize-to-tray".into())
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, w, cx| tray::hide(w, cx))
+                    .tooltip(|_, cx| cx.new(|_| Tip("Minimize to tray".into())).into());
+                d.child(tab_stop(button, keys.keyboard))
+            })
             .child(tab_stop(settings, keys.keyboard))
     }
     pub(super) fn servers(&self, window: &Window, cx: &Cx) -> Div {

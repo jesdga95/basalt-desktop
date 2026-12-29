@@ -46,6 +46,7 @@ mod step_row;
 mod steps;
 mod streaming;
 mod transcript;
+mod tray;
 mod uninstall_view;
 mod welcome;
 mod wrapped;
@@ -179,6 +180,7 @@ impl Desktop {
         };
         cx.set_global(Closing(cx.weak_entity()));
         window.on_window_should_close(cx, may_close);
+        tray::start(window, cx);
         let updates = host.updates.clone();
         let quit = host.quit();
         App::on_app_quit(cx, move |_| {
@@ -857,10 +859,7 @@ pub(crate) fn run(raises: Option<async_channel::Receiver<basalt_desktop::host::R
         if let Some(raises) = raises {
             cx.spawn_in(window, async move |_, cx| {
                 while let Ok(raise) = raises.recv().await {
-                    let shown = cx.update(|window, cx| {
-                        cx.activate(true);
-                        window.activate_window();
-                    });
+                    let shown = cx.update(tray::show);
                     if shown.is_err() {
                         return;
                     }

@@ -17,6 +17,9 @@ computer or on a GPU box elsewhere.
 - **Chat** streams as it is written, with the model's thought folded and a short title per chat. You can edit and
   resend, regenerate, branch from any reply, drop files and images in, and type ahead while a reply streams or the model
   loads. Ctrl+K searches every chat. Enter and Escape answer an approval, and Escape stops a reply.
+- **Minimize to tray** sits beside Settings when a system tray is available. Background jobs keep running.
+  Choose Open Basalt from the tray menu or launch Basalt again to return. Quit Basalt uses the usual
+  confirmation for running jobs. On Wayland, the compositor may also keep the window in the taskbar.
 - **Engine versions** sit side by side. The Engine page lists every release, and one click plus a confirm switches to
   one. A switch checks the config first, and rolls back by itself if the new version does not report healthy. The
   previous version stays one click away.
