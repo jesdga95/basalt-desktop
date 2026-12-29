@@ -371,6 +371,7 @@ impl State {
     }
     pub fn advance(&mut self) {
         match self.page {
+            Direct => self.add_api(),
             Address => self.address(),
             Ssh => self.install(),
             Pair => self.pair(),

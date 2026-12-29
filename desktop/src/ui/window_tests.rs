@@ -17,6 +17,24 @@ pub(super) fn window(cx: &mut TestAppContext, page: Page) -> (Entity<Desktop>, &
     (view, cx)
 }
 #[gpui::test]
+fn direct_api_form_clears_the_key_on_back(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Direct);
+    cx.simulate_keystrokes("a b c tab x y z");
+    cx.update(|_, app| {
+        let ui = view.read(app);
+        assert_eq!(ui.s.field("api-address"), "abc");
+        assert_eq!(ui.s.field("api-key"), "xyz");
+        assert!(ui.inputs["api-key"].read(app).secret);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, app| {
+        let ui = view.read(app);
+        assert_eq!(ui.s.page, Page::Machines);
+        assert!(ui.inputs["api-key"].read(app).text().is_empty());
+    });
+}
+
+#[gpui::test]
 fn ssh_focus_order_and_clipboard(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Ssh);
     cx.simulate_keystrokes("a b c tab - p");

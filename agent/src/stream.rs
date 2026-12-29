@@ -184,9 +184,9 @@ async fn attempt(
     }
     let client = ctx.app.clients.get(&model.ep).map_err(Fail::Error)?;
     let t0 = Instant::now();
-    let send = client
-        .post(model.ep.url("/v1/chat/completions"))
-        .bearer_auth(&model.ep.token)
+    let send = model
+        .ep
+        .authorize(client.post(model.ep.url("/v1/chat/completions")))
         .header("accept", "text/event-stream")
         .header("x-client-request-id", &rid)
         .json(&body)

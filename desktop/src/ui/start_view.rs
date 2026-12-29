@@ -79,7 +79,9 @@ impl Desktop {
             })
             .when(s.chat_model().is_empty(), |d| {
                 d.child(label(
-                    if start {
+                    if s.direct() {
+                        "Waiting for the Basalt API. Desktop will reconnect automatically."
+                    } else if start {
                         "The engine is not running. Start it here. You can type your first message while the model loads."
                     } else if s.model_coming() {
                         "The model is loading. Your first message goes as soon as it is ready."
@@ -90,7 +92,7 @@ impl Desktop {
                     MUTED,
                 ).text_center().mt(px(22.)).mb(px(12.)))
                 .when(start, |d| d.child(row().justify_center().child(primary_button(cx, "Start the engine", State::start_engine))))
-                .when(!start && !s.model_coming(), |d| {
+                .when(!s.direct() && !start && !s.model_coming(), |d| {
                     d.child(row().justify_center().child(primary_button(cx, "Open Models", |s| s.go(Page::Models))))
                 })
             })

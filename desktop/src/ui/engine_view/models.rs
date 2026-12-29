@@ -110,7 +110,7 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
 
 /// A running engine's model state in words, as the Engine page and the composer's model menu show it.
 pub(in super::super) fn model_status(m: &V) -> &'static str {
-    match text(&m["status"]["value"]) {
+    match m["status"].as_str().unwrap_or_else(|| text(&m["status"]["value"])) {
         "loaded" if m["asleep"] == true => "Sleeping",
         "loaded" => "Loaded",
         "loading" => "Loading",

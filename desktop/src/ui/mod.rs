@@ -127,42 +127,6 @@ fn may_close(window: &mut Window, cx: &mut App) -> bool {
     });
     asked.unwrap_or(true)
 }
-const FIELDS: &[(&str, &str)] = &[
-    ("branch-name", "topic"),
-    ("agent-rounds", "0 for no limit"),
-    ("agent-prompt", "Instructions for the agent"),
-    ("share-port", "Port"),
-    ("cache-limit", "MiB"),
-    ("engine-keep", "0 to 50"),
-    ("model-context", ""),
-    ("address", "192.168.1.40 or server.local"),
-    ("target", "admin@server.local"),
-    ("options", "-p 2222 -i ~/.ssh/server"),
-    ("code0", ""),
-    ("code1", ""),
-    ("code2", ""),
-    ("edit-message", "Edit your question"),
-    ("edit-salty", "Edit your question"),
-    ("message", "Message Basalt"),
-    ("salty", "Ask Salty"),
-    ("config", ""),
-    ("settings-draft", ""),
-    ("log-search", "Search the log"),
-    ("settings-keep", ""),
-    ("settings-port", ""),
-    ("conversation-cache-mib", ""),
-    ("conversation-cache-disk-mib", ""),
-    ("reason", "Reason, optional"),
-    ("salty-reason", "Reason, optional"),
-    ("prefix", "Command prefix"),
-    ("salty-prefix", "Command prefix"),
-    ("commit", "Commit message"),
-    ("path", "Path"),
-    ("search", "Search models"),
-    ("query", "Search chats"),
-    ("filter", "Filter"),
-    ("rename", ""),
-];
 impl Desktop {
     fn new(window: &mut Window, cx: &mut Cx) -> Self {
         let mut ui = Self::build(window, cx);
@@ -214,9 +178,10 @@ impl Desktop {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut inputs = HashMap::new();
-        for &(key, hint) in FIELDS {
+        for &(key, hint) in input::FIELDS {
             let field = cx.new(|cx| {
                 let mut input = Input::new(cx);
+                input.secret = key == "api-key";
                 input.set_multiline(matches!(
                     key,
                     "agent-prompt" | "edit-message" | "edit-salty" | "message" | "salty" | "config"
@@ -427,6 +392,7 @@ impl Desktop {
                     InputEvent::Tab(reverse) => {
                         let keys = match key {
                             "target" | "options" => &["target", "options"][..],
+                            "api-address" | "api-key" => &["api-address", "api-key"][..],
                             _ => &CODES[..],
                         };
                         if let Some(i) = keys.iter().position(|k| *k == key) {
@@ -662,6 +628,7 @@ impl Desktop {
         match s.page {
             Machines => s.leave_machines(),
             Ssh | Address => s.go(Machines),
+            Direct if !s.api_busy() => s.go(Machines),
             Pair => s.go(if s.setup.manual { Address } else { Machines }),
             Choose => s.go(Welcome),
             Install if !s.setup.busy => s.go(Ssh),

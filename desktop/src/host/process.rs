@@ -160,8 +160,14 @@ impl Host {
         let mut body = args[2].clone();
         if args[3] == true {
             let current = self.store.lock().await.current();
-            body["endpoint"] =
-                if current.is_null() { V::Null } else { self.connection(text(&current["id"])).await?.ep.clone() };
+            let id = text(&current["id"]);
+            body["endpoint"] = if current.is_null() {
+                V::Null
+            } else if let Some(api) = self.direct_api(id).await? {
+                api.endpoint()
+            } else {
+                self.connection(id).await?.ep.clone()
+            };
         }
         transport::decode(self.agent(text(&args[0]), text(&args[1]), &body).await?).await
     }
@@ -268,6 +274,9 @@ impl Host {
     /// run or found already running) to stop its engine and exit, and wait until it has. Other machines are left alone.
     pub async fn stop_local(&self) {
         self.stop_agent().await;
+        if self.local.lock().await.is_none() && self.store.lock().await.current()["kind"] == "api" {
+            return;
+        }
         let ids: Vec<(String, V)> = {
             let mut store = self.store.lock().await;
             let local: Vec<V> = list(&store.doc["machines"]).iter().filter(|m| m["kind"] == "local").cloned().collect();

@@ -26,7 +26,7 @@ impl Greeting {
 impl State {
     // Warm the greeting without opening the panel, moving focus or starting a chat.
     pub(crate) fn prefetch_salty(&mut self) {
-        if !self.page.shell() || self.machine.is_null() || self.greeting.model == self.model() {
+        if self.direct() || !self.page.shell() || self.machine.is_null() || self.greeting.model == self.model() {
             return;
         }
         self.greeting =
@@ -58,6 +58,9 @@ impl State {
         });
     }
     pub fn greet_salty(&mut self) {
+        if self.direct() {
+            return;
+        }
         self.focus = Some("salty");
         if !self.salty.turns.is_empty() || self.salty.streaming {
             return;

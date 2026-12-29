@@ -53,6 +53,7 @@ sha2 = "0.11"
 embed-resource = "3.0.12"
 
 [dev-dependencies]
+axum = "0.8.9"
 gpui = { version = "0.3.0", features = ["test-support"] }
 http = "1"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

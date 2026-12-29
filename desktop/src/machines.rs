@@ -10,6 +10,54 @@ pub enum ServerStatus {
 }
 
 impl State {
+    pub fn direct(&self) -> bool {
+        self.machine["kind"] == "api"
+    }
+    pub fn api_busy(&self) -> bool {
+        self.setup.busy || self.selecting
+    }
+
+    pub(crate) fn add_api(&mut self) {
+        if self.api_busy() || !self.can_switch() {
+            return;
+        }
+        self.setup.busy = true;
+        self.error.clear();
+        let key = self.fields.remove("api-key").unwrap_or_default();
+        self.request("pair:api", json!([self.field("api-address"), key]), |s, reply| {
+            s.setup.busy = false;
+            match reply {
+                Ok(m) => s.select(m),
+                Err(e) => s.error = e,
+            }
+        });
+    }
+
+    pub(crate) fn api_models(&mut self, event: &Value) {
+        if !self.direct() || event["id"] != self.machine["id"] {
+            return;
+        }
+        let models = list(&event["models"]);
+        self.connected = !models.is_empty();
+        self.stream_failed = !self.connected;
+        if self.error == self.stream_error {
+            self.error.clear();
+        }
+        self.stream_error = text(&event["error"]).to_owned();
+        if self.stream_failed {
+            self.server = Value::Null;
+            self.frame = Value::Null;
+            self.error = self.stream_error.clone();
+            return;
+        }
+        // Lazy servers accept a model ID even when no weights are currently loaded.
+        let first =
+            models.iter().find(|m| m["status"]["value"] == "loaded" || m["status"] == "loaded").unwrap_or(&models[0]);
+        self.server = json!({"state":"running"});
+        self.frame = json!({"models":models,"engine":{"model":first["id"]}});
+        self.resume_due();
+    }
+
     pub fn can_switch(&mut self) -> bool {
         // the queue of a chat stays in the Agent; Salty's conversation ends here
         if !self.sending.is_empty() || self.waits(true) {
@@ -31,7 +79,7 @@ impl State {
         }
         let ids: Vec<_> = list(&self.machines)
             .iter()
-            .filter(|m| m["id"] != self.machine["id"])
+            .filter(|m| m["id"] != self.machine["id"] && !(self.direct() && m["kind"] == "local"))
             .map(|m| text(&m["id"]).to_owned())
             .collect();
         for id in ids {
@@ -60,7 +108,7 @@ impl State {
                 Offline
             } else if self.model_coming() {
                 Starting
-            } else if !self.model().is_empty() && !self.nothing_loaded() {
+            } else if !self.model().is_empty() && (self.direct() || !self.nothing_loaded()) {
                 Ready
             } else {
                 Idle
@@ -86,6 +134,31 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_connections_recover_and_ignore_other_servers() {
+        let mut s = State::default();
+        s.machine = json!({"kind":"api","id":"here"});
+        s.go(Page::Chat);
+        let models = json!({"id":"here","models":[{"id":"lazy","status":{"value":"unloaded"},"context_length":4096},{"id":"live","status":"loaded","context_length":8192}]});
+        s.api_models(&models);
+        assert_eq!(s.model(), "live");
+        s.pick_model("lazy");
+        assert_eq!(s.model_context(s.chat_model()), Some(4096));
+        s.api_models(&json!({"id":"old","error":"late"}));
+        assert!(s.connected);
+        s.api_models(&json!({"id":"here","error":"offline"}));
+        assert_eq!(s.chat_model(), "");
+        assert_eq!(s.error, "offline");
+        s.api_models(&models);
+        assert_eq!(s.chat_model(), "lazy");
+        assert!(s.error.is_empty());
+        s.go(Page::Settings);
+        s.open_tab(crate::state::ServerTab::Api);
+        s.go(Page::Engine);
+        assert_eq!(s.page, Page::Settings);
+        assert_eq!(s.tab(), crate::state::ServerTab::Connections);
+        assert!(s.outbox.iter().all(|p| p["channel"] != "manager:request"));
+    }
     #[test]
     fn sidebar_distinguishes_connecting_idle_ready_and_disconnected() {
         use ServerStatus::*;

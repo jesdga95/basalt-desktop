@@ -301,6 +301,16 @@ impl Desktop {
             .measure("salty-greeting", cx)
             .items_center()
             .child(div().mb(px(6.75)).flex_none().child(self.stage.slot()));
+        if s.direct() {
+            return body.child(
+                label(
+                    "This API connection has no Manager. Salty can’t inspect its live state or configuration.",
+                    14.,
+                    SOFT,
+                )
+                .text_center(),
+            );
+        }
         if s.model().is_empty() {
             if s.config["text"].is_string() && !s.configured() {
                 return body.child(label("Salty needs a model. The server needs a model before it can start. Add one on the Models page.", 14., SOFT).text_center().line_height(px(21.7)).mb(px(16.))).child(button(

@@ -399,6 +399,9 @@ impl Store {
     /// The machine's device token. A token the OS keychain no longer has marks the machine as needing pairing
     /// again, so the machines list and the next start offer that instead of a connection that cannot succeed.
     pub fn token(&mut self, id: &str) -> Result<String> {
+        if !needs_secret(self.find(id)?) {
+            return Ok(String::new());
+        }
         ensure!(self.find(id)?["needsPairing"] != true, Keychain::Gone);
         if let Some(token) = self.read.get(id) {
             return Ok(token.clone());
@@ -410,6 +413,9 @@ impl Store {
             }
             Err(e) => Keychain::plain(e),
         };
+        if Keychain::of(&e) == Keychain::Gone && self.find(id)?["kind"] == "api" {
+            bail!("The saved API key is missing. Forget this connection and add it again in Settings.");
+        }
         if Keychain::of(&e) == Keychain::Gone {
             self.mark(id);
         }
@@ -440,21 +446,35 @@ impl Store {
     pub fn add(&mut self, mut m: V) -> Result<V> {
         let secret = m.as_object_mut().context("Invalid machine.")?.remove("token").context("No device token.")?;
         ensure!(!text(&secret).is_empty() && text(&m["fingerprint"]).len() == 64, "Incomplete pairing reply.");
+        self.save_machine(m, text(&secret), true)
+    }
+    /// Selection goes through machines:select so the previous stream is closed first.
+    pub fn add_api(&mut self, mut m: V, key: &str) -> Result<V> {
+        m["hasKey"] = json!(!key.is_empty());
+        self.save_machine(m, key, false)
+    }
+    fn save_machine(&mut self, mut m: V, secret: &str, paired: bool) -> Result<V> {
         let id = hex::encode(rand::random::<[u8; 16]>());
         m["id"] = json!(id);
         let mut doc = self.doc.clone();
         doc["machines"]
             .as_array_mut()
             .unwrap()
-            .retain(|row| row["needsPairing"] != true || row["fingerprint"] != m["fingerprint"]);
+            .retain(|row| !paired || row["needsPairing"] != true || row["fingerprint"] != m["fingerprint"]);
         doc["machines"].as_array_mut().unwrap().push(m.clone());
-        doc["current"] = json!(id);
-        self.vault.put(&id, text(&secret)).map_err(|e| match Keychain::of(&Keychain::plain(e)) {
-            Keychain::Locked => Keychain::Locked,
-            _ => Keychain::Unavailable,
-        })?;
+        if paired {
+            doc["current"] = json!(id);
+        }
+        if !secret.is_empty() {
+            self.vault.put(&id, secret).map_err(|e| match Keychain::of(&Keychain::plain(e)) {
+                Keychain::Locked => Keychain::Locked,
+                _ => Keychain::Unavailable,
+            })?;
+        }
         if let Err(e) = self.write(doc) {
-            self.vault.remove(&id)?;
+            if !secret.is_empty() {
+                self.vault.remove(&id)?;
+            }
             return Err(e);
         }
         Ok(m)
@@ -464,7 +484,7 @@ impl Store {
     /// as needing pairing, and write the deleted file again.
     pub fn forget_all(&mut self) -> Result<()> {
         self.read.clear();
-        for m in list(&self.doc["machines"]).iter().filter(|m| m["needsPairing"] != true) {
+        for m in list(&self.doc["machines"]).iter().filter(|m| m["needsPairing"] != true && needs_secret(m)) {
             self.vault.remove(text(&m["id"]))?;
         }
         self.doc = json!({"machines": [], "current": null});
@@ -474,7 +494,7 @@ impl Store {
         let m = self.find(id)?;
         let mut doc = self.doc.clone();
         if remove {
-            let legacy = m["needsPairing"] == true;
+            let remove_secret = m["needsPairing"] != true && needs_secret(m);
             doc["machines"].as_array_mut().unwrap().retain(|r| r["id"] != id);
             if doc["current"] == id {
                 doc["current"] = list(&doc["machines"])
@@ -485,7 +505,7 @@ impl Store {
             }
             let old = self.doc.clone();
             self.write(doc)?;
-            if !legacy && let Err(e) = self.vault.remove(id) {
+            if remove_secret && let Err(e) = self.vault.remove(id) {
                 self.write(old)?;
                 return Err(e);
             }
@@ -497,6 +517,10 @@ impl Store {
             self.write(doc)
         }
     }
+}
+
+fn needs_secret(machine: &V) -> bool {
+    machine["kind"] != "api" || machine["hasKey"] != false
 }
 
 #[cfg(test)]

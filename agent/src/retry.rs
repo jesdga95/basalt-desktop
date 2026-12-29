@@ -193,6 +193,9 @@ impl Tries {
             _ => 1 << (self.failed - 1),
         };
         self.sleep(ctx, a.after.unwrap_or(SECOND * first), a.why.waits()).await?;
+        if ctx.model.ep.api.is_some() {
+            return Ok(());
+        }
         let mut stopped = 0;
         while self.waited <= PATIENCE {
             let engine = self.engine(ctx).await?;
@@ -253,7 +256,8 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let paths = crate::paths::Paths::new(data.path().to_path_buf(), None);
         let app = crate::app::App::new(paths, "box".into(), "t".into()).unwrap();
-        let ep = crate::model::Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() };
+        let ep =
+            crate::model::Endpoint { host: "127.0.0.1".into(), port, api: None, fingerprint: None, token: "t".into() };
         let model = crate::runloop::Model { ep, name: "m".into(), think: None, max_context: 0, tz_min: 0 };
         (Ctx::new(app, model, Default::default()), data)
     }

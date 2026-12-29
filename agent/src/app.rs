@@ -275,7 +275,7 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() }
+        Endpoint { host: "127.0.0.1".into(), port, api: None, fingerprint: None, token: "t".into() }
     }
 
     #[tokio::test]
@@ -315,7 +315,7 @@ mod tests {
             get(|| async { (axum::http::StatusCode::NOT_FOUND, Json(json!({"error": "no engine installed"}))) }),
         );
         tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
-        let ep = Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() };
+        let ep = Endpoint { host: "127.0.0.1".into(), port, api: None, fingerprint: None, token: "t".into() };
         assert_eq!(app.docs_dir(&ep).await.unwrap_err(), "no engine installed");
         assert_eq!(app.docs_read(&ep, "a.md", "").await.unwrap_err(), "no engine installed");
         assert!(!app.paths.docs().exists());

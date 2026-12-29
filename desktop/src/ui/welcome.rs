@@ -144,6 +144,12 @@ impl Desktop {
         };
         match s.page {
             Machines => self.machines(l, cx),
+            Direct if s.api_busy() => l.waiting("Connecting to Basalt", "Checking the server’s model list."),
+            Direct => form(
+                l.intro("Use a running Basalt server.", "Desktop sends chats to this server. You control when it starts and stops. Use HTTPS outside this computer.")
+                .child(field("api-address", "Server address"))
+                .child(field("api-key", "API key")),
+                "Connect", Machines),
             Address => {
                 let d =
                     l.intro("Connect by address.", "For a computer that isn't on this network, or doesn't show up.");
@@ -438,9 +444,17 @@ impl Desktop {
                 text(&m["name"]).to_owned(),
                 format!(
                     "{} · {}",
-                    if m["needsPairing"] == true { "Pair again" } else { "Paired" },
+                    if m["kind"] == "api" {
+                        "Basalt API"
+                    } else if m["needsPairing"] == true {
+                        "Pair again"
+                    } else {
+                        "Paired"
+                    },
                     if m["kind"] == "ssh" {
                         format!("ssh {}", text(&m["sshTarget"]))
+                    } else if m["kind"] == "api" {
+                        text(&m["origin"]).to_owned()
                     } else {
                         text(&m["host"]).to_owned()
                     }
@@ -461,41 +475,61 @@ impl Desktop {
                 [gpus.as_str(), text(&m["host"])].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
             cards = cards.child(l.option(cx, count, text(&m["name"]).to_owned(), detail, false, move |s| s.found(&v)));
         }
-        l.intro(
-            "Connect to the computer with your NVIDIA GPU.",
-            format!("Basalt runs on NVIDIA GPUs, so this {} drives one on your network. Pick it below.", client()),
-        )
-        .child(label("On your network", 14., SECOND).mb(px(10.)))
-        .child(cards.child(l.option(
-            cx,
-            0,
-            "Connect over SSH",
-            "With your keys. Basalt is installed there if it is missing",
-            false,
-            |s| s.go(Ssh),
-        )))
-        .when(t.searching || !fresh, |d| {
-            d.child(
-                label(
-                    if t.searching {
-                        "Looking for computers on your network."
-                    } else {
-                        "No computer with Basalt found on your network yet."
-                    },
-                    14.,
-                    MUTED,
-                )
-                .mt(px(16.)),
+        l.intro("Connect to Basalt.", "Choose a server or set up a computer with an NVIDIA GPU.")
+            .child(
+                col()
+                    .gap(px(8.))
+                    .mb(px(12.))
+                    .when(s.can_add_local(), |d| {
+                        d.child(l.option(
+                            cx,
+                            count + 1,
+                            "Use this PC",
+                            "Let Desktop install and manage the engine here",
+                            false,
+                            State::local,
+                        ))
+                    })
+                    .child(l.option(
+                        cx,
+                        count + 2,
+                        "Use a running Basalt server",
+                        "Connect to its OpenAI-compatible API for chat",
+                        false,
+                        |s| s.go(Direct),
+                    )),
             )
-        })
-        .child(
-            row()
-                .mt(px(10.))
-                .gap(px(24.))
-                .child(link(cx, "Connect by address", |s| s.go(Address)))
-                .when(!t.searching, |d| d.child(link(cx, "Look again", |s| s.go(Machines))))
-                .when(t.return_page.is_some(), |d| d.child(link(cx, "Back", State::leave_machines))),
-        )
+            .child(label("Other connections", 14., SECOND).mb(px(10.)))
+            .child(cards.child(l.option(
+                cx,
+                0,
+                "Connect over SSH",
+                "With your keys. Basalt is installed there if it is missing",
+                false,
+                |s| s.go(Ssh),
+            )))
+            .when(t.searching || !fresh, |d| {
+                d.child(
+                    label(
+                        if t.searching {
+                            "Looking for computers on your network."
+                        } else {
+                            "No computer with Basalt found on your network yet."
+                        },
+                        14.,
+                        MUTED,
+                    )
+                    .mt(px(16.)),
+                )
+            })
+            .child(
+                row()
+                    .mt(px(10.))
+                    .gap(px(24.))
+                    .child(link(cx, "Connect by address", |s| s.go(Address)))
+                    .when(!t.searching, |d| d.child(link(cx, "Look again", |s| s.go(Machines))))
+                    .when(t.return_page.is_some(), |d| d.child(link(cx, "Back", State::leave_machines))),
+            )
     }
     fn recommendation(&self, l: &Layout, cx: &Cx) -> Div {
         let s = &self.s;

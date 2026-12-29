@@ -1,5 +1,6 @@
 //! Service boundary for the native desktop. Requests and events never leave the process.
 mod bench;
+mod direct;
 mod instance;
 mod pair;
 mod process;
@@ -114,6 +115,7 @@ impl Host {
         }
         let (m, token) = {
             let mut store = self.store.lock().await;
+            ensure!(store.find(id)?["kind"] != "api", "This server is managed outside Desktop.");
             (store.find(id)?.clone(), store.token(id)?)
         };
         let mut ep = json!({"host":m["host"],"port":m["port"],"fingerprint":m["fingerprint"],"token":token});
@@ -167,6 +169,10 @@ impl Host {
         }
     }
     async fn peek(&self, id: &str) -> Result<V> {
+        if let Some(api) = self.direct_api(id).await? {
+            let rows = api.models(&transport::http().build()?).await?;
+            return Ok(json!({"state":"running","model":rows[0]["id"]}));
+        }
         let c = self.link(id).await?;
         let server = c.call("GET", "/m/v1/server", &V::Null).await?;
         let mut result = json!({"state":server["state"],"model":""});
@@ -205,6 +211,7 @@ impl Host {
             }
             "machines:discover" => pair::discover().await,
             "pair:gpu" => Ok(json!(process::gpu().await)),
+            "pair:api" => self.add_api(args).await,
             "pair:local" => self.pair_local().await,
             "pair:lan" | "pair:ssh" => {
                 let m = match ch {
@@ -257,6 +264,11 @@ impl Host {
         }
     }
     async fn subscribe(&self) {
+        let current = self.store.lock().await.current();
+        if current["kind"] == "api" {
+            self.watch_api(text(&current["id"])).await;
+            return;
+        }
         let mut delay = 500;
         while !self.removing() {
             let start = std::time::Instant::now();

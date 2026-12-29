@@ -294,6 +294,7 @@ impl Desktop {
         for (i, m) in list(&s.machines).iter().enumerate() {
             let address = match text(&m["kind"]) {
                 "local" => "This PC".into(),
+                "api" => format!("Basalt API · {}", text(&m["origin"])),
                 "ssh" => format!("SSH · {}", text(&m["sshTarget"])),
                 _ => format!("{}:{}", text(&m["host"]), m["port"]),
             };
@@ -333,6 +334,10 @@ impl Desktop {
             servers = servers.child(item)
         }
         let body = body.child(servers.measure("settings-server-list", cx));
+        if s.direct() {
+            return body
+                .child(empty("This server runs outside Desktop. Manage its models and engine where you started it."));
+        }
         let devices = list(s.data("/m/v1/devices"));
         let left = body
             .child(heading("Paired devices").measure("settings-devices", cx))
@@ -414,6 +419,11 @@ impl Desktop {
                 format!("Revoke {}?", text(&d["name"])),
                 "It can no longer reach this server. It needs a new pairing code to come back.".into(),
                 "Revoke",
+            ),
+            Some(Removal::Server(m)) if m["kind"] == "api" => (
+                format!("Forget {}?", text(&m["name"])),
+                "Desktop removes this connection and its saved key. The server keeps running.".into(),
+                "Forget",
             ),
             Some(Removal::Server(m)) => (
                 format!("Forget {}?", text(&m["name"])),

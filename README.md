@@ -32,6 +32,13 @@ computer or on a GPU box elsewhere.
 
 Ways to reach a machine:
 
+- **Running Basalt server** works with an existing `basalt serve` process. Choose **Use a running Basalt server**
+  on first launch or under **Settings → Connections → Add server**. Enter the address (for example
+  `127.0.0.1:8080` or `https://server.example/v1`) and an optional API key. Use HTTPS outside this computer.
+  Desktop reads `/v1/models` and sends chat requests to `/v1/chat/completions`. Only connect to a server you
+  trust with chat and project content. Select a model in the composer when several are available.
+  Desktop remembers the connection, stores the key with its device credentials and reconnects after a restart.
+  The server owner manages models and the engine. Forgetting the connection or closing Desktop leaves the server running.
 - **This PC:** the app starts its bundled Manager here and pairs with it (Windows and Linux with an NVIDIA Blackwell GPU).
 - **LAN:** set `"lan": true` in the box's `manager.json` (in the Manager's data folder) and restart it. It then also
   listens on its private addresses and announces itself over mDNS with its name, address and cards, so the connect screen lists it. Run

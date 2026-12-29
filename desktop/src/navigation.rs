@@ -64,6 +64,9 @@ impl State {
         }
     }
     pub fn open_tab(&mut self, tab: ServerTab) {
+        if self.direct() && !matches!(tab, ServerTab::Connections | ServerTab::About) {
+            return;
+        }
         if self.page != tab.page() {
             self.go(tab.page())
         }

@@ -64,7 +64,12 @@ impl State {
         }
         let model = self.model_for(salty).to_owned();
         if model.is_empty() && !self.model_coming() {
-            self.error = "Choose a model in Models or start the engine before sending.".into();
+            self.error = if self.direct() {
+                "Waiting for the Basalt API to report a model."
+            } else {
+                "Choose a model in Models or start the engine before sending."
+            }
+            .into();
             return;
         }
         if files.iter().any(|f| f["image"].is_string()) && self.model_images(&model) == Some(false) {
@@ -100,7 +105,7 @@ impl State {
         if !salty && let Some(think) = self.think_value(&model) {
             body["think"] = think;
         }
-        body["max_context"] = json!(self.frame["engine"]["max_context"].as_u64().unwrap_or_default());
+        body["max_context"] = json!(self.model_context(&model).unwrap_or_default());
         body["vision"] = json!(self.model_images(&model).unwrap_or_default());
         body["model"] = json!(model);
     }

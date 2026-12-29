@@ -147,7 +147,7 @@ impl Host {
         // a box paired twice (say on the LAN and over SSH) is one Manager
         let mut rows = list(&machines).to_vec();
         rows.sort_by_key(|m| m["kind"] != "local");
-        for m in rows {
+        for m in rows.into_iter().filter(|m| m["kind"] != "api") {
             if !seen.contains(&m["fingerprint"]) {
                 seen.push(m["fingerprint"].clone());
                 unique.push(m);

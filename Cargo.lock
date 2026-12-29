@@ -854,6 +854,7 @@ dependencies = [
  "arboard",
  "async-channel",
  "async-io",
+ "axum",
  "basalt-common",
  "base64 0.22.1",
  "chrono",

@@ -436,7 +436,11 @@ impl Desktop {
                 MenuModel {
                     name: if shared { id.clone() } else { name.clone() },
                     id,
-                    status: engine_view::model_status(m),
+                    status: if s.direct() && m["status"].is_null() {
+                        "Available"
+                    } else {
+                        engine_view::model_status(m)
+                    },
                 }
             })
             .collect()

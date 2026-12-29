@@ -194,11 +194,16 @@ impl Desktop {
                 action(cx, "new", nav_item("plusc", "New chat", false), |s| s.open_chat(String::new())),
                 keyboard,
             ))
-            .children([(Models, "cube", "Models"), (Engine, "gauge", "Engine")].into_iter().map(
-                |(page, symbol, title)| {
-                    tab_stop(action(cx, title, nav_item(symbol, title, s.page == page), move |s| s.go(page)), keyboard)
-                },
-            ));
+            .children(
+                [(Models, "cube", "Models"), (Engine, "gauge", "Engine")].into_iter().filter(|_| !s.direct()).map(
+                    |(page, symbol, title)| {
+                        tab_stop(
+                            action(cx, title, nav_item(symbol, title, s.page == page), move |s| s.go(page)),
+                            keyboard,
+                        )
+                    },
+                ),
+            );
         let projects = row()
             .flex_none()
             .h(px(34.))

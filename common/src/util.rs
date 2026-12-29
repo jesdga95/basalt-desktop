@@ -2,6 +2,55 @@
 use std::io::Write;
 use std::path::Path;
 
+/// A running Basalt server. Validate at both sides of the Desktop to Agent boundary.
+pub fn api_origin(address: &str) -> Result<reqwest::Url, String> {
+    let address = address.trim();
+    let raw = if address.contains("://") { address.to_owned() } else { format!("http://{address}") };
+    let invalid = "Enter a host and port, for example 127.0.0.1:8080 or https://server.example.";
+    let mut url = reqwest::Url::parse(&raw).map_err(|_| invalid)?;
+    let host = url.host_str().ok_or(invalid)?;
+    if raw.contains(['@', '\\'])
+        || raw.chars().any(char::is_whitespace)
+        || !matches!(url.path(), "/" | "/v1" | "/v1/")
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port_or_known_default().is_none_or(|p| p == 0)
+        || !matches!(url.scheme(), "http" | "https")
+    {
+        return Err(invalid.into());
+    }
+    if url.scheme() == "http" && !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return Err("Use HTTPS for a server on another computer.".into());
+    }
+    url.set_path("/");
+    Ok(url)
+}
+
+#[test]
+fn api_addresses_are_origins_without_credentials() {
+    for (input, expected) in [
+        ("127.0.0.1:8080", "http://127.0.0.1:8080/"),
+        ("[::1]:5000/v1", "http://[::1]:5000/"),
+        ("http://localhost:8000/v1/", "http://localhost:8000/"),
+        ("https://example.org", "https://example.org/"),
+    ] {
+        assert_eq!(api_origin(input).unwrap().as_str(), expected);
+    }
+    for bad in [
+        "",
+        "http://192.168.1.2:8000",
+        "localhost:0",
+        "localhost:65536",
+        "https://user:key@example.org",
+        "https://example.org?key=abc",
+        "https://example.org/#fragment",
+        "https://example.org/m/v1",
+        "ftp://localhost",
+    ] {
+        assert!(api_origin(bad).is_err(), "{bad}");
+    }
+}
+
 /// Write a file through a temporary one, so a reader never sees half of it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     when_held(|| write_once(path, bytes))

@@ -37,7 +37,7 @@ async fn slow_model(replies: Vec<Vec<String>>) -> Endpoint {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() }
+    Endpoint { host: "127.0.0.1".into(), port, api: None, fingerprint: None, token: "t".into() }
 }
 
 /// A round that writes `text` to `path`, in pieces of `size` characters.

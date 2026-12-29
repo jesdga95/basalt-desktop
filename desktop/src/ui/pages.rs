@@ -98,6 +98,9 @@ fn tabs(s: &State, width: f32, cx: &Cx) -> Div {
         .gap(px(if narrow { 13. } else { 25. }))
         .flex_wrap();
     for &t in ServerTab::for_page(s.page) {
+        if s.direct() && t == ServerTab::Api {
+            continue;
+        }
         let on = t == s.tab();
         let id = SharedString::from(format!("tab-{}", t.title()));
         let face = row()
@@ -167,11 +170,15 @@ fn header(s: &State, width: f32, cx: &Cx) -> Div {
                 .child(steps::status_hexagon(color))
                 .child(label(if s.connected { "Connected" } else { "Disconnected" }, 13., color))
                 .child(label(
-                    format!(
-                        " · {} · {}",
-                        count(list(&s.machines).len(), "server"),
-                        count(list(s.data("/m/v1/devices")).len(), "paired device")
-                    ),
+                    if s.direct() {
+                        " · External Basalt API".into()
+                    } else {
+                        format!(
+                            " · {} · {}",
+                            count(list(&s.machines).len(), "server"),
+                            count(list(s.data("/m/v1/devices")).len(), "paired device")
+                        )
+                    },
                     13.,
                     SOFT,
                 ));

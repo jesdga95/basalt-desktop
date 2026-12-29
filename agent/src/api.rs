@@ -398,11 +398,8 @@ async fn answer_now(State(app): S, Path(id): Path<String>) -> R {
         .clone()
         .ok_or_else(|| Bad(StatusCode::CONFLICT, "the reply has not started yet".into()))?;
     let ep = &ctx.model.ep;
-    let r = app
-        .clients
-        .get(ep)?
-        .post(ep.url("/v1/answer_now"))
-        .bearer_auth(&ep.token)
+    let r = ep
+        .authorize(app.clients.get(ep)?.post(ep.url("/v1/answer_now")))
         .json(&json!({"request_id": rid}))
         .send()
         .await

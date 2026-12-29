@@ -44,9 +44,16 @@ impl Usage {
     }
 }
 impl State {
+    pub(crate) fn model_context(&self, model: &str) -> Option<u64> {
+        if self.direct() {
+            list(&self.frame["models"]).iter().find(|m| m["id"] == model)?["context_length"].as_u64()
+        } else {
+            self.frame["engine"]["max_context"].as_u64()
+        }
+    }
     pub fn context_usage(&self, salty: bool) -> Option<Usage> {
         let turns = &self.conv(salty).turns;
-        let context = self.frame["engine"]["max_context"].as_u64()?;
+        let context = self.model_context(if salty { self.model() } else { self.chat_model() })?;
         let summarize_at = self.data("/a/v1/hello")["summarize_at"].as_f64()?;
         if turns.is_empty() || context == 0 || summarize_at <= 0. || summarize_at > 1. {
             return None;

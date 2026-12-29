@@ -1,5 +1,4 @@
-//! Calls to the machine that runs the model: HTTPS to a Manager whose certificate is pinned by fingerprint, or plain
-//! HTTP to a loopback address when no fingerprint is given (the app never does that; tests do).
+//! Calls to a pinned Manager or directly to a running Basalt API.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +17,8 @@ use sha2::{Digest, Sha256};
 pub struct Endpoint {
     pub host: String,
     pub port: u16,
+    /// Direct API scheme. Manager endpoints use certificate pinning instead.
+    pub api: Option<String>,
     /// Hex SHA-256 of the Manager's certificate.
     pub fingerprint: Option<String>,
     pub token: String,
@@ -25,13 +26,21 @@ pub struct Endpoint {
 
 impl Endpoint {
     pub fn url(&self, path: &str) -> String {
-        let scheme = if self.fingerprint.is_some() { "https" } else { "http" };
+        let scheme = self.api.as_deref().unwrap_or(if self.fingerprint.is_some() { "https" } else { "http" });
         let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
         format!("{scheme}://{host}:{}{path}", self.port)
     }
 
     fn key(&self) -> String {
-        format!("{}:{}:{}", self.host, self.port, self.fingerprint.as_deref().unwrap_or(""))
+        format!("{}:{}", self.url(""), self.fingerprint.as_deref().unwrap_or(""))
+    }
+
+    pub fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.token.is_empty() {
+            request
+        } else {
+            request.bearer_auth(&self.token)
+        }
     }
 }
 
@@ -83,12 +92,27 @@ pub struct Clients(Mutex<HashMap<String, reqwest::Client>>);
 
 impl Clients {
     pub fn get(&self, ep: &Endpoint) -> Result<reqwest::Client, String> {
+        if ep.api.is_some() {
+            let origin = ep.url("");
+            let url = basalt_common::util::api_origin(&origin)?;
+            if ep.fingerprint.is_some()
+                || ep.api.as_deref() != Some(url.scheme())
+                || url.port_or_known_default() != Some(ep.port)
+                || url.host_str().map(|h| h.trim_matches(['[', ']'])) != Some(ep.host.as_str())
+            {
+                return Err("Invalid direct API endpoint.".into());
+            }
+        }
         let mut m = self.0.lock().unwrap();
         if let Some(c) = m.get(&ep.key()) {
             return Ok(c.clone());
         }
         basalt_common::fetch::install_tls_provider();
-        let b = reqwest::Client::builder().http1_only().no_proxy().connect_timeout(Duration::from_secs(10));
+        let b = reqwest::Client::builder()
+            .http1_only()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10));
         let c = match &ep.fingerprint {
             Some(fp) => {
                 #[allow(deprecated)]
@@ -102,7 +126,7 @@ impl Clients {
                     .with_no_client_auth();
                 b.use_preconfigured_tls(cfg)
             }
-            None if matches!(ep.host.as_str(), "127.0.0.1" | "localhost" | "::1") => b,
+            None if ep.api.is_some() || matches!(ep.host.as_str(), "127.0.0.1" | "localhost" | "::1") => b,
             None => return Err(format!("{}: a machine off this computer needs its certificate fingerprint", ep.host)),
         }
         .build()
@@ -236,7 +260,10 @@ pub async fn request(
     body: Option<&Value>,
 ) -> Result<Value, String> {
     let c = clients.get(ep)?;
-    let mut r = c.request(method, ep.url(path)).bearer_auth(&ep.token).timeout(Duration::from_secs(30));
+    if ep.api.is_some() && !path.starts_with("/v1/") {
+        return Err("This connection has no Basalt Manager.".into());
+    }
+    let mut r = ep.authorize(c.request(method, ep.url(path))).timeout(Duration::from_secs(30));
     if let Some(b) = body {
         r = r.json(b);
     }

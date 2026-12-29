@@ -94,7 +94,7 @@ pub(crate) async fn fake_model(replies: Vec<&str>) -> (Endpoint, Script) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    (Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() }, script)
+    (Endpoint { host: "127.0.0.1".into(), port, api: None, fingerprint: None, token: "t".into() }, script)
 }
 
 /// The installed engine's docs as the Manager serves them: the pages Salty reads in these tests, copied from the
@@ -1050,7 +1050,7 @@ async fn stop_closes_the_engine_request_whether_it_answered_yet_or_not() {
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         let data = tempfile::tempdir().unwrap();
         let a = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
-        let ep = Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() };
+        let ep = Endpoint { host: "127.0.0.1".into(), port, api: None, fingerprint: None, token: "t".into() };
         let ctx =
             Ctx::new(a, Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0 }, Settings::default());
         let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);

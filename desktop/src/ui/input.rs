@@ -2,6 +2,45 @@
 mod buffer;
 mod layout;
 
+pub(super) const FIELDS: &[(&str, &str)] = &[
+    ("branch-name", "topic"),
+    ("agent-rounds", "0 for no limit"),
+    ("agent-prompt", "Instructions for the agent"),
+    ("share-port", "Port"),
+    ("cache-limit", "MiB"),
+    ("engine-keep", "0 to 50"),
+    ("model-context", ""),
+    ("address", "192.168.1.40 or server.local"),
+    ("api-address", "127.0.0.1:8080"),
+    ("api-key", "Optional"),
+    ("target", "admin@server.local"),
+    ("options", "-p 2222 -i ~/.ssh/server"),
+    ("code0", ""),
+    ("code1", ""),
+    ("code2", ""),
+    ("edit-message", "Edit your question"),
+    ("edit-salty", "Edit your question"),
+    ("message", "Message Basalt"),
+    ("salty", "Ask Salty"),
+    ("config", ""),
+    ("settings-draft", ""),
+    ("log-search", "Search the log"),
+    ("settings-keep", ""),
+    ("settings-port", ""),
+    ("conversation-cache-mib", ""),
+    ("conversation-cache-disk-mib", ""),
+    ("reason", "Reason, optional"),
+    ("salty-reason", "Reason, optional"),
+    ("prefix", "Command prefix"),
+    ("salty-prefix", "Command prefix"),
+    ("commit", "Commit message"),
+    ("path", "Path"),
+    ("search", "Search models"),
+    ("query", "Search chats"),
+    ("filter", "Filter"),
+    ("rename", ""),
+];
+
 use basalt_desktop::highlight::Lexer;
 use buffer::Buffer;
 use gpui::{prelude::*, *};
@@ -73,6 +112,7 @@ pub fn bindings(cx: &mut App) {
 }
 
 pub struct Input {
+    pub(super) secret: bool,
     /// A code editor: it does not wrap, and Tab indents.
     code: bool,
     language: Option<Lexer>,
@@ -119,6 +159,7 @@ impl Input {
             buffer: Buffer::default(),
             placeholder: SharedString::default(),
             read_only: false,
+            secret: false,
             code: false,
             language: None,
             right_aligned: false,
@@ -322,6 +363,9 @@ impl Input {
     }
 
     fn copy(&self, cx: &mut Context<Self>) -> bool {
+        if self.secret {
+            return false;
+        }
         let selection = self.buffer.selection();
         if selection.is_empty() {
             return false;
@@ -560,6 +604,9 @@ impl EntityInputHandler for Input {
     ) -> Option<String> {
         let bytes = self.buffer.utf8(range);
         *actual = Some(self.buffer.utf16(bytes.clone()));
+        if self.secret {
+            return Some("*".repeat(self.text()[bytes].encode_utf16().count()));
+        }
         Some(self.text()[bytes].into())
     }
 

@@ -262,8 +262,7 @@ async fn post(ctx: &Arc<Ctx>, body: Value) -> Result<String, Fail> {
     let model = &ctx.model;
     let failed = |e: String| Fail::Error(e);
     let client = ctx.app.clients.get(&model.ep).map_err(failed)?;
-    let send =
-        client.post(model.ep.url("/v1/chat/completions")).bearer_auth(&model.ep.token).timeout(WAIT).json(&body).send();
+    let send = model.ep.authorize(client.post(model.ep.url("/v1/chat/completions"))).timeout(WAIT).json(&body).send();
     let resp = tokio::select! { _ = ctx.cancel.cancelled() => return Err(Fail::Aborted), r = send => r.map_err(|e| retry::of_send(&e))? };
     let status = resp.status();
     let raw = tokio::select! { _ = ctx.cancel.cancelled() => return Err(Fail::Aborted), r = resp.text() => r.map_err(|e| retry::of_send(&e))? };

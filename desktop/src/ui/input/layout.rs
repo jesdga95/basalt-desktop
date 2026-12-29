@@ -254,7 +254,10 @@ impl DisplayText {
     }
 
     fn new(input: &Input, from: Source) -> Self {
-        let value = from.placeholder.clone().unwrap_or_else(|| input.text().to_owned().into());
+        // Keep the same byte offsets for caret placement and marked ranges.
+        let value = from.placeholder.clone().unwrap_or_else(|| {
+            if input.secret { "*".repeat(input.text().len()).into() } else { input.text().to_owned().into() }
+        });
         let mut run = TextRun { len: value.len(), ..from.run.clone() };
         if from.placeholder.is_some() {
             run.color = rgb(0x84878e).into();

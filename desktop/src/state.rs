@@ -35,6 +35,7 @@ pub fn bytes(n: f64) -> String {
 pub enum Page {
     #[default]
     Machines,
+    Direct,
     Address,
     Ssh,
     Pair,
@@ -78,14 +79,14 @@ pub struct State {
     pub buddy: crate::buddy::Setup,
     pub side_off: bool,
     pub menu: bool,
-    selecting: bool,
+    pub(crate) selecting: bool,
     pub machines: V,
     pub machine: V,
     pub gpu_here: bool,
     pub connected: bool,
     pub(crate) stream_failed: bool,
     /// What the stream's last failed try said. A retry that fails the same way does not say it again.
-    stream_error: String,
+    pub(crate) stream_error: String,
     /// The newest request when that was last shown. Requests up to it that fail the same way do not repeat it.
     stream_error_shown: u64,
     /// The current machine did not answer, and the page that says so is still open: its own, or the list of machines.
@@ -261,6 +262,7 @@ impl State {
             return;
         }
         match text(&packet["event"]) {
+            "api:models" => self.api_models(v),
             "stream:status" => {
                 self.connected = v["state"] == "open";
                 self.stream_failed = !self.connected && !text(&v["error"]).is_empty();
@@ -360,15 +362,7 @@ impl State {
             s.gpu_here = v == true;
             s.call("machines:list", json!([]), |s, v| {
                 s.machines = v;
-                s.call("machines:current", json!([]), |s, m| {
-                    if !m.is_null() {
-                        s.connect(m)
-                    } else if s.gpu_here && list(&s.machines).is_empty() {
-                        s.local()
-                    } else {
-                        s.discover()
-                    }
-                });
+                s.call("machines:current", json!([]), |s, m| if !m.is_null() { s.connect(m) } else { s.discover() });
             });
         });
     }
@@ -502,9 +496,14 @@ impl State {
             return;
         }
         self.call("stream:subscribe", json!([]), |_, _| {});
-        self.load_chats();
         self.reread_drafts();
         self.fetch("/a/v1/hello");
+        if self.direct() {
+            self.started = true;
+            self.go(Page::Chat);
+            return;
+        }
+        self.load_chats();
         self.connecting = 4;
         let away = Rc::new(Cell::new(false));
         for key in ["engine", "server", "config", "setup"] {
@@ -598,6 +597,7 @@ impl State {
         self.request("keyring:retry", json!([]), |s, r| match r {
             Err(e) => s.error = e,
             Ok(_) => match s.page {
+                Page::Direct => s.focus = Some("api-key"),
                 Page::Install => s.install(),
                 Page::Pair => s.pair(),
                 Page::Checking if s.data("pairing-here") == true => s.local(),
@@ -622,6 +622,12 @@ impl State {
         }
     }
     pub fn go(&mut self, page: Page) {
+        if self.direct() && matches!(page, Page::Models | Page::Engine) {
+            return;
+        }
+        if self.page == Page::Direct {
+            self.fields.remove("api-key");
+        }
         self.awaited &= page == self.page;
         self.cache.remove("pairing-here");
         self.close_benchmark();
@@ -655,7 +661,8 @@ impl State {
         match page {
             Page::Models => self.enter_models(),
             Page::Engine => self.refresh_engine(),
-            Page::Settings => self.refresh_settings(),
+            Page::Settings if !self.direct() => self.refresh_settings(),
+            Page::Direct => self.focus = Some("api-address"),
             Page::Machines => self.discover(),
             Page::Chat => self.load_chats(),
             Page::Address => {
