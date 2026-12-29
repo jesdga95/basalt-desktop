@@ -3,7 +3,7 @@ use super::{Cx, Desktop, input};
 use basalt_desktop::state::{Page, ServerTab, State};
 use gpui::{prelude::*, *};
 
-actions!(basalt_menu, [About, Settings, Hide, HideOthers, ShowAll, Quit, Minimize, Zoom]);
+actions!(basalt_menu, [About, Settings, Hide, HideOthers, ShowAll, Quit, Minimize, Zoom, ZoomIn, ZoomOut, ActualSize]);
 
 /// Bind the shortcuts and the items that need no window. Runs before `bar`, which shows the bound shortcuts.
 pub fn install(cx: &mut App) {
@@ -13,6 +13,10 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-m", Minimize, None),
+        // Cmd-= without Shift zooms in too, from the window's key handler
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ActualSize, None),
     ]);
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -53,6 +57,11 @@ pub fn bar() -> Vec<Menu> {
             MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
         ]),
+        Menu::new("View").items([
+            MenuItem::action("Actual Size", ActualSize),
+            MenuItem::action("Zoom In", ZoomIn),
+            MenuItem::action("Zoom Out", ZoomOut),
+        ]),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
     ]
 }
@@ -60,25 +69,27 @@ pub fn bar() -> Vec<Menu> {
 impl Desktop {
     /// Handle the items that act on the window. About and Settings need the main pages with no dialog open.
     pub(super) fn menu_actions(&self, root: Div, cx: &Cx) -> Div {
-        root.on_action(|_: &Minimize, w, _| w.minimize_window()).on_action(|_: &Zoom, w, _| w.zoom_window()).when(
-            self.shortcuts(),
-            |root| {
+        root.on_action(|_: &Minimize, w, _| w.minimize_window())
+            .on_action(|_: &Zoom, w, _| w.zoom_window())
+            .on_action(cx.listener(|ui, _: &ZoomIn, w, cx| ui.menu_change(State::zoom_in, w, cx)))
+            .on_action(cx.listener(|ui, _: &ZoomOut, w, cx| ui.menu_change(State::zoom_out, w, cx)))
+            .on_action(cx.listener(|ui, _: &ActualSize, w, cx| ui.menu_change(State::reset_zoom, w, cx)))
+            .when(self.shortcuts(), |root| {
                 root.on_action(
-                    cx.listener(|ui, _: &About, w, cx| ui.menu_page(|s| s.open_tab(ServerTab::About), w, cx)),
+                    cx.listener(|ui, _: &About, w, cx| ui.menu_change(|s| s.open_tab(ServerTab::About), w, cx)),
                 )
-                .on_action(cx.listener(|ui, _: &Settings, w, cx| ui.menu_page(|s| s.go(Page::Settings), w, cx)))
-            },
-        )
+                .on_action(cx.listener(|ui, _: &Settings, w, cx| ui.menu_change(|s| s.go(Page::Settings), w, cx)))
+            })
     }
-    fn menu_page(&mut self, open: impl FnOnce(&mut State), w: &mut Window, cx: &mut Cx) {
-        open(&mut self.s);
+    fn menu_change(&mut self, change: impl FnOnce(&mut State), w: &mut Window, cx: &mut Cx) {
+        change(&mut self.s);
         self.sync(w, cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{About, Page, ServerTab, Settings, input, install};
+    use super::{About, ActualSize, Page, ServerTab, Settings, ZoomIn, ZoomOut, input, install};
     use crate::ui::window_tests::window;
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -105,6 +116,31 @@ mod tests {
             });
             assert_eq!(offered(win), [false; 2], "{page:?}");
         }
+    }
+
+    #[gpui::test]
+    fn the_view_menu_zooms_one_step_at_a_time(cx: &mut TestAppContext) {
+        cx.update(install);
+        let (view, win) = window(cx, Page::Chat);
+        let zoom = |win: &mut VisualTestContext| {
+            win.run_until_parked();
+            win.update(|_, cx| view.read(cx).s.shown_zoom().0)
+        };
+        win.dispatch_action(ZoomIn);
+        let larger = zoom(win);
+        assert!(larger > 100);
+        win.dispatch_action(ZoomOut);
+        assert_eq!(zoom(win), 100);
+        for keys in ["cmd-+", "cmd-="] {
+            win.simulate_keystrokes(keys);
+            assert_eq!(zoom(win), larger, "{keys}");
+            win.simulate_keystrokes("cmd-0");
+            assert_eq!(zoom(win), 100);
+        }
+        win.simulate_keystrokes("cmd--");
+        assert!(zoom(win) < 100);
+        win.dispatch_action(ActualSize);
+        assert_eq!(zoom(win), 100);
     }
 
     #[gpui::test]
