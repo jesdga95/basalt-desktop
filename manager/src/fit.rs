@@ -406,10 +406,13 @@ pub(crate) async fn published(
     for repo in repos {
         match listing(http, repo).await {
             Ok(list) => files.extend(list.into_iter().filter(|f| packs::source(m, &f.file, primary) == repo)),
-            Err(e) => error = Some(e),
+            Err(e) => {
+                eprintln!("basalt-manager: cannot list {repo}: {e}");
+                error = Some(e);
+            }
         }
     }
-    let versions = models::versions(m, &files);
+    let versions = models::unique_versions(m, &files)?;
     if versions.is_empty() {
         if let Some(e) = error {
             return Err(e);

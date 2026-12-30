@@ -221,7 +221,7 @@ async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
                 .ok_or(format!("{} has no pack to download", setup.model))?;
             let repo = basalt_common::packs::source(model, &setup.file, &repo).to_owned();
             let files = models::remote_files(&app.http, &repo).await?;
-            let file = models::versions(model, &files)
+            let file = models::unique_versions(model, &files)?
                 .into_iter()
                 .find(|f| basalt_common::packs::local_name(&f.file) == Some(setup.file.as_str()))
                 .ok_or(format!("{repo} has no {} for {}", setup.file, setup.model))?;

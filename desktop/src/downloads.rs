@@ -83,7 +83,14 @@ impl State {
         if repo.is_empty() || !self.transfers.starting.insert(id.clone()) {
             return;
         }
-        let route = self.files_route(&id, &repo);
+        let sources = self.catalog(&id)["packSources"].clone();
+        let route = match wanted.as_deref() {
+            Some(name) => {
+                let source = packs::source(self.catalog(&id), name, &repo);
+                format!("/m/v1/models/files?repo={}", encode(source))
+            }
+            None => self.files_route(&id, &repo),
+        };
         self.request("manager:request", json!(["GET", route]), move |s, r| {
             let files = match r {
                 Ok(v) => v,
@@ -121,6 +128,7 @@ impl State {
                 return;
             };
             if s.catalog(&id)["repo"] != repo
+                || s.catalog(&id)["packSources"] != sources
                 || s.transfers.active.contains_key(name)
                 || s.transfers.removing.contains(name)
                 || (resume.is_some() && !s.paused(name))
@@ -242,9 +250,19 @@ mod tests {
         let mut s = sample();
         s.models["catalog"]["models"][0]["packSources"] = json!({"test-F8.basalt":"other/weights"});
         s.get_pack("test".into(), Some("test-F8.basalt".into()));
-        assert_eq!(s.outbox[0]["args"], json!(["GET", "/m/v1/models/files?repo=org%2Fpacks&model=test"]));
+        assert_eq!(s.outbox[0]["args"], json!(["GET", "/m/v1/models/files?repo=other%2Fweights"]));
         s.receive(json!({"id":1,"reply":{"ok":true,"value":[{"file":"v/test-F8.basalt"}]}}));
         assert_eq!(s.outbox[1]["args"][2], json!({"repo":"other/weights","file":"v/test-F8.basalt"}));
+    }
+    #[test]
+    fn a_resume_reports_its_own_repository_error() {
+        let mut s = sample();
+        s.models["catalog"]["models"][0]["packSources"] = json!({"test-F8.basalt":"other/weights"});
+        s.get_pack("test".into(), Some("test-F8.basalt".into()));
+        s.receive(json!({"id":1,"reply":{"ok":false,"error":"repository busy"}}));
+        assert_eq!(s.error, "repository busy");
+        assert!(s.transfers.starting.is_empty());
+        assert!(s.paused("test-F8.basalt"));
     }
     #[test]
     fn nested_packs_use_local_names_and_send_the_full_remote_path() {

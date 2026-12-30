@@ -558,7 +558,8 @@ fn setups_use_keys_and_kv_values_basalt_accepts() {
 /// What the live tests run against, from the environment: `BASALT_BIN` the engine binary, `BASALT_PACKS` a folder of
 /// packs planned in place (any other pack is planned from a stub fetched by HTTP Range into `BASALT_STUBS`),
 /// `BASALT_WRAP` a command that runs the engine (for example a systemd scope), `BASALT_RECLAIM_MIB` (`card:MiB`)
-/// counting memory another program holds on a card as free (`--plan-reclaim-mib`).
+/// counting memory another program holds on a card as free (`--plan-reclaim-mib`). Set `BASALT_CATALOG` to a
+/// models.json path to test a specific catalog instead of the fixture.
 struct Live {
     bin: String,
     packs: Option<String>,
@@ -582,7 +583,10 @@ impl Live {
             wrap: std::env::var("BASALT_WRAP").unwrap_or_default().split_whitespace().map(str::to_string).collect(),
             reclaim: std::env::var("BASALT_RECLAIM_MIB").ok().filter(|r| !r.is_empty()),
             http: reqwest::Client::builder().build().unwrap(),
-            cat: catalog(),
+            cat: match std::env::var_os("BASALT_CATALOG") {
+                Some(path) => serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+                None => catalog(),
+            },
             log: Mutex::new(Vec::new()),
         })
     }
@@ -603,8 +607,12 @@ impl Live {
         }
         let Some(entry) = self.cat["models"].as_array().unwrap().iter().find(|e| e["id"] == id) else { return vec![] };
         let Some(repo) = entry["pack"].as_str().and_then(crate::models::repo_of) else { return vec![] };
-        let files = crate::models::remote_files(&self.http, &repo).await.unwrap_or_default();
-        crate::models::versions(entry, &files).into_iter().map(|f| (f.file, f.size)).collect()
+        crate::fit::published(&self.http, entry, &repo, None)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| (f.file, f.size))
+            .collect()
     }
 
     /// The path of version `file` (a stub when it is not here), its file name and size.
@@ -614,8 +622,9 @@ impl Live {
         }
         let entry = self.cat["models"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap();
         let repo = crate::models::repo_of(entry["pack"].as_str().unwrap()).unwrap();
-        let files = crate::models::remote_files(&self.http, &repo).await?;
-        let f = crate::models::versions(entry, &files).into_iter().find(|f| f.file == file).ok_or("no pack")?;
+        let files = crate::fit::published(&self.http, entry, &repo, Some(file)).await?;
+        let f = files.into_iter().find(|f| f.file == file).ok_or("no pack")?;
+        let repo = basalt_common::packs::source(entry, &f.file, &repo);
         let u = format!("https://huggingface.co/{repo}/resolve/{}/{}", f.revision, f.file);
         Ok((crate::fit::stub(&self.http, &u, &f, &self.stubs, crate::fit::Urgency::Now).await?, f.file.clone(), f.size))
     }
@@ -643,7 +652,7 @@ impl Live {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let line = text.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("");
         let plan = crate::fit::answer(&serde_json::from_str::<Value>(line).map_err(|e| format!("{id}: {e}"))?);
-        self.log.lock().unwrap().push(format!("{id} {} ms  {entry}", started.elapsed().as_millis()));
+        self.log.lock().unwrap().push(format!("{id} {file} {} ms  {entry}", started.elapsed().as_millis()));
         let (active, expert_section) = crate::fit::experts_read(&path);
         Ok(Planned { plan, file, bytes, active, expert_section })
     }
@@ -691,9 +700,10 @@ async fn live_recommendation() {
     }
     for s in &out {
         println!(
-            "{} {} {} {} measured={:?} runs={:?} estimated={:?} | {}",
+            "{} {} {} {} {} measured={:?} runs={:?} estimated={:?} | {}",
             if s.recommended { "*" } else { " " },
             s.model,
+            s.file,
             s.fit,
             s.entry,
             s.speed_tps,
