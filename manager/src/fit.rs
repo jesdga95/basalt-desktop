@@ -243,7 +243,7 @@ struct Pack {
     bytes: u64,
 }
 
-fn entry_of<'a>(cat: &'a Value, id: &str) -> Result<&'a Value, String> {
+pub(crate) fn entry_of<'a>(cat: &'a Value, id: &str) -> Result<&'a Value, String> {
     cat["models"].as_array().into_iter().flatten().find(|m| m["id"] == id).ok_or(format!("no model {id}"))
 }
 
@@ -289,7 +289,7 @@ async fn pack_of(
     }
     let m = entry_of(&cat, id)?;
     let repo = m["pack"].as_str().and_then(models::repo_of).ok_or(format!("{id} has no published pack"))?;
-    let versions = models::versions(m, &listing(&app.http, &repo).await?);
+    let versions = published(&app.http, m, &repo, file).await?;
     let named = |name: &str| versions.iter().find(|v| basalt_common::packs::local_name(&v.file) == Some(name));
     let remote = match file {
         Some(f) => named(f).ok_or(format!("{f} is not a version of {id}"))?,
@@ -298,6 +298,7 @@ async fn pack_of(
             .or_else(|| versions.iter().min_by_key(|v| v.size))
             .ok_or(format!("{repo} has no pack"))?,
     };
+    let repo = basalt_common::packs::source(m, &remote.file, &repo);
     let url = format!("https://huggingface.co/{repo}/resolve/{}/{}", remote.revision, remote.file);
     let cache = app.paths.fit_cache();
     let path = app.removal.unless_removing(stub(&app.http, &url, remote, &cache, urgency)).await?;
@@ -344,7 +345,7 @@ pub async fn versions_of(app: &App, id: &str) -> Vec<(String, u64)> {
     let cat = crate::api::catalog(app).await;
     let Ok(m) = entry_of(&cat, id) else { return Vec::new() };
     let published = match m["pack"].as_str().and_then(models::repo_of) {
-        Some(repo) => listing(&app.http, &repo).await.map(|files| models::versions(m, &files)).unwrap_or_default(),
+        Some(repo) => published(&app.http, m, &repo, None).await.unwrap_or_default(),
         None => Vec::new(),
     };
     if !published.is_empty() {
@@ -380,9 +381,47 @@ pub async fn plan_catalog(
     Ok(crate::recommend::Planned { plan, file: pack.file, bytes: pack.bytes, active, expert_section })
 }
 
+/// Only take a version from its declared repository, even if another lists the same file name.
+pub(crate) async fn published(
+    http: &reqwest::Client,
+    m: &Value,
+    primary: &str,
+    file: Option<&str>,
+) -> Result<Vec<RemoteFile>, String> {
+    use basalt_common::packs;
+    let mut repos = Vec::new();
+    if let Some(name) = file {
+        repos.push(packs::source(m, name, primary));
+    } else {
+        repos.push(primary);
+        for name in packs::names(m).unwrap_or_default() {
+            let repo = packs::source(m, name, primary);
+            if !repos.contains(&repo) {
+                repos.push(repo);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    let mut error = None;
+    for repo in repos {
+        match listing(http, repo).await {
+            Ok(list) => files.extend(list.into_iter().filter(|f| packs::source(m, &f.file, primary) == repo)),
+            Err(e) => error = Some(e),
+        }
+    }
+    let versions = models::versions(m, &files);
+    if versions.is_empty() {
+        if let Some(e) = error {
+            return Err(e);
+        }
+    }
+    Ok(versions)
+}
+
+static LIST: OnceLock<Kept<Vec<RemoteFile>>> = OnceLock::new();
+
 /// A repository's `.basalt` files, the listing kept for ten minutes and asked for once however many wait for it.
 async fn listing(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
-    static LIST: OnceLock<Kept<Vec<RemoteFile>>> = OnceLock::new();
     let list = LIST.get_or_init(Default::default);
     let kept = || {
         let list = list.lock().unwrap();

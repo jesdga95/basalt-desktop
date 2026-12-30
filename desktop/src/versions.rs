@@ -102,7 +102,7 @@ impl State {
         self.modal = Some(MODAL.into());
         let serial = self.versions.serial;
         let id = id.to_owned();
-        let route = format!("/m/v1/models/files?repo={}", encode(&repo));
+        let route = self.files_route(&id, &repo);
         self.request("manager:request", json!(["GET", route]), move |s, r| {
             if s.versions.serial != serial || s.versions.model != id {
                 return;

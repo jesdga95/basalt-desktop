@@ -305,7 +305,7 @@ impl State {
             self.setup.ready = true;
             return;
         }
-        let path = format!("/m/v1/models/files?repo={}", encode(repo));
+        let path = self.files_route(id, repo);
         self.setup.ready = false;
         self.request("manager:request", json!(["GET", path]), move |s, r| {
             if revision != s.setup.choice_revision || !matches!(s.page, Welcome | Choose) {

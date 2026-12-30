@@ -1176,3 +1176,23 @@ fn a_setup_starts_only_the_version_it_is_of() {
     let asked = json!({"kv": "fp8", "max-context": 4096});
     assert_eq!(first_entry(Some(asked.clone()), Some(setup()), "M-NVFP4.basalt", Some(&main)), (asked, false));
 }
+
+#[tokio::test]
+async fn published_versions_use_only_the_named_repository_in_catalog_order() {
+    let m = json!({"packs":["q-small.basalt","q-large.basalt"],"packSources":{"q-small.basalt":"test/small"}});
+    let named = |file: &str, size: u64| RemoteFile { file: file.into(), size, ..remote(b"test") };
+    {
+        let mut list = LIST.get_or_init(Default::default).lock().unwrap();
+        list.insert("test/main".into(), (Instant::now(), vec![named("q-small.basalt", 9), named("q-large.basalt", 4)]));
+        list.insert(
+            "test/small".into(),
+            (Instant::now(), vec![named("dir/q-small.basalt", 2), named("q-large.basalt", 8)]),
+        );
+    }
+    let http = reqwest::Client::new();
+    let versions = published(&http, &m, "test/main", None).await.unwrap();
+    assert_eq!(versions.iter().map(|v| v.size).collect::<Vec<_>>(), [2, 4]);
+    let one = published(&http, &m, "test/main", Some("q-small.basalt")).await.unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].file, "dir/q-small.basalt");
+}
