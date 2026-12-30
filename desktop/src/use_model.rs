@@ -46,6 +46,35 @@ impl State {
     }
     /// A load asked from the models list: the row says "Loading" at once, not when the engine's next report comes.
     pub fn load_model(&mut self, alias: &str) {
+        if !self.ask_switch(alias, false) {
+            self.load_now(alias);
+        }
+    }
+    pub(crate) fn loaded_aliases(&self) -> Vec<&str> {
+        list(&self.frame["models"])
+            .iter()
+            .filter(|m| m["status"]["value"] == "loaded")
+            .map(|m| text(&m["id"]))
+            .collect()
+    }
+    /// Ask before changing the choice or starting the load. A cancelled request must not
+    /// be resumed by drive_model when the next engine report arrives.
+    fn ask_switch(&mut self, alias: &str, chat: bool) -> bool {
+        let Some(target) = find(list(&self.frame["models"]), alias) else { return false };
+        let id = text(&target["id"]);
+        if !self.model_action_available("load", id) {
+            return false;
+        }
+        let loaded = self.loaded_aliases();
+        if loaded.is_empty() {
+            return false;
+        }
+        let request = json!({"op":"load", "target":id, "loaded":loaded, "chat":chat, "state":self.server["state"]});
+        self.cache.insert("engine-confirm".into(), request);
+        self.modal = Some("engine-confirm".into());
+        true
+    }
+    pub(crate) fn load_now(&mut self, alias: &str) {
         self.choose_model(alias);
         if self.model_action_available("load", alias) {
             self.cache.insert(LOADING.into(), json!(alias));
@@ -100,9 +129,12 @@ impl State {
     /// Make `alias` the model that runs: start the engine with it, or load it into the running engine, or restart
     /// the engine when it was started before this model was in its config.
     pub fn start_model(&mut self, alias: &str, name: &str) {
-        if self.switching() {
+        if self.switching() || self.ask_switch(alias, true) {
             return;
         }
+        self.start_model_now(alias, name);
+    }
+    pub(crate) fn start_model_now(&mut self, alias: &str, name: &str) {
         self.choose_model(alias);
         self.cache.insert(WANT.into(), json!(alias));
         self.cache.remove(STAY);
@@ -241,11 +273,39 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_or_stale_switch_never_unloads_the_running_model() {
+        let mut s = state(json!([
+            {"id":"qwen4","status":{"value":"loaded"}},
+            {"id":"qwen3","status":{"value":"failed"}}]));
+        s.choose_model("qwen4");
+        s.load_model("qwen3");
+        assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
+        s.modal = None;
+        s.drive_model();
+        assert_eq!(s.chosen_model(), Some("qwen4"));
+        assert!(s.loading_model().is_empty() && s.outbox.is_empty());
+        s.load_model("qwen3");
+        s.frame["models"][0]["id"] = json!("other");
+        s.confirm_engine();
+        assert!(s.outbox.is_empty());
+        s.load_model("qwen3");
+        s.frame["slots"] = json!([{"is_processing":true}]);
+        s.confirm_engine();
+        assert!(s.confirm_held() && s.outbox.is_empty());
+        s.frame["slots"] = json!([]);
+        s.confirm_engine();
+        assert_eq!(posts(&s), [json!(["POST", "/v1/load", {"model":"qwen3"}])]);
+        assert_eq!(s.loading_model(), "qwen3");
+    }
+    #[test]
     fn a_pack_in_the_config_is_loaded_into_the_running_engine_and_opens_a_chat() {
         let mut s = state(json!([
             {"id":"qwen4","status":{"value":"loaded"}},
             {"id":"qwen3","status":{"value":"unloaded"}}]));
         s.use_pack(&json!({"path":"/m/Qwen3.basalt","name":"Qwen3.8 27B"}));
+        assert!(s.outbox.is_empty());
+        assert!(s.data(WANT).is_null());
+        s.confirm_engine();
         assert_eq!(posts(&s), [json!(["POST", "/v1/load", {"model":"qwen3"}])]);
         assert_eq!(s.loading_model(), "qwen3");
         // the engine says it is loading, then loaded

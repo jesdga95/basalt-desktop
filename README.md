@@ -20,6 +20,8 @@ computer or on a GPU box elsewhere.
 - **Engine versions** sit side by side. The Engine page lists every release, and one click plus a confirm switches to
   one. A switch checks the config first, and rolls back by itself if the new version does not report healthy. The
   previous version stays one click away.
+- **Switching models** from Engine or Models asks for confirmation when another model is loaded.
+  Check the fit warning before switching. Hover over **Failed** on Engine for the reason or next step.
 - **Storage and caches** (Settings) shows the conversation cache and its limits, model files with their sizes, the
   drives, and live GPU, RAM and CPU figures.
 - **The agent** (`agent/`, Rust) runs beside the app on every OS, macOS included. It owns the agent loop, the workspace

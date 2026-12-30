@@ -180,7 +180,7 @@ impl State {
     }
     /// The open confirmation asks for what the engine refuses while it answers: its button waits for the reply to end.
     pub fn confirm_held(&self) -> bool {
-        matches!(text(&self.data("engine-confirm")["op"]), "sleep" | "unload") && self.answering()
+        matches!(text(&self.data("engine-confirm")["op"]), "sleep" | "unload" | "load") && self.answering()
     }
     /// The engine runs and holds none of its models: the last one was unloaded, or one did not load.
     pub fn nothing_loaded(&self) -> bool {
@@ -214,6 +214,11 @@ impl State {
         let op = text(&target["op"]);
         let id = target["target"].as_str();
         let valid = match id {
+            Some(id) if op == "load" => {
+                self.model_action_available(op, id)
+                    && self.data("engine-busy") != true
+                    && target["loaded"] == json!(self.loaded_aliases())
+            }
             Some(id) => self.model_action_available(op, id),
             None => matches!(op, "stop" | "restart") || target["model"] == self.model(),
         };
@@ -221,7 +226,13 @@ impl State {
             self.notice = "The engine changed. Check its current state before continuing.".into();
             return;
         }
-        if op == "restart" {
+        if op == "load" {
+            if target["chat"] == true {
+                self.start_model_now(text(&target["target"]), "");
+            } else {
+                self.load_now(text(&target["target"]));
+            }
+        } else if op == "restart" {
             self.restart_for_model();
         } else {
             self.server_op_for(op, id);

@@ -81,6 +81,20 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
         format!("{name} is answering a request. It can be {then} when the reply ends.")
     };
     match text(&request["op"]) {
+        "load" => {
+            let name = display_name(s, model, "");
+            let current =
+                list(&request["loaded"]).iter().map(|id| display_name(s, text(id), "")).collect::<Vec<_>>().join(", ");
+            let risky = s.pack_fails_fit(&pack_file(s, model, ""));
+            let warning =
+                if risky { "This pack doesn’t fit the measured layout. Check Model settings first. " } else { "" };
+            let wait = if s.answering() { " Wait for the reply to finish." } else { "" };
+            (
+                format!("Load {name}?"),
+                format!("{warning}This may unload {current}. If the load fails, you may need to load it again.{wait}"),
+                if risky { "Load anyway" } else { "Load" },
+            )
+        }
         "sleep" if s.answering() => (format!("Put {model} to sleep?"), held("put to sleep"), "Sleep"),
         "unload" if s.answering() => (format!("Unload {model}?"), held("unloaded"), "Unload"),
         "sleep" => (
@@ -105,6 +119,21 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
         _ => {
             ("Stop the engine?".into(), "This interrupts active requests and unloads all models.".into(), "Stop engine")
         }
+    }
+}
+
+fn failure_hint(s: &State, id: &str) -> String {
+    let reason = list(&s.frame["models"])
+        .iter()
+        .find(|m| m["id"] == id)
+        .map(|m| text(&m["status"]["error"]))
+        .unwrap_or_default();
+    if reason.contains("--max-context") || reason.contains("out of memory") || reason.contains("MiB short") {
+        "Not enough memory. Lower the context or change KV precision in Model settings, then load again.".into()
+    } else if reason.is_empty() {
+        "Open the Engine log to see why this model did not load.".into()
+    } else {
+        reason.to_owned()
     }
 }
 
@@ -196,10 +225,16 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
     )))
     .children(models.into_iter().enumerate().map(|(i, m)| {
         let color = status_color(m.status);
-        info_row()
+        let row = info_row()
             .measure(format!("engine-model-{i}"), cx)
             .child(pages::line_name(m.name).min_w_0().flex_1())
-            .child(row().gap(px(7.)).child(steps::status_hexagon(color)).child(label(m.status, 13., color)))
+            .child(row().gap(px(7.)).child(steps::status_hexagon(color)).child(label(m.status, 13., color)));
+        if m.status == "Failed" {
+            let hint = SharedString::from(failure_hint(s, &m.id));
+            row.id(("failed-model", i)).tooltip(move |_, cx| cx.new(|_| Tip(hint.clone())).into()).into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }))
 }
 
@@ -336,6 +371,14 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
                 value,
             ));
             let actions = row_actions(m.status);
+            let line = line.when(m.status == "Failed", |d| {
+                let hint = SharedString::from(failure_hint(s, &m.id));
+                d.child(
+                    label("Failed", 13., RED)
+                        .id(("load-failure", i))
+                        .tooltip(move |_, cx| cx.new(|_| Tip(hint.clone())).into()),
+                )
+            });
             if actions.is_empty() {
                 let word = if m.status == "Loading" { "Loading…" } else { m.status };
                 return line.child(label(word, 13., color).mr(px(8.)));
@@ -359,6 +402,22 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
 #[cfg(test)]
 mod tests {
     use super::{Power, State, display_name, json, models_caption, question, row_actions, rows_for};
+
+    #[test]
+    fn a_switch_names_both_models_and_warns_about_the_measured_pack() {
+        let mut s = State::default();
+        s.server = json!({"state":"running","launched_packs":{"target":"/m/b.basalt"}});
+        s.models = json!({"local":[{"path":"/m/b.basalt","file":"b.basalt","model":"b","name":"Large"}]});
+        s.frame = json!({"models":[{"id":"current","status":{"value":"loaded"}},
+            {"id":"target","status":{"value":"failed","error":"--max-context 65536 needs 3435 MiB"}}]});
+        s.load_model("target");
+        assert_eq!(question(&s).2, "Load");
+        s.plans.answers.insert("b".into(), json!({"memory":{"verdict":"no"}}));
+        let (title, effect, button) = question(&s);
+        assert!(title.contains("Large") && effect.contains("current") && effect.contains("doesn’t fit"));
+        assert_eq!(button, "Load anyway");
+        assert!(super::failure_hint(&s, "target").contains("Lower the context"));
+    }
 
     /// A model the running engine does not know needs a restart: the dialog says that it starts again, and with what.
     #[test]
