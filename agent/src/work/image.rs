@@ -6,10 +6,12 @@
 //! other kind is converted at its own pixel size, and the kind is told by the bytes.
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use basalt_common::attach::IMAGE_MAX;
 use base64::Engine;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use resvg::usvg;
 use serde::Serialize;
 
 use super::fs;
@@ -61,10 +63,14 @@ fn raster(bytes: &[u8], rel: &str) -> Result<(DynamicImage, ImageFormat), String
 
 /// An SVG drawn at the size it declares (its longest side capped at MAX_SIDE) on a transparent ground.
 fn draw_svg(bytes: &[u8], rel: &str) -> Result<DynamicImage, String> {
+    static FONTS: LazyLock<usvg::FontdbResolver> =
+        LazyLock::new(|| usvg::FontdbResolver::new(basalt_common::fonts::load));
+    let mut resolvers = usvg::Resolvers { font: &*FONTS, ..Default::default() };
     // a drawing may not pull in files by path: that would reach outside the folder
-    let mut resolvers = resvg::usvg::Resolvers::default();
     resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
-    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default(), &resolvers)
+    // nor bring a picture of its own: a small one can declare many gigabytes. Emoji are pictures of the font
+    resolvers.image_href.resolve_data = Box::new(|_, _, _, _| None);
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &resolvers)
         .map_err(|e| format!("{rel} is not a readable SVG: {e}"))?;
     let size = tree.size();
     let k = (MAX_SIDE as f32 / size.width().max(size.height())).min(1.0);
@@ -309,6 +315,34 @@ mod tests {
         assert_eq!(a.mime, "image/jpeg");
         assert!(a.bytes.len() as u64 <= IMAGE_MAX);
         assert_eq!(image::load_from_memory(&a.bytes).unwrap().width(), 2000);
+    }
+
+    #[test]
+    fn the_words_of_a_drawing_are_drawn() {
+        for family in ["Georgia, serif", "sans-serif", "monospace", "No Such Font"] {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60" font-family="{family}"><text x="10" y="40" font-size="30" fill="#c00">Label</text></svg>"##
+            );
+            let img = draw_svg(svg.as_bytes(), "chart.svg").unwrap().to_rgba8();
+            let painted = img.pixels().filter(|p| p.0 == [204, 0, 0, 255]).count();
+            assert!(painted > 50, "{family}: {painted} pixels");
+        }
+    }
+
+    /// The emoji fonts of macOS and most Linux systems hold pictures and not outlines.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_emoji_in_a_drawing_is_drawn_and_a_picture_inside_it_is_not() {
+        let png = base64::engine::general_purpose::STANDARD.encode(encoded(noise(8, 8), ImageFormat::Png));
+        let drawn = |inside: &str| {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="80" height="60">{inside}</svg>"##
+            );
+            let img = draw_svg(svg.as_bytes(), "chart.svg").unwrap().to_rgba8();
+            img.pixels().filter(|p| p.0[3] > 0).count()
+        };
+        assert!(drawn(r#"<text x="10" y="45" font-size="40">🍎</text>"#) > 300);
+        assert_eq!(drawn(&format!(r#"<image width="8" height="8" xlink:href="data:image/png;base64,{png}"/>"#)), 0);
     }
 
     #[test]

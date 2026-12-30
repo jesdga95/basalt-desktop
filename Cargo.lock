@@ -831,6 +831,7 @@ name = "basalt-common"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "fontdb 0.24.0",
  "futures-util",
  "hex",
  "libc",
