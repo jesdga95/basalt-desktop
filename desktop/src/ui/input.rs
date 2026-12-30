@@ -87,6 +87,7 @@ pub struct Input {
     replace_on_paste: bool,
     /// A list of choices for the text at the caret is open.
     menu: bool,
+    edit_menu: Option<Point<Pixels>>,
     recall: Recall,
     long_paste: Option<usize>,
     /// The text's revision when a long paste went elsewhere: Undo takes that back first.
@@ -127,6 +128,7 @@ impl Input {
             mono: false,
             replace_on_paste: false,
             menu: false,
+            edit_menu: None,
             recall: Recall::Off,
             long_paste: None,
             pasted: None,
@@ -346,6 +348,70 @@ impl Input {
         self.text().floor_char_boundary(offset.min(self.text().len()))
     }
 
+    pub(super) fn message_box(field: Div, input: &Entity<Self>) -> Div {
+        let input = input.clone();
+        field.child(input.clone()).on_mouse_down(MouseButton::Right, move |event, w, cx| {
+            input.update(cx, |input, cx| {
+                input.focus.focus(w, cx);
+                if input.buffer.selection().is_empty() {
+                    input.buffer.move_to(input.hit(event.position), false);
+                    input.reveal(cx);
+                    input.moved(cx);
+                }
+                input.edit_menu = Some(event.position);
+                cx.notify();
+                cx.stop_propagation();
+            });
+        })
+    }
+
+    fn edit_options(&self, at: Point<Pixels>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = !self.buffer.selection().is_empty();
+        let options: [(&str, Box<dyn Action>, bool); 4] = [
+            ("Cut", Box::new(Cut), selected),
+            ("Copy", Box::new(Copy), selected),
+            ("Paste", Box::new(Paste), true),
+            ("Select all", Box::new(SelectAll), !self.text().is_empty()),
+        ];
+        let mut menu = super::col()
+            .w(px(158.))
+            .p(px(4.))
+            .rounded(px(6.))
+            .bg(rgb(super::shell::SIDE))
+            .border_1()
+            .border_color(rgb(super::LINE))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|input, _, _, cx| {
+                input.edit_menu = None;
+                cx.notify();
+            }));
+        for (title, action, enabled) in options {
+            let item = super::label(title, 14., super::FG)
+                .px(px(10.))
+                .py(px(6.))
+                .w_full()
+                .debug_selector(move || format!("edit-{title}"));
+            menu = if enabled {
+                menu.child(
+                    item.id(title)
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(super::shell::HOVER)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |input, _, w, cx| {
+                            input.edit_menu = None;
+                            input.focus.focus(w, cx);
+                            w.dispatch_action(action.boxed_clone(), cx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        })),
+                )
+            } else {
+                menu.child(item.opacity(0.45))
+            };
+        }
+        deferred(anchored().position(at).snap_to_window_with_margin(Edges::all(px(8.))).child(menu))
+    }
+
     fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(w, cx);
         let index = self.hit(e.position);
@@ -396,6 +462,13 @@ impl Input {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
+        if self.edit_menu.take().is_some() {
+            cx.notify();
+            if key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.read_only && matches!(key, "enter" | "backspace" | "delete" | "tab" | "escape") {
             return;
         }
@@ -484,6 +557,9 @@ impl Input {
 
 impl Render for Input {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.is_focused(window) {
+            self.edit_menu = None;
+        }
         if !self.read_only {
             self.blink(window, cx);
         }
@@ -548,6 +624,7 @@ impl Render for Input {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|input, _, _, _| input.dragging = false))
             .on_scroll(cx.listener(Self::scroll))
             .child(Field(cx.entity()))
+            .when_some(self.edit_menu, |d, at| d.child(self.edit_options(at, cx)))
     }
 }
 

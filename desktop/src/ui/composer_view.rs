@@ -144,7 +144,7 @@ impl Desktop {
                                         .min_w_0()
                                         .flex_1()
                                         .py(px(4.))
-                                        .child(self.inputs["salty"].clone()),
+                                        .map(|d| Input::message_box(d, &self.inputs["salty"])),
                                 )
                                 .child(composer_submit(cx, true, ready, c.streaming)),
                         ),
@@ -245,7 +245,7 @@ impl Desktop {
                                         0x84878e,
                                     ))
                                 })
-                                .when(!blocked, |d| d.child(self.inputs[key].clone())),
+                                .when(!blocked, |d| Input::message_box(d, &self.inputs[key])),
                         )
                         .child(row().mt(px(4.)).gap(px(8.)).child(controls).child(right)),
                 )
