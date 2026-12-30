@@ -113,9 +113,26 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
     out
 }
 
-/// What the next request carries: the conversation, and for Salty the live state after his system prompt.
-pub fn outgoing(turns: &[Value], agent: Option<&Agent>, state: Option<&str>) -> Vec<Value> {
+/// What a model that reads no images gets in the place of one: the engine refuses a request with an image for it.
+const UNSEEN: &str = "[An image was here. You cannot see it: this model does not read images.]";
+
+/// Put words in the place of the images of `sent`. The chat keeps them for a model that reads them.
+fn without_images(sent: &mut [Value]) {
+    for content in sent.iter_mut().map(|m| &mut m["content"]) {
+        let Some(parts) = content.as_array() else { continue };
+        let words: Vec<&str> =
+            parts.iter().map(|p| if p["type"] == "image_url" { UNSEEN } else { s(p, "text") }).collect();
+        *content = json!(words.join("\n\n"));
+    }
+}
+
+/// What the next request carries: the conversation, and for Salty the live state after his system prompt. `images` when
+/// the model may be sent them.
+pub fn outgoing(turns: &[Value], agent: Option<&Agent>, state: Option<&str>, images: bool) -> Vec<Value> {
     let mut sent = messages(turns, agent);
+    if !images {
+        without_images(&mut sent);
+    }
     if let (Some(st), Some(sys)) = (state, sent.first_mut()) {
         sys["content"] = json!(format!("{}\n\n{st}", s(sys, "content")));
     }
