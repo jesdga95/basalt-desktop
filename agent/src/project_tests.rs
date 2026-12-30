@@ -230,6 +230,29 @@ async fn a_deleted_chat_is_not_saved_by_the_reply_that_ends_after_it() {
 }
 
 #[tokio::test]
+async fn unreadable_history_blocks_removal_before_any_chat_is_deleted() {
+    let mut r = Rig::new().await;
+    let (ep, _) = fake_model(vec![&text_reply("one")]).await;
+    let id = r.ask(0, &ep, "ask").await;
+    r.settled().await;
+    r.restart().await;
+    let folder = r.folders().await[0]["id"].as_str().unwrap().to_owned();
+    let route = format!("/folders/{folder}");
+    let bad = crate::chats::new_id();
+    let file = r.file(&bad);
+    for bytes in ["{".to_owned(), std::fs::read_to_string(r.file(&id)).unwrap()] {
+        std::fs::write(&file, bytes).unwrap();
+        let (code, v) = r.call(Method::DELETE, &route, json!({})).await;
+        assert_eq!(code, 400);
+        assert!(v["error"].as_str().unwrap().contains(&bad));
+        assert!(r.file(&id).is_file());
+        assert_eq!(r.folders().await[0]["id"], folder);
+    }
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(r.ok(Method::DELETE, &route, json!({})).await["chats"], json!([id]));
+}
+
+#[tokio::test]
 async fn a_removal_that_fails_halfway_keeps_the_project_and_the_next_one_finishes_it() {
     let r = Rig::new().await;
     let (ep, _) = fake_model(vec![&text_reply("one"), &text_reply("two"), &text_reply("three")]).await;

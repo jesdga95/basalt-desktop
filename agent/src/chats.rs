@@ -144,6 +144,26 @@ impl ChatStore {
         cache
     }
 
+    /// Deletion needs a complete inventory. Open sessions already supply their current folder.
+    pub fn closed_folders(&self, open: &std::collections::BTreeSet<&str>) -> Result<Vec<(String, Value)>, String> {
+        let failure = |e| format!("Could not list {}: {e}", self.dir.display());
+        let mut folders = Vec::new();
+        for entry in std::fs::read_dir(&self.dir).map_err(failure)? {
+            let entry = entry.map_err(failure)?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
+            if open.contains(id) {
+                continue;
+            }
+            let chat = self.get(id)?;
+            if chat.id != id {
+                return Err(format!("Chat id does not match {}", entry.path().display()));
+            }
+            folders.push((chat.id, chat.folder));
+        }
+        Ok(folders)
+    }
+
     /// Every chat, newest first.
     pub fn list(&self) -> Vec<Summary> {
         let mut v: Vec<_> = self.read().values().map(|c| c.summary.clone()).collect();
