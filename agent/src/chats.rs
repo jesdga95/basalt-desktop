@@ -60,6 +60,13 @@ pub const NEW: &str = "new";
 /// A draft lies beside the chat's file, under the same name: what is typed, and the attached files as a JSON list.
 const TYPED: &str = "draft";
 const ATTACHED: &str = "draft-files";
+const PENDING: &str = "draft-pending";
+
+#[derive(Deserialize, Serialize)]
+struct Pending {
+    text: String,
+    files: Vec<Value>,
+}
 
 fn delete(f: &std::path::Path) -> Result<(), String> {
     match std::fs::remove_file(f) {
@@ -69,6 +76,7 @@ fn delete(f: &std::path::Path) -> Result<(), String> {
 }
 
 pub struct ChatStore {
+    draft_io: Mutex<()>,
     dir: PathBuf,
     cache: Mutex<HashMap<String, Arc<Cached>>>,
 }
@@ -94,7 +102,7 @@ pub fn title_of<'a>(turns: impl IntoIterator<Item = &'a Value>) -> String {
 impl ChatStore {
     pub fn new(dir: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        Ok(ChatStore { dir, cache: Mutex::new(HashMap::new()) })
+        Ok(ChatStore { dir, draft_io: Mutex::new(()), cache: Mutex::new(HashMap::new()) })
     }
 
     /// The chat's file, which may not exist.
@@ -220,7 +228,9 @@ impl ChatStore {
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let chat = self.path(id)?;
-        for f in [&self.draft_file(id, TYPED)?, &self.draft_file(id, ATTACHED)?, &chat] {
+        let _io = self.draft_io.lock().unwrap();
+        for f in [&self.draft_file(id, TYPED)?, &self.draft_file(id, ATTACHED)?, &self.draft_file(id, PENDING)?, &chat]
+        {
             delete(f)?;
         }
         crate::interrupted::remove(&chat);
@@ -240,6 +250,10 @@ impl ChatStore {
 
     /// What is typed (`text`) and attached (`files`) in a chat and not sent; empty when there is nothing.
     pub fn draft(&self, id: &str) -> Result<Value, String> {
+        let _io = self.draft_io.lock().unwrap();
+        if let Some(pending) = self.pending(id)? {
+            return Ok(json!(pending));
+        }
         let read = |part| match std::fs::read_to_string(self.draft_file(id, part)?) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
             r => r.map_err(|e| format!("{id}: {e}")),
@@ -254,6 +268,30 @@ impl ChatStore {
     /// Keep the text or the files of a chat's draft, each only when given: the files can take megabytes, and the text
     /// changes with every pause in the typing. Neither touches the chat itself nor its place in the list.
     pub fn keep_draft(&self, id: &str, text: Option<&str>, files: Option<&[Value]>) -> Result<(), String> {
+        let _io = self.draft_io.lock().unwrap();
+        let path = self.draft_file(id, PENDING)?;
+        if let (Some(text), Some(files)) = (text, files) {
+            // Readers use this complete pair until both individual files have been replaced.
+            write_atomic(&path, &serde_json::to_vec(&json!({"text":text,"files":files})).map_err(|e| e.to_string())?)?;
+            self.write_parts(id, Some(text), Some(files))?;
+            return delete(&path);
+        }
+        if let Some(pending) = self.pending(id)? {
+            self.write_parts(id, Some(&pending.text), Some(&pending.files))?;
+            delete(&path)?;
+        }
+        self.write_parts(id, text, files)
+    }
+
+    fn pending(&self, id: &str) -> Result<Option<Pending>, String> {
+        match std::fs::read(self.draft_file(id, PENDING)?) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{id}: {e}")),
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{id}: {e}")),
+        }
+    }
+
+    fn write_parts(&self, id: &str, text: Option<&str>, files: Option<&[Value]>) -> Result<(), String> {
         let keep = |part, content: Option<String>| -> Result<(), String> {
             let Some(content) = content else { return Ok(()) };
             let f = self.draft_file(id, part)?;
@@ -287,6 +325,26 @@ mod tests {
             turns: vec![json!({"role":"user","content":q})],
             ..Record::default()
         }
+    }
+
+    #[test]
+    fn a_partial_pair_recovers_before_the_next_text_edit() {
+        let d = tempfile::tempdir().unwrap();
+        let open = || ChatStore::new(d.path().to_path_buf()).unwrap();
+        let s = open();
+        let id = new_id();
+        let blocked = s.draft_file(&id, ATTACHED).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        let files = [json!({"name":"new"})];
+        assert!(s.keep_draft(&id, Some("pair"), Some(&files)).is_err());
+        let later = open();
+        assert_eq!(later.draft(&id).unwrap(), json!({"text":"pair","files":files}));
+        std::fs::remove_dir(blocked).unwrap();
+        later.keep_draft(&id, Some("edit"), None).unwrap();
+        assert_eq!(later.draft(&id).unwrap(), json!({"text":"edit","files":files}));
+        assert!(!later.draft_file(&id, PENDING).unwrap().exists());
+        later.remove(&id).unwrap();
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
     }
 
     #[test]
