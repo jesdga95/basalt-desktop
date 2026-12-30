@@ -2,6 +2,7 @@ use super::{pages::line, panels::file_size, shell::*, *};
 use basalt_desktop::preferences::Removal;
 use chrono::{Local, TimeZone};
 
+mod diagnostics;
 mod editor;
 mod numbers;
 pub(super) use numbers::is_number;
@@ -88,6 +89,7 @@ impl Desktop {
     pub fn settings(&self, width: f32, cx: &Cx) -> Div {
         match self.s.tab() {
             ServerTab::Api => self.share_section(cx),
+            ServerTab::Diagnostics => diagnostics::page(&self.s, cx),
             ServerTab::About => col()
                 .gap(px(30.))
                 .child(self.version_card(cx))

@@ -15,6 +15,7 @@ pub enum ServerTab {
     Storage,
     Connections,
     Api,
+    Diagnostics,
     About,
 }
 
@@ -24,7 +25,7 @@ impl ServerTab {
         match page {
             Page::Engine => &[Overview, Requests, Hardware, Versions, Config, Log],
             Page::Models => &[Catalog, Installed, Downloads, Storage],
-            Page::Settings => &[Connections, Api, About],
+            Page::Settings => &[Connections, Api, Diagnostics, About],
             _ => &[],
         }
     }
@@ -43,6 +44,7 @@ impl ServerTab {
             Storage => "Storage",
             Connections => "Connections",
             Api => "API access",
+            Diagnostics => "Diagnostics",
             About => "About",
         }
     }
@@ -50,7 +52,7 @@ impl ServerTab {
         use ServerTab::*;
         match self {
             Catalog | Installed | Downloads | Storage => Page::Models,
-            Connections | Api | About => Page::Settings,
+            Connections | Api | Diagnostics | About => Page::Settings,
             _ => Page::Engine,
         }
     }
@@ -92,6 +94,13 @@ impl State {
                 self.inventory()
             }
             ServerTab::Api if self.sharing().is_null() => self.refresh_share(),
+            ServerTab::Diagnostics => {
+                self.fetch("/m/v1/hello");
+                self.fetch("/a/v1/hello");
+                self.fetch("/m/v1/machine");
+                self.refresh_settings_storage();
+                self.inventory();
+            }
             ServerTab::Hardware => self.refresh_settings_storage(),
             _ => {}
         }
@@ -103,7 +112,14 @@ impl State {
         matches!(self.modal.as_deref(), Some("config" | "config-review"))
     }
     pub fn shows_storage(&self) -> bool {
-        matches!(self.tab(), ServerTab::Config | ServerTab::Storage | ServerTab::Hardware | ServerTab::Connections)
+        matches!(
+            self.tab(),
+            ServerTab::Config
+                | ServerTab::Storage
+                | ServerTab::Hardware
+                | ServerTab::Connections
+                | ServerTab::Diagnostics
+        )
     }
     pub fn shows_number(&self, key: &str) -> bool {
         self.tab()

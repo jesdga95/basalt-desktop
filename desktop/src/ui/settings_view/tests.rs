@@ -155,6 +155,25 @@ fn storage_opens_the_server_folder_picker(cx: &mut TestAppContext) {
     win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("server-folder")));
 }
 #[gpui::test]
+fn diagnostics_reads_versions_and_displays_the_report(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Settings);
+    // The window fixture drops startup requests. Finish the Connections storage read too.
+    win.update(|_, app| {
+        view.update(app, |ui, _| {
+            ui.s.cache.remove("reading-storage");
+        })
+    });
+    click(win, "tab-Diagnostics");
+    win.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.tab(), ServerTab::Diagnostics);
+        for route in ["/m/v1/hello", "/a/v1/hello", "/m/v1/machine", "/m/v1/storage"] {
+            assert!(s.outbox.iter().any(|v| v["args"][1] == route), "{route}");
+        }
+    });
+}
+
+#[gpui::test]
 fn about_opens_remove_basalt_and_storage_does_not_list_it(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Models);
     click(win, "tab-Storage");
