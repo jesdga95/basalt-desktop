@@ -227,6 +227,7 @@ impl State {
             return;
         }
         if op == "load" {
+            self.remember_previous(&target);
             if target["chat"] == true {
                 self.start_model_now(text(&target["target"]), "");
             } else {

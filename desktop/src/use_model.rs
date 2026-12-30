@@ -11,6 +11,12 @@ const STAY: &str = "want-stay";
 /// The engine was started without loading its first entry, as its command line says.
 pub(crate) const STARTED_EMPTY: &str = "started-empty";
 
+pub(crate) struct Recovery {
+    pub target: String,
+    previous: String,
+    started: std::time::Instant,
+}
+
 /// The alias of the model a list of models holds, whatever its case.
 fn find<'a>(models: &'a [V], alias: &str) -> Option<&'a V> {
     models.iter().find(|m| text(&m["id"]).eq_ignore_ascii_case(alias))
@@ -172,6 +178,62 @@ impl State {
         self.cache.insert("want-started".into(), json!(true));
         self.cache.remove("want-sent");
     }
+    pub(crate) fn remember_previous(&mut self, request: &V) {
+        self.recovery = None;
+        let [previous] = list(&request["loaded"]) else { return };
+        let previous = text(previous);
+        let target = text(&request["target"]);
+        if previous.is_empty()
+            || previous.eq_ignore_ascii_case(target)
+            || find(list(&self.frame["models"]), previous).is_none_or(|m| m["asleep"] == true)
+        {
+            return;
+        }
+        self.recovery =
+            Some(Recovery { previous: previous.into(), target: target.into(), started: std::time::Instant::now() });
+    }
+
+    /// Only a confirmed switch that left the same engine empty can restore a model. Consume the attempt first.
+    fn recover_failed_switch(&mut self) {
+        let Some(r) = self.recovery.take() else { return };
+        if self.server["state"] != "running"
+            || self.stream_failed
+            || self.switching()
+            || self.answering()
+            || r.started.elapsed().as_secs() > 300
+            || text(self.data(CHOSEN)) != r.target
+        {
+            return;
+        }
+        let models = list(&self.frame["models"]);
+        let Some(target) = find(models, &r.target) else { return };
+        let Some(old) = find(models, &r.previous) else { return };
+        if models.iter().any(|m| {
+            m["id"] != r.previous && m["id"] != r.target && matches!(text(&m["status"]["value"]), "loaded" | "loading")
+        }) {
+            return;
+        }
+        if target["status"]["value"] == "loaded" {
+            return;
+        }
+        if self.data("engine-busy") == true
+            || target["status"]["value"] != "failed"
+            || old["status"]["value"] == "loaded"
+        {
+            self.recovery = Some(r);
+            return;
+        }
+        if old["status"]["value"] != "unloaded"
+            || !models.iter().all(|m| matches!(text(&m["status"]["value"]), "failed" | "unloaded"))
+        {
+            return;
+        }
+        self.cache.remove(WANT);
+        self.cache.remove(LOADING);
+        self.error = format!("{} Trying to restore {}.", crate::server::load_failed(&r.target), r.previous);
+        self.load_now(&r.previous);
+    }
+
     /// Whether to start the engine without a model: the wanted one is not the first entry, the one the engine loads by
     /// itself, so loading that first would only fill the cards to empty them again.
     pub(crate) fn starts_empty(&self) -> bool {
@@ -188,6 +250,7 @@ impl State {
     }
     /// Move the chosen model along, one step per engine report: start the engine, load the model, then open a chat.
     pub fn drive_model(&mut self) {
+        self.recover_failed_switch();
         let loading = self.loading_model().to_owned();
         if !loading.is_empty()
             && find(list(&self.frame["models"]), &loading)
@@ -270,6 +333,42 @@ mod tests {
     }
     fn posts(s: &State) -> Vec<V> {
         s.outbox.iter().map(|q| q["args"].clone()).collect()
+    }
+
+    #[test]
+    fn failed_switch_restores_only_once_and_never_over_another_load() {
+        for blocked in ["", "busy", "other", "disconnected", "timeout", "transport"] {
+            let mut s = state(json!([
+                {"id":"qwen4","status":{"value":"loaded"}},
+                {"id":"qwen3","status":{"value":"unloaded"}}]));
+            s.load_model("qwen3");
+            s.confirm_engine();
+            let id = s.outbox.remove(0)["id"].clone();
+            s.frame["models"][0]["status"]["value"] = json!("unloaded");
+            s.frame["models"][1]["status"]["value"] = json!("failed");
+            match blocked {
+                "busy" => s.frame["slots"] = json!([{"is_processing":true}]),
+                "other" => {
+                    s.frame["models"].as_array_mut().unwrap().push(json!({"id":"other","status":{"value":"loading"}}))
+                }
+                "disconnected" => s.stream_failed = true,
+                "timeout" => s.recovery.as_mut().unwrap().started -= std::time::Duration::from_secs(301),
+                _ => {}
+            }
+            s.drive_model();
+            assert!(s.outbox.is_empty());
+            let error = if blocked == "transport" { "connection lost" } else { "qwen3 did not load: memory" };
+            s.receive(json!({"id":id,"reply":{"ok":false,"error":error}}));
+            s.drive_model();
+            let loads: Vec<_> = posts(&s).into_iter().filter(|a| a[1] == "/v1/load").collect();
+            if blocked.is_empty() {
+                assert_eq!(loads, [json!(["POST","/v1/load",{"model":"qwen4"}])]);
+                assert_eq!(s.chosen_model(), Some("qwen4"));
+            } else {
+                assert!(loads.is_empty(), "{blocked}");
+            }
+            assert!(s.recovery.is_none());
+        }
     }
 
     #[test]

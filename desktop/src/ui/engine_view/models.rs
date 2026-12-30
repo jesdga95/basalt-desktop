@@ -91,7 +91,9 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
             let wait = if s.answering() { " Wait for the reply to finish." } else { "" };
             (
                 format!("Load {name}?"),
-                format!("{warning}This may unload {current}. If the load fails, you may need to load it again.{wait}"),
+                format!(
+                    "{warning}This may unload {current}. If the switch leaves the engine empty, Basalt tries to restore a single active model.{wait}"
+                ),
                 if risky { "Load anyway" } else { "Load" },
             )
         }

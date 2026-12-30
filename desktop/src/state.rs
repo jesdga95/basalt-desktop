@@ -144,6 +144,7 @@ pub struct State {
     pub(crate) returned: HashMap<String, Vec<V>>,
     /// The commands in the background of every chat.
     pub(crate) jobs: crate::jobs::Jobs,
+    pub(crate) recovery: Option<crate::use_model::Recovery>,
     pub(crate) drafts: HashMap<String, crate::drafts::Kept>,
     pub(crate) draft_typed: u64,
     /// The chat being read from the Agent.
@@ -322,6 +323,7 @@ impl State {
                 let changed = self.server["state"] != v["state"] || self.server["pid"] != v["pid"];
                 self.server = v.clone();
                 if v["state"] != "running" || changed {
+                    self.recovery = None;
                     if self.modal.as_deref() == Some("engine-model-menu") {
                         self.modal = None;
                     }
@@ -486,6 +488,7 @@ impl State {
         self.engine = V::Null;
         self.config = V::Null;
         self.models = V::Null;
+        self.recovery = None;
         self.cache.clear();
         self.server_tab = ServerTab::default();
         self.fields.remove("settings-draft");
