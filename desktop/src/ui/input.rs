@@ -367,35 +367,28 @@ impl Input {
 
     fn edit_options(&self, at: Point<Pixels>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = !self.buffer.selection().is_empty();
-        let options: [(&str, Box<dyn Action>, bool); 4] = [
-            ("Cut", Box::new(Cut), selected),
-            ("Copy", Box::new(Copy), selected),
-            ("Paste", Box::new(Paste), true),
-            ("Select all", Box::new(SelectAll), !self.text().is_empty()),
+        let options: [(&str, &str, Box<dyn Action>, bool); 4] = [
+            ("cut", "Cut", Box::new(Cut), selected),
+            ("copy", "Copy", Box::new(Copy), selected),
+            ("paste", "Paste", Box::new(Paste), true),
+            ("stack", "Select all", Box::new(SelectAll), !self.text().is_empty()),
         ];
-        let mut menu = super::col()
-            .w(px(158.))
-            .p(px(4.))
-            .rounded(px(6.))
-            .bg(rgb(super::shell::SIDE))
-            .border_1()
-            .border_color(rgb(super::LINE))
-            .occlude()
-            .on_mouse_down_out(cx.listener(|input, _, _, cx| {
+        let mut menu = super::overlays::popover_face().w(px(180.)).gap(px(1.)).on_mouse_down_out(cx.listener(
+            |input, _, _, cx| {
                 input.edit_menu = None;
                 cx.notify();
-            }));
-        for (title, action, enabled) in options {
-            let item = super::label(title, 14., super::FG)
-                .px(px(10.))
-                .py(px(6.))
+            },
+        ));
+        for (symbol, title, action, enabled) in options {
+            let face = if enabled { super::sidebar::menu_row(symbol) } else { super::sidebar::menu_line(symbol) };
+            let item = face
                 .w_full()
-                .debug_selector(move || format!("edit-{title}"));
+                .debug_selector(move || format!("edit-{title}"))
+                .child(super::label(title, 14., super::FG).flex_1());
             menu = if enabled {
                 menu.child(
                     item.id(title)
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(super::shell::HOVER)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |input, _, w, cx| {
                             input.edit_menu = None;
