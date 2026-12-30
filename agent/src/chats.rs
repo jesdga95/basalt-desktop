@@ -2,7 +2,7 @@
 //! has always written: id, title, folder, updated (ms), named, and the turns.
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,7 @@ struct Cached {
     mtime: u128,
     summary: Summary,
     text: String,
+    lowercase: OnceLock<String>,
 }
 
 /// The draft of a chat that has not begun.
@@ -69,7 +70,7 @@ fn delete(f: &std::path::Path) -> Result<(), String> {
 
 pub struct ChatStore {
     dir: PathBuf,
-    cache: Mutex<HashMap<String, Cached>>,
+    cache: Mutex<HashMap<String, Arc<Cached>>>,
 }
 
 /// `c_` and a UUID-shaped id, as the files are named.
@@ -105,7 +106,7 @@ impl ChatStore {
     }
 
     /// The chats on the disk; a file is parsed again only when its time changed.
-    fn read(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cached>> {
+    fn read(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Cached>>> {
         let mut cache = self.cache.lock().unwrap();
         let mut seen = HashSet::new();
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
@@ -138,7 +139,7 @@ impl ChatStore {
             let waiting = crate::turns::waiting(&rec.turns, false);
             let Record { id, title, folder, updated, named, .. } = rec;
             let summary = Summary { id, title, folder, updated, named, waiting };
-            cache.insert(name, Cached { mtime, summary, text: text.join("\n") });
+            cache.insert(name, Arc::new(Cached { mtime, summary, text: text.join("\n"), lowercase: OnceLock::new() }));
         }
         cache.retain(|k, _| seen.contains(k));
         cache
@@ -176,11 +177,12 @@ impl ChatStore {
     pub fn search(&self, q: &str, limit: usize) -> Vec<Hit> {
         let words: Vec<String> = q.to_lowercase().split_whitespace().map(String::from).collect();
         let mut out = Vec::new();
-        let read = self.read();
-        let mut chats: Vec<_> = read.values().collect();
+        // Hold the lock only while taking a snapshot. Fold each record on its first nonempty search.
+        let mut chats: Vec<_> = self.read().values().cloned().collect();
         chats.sort_by_key(|c| std::cmp::Reverse(c.summary.updated));
-        for Cached { summary, text, .. } in chats {
-            let low = text.to_lowercase();
+        for chat in chats {
+            let Cached { summary, text, lowercase, .. } = chat.as_ref();
+            let low = if words.is_empty() { text } else { lowercase.get_or_init(|| text.to_lowercase()) };
             if !words.iter().all(|w| low.contains(w.as_str())) {
                 continue;
             }
@@ -316,6 +318,21 @@ mod tests {
         later.remove(&a).unwrap();
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "only the second chat's file");
         assert!(later.keep_draft("../x", Some("y"), None).is_err());
+    }
+
+    #[test]
+    fn search_folds_only_on_demand_and_drops_deleted_hits() {
+        let d = tempfile::tempdir().unwrap();
+        let s = ChatStore::new(d.path().to_path_buf()).unwrap();
+        let id = new_id();
+        s.put(rec(&id, "Title", "Grüße")).unwrap();
+        assert_eq!(s.search("", 30).len(), 1);
+        let snapshot = s.read().values().next().unwrap().clone();
+        assert!(snapshot.lowercase.get().is_none());
+        assert_eq!(s.search("GRÜßE", 30).len(), 1);
+        assert!(snapshot.lowercase.get().is_some());
+        s.remove(&id).unwrap();
+        assert!(s.search("grüße", 30).is_empty());
     }
 
     #[test]
