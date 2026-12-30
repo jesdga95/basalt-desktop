@@ -130,7 +130,16 @@ fn failure_hint(s: &State, id: &str) -> String {
         .find(|m| m["id"] == id)
         .map(|m| text(&m["status"]["error"]))
         .unwrap_or_default();
-    if reason.contains("--max-context") || reason.contains("out of memory") || reason.contains("MiB short") {
+    // the weights alone are too much: a shorter context does not help
+    if reason.contains("out of device memory") && reason.contains("MiB of weights") {
+        return if list(&s.hardware["gpus"]).len() > 1 {
+            "Not enough memory for the model on the cards it uses. Choose more cards in Model settings, then load again."
+        } else {
+            "Not enough memory for the model on this card. Close other apps that use the card, or choose a smaller model."
+        }
+        .into();
+    }
+    if ["--max-context", "out of memory", "out of device memory", "MiB short"].iter().any(|v| reason.contains(v)) {
         "Not enough memory. Lower the context or change KV precision in Model settings, then load again.".into()
     } else if reason.is_empty() {
         "Open the Engine log to see why this model did not load.".into()
@@ -419,6 +428,26 @@ mod tests {
         assert!(title.contains("Large") && effect.contains("current") && effect.contains("doesn’t fit"));
         assert_eq!(button, "Load anyway");
         assert!(super::failure_hint(&s, "target").contains("Lower the context"));
+    }
+
+    #[test]
+    fn a_model_too_large_for_its_card_is_told_from_a_context_that_is_too_long() {
+        let mut s = State::default();
+        let mut hint = |cards: usize, error: &str| {
+            s.hardware = json!({"gpus": vec![json!({}); cards]});
+            s.frame = json!({"models":[{"id":"m","status":{"value":"failed","error":error}}]});
+            super::failure_hint(&s, "m")
+        };
+        for error in [
+            "qwen35: out of device memory for 16384 MiB of weights on CUDA0",
+            "gemma4: out of device memory for 17000 MiB of weights, 15800 MiB are free",
+        ] {
+            assert!(hint(2, error).contains("Choose more cards"));
+            assert!(hint(1, error).contains("choose a smaller model"));
+        }
+        let session = "qwen35: out of device memory for a session of 131072 positions";
+        assert!(hint(2, session).contains("Lower the context"));
+        assert_eq!(hint(2, "the pack is damaged"), "the pack is damaged");
     }
 
     /// A model the running engine does not know needs a restart: the dialog says that it starts again, and with what.
