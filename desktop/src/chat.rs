@@ -308,7 +308,7 @@ impl State {
                 if id != self.chat.id {
                     self.note_due(id, &c["due"]);
                 }
-                self.set_jobs(id, &c["jobs"]);
+                self.set_jobs_listed(id, &c["jobs"]);
             }
         }
     }
