@@ -5,6 +5,8 @@ use serde_json::Value as V;
 
 const LEAD: &str = "lead-model";
 const PAST: &str = "past-failures";
+/// The model whose failure brought the one before it back.
+const UNDONE: &str = "undone-switch";
 
 /// What a model that is on its way waits for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -85,9 +87,24 @@ impl State {
         matches!(self.page, Page::Models | Page::Engine)
     }
     /// The engine keeps a model's failure until that model is tried again. Once another model has been loaded since,
-    /// the failure is old news and no longer what the app says of the model.
+    /// the failure is old news and no longer what the app says of the model. A model that is only back because this one
+    /// failed does not make it old.
     pub fn old_failure(&self, alias: &str) -> bool {
+        if self.undone(alias) {
+            return false;
+        }
         list(self.data(PAST)).iter().any(|a| text(a).eq_ignore_ascii_case(alias)) || self.another_comes()
+    }
+    fn undone(&self, alias: &str) -> bool {
+        !alias.is_empty() && text(self.data(UNDONE)).eq_ignore_ascii_case(alias)
+    }
+    /// The model before `alias` is loaded again, because `alias` failed: its row goes on saying why.
+    pub(crate) fn keep_failure(&mut self, alias: &str) {
+        self.cache.insert(UNDONE.into(), serde_json::json!(alias));
+    }
+    /// The person loads a model: what failed before is settled.
+    pub(crate) fn settle_failure(&mut self) {
+        self.cache.remove(UNDONE);
     }
     fn another_comes(&self) -> bool {
         list(&self.frame["models"]).iter().any(|m| matches!(text(&m["status"]["value"]), "loaded" | "loading"))
@@ -97,8 +114,11 @@ impl State {
         if !self.another_comes() {
             return;
         }
-        let failed: Vec<&V> =
-            list(&self.frame["models"]).iter().filter(|m| m["status"]["value"] == "failed").map(|m| &m["id"]).collect();
+        let failed: Vec<&V> = list(&self.frame["models"])
+            .iter()
+            .filter(|m| m["status"]["value"] == "failed" && !self.undone(text(&m["id"])))
+            .map(|m| &m["id"])
+            .collect();
         let failed = serde_json::json!(failed);
         self.cache.insert(PAST.into(), failed);
     }

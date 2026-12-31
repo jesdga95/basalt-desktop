@@ -83,6 +83,7 @@ impl State {
         true
     }
     pub(crate) fn load_now(&mut self, alias: &str) {
+        self.settle_failure();
         self.choose_model(alias);
         if self.model_action_available("load", alias) {
             self.cache.insert(LOADING.into(), json!(alias));
@@ -149,6 +150,7 @@ impl State {
         self.start_model_now(alias, name);
     }
     pub(crate) fn start_model_now(&mut self, alias: &str, name: &str) {
+        self.settle_failure();
         self.choose_model(alias);
         self.cache.insert(WANT.into(), json!(alias));
         self.cache.remove("want-sent");
@@ -245,6 +247,7 @@ impl State {
         let (target, previous) = (self.display_name(&r.target, ""), self.display_name(&r.previous, ""));
         self.error = format!("{} Trying to restore {previous}.", crate::server::load_failed(&target));
         self.load_now(&r.previous);
+        self.keep_failure(&r.target);
     }
 
     /// Whether to start the engine without a model: the wanted one is not the first entry, the one the engine loads by
@@ -449,6 +452,30 @@ mod tests {
             {"id":"qwen3","status":{"value":"failed"}}]});
         s.drive_model();
         assert_eq!(s.error, "Qwen3.8 27B did not load. The Log on the Engine page says why. Trying to restore Qwen4.");
+    }
+    #[test]
+    fn a_failure_that_brought_the_model_before_it_back_stays_on_its_row() {
+        use crate::model_rows::Standing;
+        let models = |qwen4: &str, qwen3: &str| {
+            json!({"models":[{"id":"qwen4","status":{"value":qwen4}},
+                {"id":"qwen3","status":{"value":qwen3,"error":"out of device memory"}}]})
+        };
+        let standing = |s: &State| s.model_rows().into_iter().find(|r| r.alias == "qwen3").unwrap().standing;
+        let failed = Standing::Failed("out of device memory".into());
+        let mut s = state(models("loaded", "unloaded")["models"].clone());
+        s.load_model("qwen3");
+        s.confirm_engine();
+        s.cache.remove("engine-busy");
+        for qwen4 in ["unloaded", "loading", "loaded"] {
+            s.frame = models(qwen4, "failed");
+            s.drive_model();
+            s.cache.remove("engine-busy");
+            assert_eq!(standing(&s), failed, "qwen4 {qwen4}");
+        }
+        // the next load the person asks for settles it
+        s.start_model_now("qwen4", "");
+        s.drive_model();
+        assert_eq!(standing(&s), Standing::Unloaded);
     }
     #[test]
     fn a_restart_that_is_not_confirmed_leaves_no_model_wanted() {
