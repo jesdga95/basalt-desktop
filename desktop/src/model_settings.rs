@@ -490,6 +490,16 @@ impl State {
     }
     /// Save, and start a running engine again with this model.
     pub fn save_model(&mut self) {
+        let e = &self.editor;
+        let measured = e.running && !e.saving && e.pending_since.is_none();
+        if self.modal.as_deref() == Some("model-settings") && measured && crate::fit::rejected(&e.plan) {
+            // the settings stay open under the question
+            self.stop_plans();
+            let request = json!({"op":"settings","target":null,"model":self.model(),"state":self.server["state"]});
+            self.cache.insert("engine-confirm".into(), request);
+            self.modal = Some("engine-confirm".into());
+            return;
+        }
         self.save_model_then(Then::StartEdited)
     }
     pub fn save_model_then(&mut self, then: Then) {
@@ -588,6 +598,31 @@ mod tests {
         s.editor.plan["memory"]["verdict"] = json!("no");
         s.editor.draft["gpu"] = json!("0,2");
         assert_eq!(s.settings_fit_on(), None, "they are chosen already");
+    }
+    #[test]
+    fn settings_that_do_not_fit_are_asked_about_before_the_restart_and_cancel_goes_back_to_them() {
+        let mut s = editor();
+        s.server = json!({"state":"running"});
+        s.editor.running = true;
+        s.choose_setting("max-context", "4096");
+        reply(&mut s, json!({"memory":{"verdict":"no","context":4096}}));
+        s.save_model();
+        assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
+        assert!(!s.editor.saving);
+        s.cancel_engine();
+        assert_eq!(s.modal.as_deref(), Some("model-settings"));
+        assert_eq!(s.editor.draft["max-context"], 4096, "the changes are still there");
+        s.save_model();
+        s.confirm_engine();
+        assert!(s.editor.saving, "saved once it is answered");
+        assert_eq!(s.outbox.last().unwrap()["args"], json!(["GET", "/m/v1/config"]));
+        // what fits is saved without a question
+        let mut s = editor();
+        s.server = json!({"state":"running"});
+        s.editor.running = true;
+        reply(&mut s, json!({"memory":{"verdict":"fits","context":8192}}));
+        s.save_model();
+        assert!(s.editor.saving);
     }
     #[test]
     fn concurrent_requests_are_numbers_in_the_plan_and_the_saved_entry() {

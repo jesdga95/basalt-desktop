@@ -58,6 +58,24 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
             "The engine stays running. This model will need to load again before it can respond.".into(),
             "Unload",
         ),
+        // from Model settings, which are open under it
+        "settings" => {
+            let name = s.display_name(text(&s.editor.original["alias"]), text(&s.editor.original["model"]));
+            let warning = match s.settings_fit_on() {
+                Some(cards) => format!("{name} is set to 1 GPU, where it doesn’t fit. It fits on {cards}."),
+                None => format!("{name} doesn’t fit with these settings."),
+            };
+            let running = text(&request["model"]);
+            let effect = if running.is_empty() {
+                String::new()
+            } else if s.edits_loaded_model() {
+                " It is loaded now, and this ends it and interrupts active requests.".into()
+            } else {
+                let back = comes_back(s, &name);
+                format!(" This unloads {} and interrupts active requests.{back}", s.display_name(running, ""))
+            };
+            (format!("Restart with {name}?"), format!("{warning}{effect}"), "Restart anyway")
+        }
         "restart" => {
             let (running, name) = (text(&request["model"]), text(&request["name"]));
             let effect = if running.is_empty() {
@@ -421,6 +439,36 @@ mod tests {
         assert_eq!(asked("", asleep, false), "This unloads qwen4.");
         assert!(asked(several, one, false).starts_with("This may unload qwen4. "));
         assert_eq!(asked(several, two, false), "This may unload qwen4 and gemma.");
+    }
+
+    #[test]
+    fn a_restart_with_settings_that_do_not_fit_says_why_and_what_comes_back() {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        s.hardware = json!({"gpus":[{"index":0},{"index":1}]});
+        s.frame =
+            json!({"models":[{"id":"qwen4","status":{"value":"loaded"}},{"id":"big","status":{"value":"unloaded"}}]});
+        s.editor.id = "big".into();
+        s.editor.original = json!({"alias":"big"});
+        s.editor.draft = json!({"gpu":"0"});
+        s.editor.plan = json!({"memory":{"verdict":"no","cards":[{}]}});
+        s.cache.insert("engine-confirm".into(), json!({"op":"settings","target":null,"model":"qwen4"}));
+        let (title, effect, verb) = question(&s);
+        assert_eq!((title.as_str(), verb), ("Restart with big?", "Restart anyway"));
+        assert_eq!(
+            effect,
+            "big doesn’t fit with these settings. This unloads qwen4 and interrupts active requests. If big does not load, qwen4 comes back."
+        );
+        s.plans.answers.insert(
+            "big".into(),
+            json!({"memory":{"verdict":"no","cards":[{}]},
+            "across":{"memory":{"verdict":"fits","cards":[{},{}]}}}),
+        );
+        assert!(
+            question(&s).1.starts_with("big is set to 1 GPU, where it doesn’t fit. It fits on 2. This unloads qwen4")
+        );
+        s.editor.original = json!({"alias":"qwen4"});
+        assert!(!question(&s).1.contains("comes back"), "the model whose settings changed cannot take its own place");
     }
 
     #[test]

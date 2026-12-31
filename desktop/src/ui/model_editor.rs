@@ -1,8 +1,5 @@
 use super::{fields_view::*, shell::*, *};
-use basalt_desktop::{
-    fit::{context, rejected},
-    model_settings::Then,
-};
+use basalt_desktop::{fit::context, model_settings::Then};
 
 fn caption(name: &'static str) -> Div {
     word(name, 12.5, SOFT).mb(px(8.)).flex_none()
@@ -272,8 +269,6 @@ impl Desktop {
         let invalid = !e.valid;
         let save = if !e.running {
             "Save".into()
-        } else if !e.saving && rejected(&e.plan) {
-            "Restart anyway".into()
         } else if s.edits_loaded_model() {
             "Save and restart".into()
         } else {

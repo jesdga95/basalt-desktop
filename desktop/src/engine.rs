@@ -226,8 +226,13 @@ impl State {
     /// The engine confirmation was closed without its answer: nothing it asked about happens.
     pub fn cancel_engine(&mut self) {
         self.modal = None;
-        if self.cache.remove("engine-confirm").is_some_and(|asked| asked["op"] == "restart") {
-            self.forget_wanted();
+        match self.cache.remove("engine-confirm").as_ref().map(|asked| text(&asked["op"])) {
+            Some("restart") => self.forget_wanted(),
+            Some("settings") => {
+                self.stop_plans();
+                self.modal = Some("model-settings".into());
+            }
+            _ => {}
         }
     }
     pub fn confirm_engine(&mut self) {
@@ -251,7 +256,7 @@ impl State {
                     && target["loaded"] == json!(self.loaded_aliases())
             }
             Some(id) => self.model_action_available(op, id),
-            None => matches!(op, "stop" | "restart") || target["model"] == self.model(),
+            None => matches!(op, "stop" | "restart" | "settings") || target["model"] == self.model(),
         };
         if self.switching() || target["state"] != self.server["state"] || !valid {
             self.notice = "The engine changed. Check its current state before continuing.".into();
@@ -260,6 +265,9 @@ impl State {
         if op == "load" {
             self.remember_previous(&target);
             self.start_model_now(text(&target["target"]), "");
+        } else if op == "settings" {
+            self.modal = Some("model-settings".into());
+            self.save_model_then(crate::model_settings::Then::StartEdited);
         } else if op == "restart" {
             self.restart_for_model();
         } else {
