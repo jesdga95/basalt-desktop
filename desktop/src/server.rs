@@ -250,12 +250,14 @@ impl State {
     /// Stop the engine and start it again with the model `with`, or with the one that is loaded now when it is empty.
     pub(crate) fn restart_engine(&mut self, with: &str) {
         let back = if with.is_empty() { self.model() } else { with }.to_owned();
+        let before = self.sole_model();
         self.cache.insert("engine-busy".into(), json!(true));
         self.request("manager:request", json!(["POST", "/m/v1/server/stop"]), move |s, r| {
             s.cache.remove("engine-busy");
             match r {
                 Ok(_) => {
                     s.keep_model(&back);
+                    s.remember_before(before);
                     s.server_op("start")
                 }
                 Err(e) => {

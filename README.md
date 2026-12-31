@@ -21,7 +21,7 @@ computer or on a GPU box elsewhere.
   one. A switch checks the config first, and rolls back by itself if the new version does not report healthy. The
   previous version stays one click away.
 - **Switching models** from Engine or Models asks for confirmation when another model is loaded.
-  If the switch fails and leaves the engine empty, Desktop tries once to reload the previous model when there was
+  If the switch, or a restart for another model, fails and leaves the engine empty, Desktop tries once to reload the previous model when there was
   one awake model and no active work. Check the fit warning before switching. Hover over **Failed** on Engine for the reason or next step.
 - **Storage and caches** (Settings) shows the conversation cache and its limits, model files with their sizes, the
   drives, and live GPU, RAM and CPU figures.

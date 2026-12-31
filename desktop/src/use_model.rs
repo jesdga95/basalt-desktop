@@ -6,6 +6,8 @@ use serde_json::{Value as V, json};
 const WANT: &str = "want-model";
 const CHOSEN: &str = "chosen-model";
 const LOADING: &str = "loading-model";
+/// The model that was loaded before a restart for another one, to load again when that one fails.
+const BEFORE: &str = "model-before";
 /// The engine was started without loading its first entry, as its command line says.
 pub(crate) const STARTED_EMPTY: &str = "started-empty";
 
@@ -153,8 +155,9 @@ impl State {
         self.settle_failure();
         self.choose_model(alias);
         self.cache.insert(WANT.into(), json!(alias));
-        self.cache.remove("want-sent");
-        self.cache.remove("want-started");
+        for key in [BEFORE, "want-sent", "want-started"] {
+            self.cache.remove(key);
+        }
         if self.server["state"] == "running"
             && let Some(models) = self.frame["models"].as_array()
             && !models.is_empty()
@@ -172,25 +175,39 @@ impl State {
     }
     /// The restart for the chosen model was not confirmed: it is no longer on its way.
     pub(crate) fn forget_wanted(&mut self) {
-        for key in [WANT, "want-sent", "want-started"] {
+        for key in [WANT, BEFORE, "want-sent", "want-started"] {
             self.cache.remove(key);
         }
     }
     /// What the engine confirmation does for a restart: stop it, and start again with the chosen model.
     pub(crate) fn restart_for_model(&mut self) {
         self.cache.insert("want-started".into(), json!(false));
+        let before = self.sole_model();
+        self.remember_before(before);
         self.server_op_for("stop", None);
     }
     /// The engine is about to start again: load `alias` once it runs.
     pub(crate) fn keep_model(&mut self, alias: &str) {
         // what the engine reported before it stopped says nothing about the next start
         self.frame = V::Null;
+        self.cache.remove(BEFORE);
         if !self.in_config(alias) {
             return;
         }
         self.cache.insert(WANT.into(), json!(alias));
         self.cache.insert("want-started".into(), json!(true));
         self.cache.remove("want-sent");
+    }
+    /// The one model that is loaded and awake: what a failed switch or restart can go back to.
+    pub(crate) fn sole_model(&self) -> Option<String> {
+        let [one] = self.loaded_aliases()[..] else { return None };
+        find(list(&self.frame["models"]), one).filter(|m| m["asleep"] != true).map(|_| one.to_owned())
+    }
+    pub(crate) fn remember_before(&mut self, before: Option<String>) {
+        match before {
+            Some(alias) => self.cache.insert(BEFORE.into(), json!(alias)),
+            None => self.cache.remove(BEFORE),
+        };
     }
     pub(crate) fn remember_previous(&mut self, request: &V) {
         self.recovery = None;
@@ -207,7 +224,7 @@ impl State {
             Some(Recovery { previous: previous.into(), target: target.into(), started: std::time::Instant::now() });
     }
 
-    /// Only a confirmed switch that left the same engine empty can restore a model. Consume the attempt first.
+    /// Only a confirmed switch or restart that left the same engine empty can restore a model. Consume the attempt first.
     fn recover_failed_switch(&mut self) {
         let Some(r) = self.recovery.take() else { return };
         if self.server["state"] != "running"
@@ -312,6 +329,10 @@ impl State {
                     "unloaded" | "failed" if self.data("want-sent") != true && !ours => {
                         self.cache.insert("want-sent".into(), json!(true));
                         self.cache.insert(LOADING.into(), json!(id));
+                        // a restart ended the model before this one: a load that fails brings it back, as a switch does
+                        if let Some(before) = self.cache.remove(BEFORE) {
+                            self.remember_previous(&json!({"loaded":[before], "target":id}));
+                        }
                         self.ask_engine_for("load", Some(&id));
                     }
                     "failed" => {
@@ -452,6 +473,45 @@ mod tests {
             {"id":"qwen3","status":{"value":"failed"}}]});
         s.drive_model();
         assert_eq!(s.error, "Qwen3.8 27B did not load. The Log on the Engine page says why. Trying to restore Qwen4.");
+    }
+    #[test]
+    fn a_restart_whose_model_fails_brings_the_model_before_it_back() {
+        // from Model settings, and for a model the running engine did not know
+        for settings in [true, false] {
+            for (before, back) in [("loaded", true), ("asleep", false), ("unloaded", false)] {
+                let mut s = state(json!([{"id":"qwen4","asleep":before == "asleep",
+                    "status":{"value":if before == "unloaded" { before } else { "loaded" }}}]));
+                if settings {
+                    s.choose_model("qwen3");
+                    s.restart_engine("qwen3");
+                } else {
+                    s.use_pack(&json!({"path":"/m/Qwen3.basalt"}));
+                    s.confirm_engine();
+                }
+                let answer = |s: &mut State, reply: V| {
+                    let id = s.outbox.iter().rfind(|q| q["args"][0] == "POST").unwrap()["id"].clone();
+                    s.receive(json!({"id":id,"reply":reply}));
+                };
+                answer(&mut s, json!({"ok":true,"value":{"state":"stopped"}}));
+                s.server = json!({"state":"stopped"});
+                s.drive_model();
+                answer(&mut s, json!({"ok":true,"value":{"state":"starting","command":["basalt","serve","--lazy"]}}));
+                s.server = json!({"state":"running"});
+                let models = |qwen3: &str| {
+                    json!({"models":[{"id":"qwen4","status":{"value":"unloaded"}},
+                        {"id":"qwen3","status":{"value":qwen3}}]})
+                };
+                s.frame = models("unloaded");
+                s.drive_model();
+                s.frame = models("failed");
+                answer(&mut s, json!({"ok":false,"error":"qwen3 did not load: memory"}));
+                let loads: Vec<_> =
+                    posts(&s).into_iter().filter(|a| a[1] == "/v1/load").map(|a| a[2].clone()).collect();
+                let mut expected = vec![json!({"model":"qwen3"})];
+                expected.extend(back.then(|| json!({"model":"qwen4"})));
+                assert_eq!(loads, expected, "settings {settings}, qwen4 was {before}");
+            }
+        }
     }
     #[test]
     fn a_failure_that_brought_the_model_before_it_back_stays_on_its_row() {
