@@ -4,6 +4,7 @@ use crate::state::*;
 use serde_json::Value as V;
 
 const LEAD: &str = "lead-model";
+const MENU_LEAD: &str = "menu-lead-model";
 const PAST: &str = "past-failures";
 /// The model whose failure brought the one before it back.
 const UNDONE: &str = "undone-switch";
@@ -81,6 +82,15 @@ impl State {
     /// Whether the model `alias` was the loaded one when the page was opened.
     pub fn leads(&self, alias: &str) -> bool {
         !alias.is_empty() && text(self.data(LEAD)).eq_ignore_ascii_case(alias)
+    }
+    /// The Engine page's menu of models, with the loaded one first as it is now: the page may have been open for longer.
+    pub fn open_model_menu(&mut self) {
+        let lead = self.model().to_owned();
+        self.cache.insert(MENU_LEAD.into(), serde_json::json!(lead));
+        self.modal = Some("engine-model-menu".into());
+    }
+    pub fn leads_menu(&self, alias: &str) -> bool {
+        !alias.is_empty() && text(self.data(MENU_LEAD)).eq_ignore_ascii_case(alias)
     }
     /// The pages that list the models and what can be done to them.
     pub(crate) fn lists_models(&self) -> bool {

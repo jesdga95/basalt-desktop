@@ -463,6 +463,40 @@ fn engine_model_menu_targets_the_selected_model(cx: &mut TestAppContext) {
     });
 }
 
+/// Many models, and the one that failed is the first of the config: the loaded one is still what the menu opens on.
+#[gpui::test]
+fn the_engine_model_menu_opens_with_the_loaded_model_first_and_keeps_its_rows(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.simulate_resize(size(px(1000.), px(680.)));
+    let report = |win: &mut gpui::VisualTestContext, states: [&str; 3]| {
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.server = json!({"state":"running"});
+                let models = ["first", "second", "third"].iter().zip(states);
+                let models: Vec<_> = models.map(|(id, state)| json!({"id":id,"status":{"value":state}})).collect();
+                ui.s.frame = json!({"models":models});
+                ui.sync(w, cx)
+            })
+        });
+        win.run_until_parked();
+    };
+    let copied = |win: &mut gpui::VisualTestContext, row: &'static str| {
+        let at = win.debug_bounds(row).expect("a row of the menu").center();
+        win.simulate_click(at, Default::default());
+        win.run_until_parked();
+        win.update(|_, app| app.read_from_clipboard().unwrap().text().unwrap())
+    };
+    report(win, ["failed", "unloaded", "loaded"]);
+    let toggle = win.debug_bounds("engine-model-toggle").expect("missing engine-model-toggle").center();
+    win.simulate_click(toggle, Default::default());
+    win.run_until_parked();
+    assert_eq!(copied(win, "engine-copy-0"), "third");
+    assert_eq!(copied(win, "engine-copy-1"), "first", "then the engine's own order");
+    // another model is loaded while the menu is open: the rows stay where they are read
+    report(win, ["loaded", "unloaded", "unloaded"]);
+    assert_eq!(copied(win, "engine-copy-0"), "third");
+}
+
 #[gpui::test]
 fn engine_model_menu_copies_model_name_without_closing(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Engine);

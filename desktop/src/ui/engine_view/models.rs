@@ -301,15 +301,15 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
     let word = if loading(s) { "Loading".to_owned() } else { models_caption(count) };
     let trigger =
         row().gap(px(5.)).pt(px(3.)).h(px(17.)).child(super::core::caption_text(&word)).child(fields_view::chevron());
-    let trigger = overlays::menu_trigger(cx, "engine-model-toggle", trigger, open, |s| {
-        s.modal = Some("engine-model-menu".into())
-    })
-    .debug_selector(|| "engine-model-toggle".into());
+    let trigger = overlays::menu_trigger(cx, "engine-model-toggle", trigger, open, |s| s.open_model_menu())
+        .debug_selector(|| "engine-model-toggle".into());
     let root = div().relative().flex_none().child(trigger);
     if !open {
         return root;
     }
-    let models = live_rows(s);
+    // the model that was loaded when the menu was opened is first; no row moves while it is read
+    let mut models = live_rows(s);
+    models.sort_by_key(|m| !s.leads_menu(&m.id));
     let items = scroll("engine-model-items")
         .flex_initial()
         .w_full()
