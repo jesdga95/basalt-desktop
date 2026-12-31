@@ -235,9 +235,13 @@ impl State {
             return;
         }
         self.modal = None;
-        let Some(target) = self.cache.remove("engine-confirm") else {
+        let Some(mut target) = self.cache.remove("engine-confirm") else {
             return;
         };
+        // asked while a chat's model was still on its way: that model is what the switch now replaces
+        if target["op"] == "load" && list(&target["loaded"]).is_empty() {
+            target["loaded"] = json!(self.loaded_aliases());
+        }
         let op = text(&target["op"]);
         let id = target["target"].as_str();
         let valid = match id {

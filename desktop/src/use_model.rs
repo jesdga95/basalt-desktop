@@ -60,7 +60,7 @@ impl State {
             self.load_now(alias);
         }
     }
-    pub(crate) fn loaded_aliases(&self) -> Vec<&str> {
+    pub fn loaded_aliases(&self) -> Vec<&str> {
         list(&self.frame["models"])
             .iter()
             .filter(|m| m["status"]["value"] == "loaded")
@@ -76,7 +76,9 @@ impl State {
             return false;
         }
         let loaded = self.loaded_aliases();
-        if loaded.is_empty() {
+        // between two steps of a chat its model can be on its way: a load asked then would go in between, and the
+        // chat's next step would end it again
+        if loaded.is_empty() && !self.answering() {
             return false;
         }
         let request = json!({"op":"load", "target":id, "loaded":loaded, "state":self.server["state"]});
@@ -519,6 +521,28 @@ mod tests {
                 assert_eq!(loads, expected, "settings {settings}, qwen4 was {before}");
             }
         }
+    }
+    #[test]
+    fn a_load_waits_for_a_chat_whose_model_is_still_on_its_way() {
+        let models =
+            |qwen4: &str| json!([{"id":"qwen4","status":{"value":qwen4}},{"id":"qwen3","status":{"value":"unloaded"}}]);
+        let mut s = state(models("loading"));
+        s.live.entry("c".into()).or_default().running = true;
+        s.start_model("qwen3", "");
+        assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
+        s.confirm_engine();
+        assert!(s.confirm_held() && s.outbox.is_empty(), "nothing goes between the steps of the chat");
+        // the chat is done: the model it used is the one the switch replaces, and brings back when it fails
+        s.frame["models"] = models("loaded");
+        s.live.get_mut("c").unwrap().running = false;
+        s.confirm_engine();
+        assert_eq!(posts(&s), [json!(["POST", "/v1/load", {"model":"qwen3"}])]);
+        assert!(s.recovery.is_some());
+        // no chat waits: a load while another model loads is next, without a question
+        let mut s = state(models("loading"));
+        s.start_model("qwen3", "");
+        assert!(s.modal.is_none());
+        assert_eq!(s.wanted_model(), "qwen3");
     }
     #[test]
     fn a_failure_that_brought_the_model_before_it_back_stays_on_its_row() {

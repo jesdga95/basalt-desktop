@@ -18,8 +18,11 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
     match text(&request["op"]) {
         "load" => {
             let name = s.display_name(model, "");
-            let loaded = list(&request["loaded"]);
-            let current = loaded.iter().map(|id| s.display_name(text(id), "")).collect::<Vec<_>>().join(" and ");
+            let mut loaded: Vec<_> = list(&request["loaded"]).iter().map(text).collect();
+            if loaded.is_empty() {
+                loaded = s.loaded_aliases();
+            }
+            let current = loaded.iter().map(|id| s.display_name(id, "")).collect::<Vec<_>>().join(" and ");
             let path = s.pack_file(model, "");
             let risky = s.pack_fails_fit(&path);
             let warning = match s.pack_fits_on_more(&path) {
@@ -29,7 +32,11 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
                 None if risky => "This pack doesn’t fit the measured layout. Check Model settings first. ".into(),
                 None => String::new(),
             };
-            let effect = if s.answering() {
+            let effect = if current.is_empty() && s.answering() {
+                format!("A chat is still waiting for its reply. When it is done, you can switch to {name}.")
+            } else if current.is_empty() {
+                "No other model is loaded.".into()
+            } else if s.answering() {
                 format!("{current} is still answering. When it is done, you can switch to {name}.")
             } else if s.keeps_several() {
                 format!("This may unload {current}.")
@@ -413,6 +420,26 @@ mod tests {
         assert_eq!(asked("", asleep, false), "This unloads qwen4.");
         assert!(asked(several, one, false).starts_with("This may unload qwen4. "));
         assert_eq!(asked(several, two, false), "This may unload qwen4 and gemma.");
+    }
+
+    #[test]
+    fn a_switch_asked_while_the_model_of_a_chat_loads_waits_for_the_chat() {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        let models = |qwen4: &str| {
+            json!({"slots":[{"is_processing":true}],"models":[{"id":"qwen4","status":{"value":qwen4}},
+                {"id":"inkling","status":{"value":"unloaded"}}]})
+        };
+        s.frame = models("loading");
+        s.load_model("inkling");
+        assert_eq!(
+            question(&s).1,
+            "A chat is still waiting for its reply. When it is done, you can switch to inkling."
+        );
+        s.frame = models("loaded");
+        assert!(question(&s).1.starts_with("qwen4 is still answering. When it is done, you can switch to inkling."));
+        s.frame["slots"] = json!([]);
+        assert_eq!(question(&s).1, "This unloads qwen4. If inkling does not load, qwen4 comes back.");
     }
 
     /// A model the running engine does not know needs a restart: the dialog says that it starts again, and with what.

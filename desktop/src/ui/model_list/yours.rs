@@ -72,6 +72,7 @@ pub(in super::super) fn state_word(s: &State, entry: &ModelRow) -> Option<(Strin
                 Step::StartingEngine => "Starting engine".into(),
                 Step::RestartingEngine => "Restarting engine".into(),
                 Step::Waiting => "Waiting for a reply".into(),
+                Step::Next(after) => format!("Next, after {}", s.display_name(after, "")),
                 Step::Switching(from) => format!("Switching from {}", s.display_name(from, "")),
                 Step::Loading(Some(percent)) => format!("Loading {percent}%"),
                 Step::Loading(None) => "Loading".into(),
@@ -131,8 +132,8 @@ pub(in super::super) fn buttons(cx: &Cx, i: usize, entry: &ModelRow, name: &str)
         Standing::Asleep => {
             vec![lead(cx, i, "wake", "Wake", move |s| s.ask_engine_for("wake", Some(&alias))).into_any_element()]
         }
-        Standing::Coming(_) => vec![
-            label("Loading…", 13., DIM)
+        Standing::Coming(step) => vec![
+            label(if matches!(step, Step::Next(_) | Step::Waiting) { "Waiting…" } else { "Loading…" }, 13., DIM)
                 .px(px(11.))
                 .line_height(px(30.))
                 .measure(format!("model-loading-{i}"), cx)

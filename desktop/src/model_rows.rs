@@ -18,6 +18,8 @@ pub enum Step {
     RestartingEngine,
     /// The engine finishes a reply first.
     Waiting,
+    /// The model with this alias is still loading, and the engine loads one after the other.
+    Next(String),
     /// The engine unloads the model with this alias first.
     Switching(String),
     /// The weights are read: how far, in percent, once the engine says.
@@ -178,7 +180,10 @@ impl State {
             _ if asked && matches!(text(&live["state"]), "generating" | "reading" | "busy") => {
                 Standing::Coming(Step::Waiting)
             }
-            _ if asked => Standing::Coming(Step::Loading(None)),
+            _ if asked => Standing::Coming(match models.iter().find(|m| m["status"]["value"] == "loading") {
+                Some(m) => Step::Next(text(&m["id"]).to_owned()),
+                None => Step::Loading(None),
+            }),
             _ => Standing::Unloaded,
         }
     }
@@ -315,6 +320,8 @@ mod tests {
             (json!({"value":"loaded"}), json!({"value":"loading"}), json!({"value":"unloaded"}));
         s.frame = frame(json!({"state":"generating"}), &[("qwen4", loaded.clone()), ("fast", unloaded.clone())]);
         assert_eq!(standing(&s, "fast"), Standing::Coming(Step::Waiting));
+        s.frame = frame(json!({"state":"loading"}), &[("qwen4", loading.clone()), ("fast", unloaded.clone())]);
+        assert_eq!(standing(&s, "fast"), Standing::Coming(Step::Next("qwen4".into())), "one after the other");
         s.frame = frame(json!({"state":"loading"}), &[("qwen4", loaded.clone()), ("fast", loading.clone())]);
         assert_eq!(standing(&s, "fast"), Standing::Coming(Step::Switching("qwen4".into())));
         s.frame = frame(
