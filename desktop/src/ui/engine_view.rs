@@ -12,7 +12,7 @@ pub(super) use hardware::{memory, system, vram};
 pub(super) use log::Log;
 #[cfg(test)]
 pub(super) use models::ModelCopied;
-pub(super) use models::{model_status, status_color};
+pub(super) use models::{failure_hint, model_status, status_color};
 pub(super) use readouts::{request_info, slot_info};
 mod versions;
 const INK: u32 = 0xe9eaec;

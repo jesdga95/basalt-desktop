@@ -250,11 +250,15 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     (verdict(plan), title, color)
 }
 
+/// A pack whose settings give it one card, where it does not fit, and that `cards` would hold.
+fn set_to_one(cards: usize) -> String {
+    format!("Set to 1 GPU, where it doesn’t fit. It fits on {cards}: choose them in Model settings.")
+}
+
 /// What the fit column says of a plan: the word, the longer line its tooltip has, and the colour.
 fn fit_word(s: &State, plan: &V) -> (String, String, u32) {
     if let Some(cards) = fits_on_more(plan) {
-        let title = format!("Set to 1 GPU, where it doesn’t fit. It fits on {cards}: choose them in Model settings.");
-        return (format!("Fits on {cards} GPUs"), title, WARN);
+        return (format!("Fits on {cards} GPUs"), set_to_one(cards), WARN);
     }
     let (word, mut title, color) = fit_description(plan);
     let single = list(&s.hardware["gpus"]).len() > 1 && list(&plan["memory"]["cards"]).len() == 1;
@@ -667,7 +671,7 @@ impl Desktop {
                     }))
                     .child(ellipsized(detail, "Geist", 13., SOFT)),
             )
-            .children(r.entry.as_ref().and_then(yours::message).map(|why| {
+            .children(r.entry.as_ref().and_then(|e| yours::message(s, e)).map(|why| {
                 label(why, 13., SOFT).line_height(px(20.15)).min_w_0().measure(format!("model-message-{i}"), cx)
             }));
         let plan = s.plans.answers.get(id);

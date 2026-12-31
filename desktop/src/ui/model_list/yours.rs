@@ -83,9 +83,12 @@ pub(in super::super) fn state_word(s: &State, entry: &ModelRow) -> Option<(Strin
 }
 
 /// What a row adds under its details: why its model did not load, or the file its entry looks for.
-pub(in super::super) fn message(entry: &ModelRow) -> Option<String> {
+pub(in super::super) fn message(s: &State, entry: &ModelRow) -> Option<String> {
     match &entry.standing {
-        Standing::Failed(reason) if !reason.is_empty() => Some(reason.clone()),
+        Standing::Failed(_) => Some(match s.pack_fits_on_more(&entry.path) {
+            Some(cards) => set_to_one(cards),
+            None => engine_view::failure_hint(s, &entry.alias),
+        }),
         Standing::Missing => Some(format!("{} is not on this machine.", entry.path)),
         _ => None,
     }
@@ -218,6 +221,26 @@ mod tests {
         );
         s.fields.insert("search", "tune".into());
         assert!(visible_models(&s).iter().all(|r| !r.offered));
+    }
+
+    #[test]
+    fn a_failed_row_says_what_to_do_about_it() {
+        let mut s = State::default();
+        listed(&mut s);
+        s.models["local"][2]["model"] = json!("big");
+        s.frame["models"][1]["status"] = json!({"value":"unloaded"});
+        let says = |s: &State| {
+            let row = s.model_rows().into_iter().find(|r| r.alias == "big").unwrap();
+            super::message(s, &row).unwrap()
+        };
+        s.frame["models"][2]["status"]["error"] = json!("--max-context 65536 needs 3435 MiB, 2867 MiB available");
+        assert_eq!(says(&s), super::engine_view::failure_hint(&s, "big"));
+        assert!(says(&s).contains("Lower the context"), "in words, not in flags");
+        let plan = |across: &str| json!({"memory":{"verdict":"no","cards":[{}]},"across":{"memory":{"verdict":across,"cards":[{},{}]}}});
+        s.plans.answers.insert("big".into(), plan("fits"));
+        assert_eq!(says(&s), "Set to 1 GPU, where it doesn’t fit. It fits on 2: choose them in Model settings.");
+        s.plans.answers.insert("big".into(), plan("no"));
+        assert!(says(&s).contains("Lower the context"));
     }
 
     #[test]

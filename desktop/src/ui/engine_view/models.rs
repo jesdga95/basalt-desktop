@@ -81,7 +81,8 @@ fn comes_back(s: &State, name: &str) -> String {
     format!(" If {name} does not load, {} comes back.", s.display_name(&before, ""))
 }
 
-fn failure_hint(s: &State, id: &str) -> String {
+/// Why the model `id` did not load, and what to do about it, in words.
+pub(in super::super) fn failure_hint(s: &State, id: &str) -> String {
     let reason = list(&s.frame["models"])
         .iter()
         .find(|m| m["id"] == id)
@@ -169,7 +170,7 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
                         .child(pages::line_name(name.clone()).min_w_0())
                         .children(alias.map(|a| label(a, 13., SOFT).flex_none())),
                 )
-                .children(model_list::message(&entry).map(|why| {
+                .children(model_list::message(s, &entry).map(|why| {
                     label(why, 13., SOFT).line_height(px(20.15)).min_w_0().measure(format!("engine-message-{i}"), cx)
                 }));
             // an unloaded model says nothing: its Load does
