@@ -20,9 +20,15 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
             let name = s.display_name(model, "");
             let loaded = list(&request["loaded"]);
             let current = loaded.iter().map(|id| s.display_name(text(id), "")).collect::<Vec<_>>().join(" and ");
-            let risky = s.pack_fails_fit(&s.pack_file(model, ""));
-            let warning =
-                if risky { "This pack doesn’t fit the measured layout. Check Model settings first. " } else { "" };
+            let path = s.pack_file(model, "");
+            let risky = s.pack_fails_fit(&path);
+            let warning = match s.pack_fits_on_more(&path) {
+                Some(cards) => format!(
+                    "{name} is set to 1 GPU, where it doesn’t fit. It fits on {cards}: choose them in Model settings first. "
+                ),
+                None if risky => "This pack doesn’t fit the measured layout. Check Model settings first. ".into(),
+                None => String::new(),
+            };
             let effect = if s.answering() {
                 format!("{current} is still answering. When it is done, you can switch to {name}.")
             } else if s.keeps_several() {
@@ -377,6 +383,8 @@ mod tests {
         let (title, effect, button) = question(&s);
         assert!(title.contains("Large") && effect.contains("current") && effect.contains("doesn’t fit"));
         assert_eq!(button, "Load anyway");
+        s.plans.answers.get_mut("b").unwrap()["across"] = json!({"memory":{"verdict":"fits","cards":[{},{}]}});
+        assert!(question(&s).1.starts_with("Large is set to 1 GPU, where it doesn’t fit. It fits on 2: "));
         assert!(super::failure_hint(&s, "target").contains("Lower the context"));
     }
 

@@ -1,5 +1,5 @@
 use super::{
-    GPU_IN_USE, GREEN, ICON, Page, RED, SPILL, State, WARN, experts_line, fit_description, inventory, json,
+    GPU_IN_USE, GREEN, ICON, Page, RED, SPILL, State, WARN, experts_line, fit_description, fit_word, inventory, json,
     paused_word, visible_models,
 };
 
@@ -338,4 +338,17 @@ fn packs_and_transfers_share_catalog_rows_and_search_matches_input() {
     assert!(rows[1].active.is_some() && rows[2].paused.is_some());
     s.fields.insert("search", " IMAGE ".into());
     assert_eq!(inventory(&s).len(), 1);
+}
+
+#[test]
+fn a_model_set_to_one_card_that_two_would_hold_says_so() {
+    let mut s = State::default();
+    s.hardware = json!({"gpus":[{},{}]});
+    let mut plan = json!({"memory":{"verdict":"no","cards":[{}]}});
+    let word = |plan: &super::V| fit_word(&s, plan);
+    assert_eq!((word(&plan).0.as_str(), word(&plan).2), ("Too large for 1 GPU", RED));
+    plan["across"] = json!({"memory":{"verdict":"fits","cards":[{},{}]}});
+    let (says, title, color) = word(&plan);
+    assert_eq!((says.as_str(), color), ("Fits on 2 GPUs", WARN));
+    assert_eq!(title, "Set to 1 GPU, where it doesn’t fit. It fits on 2: choose them in Model settings.");
 }

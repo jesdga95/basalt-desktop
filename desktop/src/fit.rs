@@ -199,6 +199,13 @@ pub fn restart_warning(plan: &V) -> Option<&'static str> {
 pub fn rejected(plan: &V) -> bool {
     plan["memory"]["verdict"] == "no" && restart_warning(plan).is_none()
 }
+/// How many cards would hold a pack whose own settings give it one, where it does not fit: `across` is the Manager's
+/// plan of the pack without those settings.
+pub fn fits_on_more(plan: &V) -> Option<usize> {
+    let across = &plan["across"]["memory"];
+    let cards = list(&across["cards"]).len();
+    (rejected(plan) && matches!(text(&across["verdict"]), "fits" | "ram") && cards > 1).then_some(cards)
+}
 pub fn card_name(plan: &V, card: &V) -> String {
     let cards = list(&plan["cards"]);
     let name = cards
@@ -436,19 +443,40 @@ impl State {
                 body["entry"] = entry.clone();
             }
         }
+        let mut bare = body.clone();
+        let configured = bare.as_object_mut().is_some_and(|b| b.remove("entry").is_some());
+        self.ask_plan(body, move |s, r| {
+            let plan = r.unwrap_or_else(|e| json!({"error":e}));
+            let one = list(&s.hardware["gpus"]).len() > 1 && list(&plan["memory"]["cards"]).len() == 1;
+            // the Manager keeps an entry on the cards it names: without the entry it says whether more would do
+            if configured && one && rejected(&plan) && basalt_common::packs::in_use(&plan).is_none() {
+                s.ask_plan(bare, move |s, r| {
+                    let mut plan = plan;
+                    plan["across"] = r.unwrap_or_default();
+                    s.plan_answered(id, plan);
+                });
+            } else {
+                s.plan_answered(id, plan);
+            }
+        });
+    }
+    /// Ask the Manager for one plan of the list. An answer that comes after the list was left is dropped.
+    fn ask_plan(&mut self, body: V, then: impl FnOnce(&mut State, Result<V, String>) + 'static) {
         self.plans.serial += 1;
         self.plans.pending = true;
         let serial = self.plans.serial;
         self.request("manager:request", json!(["POST", "/m/v1/models/fit", body, serial]), move |s, r| {
-            if s.page != Page::Models || s.plans.serial != serial {
-                return;
+            if s.page == Page::Models && s.plans.serial == serial {
+                then(s, r)
             }
-            s.plans.pending = false;
-            s.plans.checking = None;
-            s.plans.stale.remove(&id);
-            s.plans.answers.insert(id, r.unwrap_or_else(|e| json!({"error":e})));
-            s.next_plan();
         });
+    }
+    fn plan_answered(&mut self, id: String, plan: V) {
+        self.plans.pending = false;
+        self.plans.checking = None;
+        self.plans.stale.remove(&id);
+        self.plans.answers.insert(id, plan);
+        self.next_plan();
     }
     /// The community speed of a model that runs here as the runs did: they have no expert on the SSD.
     pub fn model_speed(&self, id: &str) -> f64 {

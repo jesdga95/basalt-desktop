@@ -516,3 +516,45 @@ fn model_settings_previews_again_when_the_memory_moves() {
     assert_eq!(checks(&s), sent + 1, "the preview runs again");
     assert_eq!(s.plans.answers.len(), 3);
 }
+
+/// An entry that names one card is measured on that card alone, so a pack that needs two looked too large for the machine.
+#[test]
+fn a_pack_too_large_for_the_card_its_entry_names_is_measured_across_the_cards() {
+    let plan = |verdict: &str, cards: usize| json!({"memory":{"verdict":verdict,"cards":vec![json!({}); cards]}});
+    let state = |gpus: usize, entry: &str| {
+        let mut s = State::default();
+        s.page = Page::Models;
+        s.hardware = json!({"gpus":vec![json!({}); gpus]});
+        s.models = json!({"configured":{},"local":[{"model":"m","path":"/m","file":"m.basalt"}],
+            "catalog":{"models":[{"id":"m"}]}});
+        s.config = json!({"text":format!(r#"{{"models":[{entry}]}}"#)});
+        (s.plans.inventory_ready, s.plans.config_ready) = (true, true);
+        s.plan_models();
+        s
+    };
+    let entry = r#"{"alias":"m","model":"/m","gpu":"0"}"#;
+    let mut s = state(2, entry);
+    assert_eq!(s.outbox.last().unwrap()["args"][2]["entry"]["gpu"], "0");
+    reply_with(&mut s, plan("no", 1));
+    assert_eq!(checks(&s), 2);
+    assert_eq!(s.outbox.last().unwrap()["args"][2], json!({"model":"m","background":true,"pack":"/m"}));
+    assert!(s.plans.answers.is_empty() && s.plans.checking.is_some(), "the row says one thing, once both are in");
+    reply_with(&mut s, plan("fits", 2));
+    assert_eq!(fits_on_more(&s.plans.answers["m"]), Some(2));
+    assert_eq!(s.plans.answers["m"]["memory"]["verdict"], "no", "with its settings it still does not load");
+    // the second plan fails, or the pack is too large for both
+    for across in [json!({"error":"timed out"}), plan("no", 2)] {
+        let mut s = state(2, entry);
+        reply_with(&mut s, plan("no", 1));
+        reply_with(&mut s, across);
+        assert_eq!(fits_on_more(&s.plans.answers["m"]), None);
+        assert!(!s.plans.pending);
+    }
+    // nothing more to ask: it fits, one card is all there is, or the Manager was free to choose
+    for (gpus, entry, verdict) in [(2, entry, "fits"), (1, entry, "no"), (2, "", "no")] {
+        let mut s = state(gpus, entry);
+        reply_with(&mut s, plan(verdict, 1));
+        assert_eq!(checks(&s), 1, "{gpus} {verdict}");
+        assert!(s.plans.answers.contains_key("m"));
+    }
+}

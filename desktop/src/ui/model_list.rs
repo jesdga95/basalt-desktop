@@ -2,7 +2,7 @@ use super::{panels::file_size, shell::*, sidebar::icon_control, *};
 use basalt_common::packs;
 use basalt_desktop::{
     downloads::progress,
-    fit::{card_name, context, memory_size, rejected, restart_warning, verdict},
+    fit::{card_name, context, fits_on_more, memory_size, rejected, restart_warning, verdict},
     recommendation::inputs,
 };
 
@@ -250,6 +250,32 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     (verdict(plan), title, color)
 }
 
+/// What the fit column says of a plan: the word, the longer line its tooltip has, and the colour.
+fn fit_word(s: &State, plan: &V) -> (String, String, u32) {
+    if let Some(cards) = fits_on_more(plan) {
+        let title = format!("Set to 1 GPU, where it doesn’t fit. It fits on {cards}: choose them in Model settings.");
+        return (format!("Fits on {cards} GPUs"), title, WARN);
+    }
+    let (word, mut title, color) = fit_description(plan);
+    let single = list(&s.hardware["gpus"]).len() > 1 && list(&plan["memory"]["cards"]).len() == 1;
+    if color == RED && single {
+        title = "Doesn’t fit this single-GPU plan. Check other card layouts in Model settings.".into();
+    }
+    let word = match color {
+        _ if plan["reduced"].is_object() && title.starts_with("Fits at ") => title.as_str(),
+        GREEN if title.starts_with("Fits across ") => "Across GPUs",
+        RED if single => "Too large for 1 GPU",
+        GREEN => "Fits on GPU",
+        WARN if word == GPU_IN_USE => GPU_IN_USE,
+        WARN if restart_warning(plan).is_none() => "Experts in RAM",
+        SPILL => READS_SSD,
+        RED => "Too large",
+        _ => word.as_str(),
+    }
+    .to_owned();
+    (word, title, color)
+}
+
 fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
     let plan = s.plans.answers.get(r.id());
     let plannable = r.catalog.is_some() && (r.published() || r.local.is_some());
@@ -284,24 +310,8 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
             .tooltip(|_, cx| cx.new(|_| Tip("Measuring on your hardware".into())).into())
             .into_any_element();
     };
-    let (word, mut title, color) = fit_description(plan);
-    let single = list(&s.hardware["gpus"]).len() > 1 && list(&plan["memory"]["cards"]).len() == 1;
-    if color == RED && single {
-        title = "Doesn’t fit this single-GPU plan. Check other card layouts in Model settings.".into();
-    }
+    let (word, title, color) = fit_word(s, plan);
     let can = plan["memory"].is_object();
-    let word = match color {
-        _ if plan["reduced"].is_object() && title.starts_with("Fits at ") => title.as_str(),
-        GREEN if title.starts_with("Fits across ") => "Across GPUs",
-        RED if single => "Too large for 1 GPU",
-        GREEN => "Fits on GPU",
-        WARN if word == GPU_IN_USE => GPU_IN_USE,
-        WARN if restart_warning(plan).is_none() => "Experts in RAM",
-        SPILL => READS_SSD,
-        RED => "Too large",
-        _ => word.as_str(),
-    }
-    .to_owned();
     cell.group("model-fit")
         .child(steps::status_hexagon(color))
         .child(

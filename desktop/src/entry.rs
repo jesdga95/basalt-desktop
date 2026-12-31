@@ -184,13 +184,17 @@ impl State {
         }
         self.plans.answers.get(id).filter(|p| of_file(p, file) && (p["from"] == "stub" || self.is_row_pack(file)))
     }
+    fn plan_at(&self, path: &str) -> Option<&Value> {
+        let packs = crate::state::list(&self.models["local"]);
+        packs.iter().find(|pack| !path.is_empty() && pack["path"] == path).and_then(|pack| self.pack_plan(pack))
+    }
     pub fn pack_fails_fit(&self, path: &str) -> bool {
-        !path.is_empty()
-            && crate::state::list(&self.models["local"])
-                .iter()
-                .find(|pack| pack["path"] == path)
-                .and_then(|pack| self.pack_plan(pack))
-                .is_some_and(|plan| crate::fit::rejected(plan) && basalt_common::packs::in_use(plan).is_none())
+        self.plan_at(path)
+            .is_some_and(|plan| crate::fit::rejected(plan) && basalt_common::packs::in_use(plan).is_none())
+    }
+    /// The cards that would hold the pack at `path`, which its own settings give one too small for it.
+    pub fn pack_fits_on_more(&self, path: &str) -> Option<usize> {
+        self.plan_at(path).and_then(crate::fit::fits_on_more)
     }
     /// The pack is the one its model's row shows and plans.
     fn is_row_pack(&self, file: &Value) -> bool {
