@@ -199,9 +199,16 @@ impl State {
         self.cache.remove("want-sent");
     }
     /// The one model that is loaded and awake: what a failed switch or restart can go back to.
-    pub(crate) fn sole_model(&self) -> Option<String> {
+    pub fn sole_model(&self) -> Option<String> {
         let [one] = self.loaded_aliases()[..] else { return None };
         find(list(&self.frame["models"]), one).filter(|m| m["asleep"] != true).map(|_| one.to_owned())
+    }
+    /// The config lets the engine hold more than one model, so a load need not end the one that is loaded.
+    pub fn keeps_several(&self) -> bool {
+        crate::entry::config(text(&self.config["text"])).is_ok_and(|cfg| {
+            let most = &cfg["server"]["max-loaded-models"];
+            most.as_u64().or_else(|| text(most).parse().ok()).is_some_and(|n| n > 1)
+        })
     }
     pub(crate) fn remember_before(&mut self, before: Option<String>) {
         match before {

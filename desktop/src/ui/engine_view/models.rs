@@ -18,19 +18,20 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
     match text(&request["op"]) {
         "load" => {
             let name = s.display_name(model, "");
-            let current =
-                list(&request["loaded"]).iter().map(|id| s.display_name(text(id), "")).collect::<Vec<_>>().join(", ");
+            let loaded = list(&request["loaded"]);
+            let current = loaded.iter().map(|id| s.display_name(text(id), "")).collect::<Vec<_>>().join(" and ");
             let risky = s.pack_fails_fit(&s.pack_file(model, ""));
             let warning =
                 if risky { "This pack doesn’t fit the measured layout. Check Model settings first. " } else { "" };
-            let wait = if s.answering() { " Wait for the reply to finish." } else { "" };
-            (
-                format!("Load {name}?"),
-                format!(
-                    "{warning}This may unload {current}. If the switch leaves the engine empty, Basalt tries to restore a single active model.{wait}"
-                ),
-                if risky { "Load anyway" } else { "Load" },
-            )
+            let effect = if s.answering() {
+                format!("{current} is still answering. When it is done, you can switch to {name}.")
+            } else if s.keeps_several() {
+                format!("This may unload {current}.")
+            } else {
+                format!("This unloads {current}.")
+            };
+            let back = comes_back(s, &name);
+            (format!("Load {name}?"), format!("{warning}{effect}{back}"), if risky { "Load anyway" } else { "Load" })
         }
         "sleep" if s.answering() => (format!("Put {model} to sleep?"), held("put to sleep"), "Sleep"),
         "unload" if s.answering() => (format!("Unload {model}?"), held("unloaded"), "Unload"),
@@ -45,18 +46,26 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
             "Unload",
         ),
         "restart" => {
-            let running = text(&request["model"]);
+            let (running, name) = (text(&request["model"]), text(&request["name"]));
             let effect = if running.is_empty() {
                 "This interrupts active requests.".into()
             } else {
-                format!("This unloads {} and interrupts active requests.", s.display_name(running, ""))
+                let back = comes_back(s, name);
+                format!("This unloads {} and interrupts active requests.{back}", s.display_name(running, ""))
             };
-            (format!("Restart the engine with {}?", text(&request["name"])), effect, "Restart")
+            (format!("Restart the engine with {name}?"), effect, "Restart")
         }
         _ => {
             ("Stop the engine?".into(), "This interrupts active requests and unloads all models.".into(), "Stop engine")
         }
     }
+}
+
+/// What happens to the model that is loaded when `name`, which takes its place, does not load. Empty when nothing is
+/// brought back.
+fn comes_back(s: &State, name: &str) -> String {
+    let Some(before) = s.sole_model() else { return String::new() };
+    format!(" If {name} does not load, {} comes back.", s.display_name(&before, ""))
 }
 
 fn failure_hint(s: &State, id: &str) -> String {
@@ -371,6 +380,33 @@ mod tests {
         assert!(super::failure_hint(&s, "target").contains("Lower the context"));
     }
 
+    /// The question says what happens to the model that is loaded, and only promises what the app does.
+    #[test]
+    fn a_switch_says_what_goes_what_waits_and_what_comes_back() {
+        let asked = |config: &str, models: super::V, busy: bool| {
+            let mut s = State::default();
+            s.server = json!({"state":"running"});
+            s.config = json!({"text":config});
+            s.frame = json!({"models":models,"slots":[{"is_processing":busy}]});
+            s.load_model("inkling");
+            question(&s).1
+        };
+        let one = json!([{"id":"qwen4","status":{"value":"loaded"}},{"id":"inkling","status":{"value":"unloaded"}}]);
+        let mut asleep = one.clone();
+        asleep[0]["asleep"] = json!(true);
+        let mut two = one.clone();
+        two.as_array_mut().unwrap().push(json!({"id":"gemma","status":{"value":"loaded"}}));
+        let several = r#"{"server":{"max-loaded-models":2},"models":[]}"#;
+        assert_eq!(asked("", one.clone(), false), "This unloads qwen4. If inkling does not load, qwen4 comes back.");
+        assert_eq!(
+            asked("", one.clone(), true),
+            "qwen4 is still answering. When it is done, you can switch to inkling. If inkling does not load, qwen4 comes back."
+        );
+        assert_eq!(asked("", asleep, false), "This unloads qwen4.");
+        assert!(asked(several, one, false).starts_with("This may unload qwen4. "));
+        assert_eq!(asked(several, two, false), "This may unload qwen4 and gemma.");
+    }
+
     /// A model the running engine does not know needs a restart: the dialog says that it starts again, and with what.
     #[test]
     fn a_restart_for_another_model_names_it_and_the_one_it_unloads() {
@@ -383,6 +419,9 @@ mod tests {
         let (title, effect, verb) = question(&s);
         assert_eq!(title, "Restart the engine with Inkling 2 Mini?");
         assert_eq!(effect, "This unloads Qwen4 35B A3B and interrupts active requests.");
+        s.frame = json!({"models":[{"id":"qwen4","status":{"value":"loaded"}}]});
+        assert!(question(&s).1.ends_with(" If Inkling 2 Mini does not load, Qwen4 35B A3B comes back."));
+        s.frame = json!({});
         assert_eq!(verb, "Restart");
         s.cache.get_mut("engine-confirm").unwrap()["model"] = json!("");
         assert_eq!(question(&s).1, "This interrupts active requests.");
