@@ -502,7 +502,11 @@ impl Desktop {
                     d.tooltip(move |_, cx| cx.new(|_| Tip(hint.clone())).into())
                 }))
             });
-        body = body.child(head).when(pending, |v| v.opacity(0.6));
+        let more = self.s.settings_fit_on().filter(|_| !pending).map(|cards| {
+            let line = format!("These settings use 1 GPU. The model fits on {cards}.");
+            word(line, 13., WARN).ml(px(19.)).measure("ms-more-cards", cx)
+        });
+        body = body.child(head.children(more)).when(pending, |v| v.opacity(0.6));
         let rows = devices(a, true);
         let cards = list(&m["cards"]);
         if !pending {

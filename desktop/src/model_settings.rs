@@ -138,6 +138,17 @@ impl State {
         fixes
     }
 
+    /// How many cards would hold the model whose settings are open, when the one they choose is too small for it: from the
+    /// alternatives measured here, or from its row in the list.
+    pub fn settings_fit_on(&self) -> Option<usize> {
+        if !crate::fit::rejected(&self.editor.plan) || self.selected_cards().len() != 1 {
+            return None;
+        }
+        let cards = |fix: &ModelFix| text(&fix.changes["gpu"]).split(',').count();
+        let measured = self.editor.tested.iter().map(cards).find(|&n| n > 1);
+        measured.or_else(|| self.plans.answers.get(&self.editor.id).and_then(crate::fit::fits_on_more))
+    }
+
     /// The context the preview's plan gives an entry that names none (`context::fitting`), at most the model's limit.
     fn fitted_context(&self) -> Option<u64> {
         let m = &self.editor.plan["memory"];
@@ -553,6 +564,30 @@ mod tests {
             json!({"text":json!({"models":[{"model":"/tiny","alias":"custom","kv":"fp16","kv-pool":42}]}).to_string()});
         s.open_model("tiny");
         s
+    }
+    #[test]
+    fn settings_too_large_for_one_card_say_when_more_would_hold_the_model() {
+        let mut s = editor();
+        s.editor.draft["gpu"] = json!("0");
+        s.editor.plan = json!({"memory":{"verdict":"no","cards":[{}]}});
+        assert_eq!(s.settings_fit_on(), None, "nothing measured says so yet");
+        s.plans.answers.insert(
+            "tiny".into(),
+            json!({"memory":{"verdict":"no","cards":[{}]},
+            "across":{"memory":{"verdict":"fits","cards":[{},{}]}}}),
+        );
+        assert_eq!(s.settings_fit_on(), Some(2), "its row knows");
+        s.plans.answers.clear();
+        s.editor.tested = vec![
+            ModelFix { label: "Use the other".into(), changes: json!({"gpu":"2"}) },
+            ModelFix { label: "Add the other".into(), changes: json!({"gpu":"0,2","gpu-mode":"split"}) },
+        ];
+        assert_eq!(s.settings_fit_on(), Some(2), "or an alternative measured here");
+        s.editor.plan["memory"]["verdict"] = json!("fits");
+        assert_eq!(s.settings_fit_on(), None);
+        s.editor.plan["memory"]["verdict"] = json!("no");
+        s.editor.draft["gpu"] = json!("0,2");
+        assert_eq!(s.settings_fit_on(), None, "they are chosen already");
     }
     #[test]
     fn concurrent_requests_are_numbers_in_the_plan_and_the_saved_entry() {
