@@ -159,9 +159,8 @@ fn output(
         json!(fs::read_part(file, name, n("from").unwrap_or(1), n("limit"), max)?)
     } else {
         let query = args["query"].as_str().ok_or("search needs \"query\"")?;
-        json!(fs::search_in(vec![(file.to_path_buf(), name.to_string())], query, args["literal"] == true, &|_, _| {
-            true
-        })?)
+        let file = vec![file.to_path_buf()];
+        json!(fs::search_in(file, &|_| name.to_string(), query, args["literal"] == true, &|_, _| true)?)
     };
     let (text, note) = describe(tool, &result, max);
     turns.edit(t, |x| x["note"] = json!(note));
@@ -203,11 +202,11 @@ async fn search(
     let (c, id, a, ts) = (ctx.clone(), folder.id.clone(), args.clone(), turns.clone());
     let look = move || {
         let t0 = Instant::now();
-        let shown = Mutex::new(t0);
+        let shown = Mutex::new(None::<Instant>);
         c.app.work.search(&id, &a, &|looked, of| {
             let mut last = shown.lock().unwrap();
-            if last.elapsed() >= SEARCH_SHOW_EVERY {
-                *last = Instant::now();
+            if of > 0 && last.is_none_or(|at| at.elapsed() >= SEARCH_SHOW_EVERY) {
+                *last = Some(Instant::now());
                 ts.edit(t, |x| x["note"] = json!(format!("{looked} of {}", plural(of, "file", "files"))));
                 ts.flush();
             }
