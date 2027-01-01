@@ -25,6 +25,8 @@ pub(crate) mod launch;
 #[cfg(target_os = "linux")]
 mod linux_frame;
 mod markdown;
+#[cfg(target_os = "macos")]
+mod menus;
 mod model_editor;
 mod model_list;
 mod overlays;
@@ -687,6 +689,10 @@ impl Desktop {
         self.s.type_ahead(&e.keystroke.key, e.keystroke.key_char.as_deref());
         self.sync(w, cx);
     }
+    /// Whether the main pages take shortcuts: no dialog is in front.
+    fn shortcuts(&self) -> bool {
+        self.s.page.shell() && matches!(self.s.modal.as_deref(), None | Some("chat-options" | "project-options"))
+    }
     fn keyboard(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         if self.sidebar_key(e, w, cx) {
             cx.stop_propagation();
@@ -694,11 +700,7 @@ impl Desktop {
             return;
         }
         let m = e.keystroke.modifiers;
-        let shortcut = (m.platform || m.control)
-            && !m.shift
-            && !m.alt
-            && self.s.page.shell()
-            && matches!(self.s.modal.as_deref(), None | Some("chat-options" | "project-options"));
+        let shortcut = (m.platform || m.control) && !m.shift && !m.alt && self.shortcuts();
         // the other key belongs to the system: Windows opens its Magnifier with it
         let zoom = m.secondary(cx) && m.platform != m.control && !m.alt;
         match e.keystroke.key.as_str() {
@@ -782,6 +784,8 @@ impl Render for Desktop {
             .on_action(cx.listener(|ui, _: &select::CopyMarkdown, _, cx| ui.copy_selected(true, cx)))
             .child(body)
             .children(linux_edges(w));
+        #[cfg(target_os = "macos")]
+        let root = self.menu_actions(root, cx);
         #[cfg(any(test, debug_assertions))]
         let root = frames::probe(started, root);
         root
