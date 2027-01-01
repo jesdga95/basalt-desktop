@@ -82,3 +82,26 @@ fn a_message_stays_where_it_is_when_its_steps_begin(cx: &mut TestAppContext) {
     // the message has the height of its one line, and the status follows it
     assert!(line.top() > end + px(20.) && line.top() < end + px(50.), "{line:?} after {end:?}");
 }
+
+#[gpui::test]
+fn a_step_whose_picture_is_missing_says_so(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Chat);
+    win.simulate_resize(size(px(1000.), px(900.)));
+    let turns = vec![
+        json!({"role":"user","content":"Look."}),
+        json!({"role":"assistant","content":"","tool_calls":[call("a", "view_image", json!({"path":"a.png"}))]}),
+        json!({"role":"tool","tool_call_id":"a","content":"a.png, attached below","note":"9 x 9","image_file":"0.png"}),
+        json!({"role":"assistant","content":"Done."}),
+    ];
+    show(&view, win, turns, false);
+    click(win, "activity-header");
+    // open the step itself
+    win.update(|_, app| {
+        view.update(app, |ui, cx| {
+            ui.s.cache.insert("work/false/c/1/0".into(), json!(true));
+            cx.notify();
+        })
+    });
+    win.run_until_parked();
+    assert!(win.debug_bounds("image-missing").is_some());
+}

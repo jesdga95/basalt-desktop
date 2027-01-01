@@ -18,6 +18,9 @@ pub fn user_content(t: &Value, reads: bool) -> Value {
     for f in files.iter().filter(|f| f["text"].is_string()) {
         text.push_str(&format!("\n\n{}", crate::attached::sent(f, reads)));
     }
+    for f in files.iter().filter(|f| f["image_file"].is_string()) {
+        text.push_str(&format!("\n\n[the image {} is missing]", s(f, "name")));
+    }
     let images: Vec<&Value> = files.iter().filter(|f| f["image"].as_str().is_some_and(|i| !i.is_empty())).collect();
     if images.is_empty() {
         return json!(text);
@@ -98,7 +101,9 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
                 let id = s(m, "tool_call_id");
                 if allowed.as_mut().is_some_and(|a| a.remove(id)) {
                     // a picture goes in the result itself: in a user message the model takes it for one the user sent
-                    let content = if s(m, "image").is_empty() || m["compacted"] == true {
+                    let content = if m["image_file"].is_string() && m["compacted"] != true {
+                        json!(format!("{}\n[the image is missing]", s(m, "content")))
+                    } else if s(m, "image").is_empty() || m["compacted"] == true {
                         json!(s(m, "content"))
                     } else {
                         json!([{"type": "text", "text": s(m, "content")},

@@ -219,8 +219,8 @@ fn session(app: &App, id: &str) -> Result<Arc<Sess>, Bad> {
     if crate::interrupted::settle(&mut rec.turns, rec.updated, &file) {
         // until it is saved, what the reply left stays beside it
         match app.chats.put(rec.clone()) {
-            Ok(saved) => {
-                rec = saved;
+            Ok(updated) => {
+                rec.updated = updated;
                 crate::interrupted::remove(&file);
             }
             Err(e) => eprintln!("basalt-agent: {}", e.error),

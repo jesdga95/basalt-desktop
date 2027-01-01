@@ -1,6 +1,7 @@
 //! A reply that was running when the agent died (a crash, a power cut). While a reply runs, what the chat's file does not
 //! hold yet is written beside it about once a second; the next time the chat is opened the two are put together, and
 //! the calls that never got a result are settled, so nothing waits for an answer that cannot come.
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use serde_json::{json, Value};
 use basalt_common::util::write_once;
 
 use crate::app::{App, Sess};
+use crate::images;
 
 const EVERY: Duration = Duration::from_secs(1);
 
@@ -33,14 +35,31 @@ impl Part {
         Part { base, at, turns: turns[at..].to_vec() }
     }
 
-    fn write(&self, chat: &Path) -> Result<(), String> {
-        write_once(&file(chat), serde_json::to_string(self).map_err(|e| e.to_string())?.as_bytes()).map_err(|e| e.error)
+    fn write(mut self, chat: &Path, stored: &images::Stored) -> Result<(), String> {
+        images::store(&images::dir(chat), &mut self.turns, stored).map_err(|e| e.error)?;
+        let text = serde_json::to_string(&self).map_err(|e| e.to_string())?;
+        write_once(&file(chat), text.as_bytes()).map_err(|e| e.error)
     }
 }
 
 /// Beside the chat's file, under a name the list of chats does not read.
 fn file(chat: &Path) -> PathBuf {
     chat.with_extension("part")
+}
+
+/// The names of the pictures the part beside `chat` refers to.
+pub fn pictures(chat: &Path) -> std::io::Result<HashSet<String>> {
+    let mut names = HashSet::new();
+    match std::fs::read(file(chat)) {
+        Ok(t) => {
+            for mut t in serde_json::from_slice::<Part>(&t).into_iter().flat_map(|p| p.turns) {
+                images::named(&mut t, &mut names);
+            }
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        Err(_) => {}
+    }
+    Ok(names)
 }
 
 pub fn remove(chat: &Path) {
@@ -92,7 +111,7 @@ fn keep(app: &App, s: &Arc<Sess>, over: &AtomicBool, last: &mut Option<(u64, u64
     if *last != Some(now) {
         let part = s.turns.read(|t| Part::of(t, now.1));
         // a full disk shows when the chat is saved, and a file that is held is written with the next look
-        if app.chats.path(&s.id).and_then(|f| part.write(&f)).is_ok() {
+        if app.chats.path(&s.id).and_then(|f| part.write(&f, &app.chats.stored)).is_ok() {
             *last = Some(now);
         }
     }
@@ -113,7 +132,8 @@ pub fn settle(turns: &mut Vec<Value>, updated: u64, chat: &Path) -> bool {
     let part = std::fs::read(file(chat)).ok();
     let died = part.is_some();
     let part: Option<Part> = part.and_then(|t| serde_json::from_slice(&t).ok());
-    if let Some(p) = part.filter(|p| p.base == updated && p.at <= turns.len()) {
+    if let Some(mut p) = part.filter(|p| p.base == updated && p.at <= turns.len()) {
+        images::restore(&images::dir(chat), &mut p.turns);
         turns.truncate(p.at);
         turns.extend(p.turns);
     }
@@ -206,7 +226,7 @@ mod tests {
         let saved = vec![user("q"), calls(&["a"]), result("a", "ok")];
         let mut live = saved.clone();
         live.push(json!({"role": "assistant", "content": "Half an ans", "reasoning": "hm", "retry": {"why": "x", "waiting": true}}));
-        Part::of(&live, 5).write(&f).unwrap();
+        Part::of(&live, 5).write(&f, &Default::default()).unwrap();
         let mut t = saved.clone();
         assert!(settle(&mut t, 5, &f));
         assert_eq!(
@@ -242,7 +262,7 @@ mod tests {
     fn a_reply_that_was_whole_is_not_called_cut() {
         let (_d, f) = chat();
         let done = json!({"role": "assistant", "content": "Done.", "took": 1.5});
-        Part::of(&[user("q"), done.clone()], 5).write(&f).unwrap();
+        Part::of(&[user("q"), done.clone()], 5).write(&f, &Default::default()).unwrap();
         let mut t = vec![user("q")];
         settle(&mut t, 5, &f);
         assert_eq!(t, [user("q"), done]);
@@ -282,12 +302,27 @@ mod tests {
     }
 
     #[test]
+    fn the_part_keeps_pictures_in_files() {
+        let (_d, f) = chat();
+        let url = "data:image/png;base64,AAAA";
+        let mut seen = result("a", "ok");
+        seen["image"] = json!(url);
+        let live = vec![user("q"), calls(&["a"]), seen];
+        Part::of(&live, 5).write(&f, &Default::default()).unwrap();
+        assert!(!std::fs::read_to_string(file(&f)).unwrap().contains(url));
+        assert_eq!(pictures(&f).unwrap().len(), 1);
+        let mut t = vec![user("q")];
+        assert!(settle(&mut t, 5, &f));
+        assert_eq!(t[2]["image"], url);
+    }
+
+    #[test]
     fn a_question_to_the_user_still_waits_after_a_crash() {
         let (_d, f) = chat();
         let mut ask = result("a", "");
         ask["ask"] = json!({"question": "Which one?", "options": ["x", "y"]});
         let before = vec![user("q"), calls(&["a"]), ask];
-        Part::of(&before, 5).write(&f).unwrap();
+        Part::of(&before, 5).write(&f, &Default::default()).unwrap();
         let mut t = before.clone();
         settle(&mut t, 5, &f);
         assert_eq!(t, before);

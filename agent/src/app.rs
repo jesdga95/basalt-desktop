@@ -233,7 +233,7 @@ impl App {
         if rec.turns.is_empty() && rec.queue.is_empty() {
             return Ok(self.chats.remove(&s.id)?);
         }
-        s.saved.store(self.chats.put(rec)?.updated, Ordering::SeqCst);
+        s.saved.store(self.chats.put(rec)?, Ordering::SeqCst);
         Ok(())
     }
 }
