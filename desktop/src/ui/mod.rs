@@ -140,6 +140,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("cache-limit", "MiB"),
     ("engine-keep", "0 to 50"),
     ("model-context", ""),
+    ("model-copy", "Leave blank to edit this alias"),
     ("address", "192.168.1.40 or server.local"),
     ("target", "admin@server.local"),
     ("options", "-p 2222 -i ~/.ssh/server"),
@@ -249,7 +250,7 @@ impl Desktop {
                 } else {
                     15.
                 });
-                if matches!(key, "rename" | "search" | "log-search" | "model-context") {
+                if matches!(key, "rename" | "search" | "log-search" | "model-context" | "model-copy") {
                     input.set_font_size(14.);
                     input.set_row_limits(1, 1, 21.);
                 }
@@ -391,7 +392,7 @@ impl Desktop {
                         "share-port" => ui.s.save_share_port(),
                         "cache-limit" => ui.s.review_limit(),
                         "engine-keep" => ui.s.save_keep(),
-                        "model-context" => ui.s.save_model(),
+                        "model-context" | "model-copy" => ui.s.save_model(),
                         "config" => ui.s.check_config(),
                         _ => ui.s.advance(),
                     },

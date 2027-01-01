@@ -218,6 +218,23 @@ fn status(s: &State) -> String {
     }
 }
 impl Desktop {
+    pub(super) fn alias_picker(&self, cx: &Cx) -> Div {
+        let choice = self.s.data("pack-alias");
+        let title = if choice["edit"].is_string() { "Choose an alias to edit" } else { "Choose an alias to load" };
+        let options = scroll("pack-aliases").max_h(px(320.)).gap(px(6.)).children(
+            list(&choice["aliases"]).iter().enumerate().map(|(i, alias)| {
+                let alias = text(alias).to_owned();
+                let face = row()
+                    .p(px(10.))
+                    .rounded(px(6.))
+                    .hover(|d| d.bg(rgb(HOVER)))
+                    .child(label(alias.clone(), 14., FG).truncate());
+                action(cx, ("pack-alias", i), face, move |s| s.pick_pack_alias(&alias))
+            }),
+        );
+        self.detail_dialog((title.into(), col().child(options)), cx)
+    }
+
     pub(super) fn model_editor(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
         let e = &s.editor;
@@ -232,10 +249,12 @@ impl Desktop {
             .flex_none()
             .measure("ms-head", cx)
             .child(
-                col()
-                    .gap(px(4.))
-                    .child(dialog_heading(title))
-                    .child(word("basalt_config.json", 12.5, SOFT).font_family("Geist Mono").line_height(px(20.15))),
+                col().gap(px(4.)).child(dialog_heading(title)).child(
+                    word(format!("Alias · {}", text(&e.original["alias"])), 12.5, SOFT)
+                        .font_family("Geist Mono")
+                        .line_height(px(20.15))
+                        .truncate(),
+                ),
             )
             .child(
                 row()
@@ -262,12 +281,22 @@ impl Desktop {
             .gap(gap)
             .measure("ms-form", cx)
             .child(col().flex_none().child(caption("Context")).child(ctx).child(quick(s, max, cx)))
-            .child(fields(s, gap, cx));
+            .child(fields(s, gap, cx))
+            .when(e.existing, |d| {
+                d.child(
+                    col()
+                        .flex_none()
+                        .child(caption("Duplicate with a new alias (optional)"))
+                        .child(self.field("model-copy")),
+                )
+            });
         let plan = self.settings_plan(cx);
         let body = div().flex().flex_row().w_full().gap(px(22.)).flex_none().child(form).child(plan);
         let body = col().id("ms-scroll").min_h_0().overflow_y_scroll().px(px(24.)).py(gap).child(body);
         let invalid = !e.valid;
-        let save = if !e.running {
+        let save = if e.existing && !s.field("model-copy").trim().is_empty() {
+            if e.running { "Save copy and restart".into() } else { "Save copy".into() }
+        } else if !e.running {
             "Save".into()
         } else if s.edits_loaded_model() {
             "Save and restart".into()

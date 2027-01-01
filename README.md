@@ -25,6 +25,8 @@ computer or on a GPU box elsewhere.
   one awake model and no active work. Check the fit warning before switching. Hover over **Failed** on Engine for the reason or next step.
 - **Storage and caches** (Settings) shows the conversation cache and its limits, model files with their sizes, the
   drives, and live GPU, RAM and CPU figures.
+- **Model settings** can save a second configuration for the same file. Enter a new alias in the duplicate field to
+  keep the original unchanged. When a file has several aliases, choose which one to load or edit.
 - **The agent** (`agent/`, Rust) runs beside the app on every OS, macOS included. It owns the agent loop, the workspace
   tools and approvals, the chats and their titles, and Salty (with Basalt's docs, fetched to match the connected
   machine's engine version). The app is only its screen.

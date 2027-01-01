@@ -31,7 +31,8 @@ pub struct Editor {
     pub unsupported: Vec<String>,
     tested: Vec<ModelFix>,
     learned: bool,
-    existing: bool,
+    pub existing: bool,
+    copy_as: String,
     /// A new entry drafted before its pack had a plan: the first preview sets the context that fits.
     fill: bool,
 }
@@ -85,15 +86,30 @@ impl Editor {
         self.ple |= !text(&plan["memory"]["host"]["ple_mode"]).is_empty();
     }
     fn merge(&self, source: &str) -> Result<String, String> {
-        let cfg = config(source)?;
+        let mut cfg = config(source)?;
         let matching: Vec<_> = list(&cfg["models"])
             .iter()
-            .filter(|m| m["alias"] == self.original["alias"] || m["model"] == self.original["model"])
+            .filter(|m| {
+                text(&m["alias"]).eq_ignore_ascii_case(text(&self.original["alias"]))
+                    || (!self.existing && m["model"] == self.original["model"])
+            })
             .collect();
         if (self.existing && matching != [&self.original]) || (!self.existing && !matching.is_empty()) {
             return Err("The model entry changed. Reopen settings before saving.".into());
         }
-        apply_entry(source, &self.draft)
+        if self.copy_as.is_empty() {
+            return apply_entry(source, &self.draft);
+        }
+        let models = cfg["models"].as_array_mut().unwrap();
+        if models.iter().any(|m| text(&m["alias"]).eq_ignore_ascii_case(&self.copy_as)) {
+            return Err("This alias already exists. Choose another name.".into());
+        }
+        let mut copy = self.original.clone();
+        copy["alias"] = json!(self.copy_as);
+        models.push(copy);
+        let mut draft = self.draft.clone();
+        draft["alias"] = json!(self.copy_as);
+        apply_entry(&cfg.to_string(), &draft)
     }
 }
 #[derive(Clone)]
@@ -260,6 +276,10 @@ impl State {
 
 impl State {
     pub fn open_model(&mut self, id: &str) {
+        self.edit_pack_alias(id, None);
+    }
+
+    pub(crate) fn edit_pack_alias(&mut self, id: &str, alias: Option<&str>) {
         let Some(p) = self.local_pack(id) else { return };
         let Some(source) = self.config["text"].as_str() else {
             self.error = "Wait for the model config to load.".into();
@@ -272,10 +292,17 @@ impl State {
                 return;
             }
         };
-        let mut entries = list(&cfg["models"]).iter().filter(|e| self.inventory_path(e) == p["path"].as_str());
-        let existing = entries.next();
-        if entries.next().is_some() {
-            self.error = "This file has multiple aliases. Edit the intended alias in Engine > Config.".into();
+        let entries: Vec<_> =
+            list(&cfg["models"]).iter().filter(|e| self.inventory_path(e) == p["path"].as_str()).collect();
+        if entries.len() > 1 && alias.is_none() {
+            let aliases: Vec<_> = entries.iter().map(|m| text(&m["alias"]).to_owned()).collect();
+            let path = text(&p["path"]).to_owned();
+            self.ask_pack_alias(&path, &aliases, Some(id));
+            return;
+        }
+        let existing = entries.into_iter().find(|m| alias.is_none_or(|a| m["alias"] == a));
+        if alias.is_some() && existing.is_none() {
+            self.error = "The model entry changed. Reopen settings.".into();
             return;
         }
         let original = match existing {
@@ -309,6 +336,7 @@ impl State {
         let ctx = editor.original["max-context"].as_u64().map(|n| n.to_string()).unwrap_or_default();
         self.fields.insert("model-context", ctx);
         self.cache.remove("field-menu");
+        self.fields.remove("model-copy");
         self.editor = editor;
         self.modal = Some("model-settings".into());
         self.focus = Some("model-context");
@@ -487,6 +515,13 @@ impl State {
         }
         self.stop_plans();
         self.editor.pending_since = None;
+        self.editor.copy_as = self.field("model-copy").trim().to_owned();
+        if !self.editor.copy_as.is_empty()
+            && (!self.editor.existing || self.editor.copy_as.chars().any(char::is_control))
+        {
+            self.error = "Choose a valid alias for the copy.".into();
+            return;
+        }
         self.editor.saving = true;
         self.request("manager:request", json!(["GET", "/m/v1/config"]), move |s, r| {
             if s.modal.as_deref() != Some("model-settings") || !s.editor.saving {
@@ -517,7 +552,12 @@ impl State {
                 s.config_written(source, reply);
                 s.plans.answers.remove(&s.editor.id);
                 let same = s.edits_loaded_model();
-                let edited = text(&s.editor.original["alias"]).to_owned();
+                let edited = if s.editor.copy_as.is_empty() {
+                    text(&s.editor.original["alias"]).to_owned()
+                } else {
+                    s.editor.copy_as.clone()
+                };
+                let same = same && s.editor.copy_as.is_empty();
                 s.editor = Default::default();
                 s.notice = "Saved model settings.".into();
                 s.refresh_models();
@@ -633,8 +673,23 @@ mod tests {
         s.config = json!({"text":json!({"models":[{"alias":"a","model":"models/m.basalt"},{"alias":"b","model":"/models/m.basalt"}]}).to_string()});
         s.open_model("m");
         s.save_model();
-        assert!(s.error.contains("multiple aliases"));
+        assert_eq!(s.modal.as_deref(), Some("pack-alias"));
         assert!(s.outbox.is_empty());
+        s.pick_pack_alias("b");
+        assert_eq!(s.editor.original["alias"], "b");
+        s.editor.draft["max-context"] = json!(8192);
+        let source = text(&s.config["text"]);
+        let edited = config(&s.editor.merge(source).unwrap()).unwrap();
+        assert!(edited["models"][0]["max-context"].is_null());
+        assert_eq!(edited["models"][1]["max-context"], 8192);
+        s.editor.copy_as = "other".into();
+        let copy = config(&s.editor.merge(source).unwrap()).unwrap();
+        assert_eq!(copy["models"][2]["alias"], "other");
+        assert_eq!(copy["models"][2]["max-context"], 8192);
+        assert!(copy["models"][1]["max-context"].is_null());
+        assert!(s.editor.merge(&copy.to_string()).is_err());
+        s.editor.copy_as = "A".into();
+        assert!(s.editor.merge(source).is_err());
     }
 
     #[test]

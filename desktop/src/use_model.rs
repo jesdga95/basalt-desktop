@@ -23,17 +23,68 @@ fn find<'a>(models: &'a [V], alias: &str) -> Option<&'a V> {
 }
 
 impl State {
-    /// The config entry that holds the pack at `path`: its alias.
-    pub fn alias_for_pack(&self, path: &str) -> Option<String> {
-        let cfg = crate::entry::config(text(&self.config["text"])).ok()?;
+    fn pack_aliases(&self, path: &str) -> Vec<String> {
+        let Ok(cfg) = crate::entry::config(text(&self.config["text"])) else { return vec![] };
         list(&cfg["models"])
             .iter()
-            .find(|m| {
+            .filter(|m| {
                 let at = text(&m["model"]);
-                !at.is_empty() && (at == path || (!at.starts_with('/') && path.ends_with(at.trim_start_matches("./"))))
+                !at.is_empty()
+                    && (self.inventory_path(m) == Some(path)
+                        || (self.models["configured"][at].is_null()
+                            && !at.starts_with('/')
+                            && path.ends_with(at.trim_start_matches("./"))))
             })
             .map(|m| text(&m["alias"]).to_owned())
             .filter(|a| !a.is_empty())
+            .collect()
+    }
+
+    pub fn alias_for_pack(&self, path: &str) -> Option<String> {
+        self.pack_aliases(path).into_iter().next()
+    }
+
+    pub(crate) fn ask_pack_alias(&mut self, path: &str, aliases: &[String], edit: Option<&str>) {
+        self.cache.insert("pack-alias".into(), json!({"path":path,"aliases":aliases,"edit":edit}));
+        self.modal = Some("pack-alias".into());
+    }
+
+    pub fn pick_pack_alias(&mut self, alias: &str) {
+        if self.modal.as_deref() != Some("pack-alias") {
+            return;
+        }
+        let selection = self.cache.remove("pack-alias").unwrap_or_default();
+        self.modal = None;
+        let path = text(&selection["path"]);
+        let aliases = self.pack_aliases(path);
+        if alias.is_empty()
+            || !list(&selection["aliases"]).iter().any(|v| v == alias)
+            || aliases.iter().filter(|a| a.eq_ignore_ascii_case(alias)).count() != 1
+            || !aliases.iter().any(|a| a == alias)
+        {
+            self.error = "The alias changed or is ambiguous. Check Engine > Config.".into();
+            return;
+        }
+        if let Some(id) = selection["edit"].as_str() {
+            if self.local_pack(id).is_none_or(|p| p["path"] != path) {
+                self.error = "The selected file changed. Reopen model settings.".into();
+                return;
+            }
+            self.edit_pack_alias(id, Some(alias));
+        } else {
+            self.start_model(alias, alias);
+        }
+    }
+
+    fn use_configured_pack(&mut self, pack: &V) -> bool {
+        let path = text(&pack["path"]);
+        let aliases = self.pack_aliases(path);
+        match aliases.as_slice() {
+            [] => return false,
+            [alias] => self.start_model(alias, text(&pack["name"])),
+            _ => self.ask_pack_alias(path, &aliases, None),
+        }
+        true
     }
     /// The model the person last chose: "Use this model", a load from the models list, or the chat's own choice.
     pub fn chosen_model(&self) -> Option<&str> {
@@ -89,9 +140,7 @@ impl State {
     }
     /// Use the pack: add it to the config if needed, then start it.
     pub fn use_pack(&mut self, pack: &V) {
-        let path = text(&pack["path"]).to_owned();
-        if let Some(alias) = self.alias_for_pack(&path) {
-            self.start_model(&alias, text(&pack["name"]));
+        if self.use_configured_pack(pack) {
             return;
         }
         let pack = pack.clone();
@@ -100,8 +149,7 @@ impl State {
     fn add_and_use(&mut self, pack: &V) {
         let path = text(&pack["path"]).to_owned();
         // added by someone else while its plan ran
-        if let Some(alias) = self.alias_for_pack(&path) {
-            self.start_model(&alias, text(&pack["name"]));
+        if self.use_configured_pack(pack) {
             return;
         }
         let source = text(&self.config["text"]).to_owned();
@@ -424,6 +472,26 @@ mod tests {
         assert_eq!(s.chosen_model(), Some("qwen3"));
         assert!(s.data("want-model").is_null());
     }
+    #[test]
+    fn loading_a_shared_pack_requires_a_current_alias() {
+        let mut s = state(json!([
+            {"id":"qwen4","status":{"value":"unloaded"}},
+            {"id":"qwen3","status":{"value":"unloaded"}}]));
+        let original = s.config.clone();
+        s.config["text"] = json!(text(&s.config["text"]).replace("Qwen4.basalt", "Qwen3.basalt"));
+        let pack = json!({"path":"/m/Qwen3.basalt"});
+        s.use_pack(&pack);
+        assert!(s.outbox.is_empty());
+        assert_eq!(s.modal.as_deref(), Some("pack-alias"));
+        s.pick_pack_alias("qwen3");
+        assert_eq!(posts(&s), [json!(["POST","/v1/load",{"model":"qwen3"}])]);
+        s.outbox.clear();
+        s.use_pack(&pack);
+        s.config = original;
+        s.pick_pack_alias("qwen4");
+        assert!(s.outbox.is_empty() && s.error.contains("alias"));
+    }
+
     #[test]
     fn a_stopped_engine_starts_and_then_loads_the_chosen_model_not_the_first_entry() {
         let mut s = state(json!([]));
