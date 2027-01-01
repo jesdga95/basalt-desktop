@@ -595,7 +595,7 @@ impl Desktop {
         }
         let freed = rows.iter().map(|r| r.reclaimed).sum::<f64>();
         if freed > 0. {
-            split = split.child(note(format!("Counts the {} the running model frees on restart.", memory_size(freed))));
+            split = split.child(note(format!("Counts the {} the loaded model frees on restart.", memory_size(freed))));
         }
         let own = s.local_pack(id).is_some_and(|p| {
             basalt_desktop::entry::config(text(&s.config["text"]))

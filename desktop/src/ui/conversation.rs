@@ -310,7 +310,7 @@ impl Desktop {
                 ));
             }
             body = body.child(
-                label(format!("Salty needs a model running on {}.", s.name()), 14., SOFT)
+                label(format!("Salty needs a loaded model on {}.", s.name()), 14., SOFT)
                     .text_center()
                     .line_height(px(21.7))
                     .mb(px(16.)),
