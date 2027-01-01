@@ -361,6 +361,14 @@ mod tests {
                     })
                 });
                 win.run_until_parked();
+                if page == Page::Models {
+                    let alias = win.debug_bounds("model-alias-1").expect("the entry's name beside the model's");
+                    let info = win.debug_bounds("model-info-1").unwrap();
+                    assert!(
+                        alias.right() <= info.right() + px(0.5) && alias.bottom() <= info.top() + px(23.5),
+                        "{width}"
+                    );
+                }
                 let (row, file) = match page {
                     Page::Models => ("model-info", "model-file"),
                     _ => ("engine-model", "engine-model-file"),

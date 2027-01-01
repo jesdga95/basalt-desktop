@@ -647,6 +647,14 @@ impl Desktop {
                             .truncate(),
                     )
                     .child(version_menu(i, s, r, versions, cx))
+            } else if let Some(alias) =
+                r.entry.as_ref().map(|e| &e.alias).filter(|a| !a.is_empty() && a.as_str() != r.name())
+            {
+                row()
+                    .min_w_0()
+                    .gap(px(9.))
+                    .child(pages::line_name(r.name().to_owned()).min_w_0())
+                    .child(label(alias.clone(), 13., SOFT).flex_none().measure(format!("model-alias-{i}"), cx))
             } else {
                 row().child(ellipsized(r.name().to_owned(), "BasaltMedium", 15., INK))
             })
@@ -667,18 +675,14 @@ impl Desktop {
                     }))
                     .map(|d| match &r.entry {
                         // a model that is here is told by its pack; what it can do was the question when it was picked
-                        Some(e) => d
-                            .when(!e.alias.is_empty() && e.alias != r.name(), |d| {
-                                d.child(label(format!("{} · ", e.alias), 13., SOFT).flex_none())
-                            })
-                            .child(
-                                pages::pack_line(
-                                    ("model-file", i),
-                                    &e.path,
-                                    if r.catalog.is_some() { &detail } else { "" },
-                                )
-                                .measure(format!("model-file-{i}"), cx),
-                            ),
+                        Some(e) => d.child(
+                            pages::pack_line(
+                                ("model-file", i),
+                                &e.path,
+                                if r.catalog.is_some() { &detail } else { "" },
+                            )
+                            .measure(format!("model-file-{i}"), cx),
+                        ),
                         None => d.child(ellipsized(detail, "Geist", 13., SOFT)),
                     }),
             )
