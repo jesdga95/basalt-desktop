@@ -87,6 +87,14 @@ impl State {
         }
     }
 
+    /// The list of chats names a chat's commands and no more: what is known of one that still runs stays.
+    pub(crate) fn set_jobs_listed(&mut self, chat: &str, names: &V) {
+        let known = self.jobs_of(chat);
+        let jobs: Vec<V> =
+            list(names).iter().map(|n| known.iter().find(|j| j["id"] == n["id"]).unwrap_or(n).clone()).collect();
+        self.set_jobs(chat, &V::Array(jobs));
+    }
+
     /// The Agent is a new one, or the app missed events: the next list says what runs.
     pub(crate) fn forget_jobs(&mut self) {
         self.jobs.chats.clear();
@@ -272,6 +280,18 @@ mod tests {
         s.fields.insert("view-path", "a.rs".into());
         s.receive(json!({"id":late,"reply":{"ok":true,"value":{"text":"late"}}}));
         assert_eq!(s.data("viewer")["text"], "one");
+    }
+
+    #[test]
+    fn the_list_of_chats_keeps_the_time_and_output_of_a_running_command() {
+        let mut s = open();
+        s.set_jobs("a", &json!([job("run", 5), job("over", 5)]));
+        let names = json!([{"id":"run","command":"npm run dev"},{"id":"new","command":"make"}]);
+        s.merge_listed(&json!([{"id":"a","seq":9,"streaming":false,"waiting":false,"jobs":names}]));
+        let jobs = s.jobs_of("a");
+        assert_eq!(jobs[0], job("run", 5));
+        assert_eq!(jobs[1]["id"], "new");
+        assert_eq!(jobs.len(), 2, "one that ended goes");
     }
 
     #[test]
