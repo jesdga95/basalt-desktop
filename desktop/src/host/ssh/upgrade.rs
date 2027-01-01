@@ -112,8 +112,8 @@ pub(in crate::host) async fn admit(host: &Host, m: &V, remote: &Remote) -> Resul
     decide(host, m, &plan(&hello(remote).await?, VERSION)?, false)
 }
 
-/// Check the Manager behind a new connection, starting its stopped service, and start an update when it is older.
-pub(in crate::host) async fn negotiate(host: &Host, m: &V, remote: &Remote) -> Result<()> {
+/// Check the Manager on a new tunnel. Background reconnects respect a stopped Linux service.
+pub(in crate::host) async fn negotiate(host: &Host, m: &V, remote: &Remote, reconnecting: bool) -> Result<()> {
     let ssh = m["kind"] == "ssh" && m["lan"] != true;
     let updating = host.upgrades.lock().unwrap().running(text(&m["id"]));
     let info = match hello(remote).await {
@@ -128,7 +128,7 @@ pub(in crate::host) async fn negotiate(host: &Host, m: &V, remote: &Remote) -> R
             // Start only a previously installed service. Never overwrite an unreachable server.
             let target = Target::new(text(&m["sshTarget"]), &m["sshArgs"])?;
             let (os, _) = target.detect().await?;
-            target.start_service(os == "windows", text(&m["name"])).await?;
+            target.start_service(os == "windows", text(&m["name"]), reconnecting).await?;
             let mut result = Err(e);
             for _ in 0..10 {
                 sleep(Duration::from_millis(250)).await;

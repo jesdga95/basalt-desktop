@@ -64,6 +64,8 @@ enum Checked {
     Negotiated,
 }
 struct Connection {
+    /// Cleared when selecting this server drops its connection slot.
+    stopped: Option<ssh::Stopped>,
     remote: Arc<Remote>,
     tunnel: Option<Child>,
     checked: Checked,
@@ -104,6 +106,9 @@ impl Host {
         let slot = self.connections.lock().await.entry(id.into()).or_default().clone();
         let mut conn = slot.lock().await;
         if let Some(c) = conn.as_mut() {
+            if let Some(stopped) = &c.stopped {
+                bail!(stopped.clone());
+            }
             let alive = match c.tunnel.as_mut() {
                 Some(t) => t.try_wait()?.is_none(),
                 None => true,
@@ -129,11 +134,21 @@ impl Host {
         }
         let remote = Arc::new(Remote::new(ep)?);
         match check {
-            Checked::Negotiated => ssh::upgrade::negotiate(self, &m, &remote).await?,
+            Checked::Negotiated => {
+                if let Err(e) = ssh::upgrade::negotiate(self, &m, &remote, conn.is_some()).await {
+                    if let Some(c) = conn.as_mut()
+                        && let Some(stopped) = e.downcast_ref::<ssh::Stopped>()
+                    {
+                        c.tunnel = None;
+                        c.stopped = Some(stopped.clone());
+                    }
+                    return Err(e);
+                }
+            }
             Checked::Protocol => ssh::upgrade::admit(self, &m, &remote).await?,
             Checked::No => {}
         }
-        *conn = Some(Connection { remote: remote.clone(), tunnel, checked: check });
+        *conn = Some(Connection { remote: remote.clone(), tunnel, checked: check, stopped: None });
         Ok(remote)
     }
     async fn current_id(&self) -> String {
@@ -280,11 +295,13 @@ impl Host {
                 // A Manager update restarts the service: the sidebar says so, and the stream simply reconnects.
                 let updating = self.upgrades.lock().unwrap().running(&id);
                 let error = if updating { String::new() } else { message(&e) };
-                if push(&self.out, "stream:status", json!({"state":"reconnecting","error":error})).await.is_err() {
+                let stopped = e.is::<ssh::Stopped>();
+                let state = if stopped { "stopped" } else { "reconnecting" };
+                if push(&self.out, "stream:status", json!({"state":state,"error":error})).await.is_err() {
                     return;
                 }
-                // a machine whose token is gone stays unreachable until it is paired again
-                if Keychain::of(&e) == Keychain::Gone {
+                // A stopped service waits for selection. A revoked device needs pairing again.
+                if stopped || Keychain::of(&e) == Keychain::Gone {
                     return;
                 }
             }

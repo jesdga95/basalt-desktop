@@ -122,8 +122,31 @@ const START_SERVICE_WINDOWS: &str = r#"$ErrorActionPreference='Stop'
 if (Get-ScheduledTask -TaskName 'Basalt Manager' -ErrorAction SilentlyContinue) {
     Start-ScheduledTask -TaskName 'Basalt Manager'
 } else { 'no-service' }"#;
-const START_SERVICE_LINUX: &str = "if systemctl --user cat basalt-manager.service >/dev/null 2>&1; \
-    then systemctl --user start basalt-manager.service; else echo no-service; fi";
+/// Selecting a server starts it. After a disconnect only a failed unit needs a start.
+fn linux_start(reconnecting: bool) -> String {
+    let start = if reconnecting {
+        r#"state=$(systemctl --user show basalt-manager.service -p ActiveState --value) || exit 1
+case "$state" in
+    inactive|deactivating) echo stopped;;
+    failed) systemctl --user start basalt-manager.service;;
+    active|activating|reloading) :;;
+    *) exit 1;;
+esac"#
+    } else {
+        "systemctl --user start basalt-manager.service"
+    };
+    format!(
+        "{USER_SYSTEMD}; if systemctl --user cat basalt-manager.service >/dev/null 2>&1; then\n{start}\nelse echo no-service; fi"
+    )
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Stopped(String);
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "The Manager on “{}” is stopped. Select it in Servers to start it again.", self.0)
+    }
+}
 struct Target<'a> {
     name: &'a str,
     args: Vec<&'a str>,
@@ -171,12 +194,12 @@ impl<'a> Target<'a> {
         self.answer(self.execute(script, windows).await?)
     }
     /// Start the Manager's installed service on the machine called `name`.
-    async fn start_service(&self, windows: bool, name: &str) -> Result<()> {
-        let script =
-            if windows { START_SERVICE_WINDOWS.into() } else { format!("{USER_SYSTEMD}; {START_SERVICE_LINUX}") };
+    async fn start_service(&self, windows: bool, name: &str, reconnecting: bool) -> Result<()> {
+        let script = if windows { START_SERVICE_WINDOWS.into() } else { linux_start(reconnecting) };
         let o = self.execute(&script, windows).await?;
         let connected = !matches!(o.status.code(), Some(255) | None);
         match self.answer(o) {
+            Ok(said) if said == "stopped" => bail!(Stopped(name.into())),
             Ok(said) => ensure!(said != NO_SERVICE, "Basalt is not running on “{name}”. Open it on that computer."),
             Err(e) if connected => {
                 eprintln!("Start the Manager on {name}: {e}");
@@ -399,6 +422,30 @@ mod tests {
     fn executable(path: &Path, body: &str) {
         std::fs::write(path, body).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn reconnect_respects_a_clean_stop_but_recovers_a_failed_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |state: &str, reconnecting| {
+            let systemctl = r#"
+systemctl() {
+    case "$2" in
+        cat) test "$unit" != missing;;
+        show) echo "$unit";;
+        start) echo started;;
+        *) exit 2;;
+    esac
+}"#;
+            sh(dir.path(), &format!("unit={state}\n{systemctl}\n{}", linux_start(reconnecting)))
+        };
+        assert_eq!(run("inactive", true), "stopped");
+        assert_eq!(run("deactivating", true), "stopped");
+        assert_eq!(run("failed", true), "started");
+        assert_eq!(run("active", true), "");
+        assert_eq!(run("activating", true), "");
+        assert_eq!(run("inactive", false), "started");
+        assert_eq!(run("missing", true), NO_SERVICE);
     }
 
     #[test]

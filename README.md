@@ -43,6 +43,9 @@ Ways to reach a machine:
 - **SSH:** the app installs the Manager with your own ssh, pairs inside the session, and tunnels the connection. The
   app embeds the Manager binaries and checks the selected build against its SHA-256 digest before upload.
   It verifies the uploaded file on the machine before installation.
+  If you stop the Linux Manager service while Desktop is connected, Desktop pauses retries.
+  Open the Servers menu and select **Start** on that computer to reconnect. Opening Desktop
+  also starts the service. A failed service can still restart automatically.
 
 ## Requirements
 

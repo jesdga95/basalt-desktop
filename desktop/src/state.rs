@@ -90,6 +90,7 @@ pub struct State {
     pub gpu_here: bool,
     pub connected: bool,
     pub(crate) stream_failed: bool,
+    pub manager_stopped: bool,
     /// What the stream's last failed try said. A retry that fails the same way does not say it again.
     stream_error: String,
     /// The newest request when that was last shown. Requests up to it that fail the same way do not repeat it.
@@ -270,6 +271,7 @@ impl State {
         match text(&packet["event"]) {
             "stream:status" => {
                 self.connected = v["state"] == "open";
+                self.manager_stopped = v["state"] == "stopped";
                 self.stream_failed = !self.connected && !text(&v["error"]).is_empty();
                 if self.connected && self.error == std::mem::take(&mut self.stream_error) {
                     self.error.clear();
@@ -410,6 +412,7 @@ impl State {
             // picking the current machine while it is offline connects at once and stays on the page; a keychain prompt
             // the user closed may open again
             self.stream_error.clear();
+            self.manager_stopped = false;
             self.call("keyring:retry", json!([]), |_, _| {});
             self.call("machines:select", json!([m["id"]]), |_, _| {});
             self.call("stream:subscribe", json!([]), |_, _| {});
@@ -457,6 +460,7 @@ impl State {
         self.page = Page::Checking;
         self.connected = false;
         self.stream_failed = false;
+        self.manager_stopped = false;
         self.stream_error.clear();
         self.awaited = false;
         self.started = false;

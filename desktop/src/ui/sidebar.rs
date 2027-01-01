@@ -690,6 +690,9 @@ impl Desktop {
                 .child(icon(symbol).size(px(16.)).text_color(rgb(ICON)))
                 .child(ellipsized(title.to_owned(), "Geist", 14., INK));
             if let Some(m) = machine {
+                if current && s.manager_stopped {
+                    item = item.child(label("Start", 13., ACCENT).flex_none());
+                }
                 item = item.child(div().pl(px(8.)).flex_none().child(status_mark(s, m)));
             }
             let id = match machine {

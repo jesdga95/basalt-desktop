@@ -38,6 +38,10 @@ case "$*" in
 *"pair --direct"*)
     printf '{"name":"fixture","port":%s,"token":"fixture-secret","fingerprint":"%s"}\n' \
         "$(cat "$FIXTURE/port")" "$(cat "$FIXTURE/fingerprint")";;
+*ActiveState*) echo probe >> "$FIXTURE/requests"; echo stopped;;
+*"systemctl --user cat basalt-manager.service"*"systemctl --user start basalt-manager.service"*)
+    echo start >> "$FIXTURE/requests"
+    touch "$FIXTURE/restarted";;
 *systemctl*|*loginctl*) exit 0;;
 *) exit 9;;
 esac
@@ -84,6 +88,14 @@ fn requests(dir: &Path) -> Vec<String> {
 /// Only the routes every protocol keeps may reach a Manager before its update.
 fn stable(line: &str) -> bool {
     matches!(line, "GET /m/v1/hello" | "GET /m/v1/server")
+}
+
+#[test]
+fn a_clean_stop_waits_for_the_user_to_select_the_server_again() {
+    let dir = run_as("inactive", basalt_common::MANAGER_PROTOCOL, VERSION, false);
+    let log = requests(dir.path());
+    assert_eq!(log.iter().filter(|l| *l == "probe").count(), 1, "{log:?}");
+    assert_eq!(log.iter().filter(|l| *l == "start").count(), 1, "{log:?}");
 }
 
 #[test]
@@ -175,6 +187,10 @@ async fn manager_update_tunnel() {
     let to = format!("127.0.0.1:{}", parts[3]);
     loop {
         let (mut a, _) = listener.accept().await.unwrap();
+        let dir = PathBuf::from(std::env::var_os("FIXTURE").unwrap());
+        if dir.join("inactive").exists() && !dir.join("restarted").exists() {
+            continue;
+        }
         let to = to.clone();
         tokio::spawn(async move {
             if let Ok(mut b) = tokio::net::TcpStream::connect(to).await {
@@ -236,6 +252,10 @@ async fn fake_manager(dir: PathBuf, protocol: u64, version: String) -> (u16, Str
                         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
                     );
                     tls.write_all(reply.as_bytes()).await.unwrap();
+                    if std::env::var("BASALT_TEST_MODE").as_deref() == Ok("inactive") {
+                        fs::write(dir.join("inactive"), "").unwrap();
+                        return;
+                    }
                     let _ = tls.read(&mut byte).await;
                     return;
                 }
@@ -338,6 +358,28 @@ fn manager_update_child() {
     assert_eq!(paired["ok"], true, "{paired}");
     let id = paired["value"]["id"].clone();
     match mode.as_str() {
+        "inactive" => {
+            let mut state = State::default();
+            state.machine = paired["value"].clone();
+            state.page = Page::Chat;
+            app.call("stream:subscribe", json!([]));
+            let until = Instant::now() + Duration::from_secs(10);
+            while !state.manager_stopped {
+                assert!(Instant::now() < until, "{} {:?}", state.error, requests(&dir));
+                while let Ok(event) = app.session.events.try_recv() {
+                    state.receive(event);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(state.error.contains("stopped"));
+            assert!(text(&app.state()["error"]).contains("stopped"));
+            assert!(!dir.join("restarted").exists());
+            state.select(state.machine.clone());
+            assert!(!state.manager_stopped);
+            assert!(state.outbox.iter().any(|r| r["channel"] == "machines:select" && r["args"][0] == id));
+            assert_eq!(app.call("machines:select", json!([id]))["ok"], true);
+            assert_eq!(app.state()["ok"], true);
+        }
         "status-failed" => {
             fs::write(dir.join("status-failed"), "").unwrap();
             app.call("stream:subscribe", json!([]));
