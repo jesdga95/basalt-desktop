@@ -1,4 +1,4 @@
-//! Shared pack selection, downloads, folder browsing, config block edits, model entry contexts, removal, process trees and file helpers.
+//! Shared pack selection, downloads, folder browsing, config block edits, fonts, model entry contexts, removal, process trees and file helpers.
 #[cfg(windows)]
 mod acl;
 pub mod attach;
@@ -7,6 +7,7 @@ pub mod context;
 pub mod docs;
 pub mod entry_edit;
 pub mod fetch;
+pub mod fonts;
 pub mod packs;
 pub mod realpath;
 pub mod remove;

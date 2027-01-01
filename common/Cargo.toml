@@ -8,6 +8,7 @@ description = "Code shared by the Basalt Desktop, Agent and Manager"
 publish = false
 
 [dependencies]
+fontdb = "0.24"
 tempfile = "3.27.0"
 futures-util = "0.3.34"
 rand = "0.10.5"
