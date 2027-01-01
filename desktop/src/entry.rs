@@ -150,6 +150,12 @@ pub(crate) fn pack_draft(source: &str, file: &Value) -> Result<String, String> {
     }
     Ok(format!("{cfg:#}\n"))
 }
+pub(crate) fn unknown_context(alias: &str, context: &str) -> String {
+    format!(
+        "Added {alias} with {context} context. Engine VRAM usage was unavailable. Unload the running model to check the fit in Model settings."
+    )
+}
+
 /// A plan or a setup is of the pack's own file. One without a file name comes from a Manager that knows one version of
 /// each model.
 fn of_file(of: &Value, pack: &Value) -> bool {
@@ -237,6 +243,10 @@ impl State {
     /// engine's plan fits (fit.rs `at_longest` in the Manager). Only a pack the Manager cannot plan gets the engine
     /// default, written out.
     pub(crate) fn new_pack_draft(&self, source: &str, file: &Value) -> Result<String, String> {
+        self.pack_with_context(source, file).map(|(draft, _)| draft)
+    }
+    /// Report when an unknown engine allocation left us with the default context.
+    pub(crate) fn pack_with_context(&self, source: &str, file: &Value) -> Result<(String, bool), String> {
         let mut pack = file.clone();
         let id = text(&file["model"]);
         let model = self.catalog(id);
@@ -254,15 +264,19 @@ impl State {
             .get("max-context")
             .and_then(Value::as_u64)
             .or_else(|| measured.and_then(|p| p["memory"]["context"].as_u64()))
-            .filter(|&n| n >= 1024)
-            .unwrap_or(crate::fit::DEFAULT_CONTEXT);
+            .filter(|&n| n >= 1024);
+        let unknown = context.is_none()
+            && file["entry"]["max-context"].is_null()
+            && self.server["state"] == "running"
+            && crate::state::list(&self.hardware["gpus"]).iter().any(|gpu| gpu["engine_usage_unknown"] == true);
+        let context = context.unwrap_or(crate::fit::DEFAULT_CONTEXT);
         let max = model["maxContext"].as_u64().filter(|&n| n >= 1024).unwrap_or(u64::MAX);
         entry.insert("max-context".into(), json!(context.min(max)));
         if let Some(explicit) = file["entry"].as_object() {
             entry.extend(explicit.clone());
         }
         pack["entry"] = Value::Object(entry);
-        pack_draft(source, &pack)
+        pack_draft(source, &pack).map(|draft| (draft, unknown))
     }
 
     /// Add the pack to the config just read, `cfg`. When its plan has to come first, the entry goes into the config as
@@ -290,7 +304,7 @@ impl State {
     }
     fn write_pack(&mut self, cfg: &Value, file: &Value) {
         let source = text(&cfg["text"]);
-        let draft = match self.new_pack_draft(source, file) {
+        let (draft, unknown) = match self.pack_with_context(source, file) {
             Ok(v) => v,
             Err(e) => {
                 self.error = e;
@@ -315,7 +329,11 @@ impl State {
         self.put_change(cfg["revision"].clone(), draft, make, move |s, draft, reply| {
             // the alias of the entry as written: another entry may have taken the one it was first given
             let alias = entry_of(&draft, &path).map(|e| text(&e["alias"]).to_owned()).unwrap_or_default();
-            s.notice = format!("Added {name} as {alias} with {context} context.");
+            s.notice = if unknown {
+                unknown_context(&alias, &context)
+            } else {
+                format!("Added {name} as {alias} with {context} context.")
+            };
             s.config_written(draft, reply);
             s.refresh_config();
             s.inventory();

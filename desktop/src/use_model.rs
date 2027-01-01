@@ -109,7 +109,7 @@ impl State {
             self.error = "Could not read the current config. Open Settings to check it.".into();
             return;
         }
-        let draft = match self.new_pack_draft(&source, pack) {
+        let (draft, unknown) = match self.pack_with_context(&source, pack) {
             Ok(d) => d,
             Err(e) => {
                 self.error = e;
@@ -125,7 +125,12 @@ impl State {
         let revision = self.config["revision"].clone();
         self.put_change(revision, draft, make, move |s, draft, reply| {
             // the alias of the entry as written: another entry may have taken the one it was first given
-            let alias = crate::entry::entry_of(&draft, &path).map(|e| text(&e["alias"]).to_owned()).unwrap_or_default();
+            let saved = crate::entry::entry_of(&draft, &path).unwrap_or_default();
+            let alias = text(&saved["alias"]).to_owned();
+            if unknown {
+                let context = crate::fit::context(number(&saved["max-context"]));
+                s.notice = crate::entry::unknown_context(&alias, &context);
+            }
             s.config_written(draft, reply);
             s.refresh_config();
             s.inventory();
@@ -642,6 +647,15 @@ mod tests {
         assert_eq!(posts(&s)[0][0], "PUT");
         let cfg = crate::entry::config(text(&posts(&s)[0][2]["text"])).unwrap();
         assert_eq!(cfg["models"][2]["max-context"], 8192);
+    }
+    #[test]
+    fn a_missing_vram_reading_explains_the_default_context_after_saving() {
+        let mut s = state(json!([{"id":"qwen4","status":{"value":"loaded"}}]));
+        s.hardware = json!({"gpus":[{"engine_usage_unknown":true}]});
+        s.use_pack(&json!({"path":"/m/Other.basalt","file":"Other.basalt"}));
+        assert!(s.notice.is_empty());
+        s.receive(json!({"id":s.outbox[0]["id"],"reply":{"ok":true,"value":{"revision":"r2"}}}));
+        assert!(s.notice.contains("8K") && s.notice.contains("VRAM"), "{}", s.notice);
     }
     #[test]
     fn a_pack_added_while_the_file_changed_is_added_again_to_the_file_as_it_is_now() {

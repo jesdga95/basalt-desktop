@@ -13,6 +13,9 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::hw::{nvidia_smi, temperature};
 
+#[cfg(any(windows, test))]
+mod wddm;
+
 /// How often the hardware is read.
 pub const EVERY: Duration = Duration::from_secs(2);
 
@@ -173,11 +176,10 @@ impl Sampler {
         let apps_csv = (!pids.is_empty())
             .then(|| smi(&["--query-compute-apps=pid,gpu_uuid,used_memory", "--format=csv,noheader,nounits"]))
             .flatten();
-        let mut gpus = mark_engine(
-            gpus_csv.as_deref().map(parse_gpus).unwrap_or_default(),
-            &apps_csv.as_deref().map(parse_apps).unwrap_or_default(),
-            &pids,
-        );
+        let apps = apps_csv.as_deref().map(parse_apps).unwrap_or_default();
+        #[cfg(windows)]
+        let apps = wddm::complete(apps, &pids, wddm::dedicated);
+        let mut gpus = mark_engine(gpus_csv.as_deref().map(parse_gpus).unwrap_or_default(), &apps, &pids);
         if apps_csv.is_none() && !pids.is_empty() {
             for g in &mut gpus {
                 g.engine_usage_unknown = true;
@@ -328,6 +330,19 @@ mod tests {
         queries.lock().unwrap().clear();
         sampler.sample_with(dir.path(), Some(std::process::id()), None, &smi);
         assert_eq!(queries.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn windows_dedicated_bytes_count_only_within_the_card_reading() {
+        let pids = HashSet::from([42, 43]);
+        let apps = parse_apps("42, GPU-aaa, [N/A]\n43, GPU-aaa, 20\n99, GPU-aaa, 300");
+        for (mib, expected) in [(14733, Some(14753)), (27640, None)] {
+            let filled = wddm::complete(apps.clone(), &pids, || Some(vec![(42, Some(mib << 20))]));
+            let g = mark_engine(parse_gpus(GPUS), &filled, &pids);
+            assert_eq!(g[0].engine_mib, expected);
+            assert_eq!(g[0].engine_usage_unknown, expected.is_none());
+            assert_eq!(g[1].engine_mib, None);
+        }
     }
 
     #[test]
