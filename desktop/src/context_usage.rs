@@ -51,15 +51,22 @@ impl State {
         if turns.is_empty() || context == 0 || summarize_at <= 0. || summarize_at > 1. {
             return None;
         }
-        let usage = turns.iter().rev().find(|t| t["usage"].is_object()).map(|t| &t["usage"]);
+        // Earlier turns remain readable in the transcript. The Agent sends only the latest summary,
+        // the original question for a mid-turn summary, and the turns after the marker.
+        let start = turns.iter().rposition(|t| t["role"] == "summary").unwrap_or_default();
+        let active = &turns[start..];
+        let usage = active.iter().rev().find(|t| t["usage"].is_object()).map(|t| &t["usage"]);
         let count = usage.map_or(0, |u| {
             u["prompt"].as_u64().unwrap_or_default().saturating_add(u["completion"].as_u64().unwrap_or_default())
         });
         let used = if count > 0 {
             count
         } else {
-            turns
+            let question =
+                (active[0]["mid"] == true).then(|| turns[..start].iter().rev().find(|t| t["role"] == "user")).flatten();
+            active
                 .iter()
+                .chain(question)
                 .flat_map(|t| [text(&t["content"]), text(&t["reasoning"])])
                 .map(|v| v.encode_utf16().count() as u64)
                 .sum::<u64>()
@@ -95,6 +102,27 @@ mod tests {
         ] {
             assert_eq!(token_count(n), expected);
         }
+    }
+
+    #[test]
+    fn a_summary_replaces_old_counts_and_keeps_a_mid_turn_question() {
+        let mut s = State::default();
+        s.frame = json!({"engine":{"max_context":100}});
+        s.cache.insert("/a/v1/hello".into(), json!({"summarize_at":0.8}));
+        s.chat.turns = vec![
+            json!({"role":"summary","content":"older"}),
+            json!({"role":"user","content":"question"}),
+            json!({"role":"assistant","usage":{"prompt":95,"completion":4}}),
+            json!({"role":"summary","content":"abcd","mid":true}),
+            json!({"role":"tool","content":"efgh"}),
+        ];
+        let usage = s.context_usage(false).unwrap();
+        assert!(!usage.counted && !usage.nearly_full());
+        assert_eq!(usage.used, 4);
+        s.chat.turns[3]["mid"] = json!(false);
+        assert_eq!(s.context_usage(false).unwrap().used, 2);
+        s.chat.turns.push(json!({"role":"assistant","usage":{"prompt":24,"completion":6}}));
+        assert_eq!(s.context_usage(false).unwrap().used, 30);
     }
 
     #[test]

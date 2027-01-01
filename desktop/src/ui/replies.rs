@@ -270,14 +270,24 @@ impl Desktop {
     fn summary_marker(&self, salty: bool, at: usize, place: Place, summary: &str, cx: &Cx) -> Div {
         let key = format!("summary/{salty}/{}/{at}", self.s.conv(salty).id);
         let open = self.s.data(&key) == true;
+        let marker = &self.s.conv(salty).turns[at];
+        let title = match marker["covers"].as_u64() {
+            Some(1) => "Summarized 1 earlier turn".to_owned(),
+            Some(n) => format!("Summarized {n} earlier turns"),
+            None => "Earlier messages summarized".to_owned(),
+        };
         let line = row().group("summary").gap(px(8.)).py(px(2.)).child(arrow(open)).child(
-            label("Earlier messages summarized", 13., SOFT)
-                .line_height(px(20.15))
-                .group_hover("summary", |d| d.text_color(rgb(0xe9eaec))),
+            label(title, 13., SOFT).line_height(px(20.15)).group_hover("summary", |d| d.text_color(rgb(0xe9eaec))),
         );
         col().w_full().flex_none().child(row().child(toggle(cx, key, line, open))).when(open, |d| {
             let text = selectable(&place, summary.to_owned(), 13., SOFT);
-            d.child(text.line_height(px(20.)).pl(px(26.)).pt(px(4.)))
+            let detail = if marker["mid"] == true {
+                "The model keeps the current question with this summary. Earlier messages remain in the chat."
+            } else {
+                "The model uses this summary in place of earlier messages. You can still read them above."
+            };
+            d.child(label(detail, 13., SOFT).pl(px(26.)).pt(px(4.)))
+                .child(text.line_height(px(20.)).pl(px(26.)).pt(px(4.)))
         })
     }
     /// One row of the transcript: a question, a summary, or a reply with the steps that led to it.
