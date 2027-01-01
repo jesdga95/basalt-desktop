@@ -254,7 +254,8 @@ mod tests {
         let paths = crate::paths::Paths::new(data.path().to_path_buf(), None);
         let app = crate::app::App::new(paths, "box".into(), "t".into()).unwrap();
         let ep = crate::model::Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() };
-        let model = crate::runloop::Model { ep, name: "m".into(), think: None, max_context: 0, tz_min: 0 };
+        let model =
+            crate::runloop::Model { ep, name: "m".into(), think: None, max_context: 0, images: true, tz_min: 0 };
         (Ctx::new(app, model, Default::default()), data)
     }
 

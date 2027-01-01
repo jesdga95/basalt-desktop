@@ -188,7 +188,7 @@ pub(crate) async fn rig(replies: Vec<&str>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
     let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
-    let model = Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0 };
+    let model = Model { ep, name: "m".into(), think: None, max_context: 1000, images: true, tz_min: 0 };
     let ctx = Ctx::new(app.clone(), model, Settings::default());
     let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
     Rig { app, ctx, turns, dir, script, _data: data }
@@ -554,6 +554,30 @@ fn a_question_goes_with_its_files_as_fenced_text_and_image_parts() {
         crate::sent::user_content(&t, true),
         json!([{"type": "text", "text": "look\n\na.py:\n```\nx=1\n```"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}])
     );
+}
+
+/// A chat with images goes on with a model that reads none: the engine refuses every request that has one.
+#[test]
+fn a_model_that_reads_no_images_gets_words_in_their_place() {
+    let call = json!({"id": "c1", "type": "function", "function": {"name": "view_image", "arguments": "{}"}});
+    let turns = [
+        json!({"role": "user", "content": "look", "files": [{"name": "s.png", "image": "data:image/png;base64,AAA"}]}),
+        json!({"role": "assistant", "content": "", "tool_calls": [call]}),
+        json!({"role": "tool", "tool_call_id": "c1", "content": "Image attached below", "image": "data:image/png;base64,BBB"}),
+        json!({"role": "assistant", "content": "A cat."}),
+        json!({"role": "user", "content": "hello"}),
+    ];
+    let agent = agents::salty();
+    let seen = crate::sent::outgoing(&turns, Some(&agent), None, true);
+    assert_eq!(json!(seen).to_string().matches("image_url\":{").count(), 2);
+    let sent = crate::sent::outgoing(&turns, Some(&agent), None, false);
+    assert!(!json!(sent).to_string().contains("base64"), "{sent:?}");
+    assert_eq!(sent.len(), seen.len());
+    for (at, words) in [(1, "look"), (3, "Image attached below")] {
+        let text = sent[at]["content"].as_str().unwrap();
+        assert!(text.starts_with(words) && text.contains("does not read images"), "{text}");
+    }
+    assert_eq!(sent[4..], seen[4..], "the rest stays as it is");
 }
 
 #[test]
@@ -1051,8 +1075,11 @@ async fn stop_closes_the_engine_request_whether_it_answered_yet_or_not() {
         let data = tempfile::tempdir().unwrap();
         let a = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
         let ep = Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() };
-        let ctx =
-            Ctx::new(a, Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0 }, Settings::default());
+        let ctx = Ctx::new(
+            a,
+            Model { ep, name: "m".into(), think: None, max_context: 1000, images: true, tz_min: 0 },
+            Settings::default(),
+        );
         let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
         let (c, t) = (ctx.clone(), turns.clone());
         let task = tokio::spawn(async move { run(&c, &t, None, true).await });
