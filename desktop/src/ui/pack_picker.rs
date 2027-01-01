@@ -9,7 +9,7 @@ use super::{
     *,
 };
 use basalt_desktop::{
-    fit::restart_warning,
+    fit::{context, restart_warning},
     versions::{Action, Row, label as version_label},
 };
 
@@ -18,10 +18,10 @@ const DIM: u32 = 0x84878e;
 const ICON: u32 = 0x6c6f76;
 const CARD2: u32 = 0x1e1f23;
 
-/// A plan in the Models list's words, and where its experts past the cards are.
+/// The verdict and the same KV limit as Fit details. A plan may have measured only the engine's default context.
 fn fit_words(plan: &V) -> (String, u32, Option<String>) {
     let (word, title, color) = fit_description(plan);
-    let word = match color {
+    let mut word = match color {
         GREEN if title.starts_with("Fits across ") => "Across GPUs".to_owned(),
         GREEN => "Fits on GPU".to_owned(),
         WARN if word == GPU_IN_USE => word,
@@ -31,23 +31,27 @@ fn fit_words(plan: &V) -> (String, u32, Option<String>) {
         _ => word,
     };
     let memory = &plan["memory"];
-    let sub = experts_line(plan);
-    if matches!(text(&memory["verdict"]), "fits" | "ram")
-        && restart_warning(plan).is_none()
-        && let Some(n) = memory["context"].as_u64().filter(|n| *n > 0)
-    {
-        let size = basalt_desktop::fit::context(n as f64);
-        let kv = text(&memory["kv"]);
-        let mut detail = format!("{size} context");
-        if !kv.is_empty() {
-            detail.push_str(&format!(" · {kv} KV"));
-        }
-        return match sub {
-            Some(line) => (format!("{word} · {size}"), color, Some(line)),
-            None => (word, color, Some(detail)),
-        };
+    if !matches!(text(&memory["verdict"]), "fits" | "ram") {
+        return (word, color, None);
     }
-    (word, color, sub)
+    let kv = text(&memory["kv"]);
+    let limits = &memory["largest_context"][kv];
+    let max = number(&limits["starts"]);
+    let fits = number(&limits["fits"]);
+    let mut detail = if max > 0. {
+        if color == GREEN && fits > 0. && fits < max {
+            word.push_str(&format!(" up to {}", context(fits)));
+        }
+        format!("Max context {}", context(max))
+    } else if number(&memory["context"]) > 0. {
+        format!("Planned {}", context(number(&memory["context"])))
+    } else {
+        return (word, color, None);
+    };
+    if !kv.is_empty() {
+        detail.push_str(&format!(" · {kv} KV"));
+    }
+    (word, color, Some(detail))
 }
 
 fn version_detail(model: &V, file: &str, title: &str, tag: &str) -> String {
@@ -213,6 +217,7 @@ impl Desktop {
                                 .child(label(word, 13., SOFT).line_height(px(19.5))),
                         )
                         .when_some(sub, |d, sub| d.child(label(sub, 12., DIM).line_height(px(16.))))
+                        .when_some(experts_line(plan), |d, line| d.child(label(line, 12., DIM).line_height(px(16.))))
                 }
                 None if first_open == Some(i) => col().child(
                     row()
@@ -335,12 +340,33 @@ mod tests {
     ];
 
     #[test]
-    fn a_version_shows_its_publisher_and_planned_context() {
+    fn a_version_shows_its_publisher() {
         let catalog = json!({"repo":"primary/model","packSources":{"stq.basalt":"other/model"}});
         assert_eq!(super::version_detail(&catalog, "stq.basalt", "STQ", "STQ"), "other");
         assert_eq!(super::version_detail(&catalog, "main.basalt", "4-bit", "NVFP4"), "primary · NVFP4");
-        let plan = json!({"memory":{"verdict":"fits","context":32768,"kv":"int8","cards":[{}]}});
-        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("32K context · int8 KV"));
+    }
+
+    #[test]
+    fn the_picker_uses_the_longest_context_for_the_rows_kv_format() {
+        let mut plan = json!({"memory":{"verdict":"fits","context":8192,"kv":"fp16","cards":[{}],
+            "largest_context":{"fp16":{"starts":364544,"fits":364544},"int8":{"starts":702464,"fits":702464}}}});
+        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("Max context 356K · fp16 KV"));
+        plan["memory"]["kv"] = json!("int8");
+        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("Max context 686K · int8 KV"));
+        plan["memory"]["largest_context"]["int8"]["fits"] = json!(65536);
+        let (word, _, detail) = super::fit_words(&plan);
+        assert_eq!(word, "Fits on GPU up to 64K");
+        assert_eq!(detail.as_deref(), Some("Max context 686K · int8 KV"));
+    }
+
+    #[test]
+    fn the_picker_never_calls_the_planned_context_a_limit() {
+        let mut plan = json!({"memory":{"verdict":"fits","context":32768,"kv":"int8","cards":[{}]}});
+        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("Planned 32K · int8 KV"));
+        plan["memory"]["largest_context"] = json!({"int8":{"starts":0},"fp16":{"starts":131072}});
+        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("Planned 32K · int8 KV"));
+        plan["memory"]["verdict"] = json!("no");
+        assert_eq!(super::fit_words(&plan).2, None);
     }
 
     #[gpui::test]
@@ -408,6 +434,7 @@ mod tests {
                             json!({"error":"","memory":{"verdict":"no","cards":[{"role":"main"}]}})
                         } else {
                             json!({"error":"","memory":{"verdict":"ram","cards":[{"role":"main"}],
+                                "context":8192,"kv":"int8","largest_context":{"int8":{"starts":702464,"fits":0}},
                                 "experts":{"total":gb * 10,"bytes":gb * 1_000_000_000},
                                 "host":{"experts":off,"expert_bytes":off * 100_000_000,"total":0,"available":1}}})
                         };

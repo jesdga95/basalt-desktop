@@ -317,10 +317,19 @@ impl State {
             }
         });
     }
+    fn version_model_name(&self, pack: &V) -> String {
+        let id = text(&pack["model"]);
+        [text(&self.catalog(id)["name"]), text(&pack["name"]), id]
+            .into_iter()
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+            .unwrap_or_else(|| text(&pack["file"]))
+            .to_owned()
+    }
     /// The engine resolves each alias at startup. Loading it again would use the old file.
     fn ask_version_restart(&mut self, pack: &V, plan: &V) {
-        let name =
-            format!("{} · {}", text(&pack["name"]), self.version_name(text(&pack["model"]), text(&pack["file"])));
+        let version = self.version_name(text(&pack["model"]), text(&pack["file"]));
+        let name = format!("{} · {version}", self.version_model_name(pack));
         let request = json!({"op":"restart","name":name,"model":self.model(),"state":self.server["state"],
             "pid":self.server["pid"],"revision":self.config["revision"],"version":pack,"plan":plan});
         self.cache.insert("engine-confirm".into(), request);
@@ -340,7 +349,7 @@ impl State {
             return;
         };
         let alias = text(&entry["alias"]).to_owned();
-        let name = text(&pack["name"]).to_owned();
+        let name = self.version_model_name(pack);
         let mut change = json!({"alias": alias, "model": pack["path"]});
         let mut notice = String::new();
         let had = entry["max-context"].as_u64().unwrap_or(crate::fit::DEFAULT_CONTEXT);
@@ -553,6 +562,19 @@ mod tests {
             let id = s.outbox.last().unwrap()["id"].clone();
             s.receive(json!({"id":id,"reply":{"ok":true,"value":{"state":"stopped"}}}));
             assert!(s.outbox.iter().any(|q| q["args"][1] == "/m/v1/server/start"));
+        }
+    }
+
+    #[test]
+    fn the_version_restart_names_the_catalog_model_even_without_a_pack_name() {
+        for name in [V::Null, json!(""), json!("  ")] {
+            let mut s = installed();
+            s.server = json!({"state":"running","pid":1});
+            s.models["local"][1]["name"] = name;
+            s.choose_version(FN[2]);
+            s.act_on_version(None);
+            answer(&mut s, plan("fits", 0));
+            assert_eq!(s.data("engine-confirm")["name"], "Qwen3.8 Flash-Next · NVIDIA 4-bit");
         }
     }
 
