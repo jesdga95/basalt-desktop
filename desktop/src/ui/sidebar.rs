@@ -10,6 +10,15 @@ const SELECTED: u32 = 0x1e1f23;
 const SIDEBAR_INSET: f32 = 10.;
 /// A row of the list with the gap above it.
 const ROW_HEIGHT: f32 = 38.;
+
+fn chat_option(s: &mut State, index: usize) {
+    match index {
+        0 => s.chat_action(false),
+        1 => s.toggle_pin(),
+        2 => s.chat_action(true),
+        _ => (),
+    }
+}
 const DOTS: f32 = 28.;
 const DOTS_TOP: f32 = (ROW_HEIGHT - 2. - DOTS) * 0.5;
 
@@ -422,15 +431,22 @@ impl Desktop {
         let open = s.modal.as_deref() == Some("chat-options") && s.data("selected-chat")["id"] == id;
         let row_id = format!("chat-{id}");
         let ink = if active || self.sidebar_keys.hovered.as_ref() == Some(&row_id) { INK } else { SOFT };
-        let face = row().pl(px(39.)).child(ellipsized(title.clone(), "Geist", 15., ink));
+        let face = row()
+            .pl(px(39.))
+            .when(s.pinned(&id), |d| d.child(icon("star").size(px(13.)).mr(px(5.)).text_color(rgb(ACCENT))))
+            .child(ellipsized(title.clone(), "Geist", 15., ink));
         let target = id.clone();
         let item = Item {
             tip: title,
             active,
             menu: open.then(|| {
                 self.row_menu(
-                    [("rename-chat", "edit", "Rename"), ("delete-chat", "trash", "Delete")],
-                    State::chat_action,
+                    [
+                        ("rename-chat", "edit", "Rename"),
+                        ("pin-chat", "star", if s.pinned(&id) { "Unpin" } else { "Pin" }),
+                        ("delete-chat", "trash", "Delete"),
+                    ],
+                    chat_option,
                     cx,
                 )
             }),
@@ -473,7 +489,7 @@ impl Desktop {
             menu: menu.then(|| {
                 self.row_menu(
                     [("new-chat-here", "plusc", "New chat here"), ("remove-project", "trash", "Remove")],
-                    State::project_action,
+                    |s, i| s.project_action(i == 1),
                     cx,
                 )
             }),
@@ -484,18 +500,17 @@ impl Desktop {
         };
         self.list_row(item, face, cx)
     }
-    /// The menu of a row: two choices, the second one told by `true`.
-    fn row_menu(
+    fn row_menu<const N: usize>(
         &self,
-        choices: [(&'static str, &'static str, &'static str); 2],
-        pick: fn(&mut State, bool),
+        choices: [(&'static str, &'static str, &'static str); N],
+        pick: fn(&mut State, usize),
         cx: &Cx,
     ) -> Div {
         let items = col().gap(px(1.)).children(choices.into_iter().enumerate().map(|(i, (id, symbol, title))| {
             let body = menu_row(symbol)
                 .when(self.sidebar_keys.keyboard && self.sidebar_keys.index == i, |d| d.shadow(focus_shadow()))
                 .child(label(title, 14., INK).line_height(px(21.7)));
-            action(cx, id, body, move |s| pick(s, i == 1)).debug_selector(move || id.into())
+            action(cx, id, body, move |s| pick(s, i)).debug_selector(move || id.into())
         }));
         overlays::popover(items, cx).w(px(200.)).measure("chat-menu", cx)
     }
@@ -846,10 +861,18 @@ impl Desktop {
         if matches!(modal, Some("chat-options" | "project-options")) {
             match key {
                 "tab" => {
-                    k.index = if k.keyboard { 1 - k.index } else { usize::from(shift) };
+                    let count = if modal == Some("chat-options") { 3 } else { 2 };
+                    let step = if shift { count - 1 } else { 1 };
+                    k.index = if k.keyboard {
+                        (k.index + step) % count
+                    } else if shift {
+                        count - 1
+                    } else {
+                        0
+                    };
                     k.keyboard = true;
                 }
-                "enter" | "space" if k.keyboard && modal == Some("chat-options") => s.chat_action(k.index == 1),
+                "enter" | "space" if k.keyboard && modal == Some("chat-options") => chat_option(s, k.index),
                 "enter" | "space" if k.keyboard => s.project_action(k.index == 1),
                 _ => return false,
             }

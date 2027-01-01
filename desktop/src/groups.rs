@@ -122,6 +122,9 @@ impl State {
         if !loose.chats.is_empty() && !self.folders.is_null() {
             groups.push(loose);
         }
+        for group in &mut groups {
+            group.chats.sort_by_key(|&at| !self.pinned(text(&self.chats[at]["id"])));
+        }
         (self.groups.list, self.groups.of) = (groups, of);
         if matches!(self.modal.as_deref(), Some("project-options" | "remove-project"))
             && self.selected_project().is_none()
@@ -261,7 +264,7 @@ impl State {
                     .enumerate()
                     .filter(|(i, at)| {
                         let id = text(&self.chats[**at]["id"]);
-                        whole || *i < SHOWN || id == self.chat.id || self.chat_mark(id).is_some()
+                        whole || *i < SHOWN || self.pinned(id) || id == self.chat.id || self.chat_mark(id).is_some()
                     })
                     .map(|(_, at)| Row::Chat { at: *at, last: false }),
             );
@@ -362,8 +365,36 @@ impl State {
             }
         });
     }
+    pub fn pinned(&self, id: &str) -> bool {
+        self.choice("pinned")[id] == true
+    }
+
+    pub fn toggle_pin(&mut self) {
+        if self.modal.as_deref() != Some("chat-options") {
+            return;
+        }
+        let id = text(&self.data("selected-chat")["id"]).to_owned();
+        self.modal = None;
+        if id.is_empty() || !self.groups.of.contains_key(&id) {
+            return;
+        }
+        let mut pins = self.choice("pinned").as_object().cloned().unwrap_or_default();
+        if pins.remove(&id).is_none() {
+            pins.insert(id, V::Bool(true));
+        }
+        self.store_choice("pinned", V::Object(pins));
+        self.regroup();
+    }
+
     /// Chats the Agent deleted: nothing of them stays here, and an open one makes room for a new chat.
     pub(crate) fn forget_chats(&mut self, gone: impl Fn(&str) -> bool) {
+        if let Some(mut pins) = self.choice("pinned").as_object().cloned() {
+            let before = pins.len();
+            pins.retain(|id, _| !gone(id));
+            if pins.len() != before {
+                self.store_choice("pinned", V::Object(pins));
+            }
+        }
         self.live.retain(|id, _| !gone(id));
         if self.opening.as_ref().is_some_and(|o| gone(o.id())) {
             self.opening = None;
@@ -419,6 +450,29 @@ mod tests {
                 Row::Less { .. } => "less".into(),
             })
             .collect()
+    }
+
+    #[test]
+    fn pins_stay_in_their_project_survive_restart_and_leave_with_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("composer.json");
+        let mut s = listed();
+        s.load_composer(file.clone());
+        s.open_chat_menu("8");
+        s.toggle_pin();
+        assert_eq!(rows(&s)[..4], ["a:", "8", "0", "1"]);
+        let mut later = State::default();
+        later.load_composer(file);
+        later.set_folders(s.folders);
+        later.set_chats(s.chats);
+        assert_eq!(rows(&later)[..4], ["a:", "8", "0", "1"]);
+        later.open_chat_menu("8");
+        later.toggle_pin();
+        assert_eq!(rows(&later)[..4], ["a:", "0", "1", "2"]);
+        later.open_chat_menu("8");
+        later.toggle_pin();
+        later.forget_chats(|id| id == "8");
+        assert!(!later.pinned("8"));
     }
 
     #[test]

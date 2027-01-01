@@ -92,7 +92,8 @@ fn sidebar_menus_toggle_dismiss_and_leave_the_right_panel_open(cx: &mut TestAppC
         win.run_until_parked();
         win.update(|_, cx| assert_eq!(view.read(cx).s.modal.as_deref(), open.then_some("chat-options")));
     }
-    win.simulate_keystrokes("tab tab enter");
+    // Rename, Pin, Delete.
+    win.simulate_keystrokes("tab tab tab enter");
     win.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     win.run_until_parked();
     win.update(|_, cx| {
