@@ -589,6 +589,13 @@ fn results_read_as_the_model_and_the_row_expect() {
         ("a.ts:3: legend".into(), "1 match".into())
     );
     assert_eq!(
+        describe("search", &json!({"hits": [], "ended": [20, 300]}), MAX),
+        (
+            "No matches.\n[the search ended early: only 20 of 300 files were searched. Search in a subfolder]".into(),
+            "0 matches in 20 of 300 files".into()
+        )
+    );
+    assert_eq!(
         describe("read", &json!({"path": "a.ts", "from": 2, "lines": 2, "total": 9, "text": "2\tb\n3\tc"}), MAX).0,
         "a.ts lines 2-3 of 9\n2\tb\n3\tc"
     );

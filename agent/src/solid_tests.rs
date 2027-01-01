@@ -468,3 +468,35 @@ async fn a_summary_names_the_files_attached_to_what_it_replaces() {
     let kept = r.app.outputs.find(&id, "output:file-1").unwrap().unwrap();
     assert_eq!(std::fs::read_to_string(kept).unwrap(), log_file(4000)["text"].as_str().unwrap());
 }
+
+/// The user presses Stop once the step says how far the search is, from a thread of their own: a search that held up
+/// the loop would hold up everything else on it too.
+#[tokio::test]
+async fn a_long_search_says_how_far_it_is_and_ends_with_a_stop() {
+    const FILES: usize = 600;
+    let r =
+        rig(vec![&call_reply(&[("s", "search", r#"{"query":"nowhere to be found"}"#)]), &text_reply("never")]).await;
+    let text = "a line that does not match\n".repeat(12_000);
+    // the rig has put a.txt there
+    for i in 1..FILES {
+        std::fs::write(r.dir.path().join(format!("{i}.txt")), &text).unwrap();
+    }
+    let (ctx, turns) = (r.ctx.clone(), r.turns.clone());
+    let user = std::thread::spawn(move || loop {
+        let step = turns.read(|t| t.iter().find(|t| t["role"] == "tool").cloned()).unwrap_or_default();
+        if step["content"].as_str().is_some_and(|c| !c.is_empty()) {
+            return None;
+        }
+        if let Some(note) = step["note"].as_str() {
+            ctx.stop();
+            return Some(note.to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    });
+    assert_eq!(run(&r.ctx, &r.turns, Some(&work(&r)), true).await, Outcome::Stopped);
+    let progress = user.join().unwrap().expect("the search says how far it is before it ends");
+    assert!(progress.ends_with(&format!(" of {FILES} files")), "{progress}");
+    let step = r.turns.snapshot()[2].clone();
+    assert_eq!(step["note"], "stopped");
+    assert!(step["content"].as_str().unwrap().contains(&format!("of {FILES} files were searched")), "{step}");
+}

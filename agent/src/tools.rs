@@ -1,6 +1,7 @@
 //! Running one tool call: the workspace tools through `work` (edits and commands wait for the user), subagents through
 //! the loop, Salty's through its own tools. What the mode does not allow is refused here, whatever the model tries.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -10,6 +11,11 @@ use crate::results::{describe, plural};
 use crate::runloop::{run, Ctx, Decision, Held, Mode};
 use crate::turns::Turns;
 use crate::work::{fs, Answer, Folder};
+
+/// How long a search may take. What it found by then is its result.
+const SEARCH_MAX: Duration = Duration::from_secs(60);
+/// How often the step of a search says how far it is.
+const SEARCH_SHOW_EVERY: Duration = Duration::from_millis(250);
 
 /// Run call `c`, whose tool turn is `t`; answers the text the model gets back, of at most about `max` bytes.
 pub async fn exec(
@@ -153,7 +159,9 @@ fn output(
         json!(fs::read_part(file, name, n("from").unwrap_or(1), n("limit"), max)?)
     } else {
         let query = args["query"].as_str().ok_or("search needs \"query\"")?;
-        json!(fs::search_in(vec![(file.to_path_buf(), name.to_string())], query, args["literal"] == true)?)
+        json!(fs::search_in(vec![(file.to_path_buf(), name.to_string())], query, args["literal"] == true, &|_, _| {
+            true
+        })?)
     };
     let (text, note) = describe(tool, &result, max);
     turns.edit(t, |x| x["note"] = json!(note));
@@ -182,6 +190,42 @@ async fn hold(ctx: &Arc<Ctx>, turns: &Arc<Turns>, t: usize, pending: Value) -> R
     Ok(d)
 }
 
+/// A search of the folder, on a thread of its own: the step says how far it is, and it ends with a stop or after
+/// `SEARCH_MAX`.
+async fn search(
+    ctx: &Arc<Ctx>,
+    folder: &Folder,
+    args: &Value,
+    turns: &Arc<Turns>,
+    t: usize,
+    max: usize,
+) -> Result<String, String> {
+    let (c, id, a, ts) = (ctx.clone(), folder.id.clone(), args.clone(), turns.clone());
+    let look = move || {
+        let t0 = Instant::now();
+        let shown = Mutex::new(t0);
+        c.app.work.search(&id, &a, &|looked, of| {
+            let mut last = shown.lock().unwrap();
+            if last.elapsed() >= SEARCH_SHOW_EVERY {
+                *last = Instant::now();
+                ts.edit(t, |x| x["note"] = json!(format!("{looked} of {}", plural(of, "file", "files"))));
+                ts.flush();
+            }
+            !c.cancel.is_cancelled() && t0.elapsed() < SEARCH_MAX
+        })
+    };
+    let found = tokio::task::spawn_blocking(look).await.map_err(|e| format!("the search broke off: {e}"))?;
+    let result = found.inspect_err(|_| {
+        turns.edit(t, |x| {
+            x.as_object_mut().map(|o| o.remove("note"));
+        })
+    })?;
+    let (text, note) = describe("search", &result, max);
+    let stopped = ctx.cancel.is_cancelled() && result["ended"].is_array();
+    turns.edit(t, |x| x["note"] = json!(if stopped { "stopped" } else { &note }));
+    Ok(text)
+}
+
 /// A tool of the folder: done at once, or once the user approved it.
 async fn workspace(
     ctx: &Arc<Ctx>,
@@ -192,6 +236,9 @@ async fn workspace(
     t: usize,
     max: usize,
 ) -> Result<String, String> {
+    if name == "search" {
+        return search(ctx, folder, args, turns, t, max).await;
+    }
     if name == "run" {
         turns.edit(t, |x| x["command"] = args["command"].clone());
         turns.checkpoint(&ctx.app)?;

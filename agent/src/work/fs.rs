@@ -278,21 +278,29 @@ pub struct Found {
     /// Files too big to look into.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub passed: Vec<String>,
+    /// It was ended early: how many files it had looked into, and of how many.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<(usize, usize)>,
 }
 
+/// Asked before each file with how many were looked into and how many there are (while they are still being listed, none
+/// and those found so far); false ends the search with what it has.
+pub type GoOn<'a> = &'a dyn Fn(usize, usize) -> bool;
+
 /// Lines matching the regular expression `query`, or holding it as it stands when `literal` (case-insensitive), in text files under `rel`; at most SEARCH_MAX_HITS.
-pub fn search(root: &Path, rel_dir: &str, query: &str, literal: bool) -> Result<Found, String> {
+pub fn search(root: &Path, rel_dir: &str, query: &str, literal: bool, go_on: GoOn) -> Result<Found, String> {
     let mut files = Vec::new();
-    collect_files(&resolve(root, rel_dir)?, &mut files);
+    collect_files(&resolve(root, rel_dir)?, &mut files, go_on);
     files.sort();
-    search_in(files.into_iter().map(|f| (f.clone(), rel(root, &f))), query, literal)
+    search_in(files.into_iter().map(|f| (f.clone(), rel(root, &f))), query, literal, go_on)
 }
 
 /// `search` in these files, each with its name in the answer.
 pub fn search_in(
-    files: impl IntoIterator<Item = (PathBuf, String)>,
+    files: impl IntoIterator<Item = (PathBuf, String), IntoIter: ExactSizeIterator>,
     query: &str,
     literal: bool,
+    go_on: GoOn,
 ) -> Result<Found, String> {
     if query.trim().is_empty() {
         return Err("search for at least one character".into());
@@ -305,7 +313,13 @@ pub fn search_in(
         )
     })?;
     let mut found = Found::default();
-    for (f, r) in files {
+    let files = files.into_iter();
+    let of = files.len();
+    for (looked, (f, r)) in files.enumerate() {
+        if !go_on(looked, of) {
+            found.ended = Some((looked, of));
+            break;
+        }
         let Ok(file) = std::fs::File::open(&f) else { continue };
         let mut lines = Lines::new(BufReader::with_capacity(64 << 10, file));
         // a NUL at its start tells a binary file, however big it is
@@ -339,9 +353,12 @@ pub fn search_in(
     Ok(found)
 }
 
-fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, go_on: GoOn) {
     if dir.is_file() {
         out.push(dir.to_path_buf());
+        return;
+    }
+    if !go_on(0, out.len()) {
         return;
     }
     for e in std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok()) {
@@ -350,7 +367,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
             continue;
         }
         match e.file_type() {
-            Ok(t) if t.is_dir() => collect_files(&e.path(), out),
+            Ok(t) if t.is_dir() => collect_files(&e.path(), out, go_on),
             Ok(t) if t.is_file() => out.push(e.path()),
             _ => {}
         }
@@ -517,6 +534,10 @@ mod tests {
 
     const MAX: usize = 64 << 10;
 
+    fn search(root: &Path, rel_dir: &str, query: &str, literal: bool) -> Result<Found, String> {
+        super::search(root, rel_dir, query, literal, &|_, _| true)
+    }
+
     fn folder() -> tempfile::TempDir {
         // On macOS /var is a symlink. The simulated WinFsp volume rejects symlink ancestors.
         let d = tempfile::tempdir_in(basalt_common::realpath::real_path(&std::env::temp_dir()).unwrap()).unwrap();
@@ -639,6 +660,24 @@ mod tests {
         let dump = std::fs::File::options().write(true).open(d.path().join("dump.txt")).unwrap();
         dump.set_len(SEARCHED_MAX_BYTES + 1).unwrap();
         assert_eq!(search(d.path(), "", "fault", false).unwrap().passed, ["dump.txt"]);
+    }
+
+    #[test]
+    fn a_search_that_is_ended_keeps_what_it_found_and_says_how_far_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(d.path().join(name), "legend\n").unwrap();
+        }
+        let asked = std::cell::RefCell::new(vec![]);
+        let two = |looked: usize, of: usize| {
+            asked.borrow_mut().push((looked, of));
+            looked < 2
+        };
+        let f = super::search(d.path(), "", "legend", false, &two).unwrap();
+        assert_eq!(f.hits.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), ["a.txt", "b.txt"]);
+        assert_eq!(f.ended, Some((2, 3)));
+        assert_eq!(asked.into_inner(), [(0, 0), (0, 3), (1, 3), (2, 3)], "once while listing, then before each file");
+        assert_eq!(search(d.path(), "", "legend", false).unwrap().ended, None);
     }
 
     #[test]

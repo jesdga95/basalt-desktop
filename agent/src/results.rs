@@ -48,7 +48,14 @@ pub fn describe(name: &str, r: &Value, max: usize) -> (String, String) {
                 t += &format!("\n[too big to search: {}{more}]", names.join(", "));
             }
             let plus = if more { "+" } else { "" };
-            (t, format!("{}{plus} {}", hits.len(), if hits.len() == 1 { "match" } else { "matches" }))
+            let mut note = format!("{}{plus} {}", hits.len(), if hits.len() == 1 { "match" } else { "matches" });
+            if let (Some(looked), Some(of)) = (r["ended"][0].as_u64(), r["ended"][1].as_u64()) {
+                t += &format!(
+                    "\n[the search ended early: only {looked} of {of} files were searched. Search in a subfolder]"
+                );
+                note += &format!(" in {looked} of {of} files");
+            }
+            (t, note)
         }
         "list" => {
             let e = r["entries"].as_array().map_or(&[][..], Vec::as_slice);
