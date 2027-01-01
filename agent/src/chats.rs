@@ -161,7 +161,8 @@ impl ChatStore {
             let entry = entry.map_err(failure)?;
             let name = entry.file_name();
             let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
-            if open.contains(id) {
+            // a file by another name is no chat, such as a copy made in a file manager
+            if !valid_id(id) || open.contains(id) {
                 continue;
             }
             let chat = self.get(id)?;

@@ -253,6 +253,20 @@ async fn unreadable_history_blocks_removal_before_any_chat_is_deleted() {
 }
 
 #[tokio::test]
+async fn a_copied_chat_file_does_not_block_removal() {
+    let mut r = Rig::new().await;
+    let (ep, _) = fake_model(vec![&text_reply("one")]).await;
+    let id = r.ask(0, &ep, "ask").await;
+    r.settled().await;
+    r.restart().await;
+    let folder = r.folders().await[0]["id"].as_str().unwrap().to_owned();
+    let copy = r.file(&id).with_file_name(format!("{id} copy.json"));
+    std::fs::copy(r.file(&id), &copy).unwrap();
+    assert_eq!(r.ok(Method::DELETE, &format!("/folders/{folder}"), json!({})).await["chats"], json!([id]));
+    assert!(copy.is_file(), "a file that is no chat is left alone");
+}
+
+#[tokio::test]
 async fn a_removal_that_fails_halfway_keeps_the_project_and_the_next_one_finishes_it() {
     let r = Rig::new().await;
     let (ep, _) = fake_model(vec![&text_reply("one"), &text_reply("two"), &text_reply("three")]).await;
