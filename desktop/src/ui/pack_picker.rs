@@ -30,7 +30,38 @@ fn fit_words(plan: &V) -> (String, u32, Option<String>) {
         RED => "Too large".to_owned(),
         _ => word,
     };
-    (word, color, experts_line(plan))
+    let memory = &plan["memory"];
+    let sub = experts_line(plan);
+    if matches!(text(&memory["verdict"]), "fits" | "ram")
+        && restart_warning(plan).is_none()
+        && let Some(n) = memory["context"].as_u64().filter(|n| *n > 0)
+    {
+        let size = basalt_desktop::fit::context(n as f64);
+        let kv = text(&memory["kv"]);
+        let mut detail = format!("{size} context");
+        if !kv.is_empty() {
+            detail.push_str(&format!(" · {kv} KV"));
+        }
+        return match sub {
+            Some(line) => (format!("{word} · {size}"), color, Some(line)),
+            None => (word, color, Some(detail)),
+        };
+    }
+    (word, color, sub)
+}
+
+fn version_detail(model: &V, file: &str, title: &str, tag: &str) -> String {
+    let mut parts = Vec::new();
+    if model["packSources"].is_object() {
+        let repo = basalt_common::packs::source(model, file, text(&model["repo"]));
+        if let Some((owner, _)) = repo.split_once('/') {
+            parts.push(owner);
+        }
+    }
+    if tag != title {
+        parts.push(tag);
+    }
+    parts.join(" · ")
 }
 
 /// The machine the versions are planned on: its cards, their memory, the RAM and the models folder's free space.
@@ -114,6 +145,9 @@ fn button(symbol: Option<&'static str>, title: String, enabled: bool) -> Div {
 impl Desktop {
     pub(super) fn version_picker(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
+        if s.versions.details {
+            return self.fit_dialog(window, cx);
+        }
         let id = s.versions.model.clone();
         let name = s.catalog(&id)["name"].as_str().unwrap_or(&id).to_owned();
         let rows = s.version_rows();
@@ -165,6 +199,7 @@ impl Desktop {
         for (i, r) in rows.iter().enumerate() {
             let on = r.file == s.versions.chosen;
             let (title, tag) = version_label(&r.file, &all);
+            let detail = version_detail(s.catalog(&id), &r.file, &title, &tag);
             let marks = marks(r, recommended.as_deref() == Some(r.file.as_str()));
             let fit = match r.answer {
                 Some(plan) => {
@@ -215,8 +250,8 @@ impl Desktop {
                                     d.child(row().gap(px(9.)).children(marks.into_iter().map(|m| mark(i, m, cx))))
                                 }),
                         )
-                        .when(tag != title, |d| {
-                            d.child(label(tag, 12., SOFT).font_family("Geist Mono").line_height(px(19.)).truncate())
+                        .when(!detail.is_empty(), |d| {
+                            d.child(label(detail, 12., SOFT).font_family("Geist Mono").line_height(px(19.)).truncate())
                         }),
                 )
                 .child(fit.w(px(216.)).flex_none())
@@ -257,7 +292,22 @@ impl Desktop {
             .child(columns)
             .child(list)
             .when(!s.error.is_empty(), |d| d.child(label(s.error.clone(), 14., RED).mt(px(10.))))
-            .child(row().flex_none().justify_end().mt(px(16.)).child(footer));
+            .child(
+                row()
+                    .flex_none()
+                    .justify_end()
+                    .gap(px(12.))
+                    .mt(px(16.))
+                    .when(s.versions.answers.get(&s.versions.chosen).is_some_and(|a| a["memory"].is_object()), |d| {
+                        d.child(action(
+                            cx,
+                            "version-fit",
+                            compact_button("Fit details", false).measure("version-fit", cx),
+                            State::show_version_fit,
+                        ))
+                    })
+                    .child(footer),
+            );
         dialog_layer(card)
     }
 }
@@ -283,6 +333,52 @@ mod tests {
         ("UD-Q6_K_XL", 173),
         ("Q8_0", 192),
     ];
+
+    #[test]
+    fn a_version_shows_its_publisher_and_planned_context() {
+        let catalog = json!({"repo":"primary/model","packSources":{"stq.basalt":"other/model"}});
+        assert_eq!(super::version_detail(&catalog, "stq.basalt", "STQ", "STQ"), "other");
+        assert_eq!(super::version_detail(&catalog, "main.basalt", "4-bit", "NVFP4"), "primary · NVFP4");
+        let plan = json!({"memory":{"verdict":"fits","context":32768,"kv":"int8","cards":[{}]}});
+        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("32K context · int8 KV"));
+    }
+
+    #[gpui::test]
+    fn fit_details_follow_the_selected_file_and_return_to_the_picker(cx: &mut TestAppContext) {
+        let (view, win) = window(cx, Page::Models);
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                let s = &mut ui.s;
+                s.models = json!({"catalog":{"models":[{"name":"Fixture","id":"demo","repo":"org/demo",
+                "packs":["a.basalt","b.basalt"],"packSources":{"b.basalt":"other/demo"}}]}});
+                s.versions.model = "demo".into();
+                s.versions.files = json!([{"file":"a.basalt","size":100},{"file":"b.basalt","size":100}]);
+                s.versions.chosen = "b.basalt".into();
+                s.versions.answers.insert(
+                    "b.basalt".into(),
+                    json!({"memory":{"verdict":"fits","context":32768,
+                "kv":"int8","cards":[{"total":32000000000u64,"used":16000000000u64}],
+                "largest_context":{"int8":{"starts":65536,"fits":32768}}}}),
+                );
+                s.modal = Some(basalt_desktop::versions::MODAL.into());
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+        let button = win.debug_bounds("version-fit").unwrap();
+        win.simulate_click(button.center(), Default::default());
+        win.run_until_parked();
+        assert!(win.debug_bounds("fit-kv").is_some());
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert!(!s.versions.details);
+            assert_eq!(s.modal.as_deref(), Some("versions"));
+            assert_eq!(s.versions.chosen, "b.basalt");
+            assert!(s.outbox.is_empty());
+        });
+    }
 
     #[gpui::test]
     fn the_picker_lists_every_version_inside_the_window_and_downloads_the_chosen_one(cx: &mut TestAppContext) {

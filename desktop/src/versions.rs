@@ -18,6 +18,8 @@ pub struct Versions {
     pub files: V,
     /// The version the picker has selected, by file name.
     pub chosen: String,
+    /// Show the selected file's memory plan without interrupting the other measurements.
+    pub details: bool,
     /// The person picked a row: the recommendation no longer moves the selection.
     touched: bool,
     /// Each version's plan, by file name, kept until the fit is invalidated.
@@ -185,6 +187,10 @@ impl State {
         self.versions.chosen = file.to_owned();
         self.versions.touched = true;
     }
+    pub fn show_version_fit(&mut self) {
+        self.versions.touched = true;
+        self.versions.details = true;
+    }
     /// Plan each version that has no plan yet, one at a time, behind the plans a dialog waits for.
     fn plan_versions(&mut self) {
         let have = &self.versions.answers;
@@ -217,6 +223,7 @@ impl State {
     }
     /// Stop planning versions: a reply that comes after is dropped.
     pub fn stop_versions(&mut self) {
+        self.versions.details = false;
         self.versions.serial += 1;
         self.versions.pending = false;
         self.versions.queue.clear();
