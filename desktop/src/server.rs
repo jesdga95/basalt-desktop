@@ -6,8 +6,8 @@ pub(crate) mod settings_config;
 /// What the engine's refusal to unload a model or put it to sleep is called on screen: it answers a request.
 pub(crate) const ANSWERING: &str = "The model is answering a request. Try again when the reply ends.";
 /// What a model that did not load is called on screen: plain words, and where the reason is.
-pub(crate) fn load_failed(id: &str) -> String {
-    format!("{id} did not load. The Log on the Engine page says why.")
+pub(crate) fn load_failed(name: &str) -> String {
+    format!("{name} did not load. The Log on the Engine page says why.")
 }
 
 impl State {
@@ -158,7 +158,7 @@ impl State {
                 // error (no connection, a refusal by the Manager) is not in the log and is shown as it is.
                 Err(e) => {
                     s.error = match &loading {
-                        Some(id) if e.contains(" did not load: ") => load_failed(id),
+                        Some(id) if e.contains(" did not load: ") => load_failed(&s.display_name(id, "")),
                         _ if rest && e.to_lowercase().contains("request is running or queued") => ANSWERING.into(),
                         _ => e,
                     }
@@ -250,12 +250,14 @@ impl State {
     /// Stop the engine and start it again with the model `with`, or with the one that is loaded now when it is empty.
     pub(crate) fn restart_engine(&mut self, with: &str) {
         let back = if with.is_empty() { self.model() } else { with }.to_owned();
+        let before = self.sole_model();
         self.cache.insert("engine-busy".into(), json!(true));
         self.request("manager:request", json!(["POST", "/m/v1/server/stop"]), move |s, r| {
             s.cache.remove("engine-busy");
             match r {
                 Ok(_) => {
                     s.keep_model(&back);
+                    s.remember_before(before);
                     s.server_op("start")
                 }
                 Err(e) => {

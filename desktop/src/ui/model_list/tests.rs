@@ -1,5 +1,5 @@
 use super::{
-    GPU_IN_USE, GREEN, ICON, Page, RED, SPILL, State, WARN, experts_line, fit_description, inventory, json,
+    GPU_IN_USE, GREEN, ICON, Page, RED, SPILL, State, WARN, experts_line, fit_description, fit_word, inventory, json,
     paused_word, visible_models,
 };
 
@@ -30,6 +30,7 @@ fn a_plan_that_reads_from_the_ssd_never_shows_as_in_ram() {
     s.plans.answers.insert("small".into(), json!({"memory":{"verdict":"fits"}}));
     assert_eq!((s.model_speed("deep"), s.model_speed("small")), (0., 40.));
     s.go(Page::Models);
+    s.open_tab(super::ServerTab::Catalog);
     let shown = |s: &State| visible_models(s).iter().map(|r| r.id().to_owned()).collect::<Vec<_>>();
     assert_eq!(shown(&s), ["small", "deep"]);
     s.cache.insert("gpu-only".into(), json!(true));
@@ -62,6 +63,7 @@ fn a_model_with_versions_names_its_own_beside_its_name_and_opens_the_picker(cx: 
         win.update(|w, app| {
             view.update(app, |ui, cx| {
                 listed(&mut ui.s);
+                ui.s.open_tab(super::ServerTab::Catalog);
                 ui.s.modal = None;
                 ui.sync(w, cx)
             })
@@ -179,6 +181,7 @@ fn plans_that_arrive_never_move_the_rows() {
     let order = |s: &State| visible_models(s).iter().map(|r| r.id().to_owned()).collect::<Vec<_>>();
     let plans = std::mem::take(&mut s.plans.answers);
     s.go(Page::Models);
+    s.open_tab(super::ServerTab::Catalog);
     assert_eq!(order(&s), ["one", "long", "fn"], "the only version's own speed, else NVFP4's");
     s.cache.insert("models-sort".into(), json!("Slowest first"));
     assert_eq!(order(&s), ["fn", "long", "one"]);
@@ -192,6 +195,7 @@ fn plans_that_arrive_never_move_the_rows() {
     }
     assert_eq!(s.model_speed("fn"), 300., "the row shows its version's speed at once");
     s.go(Page::Models);
+    s.open_tab(super::ServerTab::Catalog);
     assert_eq!(order(&s), ["fn", "one", "long"], "the next visit places it by that");
 }
 
@@ -220,6 +224,7 @@ fn installed_and_available_models_rank_by_fit_and_use_separate_speed_sources() {
     );
     s.plans.answers.insert("too-big".into(), json!({"memory":{"verdict":"no"}}));
     s.go(Page::Models);
+    s.open_tab(super::ServerTab::Catalog);
     let rows = inventory(&s);
     assert_eq!(rows.iter().map(|r| r.id()).collect::<Vec<_>>(), ["one", "two", "three", "too-big"]);
     assert_eq!(rows[0].speed(&s), Some((44., true)));
@@ -241,6 +246,7 @@ fn new_answers_keep_rows_in_place_and_the_gpu_filter_requires_a_positive_result(
     );
     let ids = |s: &State| super::visible_models(s).iter().map(|m| m.id().to_owned()).collect::<Vec<_>>();
     s.go(Page::Models);
+    s.open_tab(super::ServerTab::Catalog);
     assert_eq!(ids(&s), ["fast", "slow", "unknown"]);
     s.plans.answers.insert("fast".into(), json!({"memory":{"verdict":"no"}}));
     s.plans.answers.insert("slow".into(), json!({"memory":{"verdict":"fits"}}));
@@ -251,6 +257,7 @@ fn new_answers_keep_rows_in_place_and_the_gpu_filter_requires_a_positive_result(
     s.cache.remove("gpu-only");
     s.go(Page::Chat);
     s.go(Page::Models);
+    s.open_tab(super::ServerTab::Catalog);
     assert_eq!(ids(&s)[0], "slow");
 }
 
@@ -331,4 +338,17 @@ fn packs_and_transfers_share_catalog_rows_and_search_matches_input() {
     assert!(rows[1].active.is_some() && rows[2].paused.is_some());
     s.fields.insert("search", " IMAGE ".into());
     assert_eq!(inventory(&s).len(), 1);
+}
+
+#[test]
+fn a_model_set_to_one_card_that_two_would_hold_says_so() {
+    let mut s = State::default();
+    s.hardware = json!({"gpus":[{},{}]});
+    let mut plan = json!({"memory":{"verdict":"no","cards":[{}]}});
+    let word = |plan: &super::V| fit_word(&s, plan);
+    assert_eq!((word(&plan).0.as_str(), word(&plan).2), ("Too large for 1 GPU", RED));
+    plan["across"] = json!({"memory":{"verdict":"fits","cards":[{},{}]}});
+    let (says, title, color) = word(&plan);
+    assert_eq!((says.as_str(), color), ("Fits on 2 GPUs", WARN));
+    assert_eq!(title, "Set to 1 GPU, where it doesn’t fit. It fits on 2: choose them in Model settings.");
 }

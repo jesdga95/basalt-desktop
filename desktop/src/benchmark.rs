@@ -73,7 +73,7 @@ impl State {
         list(&self.models["local"]).iter().find(|p|!text(&p["model"]).is_empty() && short_alias(text(&p["model"])).eq_ignore_ascii_case(model))?["path"].as_str().map(str::to_owned)
     }
     pub fn open_benchmark(&mut self) {
-        if self.page != Page::Models || self.bench.pending {
+        if !self.lists_models() || self.bench.pending {
             return;
         }
         if self.bench.saved.is_object() {
@@ -84,7 +84,7 @@ impl State {
         }
     }
     pub fn prepare_benchmark(&mut self) {
-        if self.page != Page::Models || self.bench.pending {
+        if !self.lists_models() || self.bench.pending {
             return;
         }
         self.error.clear();

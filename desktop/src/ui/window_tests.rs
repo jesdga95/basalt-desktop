@@ -1208,7 +1208,7 @@ fn model_menu_states_read_as_words(cx: &mut TestAppContext) {
     cx.update(|_, app| {
         let ui = view.read(app);
         let states = ui.menu_models().iter().map(|m| m.status).collect::<Vec<_>>();
-        assert_eq!(states, ["Loaded", "Unloaded", "Loading", "Failed", "Sleeping"]);
+        assert_eq!(states, ["Loaded", "Unloaded", "Loading", "Failed", "Asleep"]);
     });
     use super::engine_view::status_color;
     assert_eq!(
@@ -1505,6 +1505,7 @@ fn model_rows_keep_actions_aligned_and_open_the_server_picker(cx: &mut TestAppCo
     let (view, cx) = window(cx, Page::Models);
     cx.update(|w,app|view.update(app,|ui,cx|{
         ui.s.models=json!({"catalog":{"models":[{"id":"a","name":"A","repo":"one"},{"id":"b","name":"Long name","repo":"two"}]}});
+        ui.s.open_tab(super::ServerTab::Catalog);
         ui.sync(w,cx)
     }));
     cx.run_until_parked();

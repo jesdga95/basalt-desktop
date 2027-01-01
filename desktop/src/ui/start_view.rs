@@ -66,7 +66,7 @@ impl Desktop {
     }
     pub(super) fn empty_chat(&self, cx: &Cx) -> Div {
         let s = &self.s;
-        let name = (!s.chat_model().is_empty()).then(|| engine_view::display_name(s, s.chat_model(), ""));
+        let name = (!s.chat_model().is_empty()).then(|| s.display_name(s.chat_model(), ""));
         let who = name.as_deref().unwrap_or("the model");
         let start = s.configured() && s.server["state"] != "running" && s.server["state"] != "starting";
         col()

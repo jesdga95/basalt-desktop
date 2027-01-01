@@ -650,8 +650,10 @@ fn local_machine_to_approval() {
     let entry = list(&config["models"]).iter().find(|m| m["alias"] == "second").unwrap();
     assert!(entry["max-context"].as_u64().is_some_and(|n| n >= 32768), "{entry}");
     s.confirm_engine();
-    wait(&mut s, "chat with the chosen model", |s| s.model() == "second" && s.chat.picked == "second");
-    assert!(s.page == Page::Chat);
+    wait(&mut s, "the chosen model", |s| s.model() == "second" && s.data("want-model").is_null());
+    assert!(s.page == Page::Models, "a load leaves the person where they are");
+    s.chat_with("second");
+    assert!(s.page == Page::Chat && s.chat.picked == "second");
     s.modal = Some("folder".into());
     s.browse(env("E2E_WORK_DIR"));
     wait(&mut s, "folder for the new chat", |s| s.data("listing")["writable"] == true);
@@ -667,11 +669,10 @@ fn local_machine_to_approval() {
     wait(&mut s, "restart for the large model", |s| s.modal.as_deref() == Some("engine-confirm"));
     s.confirm_engine();
     wait(&mut s, "failed load", |s| !s.error.is_empty());
-    assert_eq!(s.error, "toobig did not load. The Log on the Engine page says why.");
+    assert_eq!(s.error, "TooBig did not load. The Log on the Engine page says why.");
     s.error.clear();
     s.use_pack(&second);
-    wait(&mut s, "chat after a failed load", |s| s.model() == "second" && s.data("want-model").is_null());
-    assert!(s.page == Page::Chat && s.chat.picked == "second");
+    wait(&mut s, "the model before, after a failed load", |s| s.model() == "second" && s.data("want-model").is_null());
     s.ask_engine("stop");
     assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
     assert!(s.outbox.is_empty());

@@ -407,6 +407,35 @@ fn engine_core_stays_in_the_header_and_drives_the_same_tab(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_model_a_start_brings_up_is_named_beside_the_state_and_gives_way_to_the_mark(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    for width in [700., 1000., 1280.] {
+        win.simulate_resize(size(px(width), px(720.)));
+        let mut tops = vec![];
+        for name in ["Demo", &"Very-Long-Model-Name-".repeat(8)] {
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    ui.s.server = json!({"state":"stopped"});
+                    ui.s.engine = json!({"active":"v0.7.3"});
+                    ui.s.config =
+                        json!({"text":format!(r#"{{"models":[{{"alias":"a","model":"/m/{name}.basalt"}}]}}"#)});
+                    ui.sync(w, cx);
+                })
+            });
+            win.run_until_parked();
+            let note = win.debug_bounds("engine-starts-with").unwrap();
+            assert!(note.right() <= win.debug_bounds("page-sub").unwrap().right(), "{width} {name}");
+            assert!(note.right() < win.debug_bounds("engine-actions").unwrap().left(), "{width} {name}");
+            let version = win.debug_bounds("active-version").unwrap();
+            assert!(version.left() >= note.right() && version.top() == note.top(), "{width} {name}");
+            assert!(version.right() <= win.debug_bounds("page-sub").unwrap().right(), "{width} {name}");
+            tops.push(win.debug_bounds("tab-Overview").unwrap().top());
+        }
+        assert_eq!(tops[0], tops[1], "{width}: a long name does not push the tabs down");
+    }
+}
+
+#[gpui::test]
 fn engine_model_menu_targets_the_selected_model(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Engine);
     win.simulate_resize(size(px(1000.), px(680.)));
@@ -432,6 +461,40 @@ fn engine_model_menu_targets_the_selected_model(cx: &mut TestAppContext) {
         assert_eq!(s.outbox.len(), 1);
         assert_eq!(s.outbox[0]["args"], json!(["POST","/v1/unload",{"model":"second"}]));
     });
+}
+
+/// Many models, and the one that failed is the first of the config: the loaded one is still what the menu opens on.
+#[gpui::test]
+fn the_engine_model_menu_opens_with_the_loaded_model_first_and_keeps_its_rows(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Engine);
+    win.simulate_resize(size(px(1000.), px(680.)));
+    let report = |win: &mut gpui::VisualTestContext, states: [&str; 3]| {
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.server = json!({"state":"running"});
+                let models = ["first", "second", "third"].iter().zip(states);
+                let models: Vec<_> = models.map(|(id, state)| json!({"id":id,"status":{"value":state}})).collect();
+                ui.s.frame = json!({"models":models});
+                ui.sync(w, cx)
+            })
+        });
+        win.run_until_parked();
+    };
+    let copied = |win: &mut gpui::VisualTestContext, row: &'static str| {
+        let at = win.debug_bounds(row).expect("a row of the menu").center();
+        win.simulate_click(at, Default::default());
+        win.run_until_parked();
+        win.update(|_, app| app.read_from_clipboard().unwrap().text().unwrap())
+    };
+    report(win, ["failed", "unloaded", "loaded"]);
+    let toggle = win.debug_bounds("engine-model-toggle").expect("missing engine-model-toggle").center();
+    win.simulate_click(toggle, Default::default());
+    win.run_until_parked();
+    assert_eq!(copied(win, "engine-copy-0"), "third");
+    assert_eq!(copied(win, "engine-copy-1"), "first", "then the engine's own order");
+    // another model is loaded while the menu is open: the rows stay where they are read
+    report(win, ["loaded", "unloaded", "unloaded"]);
+    assert_eq!(copied(win, "engine-copy-0"), "third");
 }
 
 #[gpui::test]

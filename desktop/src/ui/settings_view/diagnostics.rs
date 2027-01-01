@@ -281,7 +281,7 @@ pub(super) fn page(s: &State, width: f32, cx: &Cx) -> Div {
     let free = f.disk.as_ref().map_or_else(unknown, |free| format!("{free} free"));
     let storage = col()
         .min_w_0()
-        .child(titled(cx, "Memory and storage", None, ("diagnostic-downloads", "Downloads", ServerTab::Downloads)))
+        .child(titled(cx, "Memory and storage", None, ("diagnostic-downloads", "Get models", ServerTab::Catalog)))
         .child(
             facts("diagnostic-storage")
                 .child(fact("System memory", shown(&f.ram)))

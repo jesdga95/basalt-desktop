@@ -133,10 +133,30 @@ pub fn job_label(job: &V) -> String {
     }
     .into()
 }
+/// The model a start brings up, by its config alias.
+#[derive(Debug, PartialEq)]
+pub enum StartWith {
+    /// The model last chosen: the start asks for it by name.
+    Chosen(String),
+    /// The config's first entry: the engine loads it by itself.
+    First(String),
+}
 impl State {
     /// The Start buttons: the engine starts with the model that was chosen, when one was.
     pub fn start_engine(&mut self) {
         self.ask_engine("start")
+    }
+    /// What a start brings up, so the start mark can name it: the chosen model, else the config's first entry unless
+    /// `server.lazy` keeps the engine from loading it. None when the start loads nothing.
+    pub fn start_with(&self) -> Option<StartWith> {
+        if let Some(alias) = self.chosen_model() {
+            return Some(StartWith::Chosen(alias.to_owned()));
+        }
+        let cfg = crate::entry::config(text(&self.config["text"])).ok()?;
+        if cfg["server"]["lazy"] == true {
+            return None;
+        }
+        list(&cfg["models"]).first().map(|m| StartWith::First(text(&m["alias"]).to_owned()))
     }
     pub fn ask_engine(&mut self, op: &str) {
         self.ask_engine_for(op, None)
@@ -154,7 +174,7 @@ impl State {
         if op == "start"
             && id.is_none()
             && self.data("want-model").is_null()
-            && let Some(alias) = self.chosen_model().map(str::to_owned)
+            && let Some(StartWith::Chosen(alias)) = self.start_with()
         {
             self.start_model(&alias, "");
             return;
@@ -203,14 +223,30 @@ impl State {
                     }
             })
     }
+    /// The engine confirmation was closed without its answer: nothing it asked about happens.
+    pub fn cancel_engine(&mut self) {
+        self.modal = None;
+        match self.cache.remove("engine-confirm").as_ref().map(|asked| text(&asked["op"])) {
+            Some("restart") => self.forget_wanted(),
+            Some("settings") => {
+                self.stop_plans();
+                self.modal = Some("model-settings".into());
+            }
+            _ => {}
+        }
+    }
     pub fn confirm_engine(&mut self) {
         if self.modal.as_deref() != Some("engine-confirm") || self.confirm_held() {
             return;
         }
         self.modal = None;
-        let Some(target) = self.cache.remove("engine-confirm") else {
+        let Some(mut target) = self.cache.remove("engine-confirm") else {
             return;
         };
+        // asked while a chat's model was still on its way: that model is what the switch now replaces
+        if target["op"] == "load" && list(&target["loaded"]).is_empty() {
+            target["loaded"] = json!(self.loaded_aliases());
+        }
         let op = text(&target["op"]);
         let id = target["target"].as_str();
         let valid = match id {
@@ -220,7 +256,7 @@ impl State {
                     && target["loaded"] == json!(self.loaded_aliases())
             }
             Some(id) => self.model_action_available(op, id),
-            None => matches!(op, "stop" | "restart") || target["model"] == self.model(),
+            None => matches!(op, "stop" | "restart" | "settings") || target["model"] == self.model(),
         };
         if self.switching() || target["state"] != self.server["state"] || !valid {
             self.notice = "The engine changed. Check its current state before continuing.".into();
@@ -228,11 +264,10 @@ impl State {
         }
         if op == "load" {
             self.remember_previous(&target);
-            if target["chat"] == true {
-                self.start_model_now(text(&target["target"]), "");
-            } else {
-                self.load_now(text(&target["target"]));
-            }
+            self.start_model_now(text(&target["target"]), "");
+        } else if op == "settings" {
+            self.modal = Some("model-settings".into());
+            self.save_model_then(crate::model_settings::Then::StartEdited);
         } else if op == "restart" {
             self.restart_for_model();
         } else {
@@ -549,6 +584,34 @@ mod tests {
         s.confirm_engine();
         assert_eq!(s.outbox.len(), 1);
         assert_eq!(s.outbox[0]["args"][2]["model"], "other");
+    }
+    #[test]
+    fn a_start_brings_up_the_model_it_names() {
+        let models = r#"{"alias":"qwen4","model":"/m/Qwen4.basalt"},{"alias":"qwen3","model":"/m/Qwen3.basalt"}"#;
+        let start = |server: &str, chosen: Option<&str>| {
+            let mut s = State::default();
+            s.server = json!({"state":"stopped"});
+            s.config = json!({"text":format!(r#"{{{server}"models":[{models}]}}"#)});
+            if let Some(alias) = chosen {
+                s.choose_model(alias);
+            }
+            let named = s.start_with();
+            s.ask_engine("start");
+            (named, s.data("want-model").clone(), s.outbox[0]["args"].clone())
+        };
+        let plain = json!(["POST", "/m/v1/server/start"]);
+        let only = json!(["POST", "/m/v1/server/start", {"lazy":true}]);
+        // the chosen model is asked for by name, and the engine skips its first entry to load it
+        assert_eq!(start("", Some("qwen3")), (Some(StartWith::Chosen("qwen3".into())), json!("qwen3"), only.clone()));
+        assert_eq!(
+            start(r#""server":{"lazy":true},"#, Some("qwen3")),
+            (Some(StartWith::Chosen("qwen3".into())), json!("qwen3"), only)
+        );
+        // without a choice the engine loads its first entry by itself
+        assert_eq!(start("", None), (Some(StartWith::First("qwen4".into())), V::Null, plain.clone()));
+        assert_eq!(start("", Some("gone")), (Some(StartWith::First("qwen4".into())), V::Null, plain.clone()));
+        // a lazy engine loads nothing by itself
+        assert_eq!(start(r#""server":{"lazy":true},"#, None), (None, V::Null, plain));
     }
     #[test]
     fn returning_to_a_previous_version_requires_one_available_target_and_one_request() {

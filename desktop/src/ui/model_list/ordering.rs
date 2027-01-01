@@ -40,7 +40,7 @@ pub(super) fn header(s: &State, cx: &Cx) -> Div {
             s.cache.insert("models-sort".into(), json!(OPTIONS[next]));
         }));
     }
-    header.child(div().w(px(100.)).flex_none())
+    header.child(div().w(px(ACTIONS)).flex_none())
 }
 
 fn fit(plan: &V) -> Option<i64> {
@@ -102,17 +102,21 @@ impl Model<'_> {
     }
 }
 pub(super) fn visible_models(s: &State) -> Vec<Model<'_>> {
-    let mut rows = inventory(s);
+    let yours = s.tab() == ServerTab::Yours;
+    let mut rows = if yours { yours::rows(s) } else { inventory(s) };
     rows.retain(|r| {
-        let included = match s.tab() {
-            ServerTab::Installed => r.local.is_some(),
-            ServerTab::Downloads => r.active.is_some() || r.paused.is_some(),
-            _ => true,
-        };
+        // Get models lists what is not here yet, and what is on its way
+        let included = yours || r.local.is_none() || r.active.is_some() || r.paused.is_some();
         included
             && (s.data("gpu-only") != true
                 || s.plans.answers.get(r.id()).is_some_and(|p| fit_description(p).2 == GREEN))
     });
     order(s, &mut rows);
+    if yours {
+        rows.sort_by_key(|m| !yours::leads(s, m));
+        rows.extend(yours::offers(s));
+    } else {
+        rows.sort_by_key(|m| m.active.is_none() && m.paused.is_none());
+    }
     rows
 }

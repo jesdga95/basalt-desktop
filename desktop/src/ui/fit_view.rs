@@ -325,7 +325,7 @@ fn note(text: String) -> Div {
 // allocation with counters from the running process in the same bar.
 fn live_summary(frame: &V) -> String {
     let engine = &frame["engine"];
-    let mut info = vec!["Running".to_owned()];
+    let mut info = vec!["Loaded".to_owned()];
     if let Some(kv) = engine["kv"].as_str().filter(|k| !k.is_empty()) {
         info.push(format!("{} KV", kv.to_ascii_uppercase()));
     }
@@ -502,7 +502,11 @@ impl Desktop {
                     d.tooltip(move |_, cx| cx.new(|_| Tip(hint.clone())).into())
                 }))
             });
-        body = body.child(head).when(pending, |v| v.opacity(0.6));
+        let more = self.s.settings_fit_on().filter(|_| !pending).map(|cards| {
+            let line = format!("These settings use 1 GPU. The model fits on {cards}.");
+            word(line, 13., WARN).ml(px(19.)).measure("ms-more-cards", cx)
+        });
+        body = body.child(head.children(more)).when(pending, |v| v.opacity(0.6));
         let rows = devices(a, true);
         let cards = list(&m["cards"]);
         if !pending {
@@ -591,7 +595,7 @@ impl Desktop {
         }
         let freed = rows.iter().map(|r| r.reclaimed).sum::<f64>();
         if freed > 0. {
-            split = split.child(note(format!("Counts the {} the running model frees on restart.", memory_size(freed))));
+            split = split.child(note(format!("Counts the {} the loaded model frees on restart.", memory_size(freed))));
         }
         let own = s.local_pack(id).is_some_and(|p| {
             basalt_desktop::entry::config(text(&s.config["text"]))
@@ -714,7 +718,7 @@ mod tests {
             "hardware_static":{"gpus":[{"index":3,"name":"GPU A"},{"index":1,"name":"GPU B"}]},
             "hardware":{"gpus":[{"index":1,"mem_total":8.*GIB,"mem_used":7.*GIB,"vram_parts":{"experts":3.*GIB,"kv":GIB}},
                 {"index":3,"mem_total":0,"mem_used":12}],"ram_total":48.*GIB,"ram_used":40.*GIB}});
-        assert_eq!(live_summary(&frame), "Running · INT8 KV · 262,144 token context");
+        assert_eq!(live_summary(&frame), "Loaded · INT8 KV · 262,144 token context");
         let rows = live_devices(&frame);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "GPU B");
@@ -724,7 +728,7 @@ mod tests {
             assert_eq!(r.parts.iter().map(|p| p.bytes).sum::<f64>(), r.total);
         }
         assert!(live_devices(&V::Null).is_empty());
-        assert_eq!(live_summary(&V::Null), "Running");
+        assert_eq!(live_summary(&V::Null), "Loaded");
     }
     #[test]
     fn the_kv_table_has_no_column_that_is_none_all_the_way_down() {

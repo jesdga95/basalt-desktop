@@ -2,12 +2,15 @@ use super::{panels::file_size, shell::*, sidebar::icon_control, *};
 use basalt_common::packs;
 use basalt_desktop::{
     downloads::progress,
-    fit::{card_name, context, memory_size, rejected, restart_warning, verdict},
+    fit::{card_name, context, fits_on_more, memory_size, rejected, restart_warning, verdict},
     recommendation::inputs,
 };
 
 mod places;
+mod yours;
+use basalt_desktop::model_rows::ModelRow;
 pub(super) use places::Place;
+pub(super) use yours::{buttons, message, state_word};
 
 const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x84878e;
@@ -21,12 +24,20 @@ struct Model<'a> {
     active: Option<(&'a str, &'a V)>,
     paused: Option<&'a V>,
     loaded: bool,
+    /// The config entry a row of Your Models is of, and the name it shows.
+    entry: Option<ModelRow>,
+    title: String,
+    /// Not here yet, and offered under the models that are.
+    offered: bool,
 }
 impl Model<'_> {
     fn id(&self) -> &str {
         self.catalog.map_or("", |m| text(&m["id"]))
     }
     fn name(&self) -> &str {
+        if self.entry.is_some() {
+            return &self.title;
+        }
         if let Some(m) = self.catalog {
             return m["name"].as_str().unwrap_or(self.id());
         }
@@ -44,6 +55,9 @@ impl Model<'_> {
 
     fn matches(&self, q: &str) -> bool {
         let mut terms = vec![self.name()];
+        if let Some(entry) = &self.entry {
+            terms.push(&entry.alias);
+        }
         if let Some(model) = self.catalog {
             terms.push(self.id());
             terms.extend(list(&model["input"]).iter().map(text));
@@ -236,6 +250,36 @@ pub(super) fn fit_description(plan: &V) -> (String, String, u32) {
     (verdict(plan), title, color)
 }
 
+/// A pack whose settings give it one card, where it does not fit, and that `cards` would hold.
+fn set_to_one(cards: usize) -> String {
+    format!("Set to 1 GPU, where it doesn’t fit. It fits on {cards}: choose them in Model settings.")
+}
+
+/// What the fit column says of a plan: the word, the longer line its tooltip has, and the colour.
+fn fit_word(s: &State, plan: &V) -> (String, String, u32) {
+    if let Some(cards) = fits_on_more(plan) {
+        return (format!("Fits on {cards} GPUs"), set_to_one(cards), WARN);
+    }
+    let (word, mut title, color) = fit_description(plan);
+    let single = list(&s.hardware["gpus"]).len() > 1 && list(&plan["memory"]["cards"]).len() == 1;
+    if color == RED && single {
+        title = "Doesn’t fit this single-GPU plan. Check other card layouts in Model settings.".into();
+    }
+    let word = match color {
+        _ if plan["reduced"].is_object() && title.starts_with("Fits at ") => title.as_str(),
+        GREEN if title.starts_with("Fits across ") => "Across GPUs",
+        RED if single => "Too large for 1 GPU",
+        GREEN => "Fits on GPU",
+        WARN if word == GPU_IN_USE => GPU_IN_USE,
+        WARN if restart_warning(plan).is_none() => "Experts in RAM",
+        SPILL => READS_SSD,
+        RED => "Too large",
+        _ => word.as_str(),
+    }
+    .to_owned();
+    (word, title, color)
+}
+
 fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
     let plan = s.plans.answers.get(r.id());
     let plannable = r.catalog.is_some() && (r.published() || r.local.is_some());
@@ -270,24 +314,8 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
             .tooltip(|_, cx| cx.new(|_| Tip("Measuring on your hardware".into())).into())
             .into_any_element();
     };
-    let (word, mut title, color) = fit_description(plan);
-    let single = list(&s.hardware["gpus"]).len() > 1 && list(&plan["memory"]["cards"]).len() == 1;
-    if color == RED && single {
-        title = "Doesn’t fit this single-GPU plan. Check other card layouts in Model settings.".into();
-    }
+    let (word, title, color) = fit_word(s, plan);
     let can = plan["memory"].is_object();
-    let word = match color {
-        _ if plan["reduced"].is_object() && title.starts_with("Fits at ") => title.as_str(),
-        GREEN if title.starts_with("Fits across ") => "Across GPUs",
-        RED if single => "Too large for 1 GPU",
-        GREEN => "Fits on GPU",
-        WARN if word == GPU_IN_USE => GPU_IN_USE,
-        WARN if restart_warning(plan).is_none() => "Experts in RAM",
-        SPILL => READS_SSD,
-        RED => "Too large",
-        _ => word.as_str(),
-    }
-    .to_owned();
     cell.group("model-fit")
         .child(steps::status_hexagon(color))
         .child(
@@ -372,10 +400,19 @@ pub(super) fn live_view(s: &State) -> Option<String> {
         number(&s.frame["best"]["decode"]["tok_s"]).round(),
         s.server
     ]);
-    let plans = json!([s.plans.checking, s.plans.answers.len(), s.loading_model(), s.data("engine-busy")]);
+    let plans = json!([
+        s.plans.checking,
+        s.plans.answers.len(),
+        s.loading_model(),
+        s.wanted_model(),
+        s.frame["live"]["load"]["percent"],
+        s.data("engine-busy")
+    ]);
     Some(json!([engine, gpus, free, plans, s.connected, s.error, s.notice]).to_string())
 }
 const WIDE: f32 = 735.;
+/// The width of a row's actions, the same on every row so the columns before them line up.
+const ACTIONS: f32 = 160.;
 impl Desktop {
     pub fn models(&self, width: f32, cx: &Cx) -> Div {
         let s = &self.s;
@@ -444,8 +481,8 @@ impl Desktop {
                             label(
                                 if gpu && s.plans.checking.is_some() {
                                     "Checking which models fit on GPU…"
-                                } else if s.tab() == ServerTab::Downloads && s.field("search").is_empty() && !gpu {
-                                    "No downloads in progress."
+                                } else if s.tab() == ServerTab::Yours && s.field("search").is_empty() && !gpu {
+                                    "No models here yet. Get models lists those that fit this machine."
                                 } else {
                                     "No model matches."
                                 },
@@ -511,8 +548,11 @@ impl Desktop {
     fn model_actions(&self, i: usize, r: &Model, cx: &Cx) -> Div {
         let s = &self.s;
         let id = r.id();
+        if let Some(entry) = &r.entry {
+            return self.entry_actions(i, r, entry, cx);
+        }
         let mut acts =
-            row().measure(format!("model-actions-{i}"), cx).justify_end().flex_none().gap(px(3.)).min_w(px(100.));
+            row().measure(format!("model-actions-{i}"), cx).justify_end().flex_none().gap(px(3.)).min_w(px(ACTIONS));
         if let Some((file, t)) = r.active
             && !r.loaded
         {
@@ -529,16 +569,7 @@ impl Desktop {
             return acts;
         }
         if let Some(p) = r.local {
-            if r.loaded {
-                acts = acts.child(row_button(
-                    cx,
-                    i,
-                    "bench",
-                    "bench",
-                    format!("Benchmark {}", r.name()),
-                    State::open_benchmark,
-                ));
-            } else if r.catalog.is_some() {
+            if r.catalog.is_some() {
                 let pack = p.clone();
                 acts = acts.child(row_button(cx, i, "use", "use", "Use this model", move |s| s.use_pack(&pack)));
             }
@@ -588,7 +619,7 @@ impl Desktop {
         tally("model rows", 1);
         let s = &self.s;
         let id = r.id();
-        let versions = if r.published() { s.version_count(id) } else { 1 };
+        let versions = if r.entry.is_none() && r.published() { s.version_count(id) } else { 1 };
         let size = r.bytes(s);
         let wide = width >= WIDE;
         let detail = if let Some(m) = r.catalog
@@ -602,6 +633,7 @@ impl Desktop {
             .measure(format!("model-info-{i}"), cx)
             .min_w_0()
             .flex_1()
+            .when(r.offered, |d| d.opacity(0.55))
             .child(if versions > 1 {
                 // the name takes its own width, so the version sits beside it; a long one gives way
                 row()
@@ -615,23 +647,48 @@ impl Desktop {
                             .truncate(),
                     )
                     .child(version_menu(i, s, r, versions, cx))
+            } else if let Some(alias) =
+                r.entry.as_ref().map(|e| &e.alias).filter(|a| !a.is_empty() && a.as_str() != r.name())
+            {
+                row()
+                    .min_w_0()
+                    .gap(px(9.))
+                    .child(pages::line_name(r.name().to_owned()).min_w_0())
+                    .child(label(alias.clone(), 13., SOFT).flex_none().measure(format!("model-alias-{i}"), cx))
             } else {
                 row().child(ellipsized(r.name().to_owned(), "BasaltMedium", 15., INK))
             })
             .child(
                 row()
                     .min_w_0()
-                    .when(r.loaded, |d| {
-                        d.child(
-                            action(cx, ("running-model", i), label("Running", 13., GREEN), |s| {
-                                s.open_tab(ServerTab::Overview)
-                            })
-                            .on_click(|_, _, cx| cx.stop_propagation()),
-                        )
-                        .child(label(" · ", 13., SOFT))
-                    })
-                    .child(ellipsized(detail, "Geist", 13., SOFT)),
-            );
+                    .children(r.entry.as_ref().and_then(|e| yours::state_word(s, e)).map(|(word, color)| {
+                        row()
+                            .flex_none()
+                            .child(
+                                action(cx, ("model-state", i), label(word, 13., color), |s| {
+                                    s.open_tab(ServerTab::Overview)
+                                })
+                                .on_click(|_, _, cx| cx.stop_propagation()),
+                            )
+                            .child(label(" · ", 13., SOFT))
+                            .measure(format!("model-state-{i}"), cx)
+                    }))
+                    .map(|d| match &r.entry {
+                        // a model that is here is told by its pack; what it can do was the question when it was picked
+                        Some(e) => d.child(
+                            pages::pack_line(
+                                ("model-file", i),
+                                &e.path,
+                                if r.catalog.is_some() { &detail } else { "" },
+                            )
+                            .measure(format!("model-file-{i}"), cx),
+                        ),
+                        None => d.child(ellipsized(detail, "Geist", 13., SOFT)),
+                    }),
+            )
+            .children(r.entry.as_ref().and_then(|e| yours::message(s, e)).map(|why| {
+                label(why, 13., SOFT).line_height(px(20.15)).min_w_0().measure(format!("model-message-{i}"), cx)
+            }));
         let plan = s.plans.answers.get(id);
         let fit = fit_cell(i, s, r, cx);
         let fit = if versions > 1 && (r.loaded || plan.is_some_and(|p| p["memory"].is_object())) {

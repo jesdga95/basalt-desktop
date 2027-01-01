@@ -194,7 +194,7 @@ fn fields(s: &State, gap: Pixels, cx: &Cx) -> Div {
 /// A model's name for a button or a status, cut where a long one would push the others out.
 fn short_name(s: &State, alias: &str, file: &str) -> String {
     const LONGEST: usize = 24;
-    let name = engine_view::display_name(s, alias, file);
+    let name = s.display_name(alias, file);
     if name.chars().count() <= LONGEST {
         return name;
     }
@@ -208,13 +208,13 @@ fn status(s: &State) -> String {
     if !s.editor.running {
         "Stopped".into()
     } else if s.edits_loaded_model() {
-        "Running".into()
+        "Loaded".into()
     } else if s.nothing_loaded() {
         "No model loaded".into()
     } else if s.model().is_empty() {
         "Engine running".into()
     } else {
-        format!("{} is running", short_name(s, s.model(), ""))
+        format!("{} is loaded", short_name(s, s.model(), ""))
     }
 }
 impl Desktop {
@@ -233,12 +233,16 @@ impl Desktop {
             .measure("ms-head", cx)
             .child(
                 col()
+                    .flex_1()
+                    .min_w_0()
                     .gap(px(4.))
                     .child(dialog_heading(title))
+                    .child(pages::pack_line("ms-file", text(&e.original["model"]), "").measure("ms-file", cx))
                     .child(word("basalt_config.json", 12.5, SOFT).font_family("Geist Mono").line_height(px(20.15))),
             )
             .child(
                 row()
+                    .flex_none()
                     .pt(px(2.))
                     .gap(px(7.))
                     .child(steps::status_hexagon(if e.running && !s.nothing_loaded() { GREEN } else { 0x6c6f76 }))
@@ -332,8 +336,8 @@ mod tests {
         let name = "A model with a name as long as they come";
         for (state, loaded, only, says) in [
             ("stopped", "", false, "Stopped"),
-            ("running", "edited", true, "Running"),
-            ("running", "other", true, "other is running"),
+            ("running", "edited", true, "Loaded"),
+            ("running", "other", true, "other is loaded"),
             ("running", "", true, "No model loaded"),
         ] {
             win.update(|w, app| {

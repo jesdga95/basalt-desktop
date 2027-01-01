@@ -320,7 +320,7 @@ fn diagnostics_links_lead_where_they_say(cx: &mut TestAppContext) {
     for (id, tab) in [
         ("diagnostic-hardware", ServerTab::Hardware),
         ("diagnostic-log", ServerTab::Log),
-        ("diagnostic-downloads", ServerTab::Downloads),
+        ("diagnostic-downloads", ServerTab::Catalog),
     ] {
         let (view, win) = diagnostics(cx, 1280., fine());
         click(win, id);

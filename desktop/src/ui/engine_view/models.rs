@@ -1,74 +1,9 @@
 use super::*;
-use basalt_desktop::entry::config;
-use std::sync::LazyLock;
 
 struct Model {
     id: String,
     name: String,
     status: &'static str,
-}
-
-/// The pack file behind a model: the path the caller knows, else the one the engine launched under that alias, else
-/// the one the config gives it.
-fn pack_file(s: &State, id: &str, file: &str) -> String {
-    if !file.is_empty() {
-        return file.to_owned();
-    }
-    if let Some(path) = s.server["launched_packs"][id.to_ascii_lowercase()].as_str() {
-        return path.to_owned();
-    }
-    config(text(&s.config["text"]))
-        .ok()
-        .and_then(|cfg| {
-            list(&cfg["models"])
-                .iter()
-                .find(|m| text(&m["alias"]).eq_ignore_ascii_case(id))
-                .map(|m| text(&m["model"]).to_owned())
-        })
-        .unwrap_or_default()
-}
-
-/// The name a model shows in the app: its pack's, or its alias when another model of the config shows the same one.
-pub(in super::super) fn display_name(s: &State, id: &str, file: &str) -> String {
-    let name = pack_name(s, id, file);
-    let shared = !id.is_empty()
-        && config(text(&s.config["text"])).is_ok_and(|cfg| {
-            list(&cfg["models"]).iter().any(|m| {
-                let alias = text(&m["alias"]);
-                !alias.eq_ignore_ascii_case(id) && pack_name(s, alias, text(&m["model"])) == name
-            })
-        });
-    if shared { id.to_owned() } else { name }
-}
-
-/// The name of a pack, the one the Models page shows: the catalog's, else the one in the pack's own header, else its
-/// file name without the pack suffix.
-fn pack_name(s: &State, id: &str, file: &str) -> String {
-    let file = pack_file(s, id, file);
-    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
-    let catalog =
-        |id: &str| list(&s.models["catalog"]["models"]).iter().find(|m| m["id"] == id).and_then(|m| m["name"].as_str());
-    let mut same = list(&s.models["local"]).iter().filter(|p| !name.is_empty() && p["file"] == name);
-    let pack = list(&s.models["local"]).iter().find(|p| !file.is_empty() && p["path"] == file.as_str()).or_else(|| {
-        let first = same.next();
-        first.filter(|_| same.next().is_none())
-    });
-    if let Some(p) = pack {
-        if let Some(n) = p["model"].as_str().and_then(catalog) {
-            return n.into();
-        }
-        if let Some(n) = p["name"].as_str().filter(|n| !n.is_empty()) {
-            return n.into();
-        }
-    }
-    if let Some(n) = s.pack_model(name).and_then(|m| m["name"].as_str()) {
-        return n.into();
-    }
-    static PACK: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"(?i)[-_.](nvfp4|mxfp\d|fp\d+|bf16|f16|i?q\d\w*)([-_.].*)?$").unwrap());
-    let base = if name.is_empty() { id } else { name };
-    let base = base.strip_suffix(".basalt").unwrap_or(base);
-    PACK.replace(base, "").split(['-', '_']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// What the engine confirmation asks: its title, what happens, and the word on its button.
@@ -77,25 +12,40 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
     let model = request["target"].as_str().unwrap_or("the model");
     // the engine refuses both while it answers: the dialog says so and waits, in place of a refusal after the click
     let held = |then: &str| {
-        let name = request["target"].as_str().map_or_else(|| "The model".into(), |id| display_name(s, id, ""));
+        let name = request["target"].as_str().map_or_else(|| "The model".into(), |id| s.display_name(id, ""));
         format!("{name} is answering a request. It can be {then} when the reply ends.")
     };
     match text(&request["op"]) {
         "load" => {
-            let name = display_name(s, model, "");
-            let current =
-                list(&request["loaded"]).iter().map(|id| display_name(s, text(id), "")).collect::<Vec<_>>().join(", ");
-            let risky = s.pack_fails_fit(&pack_file(s, model, ""));
-            let warning =
-                if risky { "This pack doesn’t fit the measured layout. Check Model settings first. " } else { "" };
-            let wait = if s.answering() { " Wait for the reply to finish." } else { "" };
-            (
-                format!("Load {name}?"),
-                format!(
-                    "{warning}This may unload {current}. If the switch leaves the engine empty, Basalt tries to restore a single active model.{wait}"
+            let name = s.display_name(model, "");
+            let mut loaded: Vec<_> = list(&request["loaded"]).iter().map(text).collect();
+            if loaded.is_empty() {
+                loaded = s.loaded_aliases();
+            }
+            let current = loaded.iter().map(|id| s.display_name(id, "")).collect::<Vec<_>>().join(" and ");
+            let path = s.pack_file(model, "");
+            let risky = s.pack_fails_fit(&path);
+            let warning = match s.pack_fits_on_more(&path) {
+                Some(cards) => format!(
+                    "{name} is set to 1 GPU, where it doesn’t fit. It fits on {cards}: choose them in Model settings first. "
                 ),
-                if risky { "Load anyway" } else { "Load" },
-            )
+                None if risky => "This pack doesn’t fit the measured layout. Check Model settings first. ".into(),
+                None if s.pack_fit_pending(&path) => format!("Basalt hasn’t checked yet whether {name} fits. "),
+                None => String::new(),
+            };
+            let effect = if current.is_empty() && s.answering() {
+                format!("A chat is still waiting for its reply. When it is done, you can switch to {name}.")
+            } else if current.is_empty() {
+                "No other model is loaded.".into()
+            } else if s.answering() {
+                format!("{current} is still answering. When it is done, you can switch to {name}.")
+            } else if s.keeps_several() {
+                format!("This may unload {current}.")
+            } else {
+                format!("This unloads {current}.")
+            };
+            let back = comes_back(s, &name);
+            (format!("Load {name}?"), format!("{warning}{effect}{back}"), if risky { "Load anyway" } else { "Load" })
         }
         "sleep" if s.answering() => (format!("Put {model} to sleep?"), held("put to sleep"), "Sleep"),
         "unload" if s.answering() => (format!("Unload {model}?"), held("unloaded"), "Unload"),
@@ -109,14 +59,33 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
             "The engine stays running. This model will need to load again before it can respond.".into(),
             "Unload",
         ),
-        "restart" => {
+        // from Model settings, which are open under it
+        "settings" => {
+            let name = s.display_name(text(&s.editor.original["alias"]), text(&s.editor.original["model"]));
+            let warning = match s.settings_fit_on() {
+                Some(cards) => format!("{name} is set to 1 GPU, where it doesn’t fit. It fits on {cards}."),
+                None => format!("{name} doesn’t fit with these settings."),
+            };
             let running = text(&request["model"]);
+            let effect = if running.is_empty() {
+                String::new()
+            } else if s.edits_loaded_model() {
+                " It is loaded now, and this ends it and interrupts active requests.".into()
+            } else {
+                let back = comes_back(s, &name);
+                format!(" This unloads {} and interrupts active requests.{back}", s.display_name(running, ""))
+            };
+            (format!("Restart with {name}?"), format!("{warning}{effect}"), "Restart anyway")
+        }
+        "restart" => {
+            let (running, name) = (text(&request["model"]), text(&request["name"]));
             let effect = if running.is_empty() {
                 "This interrupts active requests.".into()
             } else {
-                format!("This unloads {} and interrupts active requests.", display_name(s, running, ""))
+                let back = comes_back(s, name);
+                format!("This unloads {} and interrupts active requests.{back}", s.display_name(running, ""))
             };
-            (format!("Restart the engine with {}?", text(&request["name"])), effect, "Restart")
+            (format!("Restart the engine with {name}?"), effect, "Restart")
         }
         _ => {
             ("Stop the engine?".into(), "This interrupts active requests and unloads all models.".into(), "Stop engine")
@@ -124,7 +93,15 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
     }
 }
 
-fn failure_hint(s: &State, id: &str) -> String {
+/// What happens to the model that is loaded when `name`, which takes its place, does not load. Empty when nothing is
+/// brought back.
+fn comes_back(s: &State, name: &str) -> String {
+    let Some(before) = s.sole_model() else { return String::new() };
+    format!(" If {name} does not load, {} comes back.", s.display_name(&before, ""))
+}
+
+/// Why the model `id` did not load, and what to do about it, in words.
+pub(in super::super) fn failure_hint(s: &State, id: &str) -> String {
     let reason = list(&s.frame["models"])
         .iter()
         .find(|m| m["id"] == id)
@@ -142,7 +119,7 @@ fn failure_hint(s: &State, id: &str) -> String {
 /// A running engine's model state in words, as the Engine page and the composer's model menu show it.
 pub(in super::super) fn model_status(m: &V) -> &'static str {
     match text(&m["status"]["value"]) {
-        "loaded" if m["asleep"] == true => "Sleeping",
+        "loaded" if m["asleep"] == true => "Asleep",
         "loaded" => "Loaded",
         "loading" => "Loading",
         "failed" => "Failed",
@@ -156,61 +133,85 @@ pub(in super::super) fn status_color(status: &str) -> u32 {
     match status {
         "Loaded" => GREEN,
         "Failed" => RED,
-        "Starting" | "Stopping" | "Loading" | "Sleeping" => WARN,
+        "Starting" | "Stopping" | "Loading" | "Asleep" => WARN,
         _ => SOFT,
     }
 }
 
-fn rows_for(s: &State, power: Power) -> Vec<Model> {
+/// The models the running engine lists, or the one it runs when it lists none.
+fn live_rows(s: &State) -> Vec<Model> {
     let mut rows = Vec::new();
-    if power == Power::Running {
-        for m in list(&s.frame["models"]) {
-            let id = text(&m["id"]);
-            if id.is_empty() {
-                continue;
-            }
-            let status = match model_status(m) {
-                "Unloaded" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
-                status => status,
-            };
-            rows.push(Model { id: id.into(), name: display_name(s, id, ""), status });
+    for m in list(&s.frame["models"]) {
+        let id = text(&m["id"]);
+        if id.is_empty() {
+            continue;
         }
-        if rows.is_empty() && !s.model().is_empty() {
-            rows.push(Model {
-                id: String::new(),
-                name: display_name(s, s.model(), text(&s.frame["engine"]["model"])),
-                status: "Loaded",
-            });
-        }
+        let status = match model_status(m) {
+            "Unloaded" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
+            "Failed" if s.old_failure(id) => "Unloaded",
+            status => status,
+        };
+        rows.push(Model { id: id.into(), name: s.display_name(id, ""), status });
     }
-    if rows.is_empty()
-        && let Ok(cfg) = config(text(&s.config["text"]))
-    {
-        for m in list(&cfg["models"]) {
-            let file = text(&m["model"]);
-            if file.is_empty() {
-                continue;
-            }
-            let name = display_name(s, text(&m["alias"]), file);
-            let status = match power {
-                Power::Running => "Unloaded",
-                Power::Starting => "Starting",
-                Power::Stopping => "Stopping",
-                _ => "Configured",
-            };
-            rows.push(Model { id: String::new(), name, status });
-        }
+    if rows.is_empty() && !s.model().is_empty() {
+        rows.push(Model {
+            id: String::new(),
+            name: s.display_name(s.model(), text(&s.frame["engine"]["model"])),
+            status: "Loaded",
+        });
     }
     rows
 }
 
 pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
-    let models = rows_for(s, power);
     let mut body = rows().measure("engine-status", cx);
     if power == Power::Failed {
         let msg = s.server["error"].as_str().filter(|m| !m.is_empty()).unwrap_or("The engine stopped with an error.");
         body = body.child(label(msg.to_owned(), 14., RED).mb(px(10.)));
     }
+    let heading = |count: usize| {
+        row().gap(px(9.)).child(pages::section_title("Models")).child(label(count.to_string(), 12., SOFT))
+    };
+    // the models of the config, each with what the Models page offers for it
+    let mut entries: Vec<_> = s.model_rows().into_iter().filter(|r| r.configured).collect();
+    entries.sort_by_key(|r| !s.leads(&r.alias));
+    if !entries.is_empty() {
+        return body.child(heading(entries.len())).children(entries.into_iter().enumerate().map(|(i, entry)| {
+            let name = s.pack_name(&entry.alias, &entry.path);
+            let alias = Some(entry.alias.clone()).filter(|a| !a.is_empty() && *a != name);
+            let title = col()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    row()
+                        .min_w_0()
+                        .gap(px(9.))
+                        .child(pages::line_name(name.clone()).min_w_0())
+                        .children(alias.map(|a| label(a, 13., SOFT).flex_none())),
+                )
+                .child(
+                    pages::pack_line(("engine-model-file", i), &entry.path, "")
+                        .measure(format!("engine-model-file-{i}"), cx),
+                )
+                .children(model_list::message(s, &entry).map(|why| {
+                    label(why, 13., SOFT).line_height(px(20.15)).min_w_0().measure(format!("engine-message-{i}"), cx)
+                }));
+            // an unloaded model says nothing: its Load does
+            let state = model_list::state_word(s, &entry).map(|(word, color)| {
+                row().flex_none().gap(px(7.)).child(steps::status_hexagon(color)).child(label(word, 13., color))
+            });
+            info_row().items_center().measure(format!("engine-model-{i}"), cx).child(title).children(state).child(
+                row()
+                    .flex_none()
+                    .justify_end()
+                    .gap(px(3.))
+                    .min_w(px(150.))
+                    .children(model_list::buttons(cx, i, &entry, &name)),
+            )
+        }));
+    }
+    // an engine that runs models the config does not list: what it says of them, and nothing to press
+    let models = if power == Power::Running { live_rows(s) } else { Vec::new() };
     if models.is_empty() {
         return body.child(match power {
             Power::Stopped | Power::Failed => {
@@ -220,12 +221,7 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
             _ => fact(power.status().0, SOFT),
         });
     }
-    body.child(row().gap(px(9.)).child(pages::section_title("Models")).child(label(
-        models.len().to_string(),
-        12.,
-        SOFT,
-    )))
-    .children(models.into_iter().enumerate().map(|(i, m)| {
+    body.child(heading(models.len())).children(models.into_iter().enumerate().map(|(i, m)| {
         let color = status_color(m.status);
         let row = info_row()
             .measure(format!("engine-model-{i}"), cx)
@@ -320,7 +316,7 @@ pub(super) fn models_caption(count: usize) -> String {
 pub(super) fn row_actions(status: &str) -> &'static [&'static str] {
     match status {
         "Loaded" => &["sleep", "unload"],
-        "Sleeping" => &["wake", "unload"],
+        "Asleep" => &["wake", "unload"],
         "Unloaded" | "Failed" => &["load"],
         _ => &[],
     }
@@ -342,19 +338,19 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
     let word = if loading(s) { "Loading".to_owned() } else { models_caption(count) };
     let trigger =
         row().gap(px(5.)).pt(px(3.)).h(px(17.)).child(super::core::caption_text(&word)).child(fields_view::chevron());
-    let trigger = overlays::menu_trigger(cx, "engine-model-toggle", trigger, open, |s| {
-        s.modal = Some("engine-model-menu".into())
-    })
-    .debug_selector(|| "engine-model-toggle".into());
+    let trigger = overlays::menu_trigger(cx, "engine-model-toggle", trigger, open, |s| s.open_model_menu())
+        .debug_selector(|| "engine-model-toggle".into());
     let root = div().relative().flex_none().child(trigger);
     if !open {
         return root;
     }
-    let models = rows_for(s, Power::Running);
+    // the model that was loaded when the menu was opened is first; no row moves while it is read
+    let mut models = live_rows(s);
+    models.sort_by_key(|m| !s.leads_menu(&m.id));
     let items = scroll("engine-model-items")
         .flex_initial()
         .w_full()
-        .max_h(px(300.))
+        .max_h(px(600.))
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .when(models.is_empty(), |d| d.child(fact("No model loaded", SOFT).p(px(10.))))
         .children(models.into_iter().enumerate().map(|(i, m)| {
@@ -403,7 +399,7 @@ pub(super) fn controls(s: &State, cx: &Cx) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Power, State, display_name, json, models_caption, question, row_actions, rows_for};
+    use super::{State, json, live_rows, models_caption, question, row_actions};
 
     #[test]
     fn a_switch_names_both_models_and_warns_about_the_measured_pack() {
@@ -414,11 +410,97 @@ mod tests {
             {"id":"target","status":{"value":"failed","error":"--max-context 65536 needs 3435 MiB"}}]});
         s.load_model("target");
         assert_eq!(question(&s).2, "Load");
+        assert!(!question(&s).1.contains("checked"), "no check is running");
+        s.plans.checking = Some("a".into());
+        let (_, effect, button) = question(&s);
+        assert!(effect.starts_with("Basalt hasn’t checked yet whether Large fits. This unloads current."), "{effect}");
+        assert_eq!(button, "Load");
+        s.plans.answers.insert("b".into(), json!({"memory":{"verdict":"fits"}}));
+        assert!(question(&s).1.starts_with("This unloads current."), "checked, and it fits");
         s.plans.answers.insert("b".into(), json!({"memory":{"verdict":"no"}}));
         let (title, effect, button) = question(&s);
         assert!(title.contains("Large") && effect.contains("current") && effect.contains("doesn’t fit"));
         assert_eq!(button, "Load anyway");
+        s.plans.answers.get_mut("b").unwrap()["across"] = json!({"memory":{"verdict":"fits","cards":[{},{}]}});
+        assert!(question(&s).1.starts_with("Large is set to 1 GPU, where it doesn’t fit. It fits on 2: "));
         assert!(super::failure_hint(&s, "target").contains("Lower the context"));
+    }
+
+    /// The question says what happens to the model that is loaded, and only promises what the app does.
+    #[test]
+    fn a_switch_says_what_goes_what_waits_and_what_comes_back() {
+        let asked = |config: &str, models: super::V, busy: bool| {
+            let mut s = State::default();
+            s.server = json!({"state":"running"});
+            s.config = json!({"text":config});
+            s.frame = json!({"models":models,"slots":[{"is_processing":busy}]});
+            s.load_model("inkling");
+            question(&s).1
+        };
+        let one = json!([{"id":"qwen4","status":{"value":"loaded"}},{"id":"inkling","status":{"value":"unloaded"}}]);
+        let mut asleep = one.clone();
+        asleep[0]["asleep"] = json!(true);
+        let mut two = one.clone();
+        two.as_array_mut().unwrap().push(json!({"id":"gemma","status":{"value":"loaded"}}));
+        let several = r#"{"server":{"max-loaded-models":2},"models":[]}"#;
+        assert_eq!(asked("", one.clone(), false), "This unloads qwen4. If inkling does not load, qwen4 comes back.");
+        assert_eq!(
+            asked("", one.clone(), true),
+            "qwen4 is still answering. When it is done, you can switch to inkling. If inkling does not load, qwen4 comes back."
+        );
+        assert_eq!(asked("", asleep, false), "This unloads qwen4.");
+        assert!(asked(several, one, false).starts_with("This may unload qwen4. "));
+        assert_eq!(asked(several, two, false), "This may unload qwen4 and gemma.");
+    }
+
+    #[test]
+    fn a_restart_with_settings_that_do_not_fit_says_why_and_what_comes_back() {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        s.hardware = json!({"gpus":[{"index":0},{"index":1}]});
+        s.frame =
+            json!({"models":[{"id":"qwen4","status":{"value":"loaded"}},{"id":"big","status":{"value":"unloaded"}}]});
+        s.editor.id = "big".into();
+        s.editor.original = json!({"alias":"big"});
+        s.editor.draft = json!({"gpu":"0"});
+        s.editor.plan = json!({"memory":{"verdict":"no","cards":[{}]}});
+        s.cache.insert("engine-confirm".into(), json!({"op":"settings","target":null,"model":"qwen4"}));
+        let (title, effect, verb) = question(&s);
+        assert_eq!((title.as_str(), verb), ("Restart with big?", "Restart anyway"));
+        assert_eq!(
+            effect,
+            "big doesn’t fit with these settings. This unloads qwen4 and interrupts active requests. If big does not load, qwen4 comes back."
+        );
+        s.plans.answers.insert(
+            "big".into(),
+            json!({"memory":{"verdict":"no","cards":[{}]},
+            "across":{"memory":{"verdict":"fits","cards":[{},{}]}}}),
+        );
+        assert!(
+            question(&s).1.starts_with("big is set to 1 GPU, where it doesn’t fit. It fits on 2. This unloads qwen4")
+        );
+        s.editor.original = json!({"alias":"qwen4"});
+        assert!(!question(&s).1.contains("comes back"), "the model whose settings changed cannot take its own place");
+    }
+
+    #[test]
+    fn a_switch_asked_while_the_model_of_a_chat_loads_waits_for_the_chat() {
+        let mut s = State::default();
+        s.server = json!({"state":"running"});
+        let models = |qwen4: &str| {
+            json!({"slots":[{"is_processing":true}],"models":[{"id":"qwen4","status":{"value":qwen4}},
+                {"id":"inkling","status":{"value":"unloaded"}}]})
+        };
+        s.frame = models("loading");
+        s.load_model("inkling");
+        assert_eq!(
+            question(&s).1,
+            "A chat is still waiting for its reply. When it is done, you can switch to inkling."
+        );
+        s.frame = models("loaded");
+        assert!(question(&s).1.starts_with("qwen4 is still answering. When it is done, you can switch to inkling."));
+        s.frame["slots"] = json!([]);
+        assert_eq!(question(&s).1, "This unloads qwen4. If inkling does not load, qwen4 comes back.");
     }
 
     /// A model the running engine does not know needs a restart: the dialog says that it starts again, and with what.
@@ -433,6 +515,9 @@ mod tests {
         let (title, effect, verb) = question(&s);
         assert_eq!(title, "Restart the engine with Inkling 2 Mini?");
         assert_eq!(effect, "This unloads Qwen4 35B A3B and interrupts active requests.");
+        s.frame = json!({"models":[{"id":"qwen4","status":{"value":"loaded"}}]});
+        assert!(question(&s).1.ends_with(" If Inkling 2 Mini does not load, Qwen4 35B A3B comes back."));
+        s.frame = json!({});
         assert_eq!(verb, "Restart");
         s.cache.get_mut("engine-confirm").unwrap()["model"] = json!("");
         assert_eq!(question(&s).1, "This interrupts active requests.");
@@ -466,7 +551,7 @@ mod tests {
     #[test]
     fn menu_rows_offer_actions_by_model_state() {
         assert_eq!(row_actions("Loaded"), ["sleep", "unload"]);
-        assert_eq!(row_actions("Sleeping"), ["wake", "unload"]);
+        assert_eq!(row_actions("Asleep"), ["wake", "unload"]);
         assert_eq!(row_actions("Unloaded"), ["load"]);
         assert_eq!(row_actions("Failed"), ["load"]);
         assert!(row_actions("Loading").is_empty());
@@ -489,13 +574,13 @@ mod tests {
             {"alias":"gemma","model":"/m/Gemma-4-12B-it-F8.basalt"},
             {"alias":"mine","model":"/m/Mine.basalt"},
             {"alias":"other","model":"/m/Other-Tune-NVFP4.basalt"}]}"#});
-        assert_eq!(display_name(&s, "qwen3", ""), "Qwen3.8 27B");
-        assert_eq!(display_name(&s, "gemma", ""), "Gemma 4 12B");
-        assert_eq!(display_name(&s, "mine", ""), "My Tune");
-        assert_eq!(display_name(&s, "other", ""), "Other Tune");
+        assert_eq!(s.display_name("qwen3", ""), "Qwen3.8 27B");
+        assert_eq!(s.display_name("gemma", ""), "Gemma 4 12B");
+        assert_eq!(s.display_name("mine", ""), "My Tune");
+        assert_eq!(s.display_name("other", ""), "Other Tune");
         s.server = json!({"launched_packs":{"gemma":"/m/Swapped-In-NVFP4.basalt"}});
-        assert_eq!(display_name(&s, "gemma", ""), "Swapped In");
-        assert_eq!(display_name(&s, "unknown-alias", ""), "unknown alias");
+        assert_eq!(s.display_name("gemma", ""), "Swapped In");
+        assert_eq!(s.display_name("unknown-alias", ""), "unknown alias");
     }
     #[test]
     fn models_that_would_show_the_same_name_show_their_aliases() {
@@ -504,23 +589,23 @@ mod tests {
             {"alias":"fast","model":"/m/Tune-NVFP4.basalt","gpu-mode":"tensor"},
             {"alias":"images","model":"/m/Tune-NVFP4.basalt","vision":"dynamic"},
             {"alias":"other","model":"/m/Other-NVFP4.basalt"}]}"#});
-        let names = |s: &State, power| rows_for(s, power).into_iter().map(|m| m.name).collect::<Vec<_>>();
-        assert_eq!(names(&s, Power::Stopped), ["fast", "images", "Other"]);
+        assert_eq!(["fast", "images", "other"].map(|alias| s.display_name(alias, "")), ["fast", "images", "Other"]);
         s.frame = json!({"models":[{"id":"fast"},{"id":"images"},{"id":"other"}]});
-        assert_eq!(names(&s, Power::Running), ["fast", "images", "Other"]);
+        let names = live_rows(&s).into_iter().map(|m| m.name).collect::<Vec<_>>();
+        assert_eq!(names, ["fast", "images", "Other"]);
     }
     #[test]
-    fn configured_models_and_live_models_are_separate_from_the_heading() {
+    fn an_entry_without_an_alias_is_named_by_its_pack_and_live_models_say_their_state() {
         let mut s = State::default();
         s.models = json!({"catalog":{"models":[{"id":"Qwen4-35B-A3B","name":"Qwen4 35B A3B"}]}});
         s.config = json!({"text":r#"{"models":[{"model":"Qwen4-35B-A3B.basalt"},{"model":"/models/Local-Pack-NVFP4.basalt"}]}"#});
-        let configured = rows_for(&s, Power::Stopped);
-        assert_eq!(configured[0].name, "Qwen4 35B A3B");
-        assert_eq!(configured[1].name, "Local Pack");
+        assert_eq!(s.display_name("", "Qwen4-35B-A3B.basalt"), "Qwen4 35B A3B");
+        assert_eq!(s.display_name("", "/models/Local-Pack-NVFP4.basalt"), "Local Pack");
+        assert!(live_rows(&s).is_empty());
         s.frame = json!({"models":[{"id":"qwen4","status":{"value":"loaded"}},{"id":"demo","status":{"value":"loaded"},"asleep":true}]});
-        let live = rows_for(&s, Power::Running);
+        let live = live_rows(&s);
         assert_eq!(live[0].status, "Loaded");
-        assert_eq!(live[1].status, "Sleeping");
+        assert_eq!(live[1].status, "Asleep");
         assert_eq!(live[1].id, "demo");
     }
 }

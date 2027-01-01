@@ -12,6 +12,9 @@ pub(in super::super) struct Place {
     active: Option<String>,
     paused: Option<usize>,
     loaded: bool,
+    entry: Option<ModelRow>,
+    title: String,
+    offered: bool,
 }
 impl Place {
     pub(super) fn of(m: &Model, s: &State) -> Self {
@@ -22,6 +25,9 @@ impl Place {
             active: m.active.map(|(file, _)| file.to_owned()),
             paused: at(&s.models["paused"], m.paused),
             loaded: m.loaded,
+            entry: m.entry.clone(),
+            title: m.title.clone(),
+            offered: m.offered,
         }
     }
     fn model<'a>(&self, s: &'a State) -> Model<'a> {
@@ -36,6 +42,9 @@ impl Place {
                 .map(|(f, v)| (f.as_str(), v)),
             paused: at(&s.models["paused"], self.paused),
             loaded: self.loaded,
+            entry: self.entry.clone(),
+            title: self.title.clone(),
+            offered: self.offered,
         }
     }
 }
@@ -46,6 +55,7 @@ impl Model<'_> {
         let id = self.id();
         (id, self.loaded, self.local.is_some(), self.paused.is_some(), s.plans.checking.as_deref() == Some(id))
             .hash(&mut state);
+        self.entry.hash(&mut state);
         for part in [self.active.map(|(_, v)| v), s.plans.answers.get(id)] {
             kept::mark(part.unwrap_or(&V::Null), &mut state);
         }
