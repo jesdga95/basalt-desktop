@@ -277,6 +277,10 @@ impl State {
                 if self.connected && std::mem::take(&mut self.awaited) {
                     self.select(self.machine.clone());
                 }
+                // what the tab asked for while the Manager was away never came
+                if self.connected && self.page == Page::Settings && self.tab() == ServerTab::Diagnostics {
+                    self.refresh_diagnostics();
+                }
                 if self.connected && self.plans.waiting_frame && self.page == Page::Models {
                     self.refresh_models();
                 }

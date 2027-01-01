@@ -1,4 +1,4 @@
-use self::core::Power;
+pub(super) use self::core::Power;
 use super::{pages::line, shell::*, *};
 mod chart;
 mod core;
@@ -7,7 +7,7 @@ mod hardware;
 mod log;
 mod models;
 mod readouts;
-pub(super) use hardware::system;
+pub(super) use hardware::{memory, system, vram};
 pub(super) use log::Log;
 #[cfg(test)]
 pub(super) use models::ModelCopied;
@@ -34,7 +34,7 @@ fn card_name(g: &V) -> &str {
     name.strip_prefix("GeForce ").unwrap_or(name)
 }
 /// The checks that need a look. What the engine does well without is none of them.
-fn issues(checks: &[V]) -> usize {
+pub(super) fn issues(checks: &[V]) -> usize {
     checks.iter().filter(|v| v["level"] != "ok" && v["optional"] != true).count()
 }
 
@@ -166,13 +166,36 @@ fn page_action(cx: &Cx, id: impl Into<SharedString>, face: Div, f: impl Fn(&mut 
     action(cx, id.clone(), div().flex_none().child(face).measure(id, cx), f)
 }
 
+/// The engine's state as a page tells it: its power, and what a running engine is doing with its models.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum EngineState {
+    Power(Power),
+    Loading,
+    NothingLoaded,
+}
+
+impl EngineState {
+    pub(super) fn read(s: &State) -> Self {
+        match Power::read(s) {
+            Power::Running if models::loading(s) => Self::Loading,
+            Power::Running if s.nothing_loaded() => Self::NothingLoaded,
+            power => Self::Power(power),
+        }
+    }
+
+    /// The state in a word, and the colour of its hex.
+    pub(super) fn status(self) -> (&'static str, u32) {
+        match self {
+            Self::Loading => ("Loading", WARN),
+            Self::NothingLoaded => ("No model loaded", SOFT),
+            Self::Power(power) => power.status(),
+        }
+    }
+}
+
 pub(super) fn header(s: &State, _width: f32, cx: &Cx) -> (String, Div, Div) {
     let power = Power::read(s);
-    let (status, color) = match power {
-        Power::Running if models::loading(s) => ("Loading", WARN),
-        Power::Running if s.nothing_loaded() => ("No model loaded", SOFT),
-        _ => power.status(),
-    };
+    let (status, color) = EngineState::read(s).status();
     let version = text(&s.engine["active"]);
     let meta = row().flex_wrap().gap(px(8.)).child(steps::status_hexagon(color)).child(label(status, 13., color)).when(
         !version.is_empty(),

@@ -5,6 +5,7 @@ use chrono::{Local, TimeZone};
 mod diagnostics;
 mod editor;
 mod numbers;
+pub(super) use diagnostics::copy_button as copy_report;
 pub(super) use numbers::is_number;
 
 const INK: u32 = 0xe9eaec;
@@ -89,7 +90,7 @@ impl Desktop {
     pub fn settings(&self, width: f32, cx: &Cx) -> Div {
         match self.s.tab() {
             ServerTab::Api => self.share_section(cx),
-            ServerTab::Diagnostics => diagnostics::page(&self.s, cx),
+            ServerTab::Diagnostics => diagnostics::page(&self.s, width, cx),
             ServerTab::About => col()
                 .gap(px(30.))
                 .child(self.version_card(cx))
@@ -549,6 +550,17 @@ fn drives(storage: &V, cx: &Cx) -> Div {
         .child(heading("Drives").measure("settings-hardware", cx))
         .child(entries.measure("settings-hardware-rows", cx))
 }
+/// A name and its value at the two ends of a line. The whole value is in the tooltip.
+fn fact(key: &'static str, value: String) -> Stateful<Div> {
+    let tip = SharedString::from(value.clone());
+    row()
+        .py(px(6.))
+        .gap(px(10.))
+        .id(key)
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .child(label(key, 14., SOFT).flex_none())
+        .child(label(value, 14., INK).flex_1().min_w_0().text_right().truncate())
+}
 fn facts(s: &State) -> Div {
     let settings = s.data("/m/v1/settings");
     let m = s.data("/m/v1/machine");
@@ -567,16 +579,6 @@ fn facts(s: &State) -> Div {
                 col().min_w_0().child(pages::line_name(s.name().to_owned())).child(label(system, 13., SOFT).truncate()),
             ),
     );
-    let fact = |key: &'static str, value: String| {
-        let tip = SharedString::from(value.clone());
-        row()
-            .py(px(6.))
-            .gap(px(10.))
-            .id(key)
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
-            .child(label(key, 14., SOFT).flex_none())
-            .child(label(value, 14., INK).flex_1().min_w_0().text_right().truncate())
-    };
     body = body.child(fact(
         "Transport",
         match text(&machine["kind"]) {

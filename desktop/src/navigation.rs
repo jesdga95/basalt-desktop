@@ -94,16 +94,19 @@ impl State {
                 self.inventory()
             }
             ServerTab::Api if self.sharing().is_null() => self.refresh_share(),
-            ServerTab::Diagnostics => {
-                self.fetch("/m/v1/hello");
-                self.fetch("/a/v1/hello");
-                self.fetch("/m/v1/machine");
-                self.refresh_settings_storage();
-                self.inventory();
-            }
+            ServerTab::Diagnostics => self.refresh_diagnostics(),
             ServerTab::Hardware => self.refresh_settings_storage(),
             _ => {}
         }
+    }
+    /// Read again what the Diagnostics tab reports.
+    pub(crate) fn refresh_diagnostics(&mut self) {
+        self.fetch("/m/v1/hello");
+        self.fetch("/a/v1/hello");
+        self.fetch("/m/v1/machine");
+        self.refresh_settings_storage();
+        self.inventory();
+        self.refresh_doctor();
     }
     pub fn shows_config(&self) -> bool {
         self.tab() == ServerTab::Config
