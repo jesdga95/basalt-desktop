@@ -1,5 +1,5 @@
 //! How the agent works, set once for the app (not per server or chat) and kept in the data folder: round limits, the
-//! command limits, the subagents, the user's own instructions and whether a folder's AGENTS.md is read.
+//! command limits, how a search reads, the subagents, the user's own instructions and whether a folder's AGENTS.md is read.
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -10,6 +10,8 @@ use basalt_common::util::write_atomic;
 
 /// The command output sizes the app offers, in KB.
 pub const OUTPUT_KB: [u32; 4] = [4, 16, 64, 256];
+/// How many files at once the app lets a search open.
+pub const SEARCH_FILES: [u32; 6] = [1, 4, 8, 16, 32, 64];
 const ROUNDS_MAX: u32 = 10_000;
 const PROMPT_MAX: usize = 20_000;
 /// A command may run at most a week; 0 means no limit.
@@ -29,6 +31,8 @@ pub struct Settings {
     pub background_after_s: u64,
     /// KB of a command's output the model reads.
     pub command_output_kb: u32,
+    /// How many files a search opens at once. What is fastest depends on the disk, the processor and the virus scanner.
+    pub search_files: u32,
     /// The assistant can hand a task to a subagent.
     pub subagents: bool,
     /// A subagent can also write files and run commands, asking as the chat does.
@@ -49,6 +53,7 @@ impl Default for Settings {
             command_timeout_max_s: 3600,
             background_after_s: 30,
             command_output_kb: 16,
+            search_files: 8,
             subagents: true,
             subagents_edit: false,
             subagent_rounds: 0,
@@ -68,6 +73,9 @@ impl Settings {
         }
         if !OUTPUT_KB.contains(&self.command_output_kb) {
             return Err(format!("Command output is one of {OUTPUT_KB:?} KB"));
+        }
+        if !SEARCH_FILES.contains(&self.search_files) {
+            return Err(format!("Files searched at once is one of {SEARCH_FILES:?}"));
         }
         if self.system_prompt.chars().count() > PROMPT_MAX {
             return Err(format!("The system prompt is at most {PROMPT_MAX} characters"));
@@ -140,6 +148,7 @@ mod tests {
         assert_eq!((d.tool_rounds, d.subagent_rounds, d.command_timeout_s, d.command_output_kb), (0, 0, 600, 16));
         assert!(d.subagents && !d.subagents_edit && d.read_agents_md && d.system_prompt.is_empty());
         assert_eq!((d.background_after_s, d.command_timeout_max_s, d.output_max()), (30, 3600, 16 << 10));
+        assert_eq!(d.search_files, 8);
     }
 
     #[test]
@@ -154,6 +163,7 @@ mod tests {
         assert_eq!((s.tool_rounds, s.subagents_edit), (30, true));
         // a wrong value changes nothing
         assert!(store.patch(&json!({"command_output_kb": 5})).is_err());
+        assert!(store.patch(&json!({"search_files": 0})).is_err());
         assert!(store.patch(&json!({"tool_rounds": -1})).is_err());
         assert!(store.patch(&json!({"nonsense": 1})).is_err());
         assert_eq!(store.get().tool_rounds, 30);
@@ -164,6 +174,8 @@ mod tests {
         assert_eq!(kept, json!({"tool_rounds": 30, "subagents_edit": true, "system_prompt": "Reply in French."}));
         kept["from_another_version"] = json!(1);
         std::fs::write(&file, kept.to_string()).unwrap();
-        assert_eq!(SettingsStore::load(file).unwrap().get(), s);
+        assert_eq!(SettingsStore::load(file.clone()).unwrap().get(), s);
+        store.patch(&json!({"search_files": 32})).unwrap();
+        assert_eq!(SettingsStore::load(file).unwrap().get().search_files, 32);
     }
 }

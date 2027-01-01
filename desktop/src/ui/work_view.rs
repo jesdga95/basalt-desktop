@@ -266,12 +266,15 @@ impl Desktop {
         let folder = text(&self.s.chat.folder["name"]);
         let last = items.iter().rev().find_map(|i| if let Item::Step(call, r) = i { Some((*call, *r)) } else { None });
         let running = last.filter(|(_, r)| text(&r["content"]).is_empty());
+        // how far a running step is, when it says so
+        let mut progress = String::new();
         let (verb, target) = match (&standing.writes, running, last) {
             // some models name the file last
             (Some((does, path)), ..) if path.is_empty() => (format!("{does} a file"), String::new()),
             (Some((does, path)), ..) => ((*does).to_owned(), path.clone()),
             (_, Some((call, r)), _) => {
                 let step = description(call, r, true, false, folder);
+                progress = step.meta;
                 (step.verb, step.target)
             }
             _ if thinking => ("Thinking".into(), String::new()),
@@ -295,6 +298,9 @@ impl Desktop {
             .measure("work-status", cx)
             .child(steps::spinner())
             .child(title_line(verb, short_command(&target), 13.).flex_1())
+            .when(!progress.is_empty(), |d| {
+                d.child(label(progress, 13., 0x84878e).flex_none().measure("work-progress", cx))
+            })
             .when_some(command, |d, (call, ran)| {
                 d.child(label(ran, 13., 0x84878e).flex_none()).child(self.command_tools(&call, cx))
             })

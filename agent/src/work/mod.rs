@@ -200,9 +200,18 @@ impl Work {
         self.folders.lock().unwrap().iter().find(|f| f.id == id).cloned().ok_or_else(|| format!("no folder {id}"))
     }
 
-    /// One tool call in a folder. read, search and list answer now. write, edit and run wait for approval, unless
-    /// Auto mode or, for a command in Ask mode, a prefix allowed always lets them through. What a mode forbids has been
-    /// refused before (`tools::refused`).
+    /// The `search` tool in a folder, `at_once` files at a time. It can take long, so `go_on` hears how far it is and may
+    /// end it.
+    pub fn search(&self, folder: &str, args: &Value, at_once: usize, go_on: fs::GoOn) -> Result<Value, String> {
+        let f = self.folder(folder)?;
+        let query = args["query"].as_str().ok_or("search needs \"query\"")?;
+        let path = args["path"].as_str().unwrap_or("");
+        fs::search(&f.path, path, query, args["literal"] == true, at_once, go_on).map(|found| json!(found))
+    }
+
+    /// One tool call in a folder, besides `search`. read and list answer now. write, edit and run wait for approval,
+    /// unless Auto mode or, for a command in Ask mode, a prefix allowed always lets them through. What a mode forbids has
+    /// been refused before (`tools::refused`).
     pub fn tool(&self, folder: &str, name: &str, args: &Value, mode: Mode, max: usize) -> Result<Answer, String> {
         let f = self.folder(folder)?;
         let s = |k: &str| args.get(k).and_then(Value::as_str);
@@ -211,9 +220,6 @@ impl Work {
         let done = |v: Result<Value, String>| v.map(Answer::Done);
         match name {
             "read" => done(fs::read(&f.path, need("path")?, n("from").unwrap_or(1), n("limit"), max).map(|r| json!(r))),
-            "search" => done(
-                fs::search(&f.path, s("path").unwrap_or(""), need("query")?, args["literal"] == true).map(|h| json!(h)),
-            ),
             "list" => {
                 done(fs::tree(&f.path, s("path").unwrap_or(""), n("depth").unwrap_or(2)).map(|t| json!({"entries": t})))
             }
@@ -245,7 +251,7 @@ impl Work {
                 }
                 Ok(Answer::Pending(held))
             }
-            _ => Err(format!("no tool {name}: the tools are read, search, list, view_image, write, edit and run")),
+            _ => Err(format!("no tool {name}: the tools are read, list, view_image, write, edit and run")),
         }
     }
 

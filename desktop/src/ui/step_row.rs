@@ -77,8 +77,9 @@ pub(super) fn description(call: &V, result: &V, live: bool, salty: bool, folder:
     } else if result["decided"] == "denied" {
         (format!("Denied: {}", ask.to_lowercase()), String::new())
     } else if running {
-        // a subagent that waits for the engine says so
-        (doing.into(), text(&result["retry"]["why"]).into())
+        // a subagent that waits for the engine says so, and a search says how far it is
+        let why = text(&result["retry"]["why"]);
+        (doing.into(), if why.is_empty() { text(&result["note"]) } else { why }.into())
     } else if in_background(result) {
         ("Runs".into(), text(&result["note"]).into())
     } else if let Some(n) = result["edit"]["added"].as_u64() {
@@ -393,6 +394,16 @@ mod tests {
             assert!(active.running);
             assert_ne!(active.verb, verb);
         }
+    }
+    #[test]
+    fn a_running_search_says_how_far_it_is_and_a_wait_for_the_engine_comes_first() {
+        let call = json!({"function":{"name":"search","arguments":"{\"query\":\"fog\"}"}});
+        let result = json!({"content":"","note":"20 of 300 files"});
+        let info = description(&call, &result, true, false, "");
+        assert!(info.running);
+        assert_eq!((info.verb.as_str(), info.meta.as_str()), ("Searching for", "20 of 300 files"));
+        let result = json!({"content":"","note":"20 of 300 files","retry":{"why":"Waiting for the engine"}});
+        assert_eq!(description(&call, &result, true, false, "").meta, "Waiting for the engine");
     }
     #[test]
     fn denied_actions_are_not_reported_as_successful() {

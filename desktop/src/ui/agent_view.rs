@@ -1,6 +1,6 @@
 use super::{fields_view::*, shell::*, *};
 use basalt_desktop::{
-    agent_settings::{ASIDE, LONGEST, OUTPUTS, TIMEOUTS},
+    agent_settings::{ASIDE, LONGEST, OUTPUTS, SEARCHES, TIMEOUTS},
     message_box::LONG_PASTE,
 };
 
@@ -150,7 +150,11 @@ impl Desktop {
                         "command_output_kb",
                         "agent-output",
                         OUTPUTS,
-                    ))),
+                    )))
+                    .child(
+                        item("Files searched at once", "More is often faster on a fast disk and processor")
+                            .child(options(s, cx, "search_files", "agent-search", SEARCHES)),
+                    ),
             )
             .child(
                 group("Message box").child(

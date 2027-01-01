@@ -1,6 +1,10 @@
 //! File tools inside one folder: every path is relative to the folder and may not leave it, through `..` or a link.
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -15,6 +19,8 @@ const LINE_MAX: usize = 2000;
 const SEARCH_MAX_HITS: usize = 200;
 /// `search` looks into files up to this size, and names the text files it passed over.
 const SEARCHED_MAX_BYTES: u64 = 32 << 20;
+/// How often a search that waits for a file asks whether to go on.
+const SEARCH_ASKS_EVERY: Duration = Duration::from_millis(50);
 const BOM: &str = "\u{feff}";
 
 /// `rel` inside `root`, refusing absolute paths, `..` and links that lead outside. `rel` need not exist yet.
@@ -278,21 +284,40 @@ pub struct Found {
     /// Files too big to look into.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub passed: Vec<String>,
+    /// It was ended early: how many files it had looked into, and of how many.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<(usize, usize)>,
 }
+
+/// Asked while a search runs with how many files were looked into and how many there are (while they are still being
+/// listed, none and those found so far); false ends the search with what it has.
+pub type GoOn<'a> = &'a dyn Fn(usize, usize) -> bool;
 
 /// Lines matching the regular expression `query`, or holding it as it stands when `literal` (case-insensitive), in text files under `rel`; at most SEARCH_MAX_HITS.
-pub fn search(root: &Path, rel_dir: &str, query: &str, literal: bool) -> Result<Found, String> {
-    let mut files = Vec::new();
-    collect_files(&resolve(root, rel_dir)?, &mut files);
-    files.sort();
-    search_in(files.into_iter().map(|f| (f.clone(), rel(root, &f))), query, literal)
-}
-
-/// `search` in these files, each with its name in the answer.
-pub fn search_in(
-    files: impl IntoIterator<Item = (PathBuf, String)>,
+pub fn search(
+    root: &Path,
+    rel_dir: &str,
     query: &str,
     literal: bool,
+    at_once: usize,
+    go_on: GoOn,
+) -> Result<Found, String> {
+    let mut files = Vec::new();
+    collect_files(&resolve(root, rel_dir)?, &mut files, go_on);
+    files.sort();
+    search_in(files, &|f| rel(root, f), query, literal, at_once, go_on)
+}
+
+/// `search` in these files, each with its `name` in the answer. They are looked into `at_once` at a time, since
+/// opening one can take far longer than reading it (a virus scanner looks into it first); the
+/// answer has them in their order.
+pub fn search_in(
+    files: Vec<PathBuf>,
+    name: &dyn Fn(&Path) -> String,
+    query: &str,
+    literal: bool,
+    at_once: usize,
+    go_on: GoOn,
 ) -> Result<Found, String> {
     if query.trim().is_empty() {
         return Err("search for at least one character".into());
@@ -304,44 +329,117 @@ pub fn search_in(
 {e}"
         )
     })?;
-    let mut found = Found::default();
-    for (f, r) in files {
-        let Ok(file) = std::fs::File::open(&f) else { continue };
-        let mut lines = Lines::new(BufReader::with_capacity(64 << 10, file));
-        // a NUL at its start tells a binary file, however big it is
-        if !lines.from.fill_buf().is_ok_and(|start| !start.contains(&0)) {
-            continue;
-        }
-        if f.metadata().is_ok_and(|m| m.len() > SEARCHED_MAX_BYTES) {
-            found.passed.push(r);
-            continue;
-        }
-        let (mut line, mut at, before) = (Vec::new(), 0, found.hits.len());
-        while let Ok(Some(_)) = lines.next(&mut line, FILE_MAX_BYTES as usize) {
-            at += 1;
-            let Ok(l) = std::str::from_utf8(&line) else { continue };
-            if !q.is_match(l.trim_end_matches(['\r', '\n'])) {
-                continue;
+    let files: Arc<[PathBuf]> = files.into();
+    let (next, over) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..at_once.min(files.len()) {
+        // a regex of its own: threads that share one wait for each other
+        let (tx, q, files, next, over) = (tx.clone(), q.clone(), files.clone(), next.clone(), over.clone());
+        std::thread::spawn(move || {
+            while !over.load(Ordering::Relaxed) {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(f) = files.get(i) else { break };
+                if tx.send((i, look_into(f, &q, &over))).is_err() {
+                    break;
+                }
             }
-            if found.hits.len() == SEARCH_MAX_HITS {
-                found.more = true;
-                break;
-            }
-            found.hits.push(Hit { path: r.clone(), line: at, text: l.trim().chars().take(200).collect() });
-        }
-        if lines.nul {
-            found.hits.truncate(before);
-        }
-        if found.more {
-            break;
-        }
+        });
     }
+    drop(tx);
+    let found = in_order(&files, name, &rx, go_on);
+    // nobody waits for the threads: one that is still opening a file ends after it
+    over.store(true, Ordering::Relaxed);
     Ok(found)
 }
 
-fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Put together what the threads of a search found, file by file in their order, until there is enough or `go_on` ends it.
+fn in_order(
+    files: &[PathBuf],
+    name: &dyn Fn(&Path) -> String,
+    rx: &mpsc::Receiver<(usize, Looked)>,
+    go_on: GoOn,
+) -> Found {
+    let mut found = Found::default();
+    // what came before its turn
+    let mut early = std::collections::HashMap::new();
+    for (i, f) in files.iter().enumerate() {
+        let looked = loop {
+            if !go_on(i, files.len()) {
+                found.ended = Some((i, files.len()));
+                return found;
+            }
+            if let Some(looked) = early.remove(&i) {
+                break looked;
+            }
+            match rx.recv_timeout(SEARCH_ASKS_EVERY) {
+                Ok((at, looked)) => {
+                    early.insert(at, looked);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                // a thread broke off with this file
+                Err(RecvTimeoutError::Disconnected) => break Looked::default(),
+            }
+        };
+        if looked.too_big {
+            found.passed.push(name(f));
+        }
+        if looked.lines.is_empty() {
+            continue;
+        }
+        let path = name(f);
+        for (line, text) in looked.lines {
+            if found.hits.len() == SEARCH_MAX_HITS {
+                found.more = true;
+                return found;
+            }
+            found.hits.push(Hit { path: path.clone(), line, text });
+        }
+    }
+    found
+}
+
+/// What one file holds: the matching lines, one more than a search shows at most.
+#[derive(Default)]
+struct Looked {
+    lines: Vec<(usize, String)>,
+    too_big: bool,
+}
+
+fn look_into(f: &Path, q: &regex::Regex, over: &AtomicBool) -> Looked {
+    let mut found = Looked::default();
+    let Ok(file) = std::fs::File::open(f) else { return found };
+    let mut lines = Lines::new(BufReader::with_capacity(64 << 10, file));
+    // a NUL at its start tells a binary file, however big it is
+    if !lines.from.fill_buf().is_ok_and(|start| !start.contains(&0)) {
+        return found;
+    }
+    if f.metadata().is_ok_and(|m| m.len() > SEARCHED_MAX_BYTES) {
+        found.too_big = true;
+        return found;
+    }
+    let (mut line, mut at) = (Vec::new(), 0);
+    while let Ok(Some(_)) = lines.next(&mut line, FILE_MAX_BYTES as usize) {
+        at += 1;
+        if over.load(Ordering::Relaxed) || found.lines.len() > SEARCH_MAX_HITS {
+            break;
+        }
+        let Ok(l) = std::str::from_utf8(&line) else { continue };
+        if q.is_match(l.trim_end_matches(['\r', '\n'])) {
+            found.lines.push((at, l.trim().chars().take(200).collect()));
+        }
+    }
+    if lines.nul {
+        found.lines.clear();
+    }
+    found
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, go_on: GoOn) {
     if dir.is_file() {
         out.push(dir.to_path_buf());
+        return;
+    }
+    if !go_on(0, out.len()) {
         return;
     }
     for e in std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok()) {
@@ -350,7 +448,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
             continue;
         }
         match e.file_type() {
-            Ok(t) if t.is_dir() => collect_files(&e.path(), out),
+            Ok(t) if t.is_dir() => collect_files(&e.path(), out, go_on),
             Ok(t) if t.is_file() => out.push(e.path()),
             _ => {}
         }
@@ -517,6 +615,10 @@ mod tests {
 
     const MAX: usize = 64 << 10;
 
+    fn search(root: &Path, rel_dir: &str, query: &str, literal: bool) -> Result<Found, String> {
+        super::search(root, rel_dir, query, literal, 8, &|_, _| true)
+    }
+
     fn folder() -> tempfile::TempDir {
         // On macOS /var is a symlink. The simulated WinFsp volume rejects symlink ancestors.
         let d = tempfile::tempdir_in(basalt_common::realpath::real_path(&std::env::temp_dir()).unwrap()).unwrap();
@@ -639,6 +741,45 @@ mod tests {
         let dump = std::fs::File::options().write(true).open(d.path().join("dump.txt")).unwrap();
         dump.set_len(SEARCHED_MAX_BYTES + 1).unwrap();
         assert_eq!(search(d.path(), "", "fault", false).unwrap().passed, ["dump.txt"]);
+    }
+
+    #[test]
+    fn a_search_that_is_ended_keeps_what_it_found_and_says_how_far_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(d.path().join(name), "legend\n").unwrap();
+        }
+        let asked = std::cell::RefCell::new(vec![]);
+        let two = |looked: usize, of: usize| {
+            asked.borrow_mut().push((looked, of));
+            looked < 2
+        };
+        let f = super::search(d.path(), "", "legend", false, 8, &two).unwrap();
+        assert_eq!(f.hits.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), ["a.txt", "b.txt"]);
+        assert_eq!(f.ended, Some((2, 3)));
+        // while it waits for a file it asks again with the same numbers
+        let mut asked = asked.into_inner();
+        asked.dedup();
+        assert_eq!(asked, [(0, 0), (0, 3), (1, 3), (2, 3)], "once while listing, then before each file");
+        assert_eq!(search(d.path(), "", "legend", false).unwrap().ended, None);
+    }
+
+    #[test]
+    fn a_search_of_many_files_answers_in_their_order_and_stops_at_its_most() {
+        let d = tempfile::tempdir().unwrap();
+        let name = |i: usize| format!("{i:03}.txt");
+        for i in 0..SEARCH_MAX_HITS + 50 {
+            // the first ones take longest, so that later ones are done before them
+            let before = "nothing here\n".repeat(if i < 8 { 20_000 } else { 0 });
+            std::fs::write(d.path().join(name(i)), before + "legend\n").unwrap();
+        }
+        let f = super::search(d.path(), "", "legend", false, 32, &|_, _| true).unwrap();
+        let paths: Vec<_> = f.hits.iter().map(|h| h.path.clone()).collect();
+        assert_eq!(paths, (0..SEARCH_MAX_HITS).map(name).collect::<Vec<_>>());
+        assert!(f.more && f.ended.is_none());
+        assert_eq!((f.hits[0].line, f.hits[8].line), (20_001, 1));
+        let one = super::search(d.path(), "", "legend", false, 1, &|_, _| true).unwrap();
+        assert_eq!(one, f, "one file at a time finds the same");
     }
 
     #[test]
