@@ -105,3 +105,21 @@ fn a_step_whose_picture_is_missing_says_so(cx: &mut TestAppContext) {
     win.run_until_parked();
     assert!(win.debug_bounds("image-missing").is_some());
 }
+
+#[gpui::test]
+fn the_line_of_a_reply_at_work_says_how_far_a_search_is(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Chat);
+    win.simulate_resize(size(px(1000.), px(900.)));
+    let search = |note: V| {
+        vec![
+            json!({"role":"user","content":"Find it."}),
+            json!({"role":"assistant","content":"","tool_calls":[call("a", "search", json!({"query":"fog"}))]}),
+            json!({"role":"tool","tool_call_id":"a","content":"","note":note}),
+        ]
+    };
+    show(&view, win, search(json!("20 of 300 files")), true);
+    assert!(win.debug_bounds("work-status").is_some());
+    assert!(win.debug_bounds("work-progress").is_some(), "the steps are closed, so only this line can say it");
+    show(&view, win, search(V::Null), true);
+    assert!(win.debug_bounds("work-progress").is_none());
+}
