@@ -30,6 +30,7 @@ pub(super) fn question(s: &State) -> (String, String, &'static str) {
                     "{name} is set to 1 GPU, where it doesn’t fit. It fits on {cards}: choose them in Model settings first. "
                 ),
                 None if risky => "This pack doesn’t fit the measured layout. Check Model settings first. ".into(),
+                None if s.pack_fit_pending(&path) => format!("Basalt hasn’t checked yet whether {name} fits. "),
                 None => String::new(),
             };
             let effect = if current.is_empty() && s.answering() {
@@ -409,6 +410,13 @@ mod tests {
             {"id":"target","status":{"value":"failed","error":"--max-context 65536 needs 3435 MiB"}}]});
         s.load_model("target");
         assert_eq!(question(&s).2, "Load");
+        assert!(!question(&s).1.contains("checked"), "no check is running");
+        s.plans.checking = Some("a".into());
+        let (_, effect, button) = question(&s);
+        assert!(effect.starts_with("Basalt hasn’t checked yet whether Large fits. This unloads current."), "{effect}");
+        assert_eq!(button, "Load");
+        s.plans.answers.insert("b".into(), json!({"memory":{"verdict":"fits"}}));
+        assert!(question(&s).1.starts_with("This unloads current."), "checked, and it fits");
         s.plans.answers.insert("b".into(), json!({"memory":{"verdict":"no"}}));
         let (title, effect, button) = question(&s);
         assert!(title.contains("Large") && effect.contains("current") && effect.contains("doesn’t fit"));

@@ -192,6 +192,12 @@ impl State {
         self.plan_at(path)
             .is_some_and(|plan| crate::fit::rejected(plan) && basalt_common::packs::in_use(plan).is_none())
     }
+    /// The fit checks are still running and the pack at `path` has no plan yet: its row says Queued or Measuring.
+    pub fn pack_fit_pending(&self, path: &str) -> bool {
+        let packs = crate::state::list(&self.models["local"]);
+        self.plans.checking.is_some()
+            && packs.iter().any(|pack| !path.is_empty() && pack["path"] == path && self.pack_plan(pack).is_none())
+    }
     /// The cards that would hold the pack at `path`, which its own settings give one too small for it.
     pub fn pack_fits_on_more(&self, path: &str) -> Option<usize> {
         self.plan_at(path).and_then(crate::fit::fits_on_more)
