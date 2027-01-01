@@ -78,7 +78,14 @@ pub(super) fn description(call: &V, result: &V, live: bool, salty: bool, folder:
         (format!("Denied: {}", ask.to_lowercase()), String::new())
     } else if running {
         // a subagent that waits for the engine says so
-        (doing.into(), text(&result["retry"]["why"]).into())
+        let why = text(&result["retry"]["why"]);
+        let steps = list(&result["steps"]).len();
+        let detail = if name == "task" && why.is_empty() && steps > 0 {
+            format!("{} {}", steps, if steps == 1 { "step" } else { "steps" })
+        } else {
+            why.into()
+        };
+        (doing.into(), detail)
     } else if in_background(result) {
         ("Runs".into(), text(&result["note"]).into())
     } else if let Some(n) = result["edit"]["added"].as_u64() {
@@ -95,6 +102,19 @@ pub(super) fn description(call: &V, result: &V, live: bool, salty: bool, folder:
 /// A command that went on in the background and has not ended.
 fn in_background(result: &V) -> bool {
     result["job"].is_string() && result["note"] == "in the background"
+}
+
+fn task_detail(usage: &V) -> Option<String> {
+    let calls = usage["calls"].as_u64()?;
+    let counted = usage["counted"].as_u64()?;
+    let rounds = if calls == 1 { "1 model call".into() } else { format!("{calls} model calls") };
+    if counted == 0 {
+        return Some(format!("{rounds} · Token counts unavailable"));
+    }
+    let input = usage["input"].as_u64()?;
+    let output = usage["output"].as_u64()?;
+    let coverage = if counted < calls { format!(" · Counts for {counted} of {calls} calls") } else { String::new() };
+    Some(format!("{rounds} · {input} input tokens · {output} output tokens{coverage}"))
 }
 
 /// Whether a step did not do what it was for.
@@ -265,6 +285,9 @@ impl Desktop {
             return d;
         }
         let mut block = col().min_w_0();
+        if let Some(detail) = task_detail(&r["task_usage"]) {
+            block = block.child(label(detail, 13., SOFT).pb(px(6.)));
+        }
         if !nested.is_empty() {
             let inside = Activity { at: activity.at.clone(), shows: false, ..*activity };
             block = block.child(
@@ -358,6 +381,16 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{description, json};
+    #[test]
+    fn task_details_distinguish_missing_and_partial_usage() {
+        assert!(super::task_detail(&json!(null)).is_none());
+        assert_eq!(
+            super::task_detail(&json!({"calls":1,"counted":0})).unwrap(),
+            "1 model call · Token counts unavailable"
+        );
+        let summary = super::task_detail(&json!({"calls":3,"counted":2,"input":15,"output":3})).unwrap();
+        assert!(summary.contains("15 input tokens") && summary.contains("Counts for 2 of 3 calls"));
+    }
     #[test]
     fn salty_steps_keep_the_icon_verb_and_target_separate() {
         let result = json!({"content":"Done"});

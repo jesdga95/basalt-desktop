@@ -107,13 +107,40 @@ async fn salty(
         .map_err(|e| format!("{name} failed: {e}"))
 }
 
+#[cfg(test)]
+#[test]
+fn subagent_usage_separates_missing_counts_from_zero() {
+    let usage = task_usage(&[
+        json!({"role":"assistant","usage":{"prompt":6,"completion":2}}),
+        json!({"role":"tool","usage":{"prompt":30,"completion":20}}),
+        json!({"role":"assistant"}),
+        json!({"role":"assistant","usage":{"prompt":9,"completion":1}}),
+    ]);
+    assert_eq!(usage, json!({"calls":3,"counted":2,"input":15,"output":3}));
+}
+
+/// Account for each completed model call once, including repeated prompt tokens.
+fn task_usage(turns: &[Value]) -> Value {
+    let (mut calls, mut counted, mut input, mut output) = (0usize, 0usize, 0u64, 0u64);
+    for turn in turns.iter().filter(|t| t["role"] == "assistant") {
+        calls += 1;
+        let usage = &turn["usage"];
+        if let (Some(p), Some(c)) = (usage["prompt"].as_u64(), usage["completion"].as_u64()) {
+            counted += 1;
+            input = input.saturating_add(p);
+            output = output.saturating_add(c);
+        }
+    }
+    json!({"calls":calls,"counted":counted,"input":input,"output":output})
+}
+
 /// A subagent on its own turns: its steps show on turn `t`, and what it holds for approval is answered in the chat like
 /// any other.
 async fn task(ctx: &Arc<Ctx>, folder: &Folder, args: &Value, turns: &Arc<Turns>, t: usize, max: usize) -> String {
     let sub = Turns::following(vec![json!({"role": "user", "content": args["task"].as_str().unwrap_or("")})], turns, t);
     let h = agents::subagent(folder, &ctx.settings);
     run(ctx, &sub, Some(&h), false).await;
-    let (answer, steps) = sub.read(|v| {
+    let (answer, steps, usage) = sub.read(|v| {
         let last = v.iter().rev().find(|x| x["role"] == "assistant");
         let part = |key: &str| last.and_then(|x| x[key].as_str()).filter(|s| !s.is_empty());
         // half an answer is not passed on as a whole one
@@ -121,9 +148,12 @@ async fn task(ctx: &Arc<Ctx>, folder: &Folder, args: &Value, turns: &Arc<Turns>,
             (Some(a), Some(e)) => format!("{a}\n\n[The subagent did not finish. {e}]"),
             (a, e) => a.or(e).unwrap_or("The subagent gave no answer.").to_string(),
         };
-        (a, v.iter().filter(|x| x["role"] == "tool").count())
+        (a, v.iter().filter(|x| x["role"] == "tool").count(), task_usage(v))
     });
-    turns.edit(t, |x| x["note"] = json!(plural(steps, "step", "steps")));
+    turns.edit(t, |x| {
+        x["note"] = json!(plural(steps, "step", "steps"));
+        x["task_usage"] = usage;
+    });
     if answer.len() <= max {
         return answer;
     }
