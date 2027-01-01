@@ -273,10 +273,12 @@ pub async fn releases(http: &reqwest::Client, api: &str, repo: &str, m: &Machine
     Ok(out)
 }
 
-#[derive(Debug, Serialize, Clone, PartialEq)]
+#[derive(Debug, Default, Serialize, Clone, PartialEq)]
 pub struct DoctorLine {
-    /// "ok" or "error".
+    /// "ok", "warn" or "error".
     pub level: String,
+    /// A warning about something the engine does well without.
+    pub optional: bool,
     pub what: String,
     pub fix: String,
     pub text: String,
@@ -339,6 +341,10 @@ fn json_row(report: &Value, check: &Value) -> Option<(String, String, String)> {
             let free = if gb >= 100. { format!("{gb:.0} GB free") } else { format!("{gb:.1} GB free") };
             Some(("Disk for models".into(), free, d["path"].as_str().unwrap_or("").into()))
         }
+        // the reason names every library file that was tried
+        "video" if check["status"] == "warn" => {
+            Some(("Video input".into(), "Off".into(), message.split_once(": ").map_or(message, |(w, _)| w).into()))
+        }
         _ => None,
     }
 }
@@ -374,7 +380,9 @@ pub fn parse_doctor_json(report: &Value) -> Vec<DoctorLine> {
                 let (l, v) = row(&what);
                 (l, v, String::new())
             });
-            DoctorLine { level: level.into(), what, fix, text: message, label, value, detail }
+            // without FFmpeg only video is missing
+            let optional = level == "warn" && c["id"] == "video";
+            DoctorLine { level: level.into(), optional, what, fix, text: message, label, value, detail }
         })
         .collect()
 }
@@ -396,7 +404,7 @@ pub fn parse_doctor(text: &str) -> Vec<DoctorLine> {
                         text: l.into(),
                         label,
                         value,
-                        detail: String::new(),
+                        ..Default::default()
                     }
                 }
                 None => {
@@ -408,7 +416,7 @@ pub fn parse_doctor(text: &str) -> Vec<DoctorLine> {
                         text: l.into(),
                         label,
                         value,
-                        detail: String::new(),
+                        ..Default::default()
                     }
                 }
             }
@@ -549,6 +557,7 @@ fn shaped(level: &str, what: String, fix: &str, label: &str, value: &str, detail
         label: label.into(),
         value: value.into(),
         detail: detail.into(),
+        ..Default::default()
     }
 }
 
@@ -789,6 +798,7 @@ mod tests {
                 {"id": "model", "status": "ok", "message": "model: /data/models/qwen4-35b-a3b.basalt"},
                 {"id": "port", "status": "ok", "message": "port 8080 on 0.0.0.0: this server"},
                 {"id": "disk", "status": "warn", "message": "disk: 5.0 GiB free for /data/models: a model pack is tens of GiB, so free space or choose another folder"},
+                {"id": "video", "status": "warn", "message": "video input is off (no FFmpeg libraries found (tried avformat-63.dll)): install FFmpeg 6, 7, 8 or 9 to read video (docs/platforms.md#ffmpeg-for-video); images and text work without it"},
                 {"id": "web_port", "status": "fail", "message": "port 9 is in use (--web-port N)"}
             ]
         })
@@ -816,7 +826,10 @@ mod tests {
     #[test]
     fn doctor_json_levels_and_no_summary_row() {
         let l = parse_doctor_json(&report());
-        assert_eq!(l.len(), 6, "one row per check, no verdict row");
+        assert_eq!(l.len(), 7, "one row per check, no verdict row");
+        let video = l.iter().find(|x| x.optional).unwrap();
+        assert_eq!((video.label.as_str(), video.value.as_str(), video.level.as_str()), ("Video input", "Off", "warn"));
+        assert!(video.fix.starts_with("Install FFmpeg") && video.detail.contains("avformat-63.dll"));
         let disk = l.iter().find(|x| x.what.starts_with("disk")).unwrap();
         assert_eq!((disk.level.as_str(), disk.value.as_str()), ("warn", "37.6 GB free"));
         assert_eq!(disk.label, "Disk for models");

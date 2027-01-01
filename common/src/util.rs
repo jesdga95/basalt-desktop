@@ -9,14 +9,37 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// [`write_atomic`] with one try, for [`when_held`].
 pub fn write_once(path: &Path, bytes: &[u8]) -> Result<(), Unwritten> {
-    replace(path, bytes, |_| Ok(()))
+    replace(path, bytes, false, |_| Ok(()))
+}
+
+/// [`write_once`] for a file that another file is about to name: its bytes and its place in the folder are on the disk
+/// when this returns.
+pub fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), Unwritten> {
+    replace(path, bytes, true, |_| Ok(()))?;
+    sync_dir(path.parent().unwrap_or(Path::new(".")))
+}
+
+/// Put a file that was written without it on the disk.
+pub fn sync_file(path: &Path) -> Result<(), Unwritten> {
+    // Windows flushes only through a handle that may write
+    let file = std::fs::OpenOptions::new().write(true).open(path);
+    file.and_then(|f| f.sync_all()).map_err(|e| format!("{}: {e}", path.display()).into())
+}
+
+/// Put a folder's list of files on the disk. Windows keeps it in its file system's journal and opens no folder for this.
+pub fn sync_dir(dir: &Path) -> Result<(), Unwritten> {
+    #[cfg(unix)]
+    std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Write a secret readable only by this user: mode 0600 on Unix, and on Windows an access list with this user alone.
 /// The file is restricted while it is still empty.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     when_held(|| {
-        replace(path, bytes, |tmp| {
+        replace(path, bytes, false, |tmp| {
             restrict(tmp).map_err(|e| format!("{}: could not restrict access: {e}", path.display()))
         })
     })
@@ -55,7 +78,12 @@ pub fn read_private_text(path: &Path) -> std::io::Result<String> {
 }
 
 /// Write `path` through a temporary file beside it, which `prepare` gets before the bytes go in.
-fn replace(path: &Path, bytes: &[u8], prepare: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), Unwritten> {
+fn replace(
+    path: &Path,
+    bytes: &[u8],
+    sync: bool,
+    prepare: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), Unwritten> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -63,6 +91,9 @@ fn replace(path: &Path, bytes: &[u8], prepare: impl FnOnce(&Path) -> Result<(), 
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     prepare(tmp.path())?;
     tmp.write_all(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    if sync {
+        tmp.as_file().sync_all().map_err(|e| format!("{}: {e}", path.display()))?;
+    }
     tmp.persist(path).map(|_| ()).map_err(|e| Unwritten {
         // access denied and sharing violation
         held: cfg!(windows) && matches!(e.error.raw_os_error(), Some(5 | 32)),

@@ -221,8 +221,8 @@ fn session(app: &App, id: &str) -> Result<Arc<Sess>, Bad> {
     if crate::interrupted::settle(&mut rec.turns, rec.updated, &file) {
         // until it is saved, what the reply left stays beside it
         match app.chats.put(rec.clone()) {
-            Ok(saved) => {
-                rec = saved;
+            Ok(updated) => {
+                rec.updated = updated;
                 crate::interrupted::remove(&file);
             }
             Err(e) => eprintln!("basalt-agent: {}", e.error),
@@ -368,9 +368,9 @@ struct Send {
     model: String,
     #[serde(default)]
     max_context: u64,
-    /// The model's row lists image input: the coding agent gets view_image.
-    #[serde(default)]
-    vision: bool,
+    /// Whether the model's row lists image input; None when it is not known. With it the coding agent gets view_image,
+    /// and a model without it is sent no images.
+    vision: Option<bool>,
     #[serde(default)]
     browser: bool,
     #[serde(default)]
@@ -539,7 +539,7 @@ fn reply(
     let agent: Option<Agent> = match (b.agent.as_str(), folder) {
         ("salty", _) => Some(agents::salty()),
         ("work", Some(f)) => {
-            let agent = agents::work(&f, &app.name, b.vision, &settings);
+            let agent = agents::work(&f, &app.name, b.vision == Some(true), &settings);
             Some(if b.browser { agents::with_browser(agent) } else { agent })
         }
         _ => None,
@@ -564,6 +564,7 @@ fn reply(
         name: b.model.clone(),
         think: if salty { None } else { b.think },
         max_context: b.max_context,
+        images: b.vision != Some(false),
         tz_min: b.tz_min,
     };
     let ctx = Ctx::new(app.clone(), model, settings);

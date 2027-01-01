@@ -369,7 +369,7 @@ pub async fn summarize(
     let mut found = None;
     if whole && room >= MIN_ANSWER {
         let tokens = budget(max).min(room);
-        let sent = turns.read(|t| crate::sent::outgoing(t, head.agent, head.state));
+        let sent = turns.read(|t| crate::sent::outgoing(t, head.agent, head.state, ctx.model.images));
         // a model that runs past its limit gets one more try, asked for half the words
         let mut r = ask_chat(ctx, sent.clone(), head.agent, tokens, tokens * 2 / 5).await;
         if ran_past(&r) {

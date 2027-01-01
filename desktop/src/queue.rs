@@ -104,7 +104,7 @@ impl State {
         if !salty && self.panel == crate::state::Panel::Browser {
             body["browser"] = json!(true);
         }
-        body["vision"] = json!(self.model_images(&model).unwrap_or_default());
+        body["vision"] = json!(self.model_images(&model));
         body["model"] = json!(model);
     }
     /// Hand a message to the Agent, in a chat of its own when the conversation has none yet. The messages of a

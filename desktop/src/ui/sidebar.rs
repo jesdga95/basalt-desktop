@@ -48,13 +48,11 @@ fn more_row(cx: &Cx, group: usize, title: String, keyboard: bool) -> Stateful<Di
 }
 /// A line of a small menu, up to its text.
 pub(super) fn menu_row(symbol: &'static str) -> Div {
-    row()
-        .px(px(10.))
-        .py(px(8.))
-        .gap(px(10.))
-        .rounded(px(7.))
-        .hover(|d| d.bg(rgb(HOVER)))
-        .child(icon(symbol).size(px(16.)).text_color(rgb(DIM)))
+    menu_line(symbol).hover(|d| d.bg(rgb(HOVER)))
+}
+/// The same line where it cannot be chosen: nothing lights up under the pointer.
+pub(super) fn menu_line(symbol: &'static str) -> Div {
+    row().px(px(10.)).py(px(8.)).gap(px(10.)).rounded(px(7.)).child(icon(symbol).size(px(16.)).text_color(rgb(DIM)))
 }
 
 /// Width before the first drag sets an absolute one. Only a seed: the

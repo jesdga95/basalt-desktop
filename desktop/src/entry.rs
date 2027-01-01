@@ -184,6 +184,14 @@ impl State {
         }
         self.plans.answers.get(id).filter(|p| of_file(p, file) && (p["from"] == "stub" || self.is_row_pack(file)))
     }
+    pub fn pack_fails_fit(&self, path: &str) -> bool {
+        !path.is_empty()
+            && crate::state::list(&self.models["local"])
+                .iter()
+                .find(|pack| pack["path"] == path)
+                .and_then(|pack| self.pack_plan(pack))
+                .is_some_and(|plan| crate::fit::rejected(plan) && basalt_common::packs::in_use(plan).is_none())
+    }
     /// The pack is the one its model's row shows and plans.
     fn is_row_pack(&self, file: &Value) -> bool {
         self.local_pack(text(&file["model"])).is_some_and(|local| local["path"] == file["path"])

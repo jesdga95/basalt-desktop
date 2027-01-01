@@ -97,9 +97,7 @@ pub fn remove(app: &Arc<App>, id: &str) -> Result<Vec<String>, String> {
     let held: BTreeSet<&str> = open.iter().map(|s| s.id.as_str()).collect();
     let mut chats: Vec<String> =
         open.iter().filter(|s| mine(&s.folder.lock().unwrap())).map(|s| s.id.clone()).collect();
-    chats.extend(
-        app.chats.list().into_iter().filter(|c| !held.contains(c.id.as_str()) && mine(&c.folder)).map(|c| c.id),
-    );
+    chats.extend(app.chats.closed_folders(&held)?.into_iter().filter_map(|(id, folder)| mine(&folder).then_some(id)));
     let count = chats.len();
     let mut gone = Vec::with_capacity(count);
     let mut why = String::new();

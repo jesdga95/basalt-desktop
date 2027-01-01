@@ -1,4 +1,4 @@
-use self::core::Power;
+pub(super) use self::core::Power;
 use super::{pages::line, shell::*, *};
 mod chart;
 mod core;
@@ -7,7 +7,7 @@ mod hardware;
 mod log;
 mod models;
 mod readouts;
-pub(super) use hardware::system;
+pub(super) use hardware::{memory, system, vram};
 pub(super) use log::Log;
 #[cfg(test)]
 pub(super) use models::ModelCopied;
@@ -33,9 +33,14 @@ fn card_name(g: &V) -> &str {
     let name = name.strip_prefix("NVIDIA ").unwrap_or(name);
     name.strip_prefix("GeForce ").unwrap_or(name)
 }
+/// The checks that need a look. What the engine does well without is none of them.
+pub(super) fn issues(checks: &[V]) -> usize {
+    checks.iter().filter(|v| v["level"] != "ok" && v["optional"] != true).count()
+}
+
 pub(super) fn check_link(s: &State, narrow: bool, cx: &Cx) -> Stateful<Div> {
     let checks = list(&s.data("/m/v1/engine/doctor")["lines"]);
-    let issues = checks.iter().filter(|v| v["level"] != "ok").count();
+    let issues = issues(checks);
     let updating = s.manager_updating() == Some("updating");
     let (title, color) = if updating {
         ("Updating Manager", DIM)
@@ -65,6 +70,17 @@ pub(super) fn check_link(s: &State, narrow: bool, cx: &Cx) -> Stateful<Div> {
     )
 }
 
+/// A check's advice without the page of the engine's docs it names, and that page's address.
+fn advice(fix: &str) -> (String, Option<String>) {
+    let found = fix.split_once(" (docs/").and_then(|(before, rest)| Some((before, rest.split_once(')')?)));
+    match found {
+        Some((before, (page, after))) => {
+            (format!("{before}{after}"), Some(format!("https://github.com/jesdga95/basalt/blob/main/docs/{page}")))
+        }
+        None => (fix.to_owned(), None),
+    }
+}
+
 pub(super) fn checks(s: &State, window: &Window, cx: &Cx) -> Div {
     let checks = list(&s.data("/m/v1/engine/doctor")["lines"]);
     let updating = s.manager_updating() == Some("updating");
@@ -80,6 +96,7 @@ pub(super) fn checks(s: &State, window: &Window, cx: &Cx) -> Div {
         .children(checks.iter().enumerate().map(|(i, v)| {
             let color = match text(&v["level"]) {
                 "ok" => GREEN,
+                _ if v["optional"] == true => DIM,
                 "warn" => WARN,
                 _ => RED,
             };
@@ -88,7 +105,7 @@ pub(super) fn checks(s: &State, window: &Window, cx: &Cx) -> Div {
                 let mut chars = what.chars();
                 chars.next().map(|first| format!("{}{}", first.to_uppercase(), chars.as_str())).unwrap_or_default()
             });
-            let fix = text(&v["fix"]);
+            let (fix, page) = advice(text(&v["fix"]));
             let detail = SharedString::from(text(&v["detail"]).to_owned());
             info_row()
                 .measure(format!("engine-check-{i}"), cx)
@@ -99,7 +116,19 @@ pub(super) fn checks(s: &State, window: &Window, cx: &Cx) -> Div {
                         .flex_1()
                         .min_w_0()
                         .child(label(name, 14., INK).line_height(px(21.7)).font_family("BasaltMedium"))
-                        .when(!fix.is_empty(), |d| d.child(label(fix.to_owned(), 13., SOFT).line_height(px(20.15)))),
+                        .when(!fix.is_empty(), |d| d.child(label(fix, 13., SOFT).line_height(px(20.15))))
+                        .when_some(page, |d, page| {
+                            d.child(
+                                row().child(
+                                    label("Open the guide", 13., INK)
+                                        .id(("check-docs", i))
+                                        .debug_selector(move || format!("check-docs-{i}"))
+                                        .cursor_pointer()
+                                        .underline()
+                                        .on_click(move |_, _, cx| cx.open_url(&page)),
+                                ),
+                            )
+                        }),
                 )
                 .when(!text(&v["value"]).is_empty(), |d| {
                     d.child(fact(text(&v["value"]).to_owned(), SOFT).max_w(relative(0.5)))
@@ -137,13 +166,36 @@ fn page_action(cx: &Cx, id: impl Into<SharedString>, face: Div, f: impl Fn(&mut 
     action(cx, id.clone(), div().flex_none().child(face).measure(id, cx), f)
 }
 
+/// The engine's state as a page tells it: its power, and what a running engine is doing with its models.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum EngineState {
+    Power(Power),
+    Loading,
+    NothingLoaded,
+}
+
+impl EngineState {
+    pub(super) fn read(s: &State) -> Self {
+        match Power::read(s) {
+            Power::Running if models::loading(s) => Self::Loading,
+            Power::Running if s.nothing_loaded() => Self::NothingLoaded,
+            power => Self::Power(power),
+        }
+    }
+
+    /// The state in a word, and the colour of its hex.
+    pub(super) fn status(self) -> (&'static str, u32) {
+        match self {
+            Self::Loading => ("Loading", WARN),
+            Self::NothingLoaded => ("No model loaded", SOFT),
+            Self::Power(power) => power.status(),
+        }
+    }
+}
+
 pub(super) fn header(s: &State, _width: f32, cx: &Cx) -> (String, Div, Div) {
     let power = Power::read(s);
-    let (status, color) = match power {
-        Power::Running if models::loading(s) => ("Loading", WARN),
-        Power::Running if s.nothing_loaded() => ("No model loaded", SOFT),
-        _ => power.status(),
-    };
+    let (status, color) = EngineState::read(s).status();
     let version = text(&s.engine["active"]);
     let meta = row().flex_wrap().gap(px(8.)).child(steps::status_hexagon(color)).child(label(status, 13., color)).when(
         !version.is_empty(),
@@ -266,5 +318,25 @@ impl Desktop {
                 body.child(pair).child(hardware::footer(s, cx))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{advice, issues, json};
+
+    #[test]
+    fn an_optional_part_that_is_missing_is_no_problem_and_its_guide_is_a_link() {
+        let video = json!({"level":"warn","optional":true});
+        assert_eq!(issues(&[json!({"level":"ok"}), video.clone()]), 0);
+        assert_eq!(issues(&[json!({"level":"warn"}), json!({"level":"error"}), video]), 2);
+        let (fix, page) =
+            advice("Install FFmpeg 9 to read video (docs/platforms.md#ffmpeg-for-video); images work without it");
+        assert_eq!(fix, "Install FFmpeg 9 to read video; images work without it");
+        assert!(page.unwrap().ends_with("/docs/platforms.md#ffmpeg-for-video"));
+        assert_eq!(
+            advice("Free space (or choose another folder)"),
+            ("Free space (or choose another folder)".into(), None)
+        );
     }
 }
