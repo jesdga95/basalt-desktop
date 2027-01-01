@@ -144,7 +144,7 @@ impl Desktop {
             .px(px(12.))
             .gap(px(14.))
             .child(div().w(px(20.)).flex_none())
-            .child(label("Version", 12.5, DIM).flex_1())
+            .child(label("Quantization", 12.5, DIM).flex_1())
             .child(label("Fit", 12.5, DIM).w(px(216.)).flex_none())
             .child(label("Size", 12.5, DIM).w(px(70.)).flex_none().text_right());
         let first_open = rows.iter().position(|r| r.answer.is_none());

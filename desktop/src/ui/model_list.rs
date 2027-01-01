@@ -50,7 +50,15 @@ impl Model<'_> {
         } else if let Some(local) = self.local {
             terms.push(text(&local["file"]));
         }
-        terms.join(" ").to_lowercase().contains(q)
+        let common = terms.join(" ").to_lowercase();
+        let missing: Vec<_> = q.split_whitespace().filter(|word| !common.contains(word)).collect();
+        missing.is_empty()
+            || self.catalog.is_some_and(|m| {
+                list(&m["packs"]).iter().any(|pack| {
+                    let file = text(pack).to_lowercase();
+                    missing.iter().all(|word| file.contains(word))
+                })
+            })
     }
     fn published(&self) -> bool {
         self.catalog.is_some_and(|m| !text(&m["repo"]).is_empty())
@@ -303,10 +311,14 @@ fn fit_cell(i: usize, s: &State, r: &Model, cx: &Cx) -> AnyElement {
 }
 
 /// The version a row is about, beside the model's name, with the chevron that says there are others: it opens the
-/// picker, as the row does. Before the version is known it is the chevron alone.
+/// picker, as the row does. The choice stays visible while the fit preview loads.
 fn version_menu(i: usize, s: &State, r: &Model, versions: usize, cx: &Cx) -> Stateful<Div> {
     let id = r.id().to_owned();
-    let name = s.row_version(&id).map(|f| s.version_name(&id, f)).unwrap_or_default();
+    let name = s
+        .row_version(&id)
+        .map(|f| s.version_name(&id, f))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Choose quant".into());
     let face = row()
         .flex_none()
         .h(px(22.))
@@ -317,7 +329,7 @@ fn version_menu(i: usize, s: &State, r: &Model, versions: usize, cx: &Cx) -> Sta
         .rounded(px(6.))
         .text_color(rgb(SOFT))
         .group_hover("model-row", |d| d.bg(rgb(0x1e1f23)).text_color(rgb(INK)))
-        .when(!name.is_empty(), |d| d.child(div().text_size(px(13.)).line_height(px(19.5)).child(name)))
+        .child(div().text_size(px(13.)).line_height(px(19.5)).text_color(rgb(ACCENT)).child(name))
         .child(
             icon("chev")
                 .flex_none()
@@ -328,7 +340,7 @@ fn version_menu(i: usize, s: &State, r: &Model, versions: usize, cx: &Cx) -> Sta
         .measure(format!("model-version-{i}"), cx);
     action(cx, ("model-version", i), face, move |s| s.open_versions(&id))
         .on_click(|_, _, cx| cx.stop_propagation())
-        .tooltip(move |_, cx| cx.new(|_| Tip(format!("{versions} versions").into())).into())
+        .tooltip(move |_, cx| cx.new(|_| Tip(format!("Choose quantization · {versions} versions").into())).into())
 }
 
 fn row_button(
@@ -556,7 +568,7 @@ impl Desktop {
             let (symbol, title) = if resume.is_some() {
                 ("play", "Resume".to_owned())
             } else if many {
-                ("down", "Pick a version".to_owned())
+                ("down", "Choose quantization".to_owned())
             } else {
                 ("down", format!("Get {}", r.name()))
             };

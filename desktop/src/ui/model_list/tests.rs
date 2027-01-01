@@ -53,6 +53,19 @@ fn listed(s: &mut State) {
         s.plans.answers.insert(id.into(), json!({"file":file,"memory":{"verdict":"fits","context":262144}}));
     }
 }
+#[test]
+fn search_matches_a_model_and_one_available_quantization() {
+    let mut s = State::default();
+    listed(&mut s);
+    for (q, expected) in
+        [("qwen NVFP4", vec!["fn"]), ("iq1_s", vec!["fn"]), ("nvfp4 q8_0", vec![]), ("gemma F8", vec!["one"])]
+    {
+        s.fields.insert("search", q.into());
+        let rows = inventory(&s);
+        assert_eq!(rows.iter().map(|m| m.id()).collect::<Vec<_>>(), expected, "{q}");
+    }
+}
+
 #[gpui::test]
 fn a_model_with_versions_names_its_own_beside_its_name_and_opens_the_picker(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};

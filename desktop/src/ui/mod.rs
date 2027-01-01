@@ -163,7 +163,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("salty-prefix", "Command prefix"),
     ("commit", "Commit message"),
     ("path", "Path"),
-    ("search", "Search models"),
+    ("search", "Model or quant"),
     ("query", "Search chats"),
     ("filter", "Filter"),
     ("rename", ""),
