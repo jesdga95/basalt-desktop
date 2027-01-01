@@ -214,12 +214,14 @@ async fn plan(app: &Arc<App>, index: Option<usize>) -> Result<Plan, String> {
     let remote = match &local {
         Some(_) => None,
         None => {
-            let repo = entry
-                .and_then(|m| m["pack"].as_str())
+            let model = entry.ok_or("model missing from catalog")?;
+            let repo = model["pack"]
+                .as_str()
                 .and_then(models::repo_of)
                 .ok_or(format!("{} has no pack to download", setup.model))?;
+            let repo = basalt_common::packs::source(model, &setup.file, &repo).to_owned();
             let files = models::remote_files(&app.http, &repo).await?;
-            let file = models::versions(entry.unwrap_or(&Value::Null), &files)
+            let file = models::unique_versions(model, &files)?
                 .into_iter()
                 .find(|f| basalt_common::packs::local_name(&f.file) == Some(setup.file.as_str()))
                 .ok_or(format!("{repo} has no {} for {}", setup.file, setup.model))?;

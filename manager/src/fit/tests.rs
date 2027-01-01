@@ -165,6 +165,24 @@ async fn a_stub_holds_the_planned_sections_and_holes_for_the_weights_and_is_made
 }
 
 #[tokio::test]
+async fn refreshes_a_cached_stub_missing_the_stq_layout_without_fetching_weights() {
+    let offset = 2 << 20;
+    let body = pack(&[("dense", 1 << 20, 1 << 20), ("stq.layout", offset, 128)], SIZE);
+    let file = remote(&body);
+    let cache = tempfile::tempdir().unwrap();
+    let path = cache.path().join(format!("{}.stub1", file.sha256));
+    super::stub::write_stub(&path, SIZE, &[(0, &body[..HEADER as usize])]).unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let url = serve(body, asked.clone(), None).await;
+    let http = fetch::client();
+    for _ in 0..2 {
+        assert_eq!(stub(&http, &url, &file, cache.path(), Urgency::Now).await.unwrap(), path);
+        assert_eq!(super::stub::bytes_of(&path, offset, 128), Some(vec![b's'; 128]));
+    }
+    assert_eq!(*asked.lock().unwrap(), [(0, HEADER), (offset, offset + 128)]);
+}
+
+#[tokio::test]
 async fn rebuilds_a_cached_stub_missing_the_mtp_index_without_fetching_draft_weights() {
     let parts =
         [("mtp/dense", 1 << 20, 1 << 20), ("mtp/dense.index", 2 << 20, 1851), ("mtp/experts", 3 << 20, 1 << 20)];
@@ -1175,4 +1193,36 @@ fn a_setup_starts_only_the_version_it_is_of() {
     assert_eq!(first_entry(None, None, "M-NVFP4.basalt", None), (json!({}), false));
     let asked = json!({"kv": "fp8", "max-context": 4096});
     assert_eq!(first_entry(Some(asked.clone()), Some(setup()), "M-NVFP4.basalt", Some(&main)), (asked, false));
+}
+
+#[tokio::test]
+async fn published_versions_use_only_the_named_repository_in_catalog_order() {
+    let m = json!({"packs":["q-small.basalt","q-large.basalt"],"packSources":{"q-small.basalt":"test/small"}});
+    let named = |file: &str, size: u64| RemoteFile { file: file.into(), size, ..remote(b"test") };
+    {
+        let mut list = LIST.get_or_init(Default::default).lock().unwrap();
+        list.insert("test/main".into(), (Instant::now(), vec![named("q-small.basalt", 9), named("q-large.basalt", 4)]));
+        list.insert(
+            "test/small".into(),
+            (Instant::now(), vec![named("dir/q-small.basalt", 2), named("q-large.basalt", 8)]),
+        );
+    }
+    let http = reqwest::Client::new();
+    let versions = published(&http, &m, "test/main", None).await.unwrap();
+    assert_eq!(versions.iter().map(|v| v.size).collect::<Vec<_>>(), [2, 4]);
+    let one = published(&http, &m, "test/main", Some("q-small.basalt")).await.unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].file, "dir/q-small.basalt");
+}
+
+#[tokio::test]
+async fn published_versions_refuse_a_duplicate_path_in_the_declared_repository() {
+    let m = json!({"packs":["q.basalt"],"packSources":{"q.basalt":"test/duplicate"}});
+    let files = ["v/q.basalt", "w/q.basalt"].map(|name| RemoteFile { file: name.into(), ..remote(b"file") });
+    LIST.get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert("test/duplicate".into(), (Instant::now(), files.to_vec()));
+    let result = published(&reqwest::Client::new(), &m, "test/main", Some("q.basalt")).await;
+    assert!(matches!(result, Err(e) if e.contains("multiple packs")));
 }

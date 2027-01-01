@@ -27,6 +27,7 @@ use crate::settings::{Paths, Settings};
 pub use basalt_common::MANAGER_PROTOCOL as PROTOCOL;
 
 mod config_routes;
+mod model_routes;
 use config_routes::*;
 
 pub struct App {
@@ -155,8 +156,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/m/v1/engine/doctor", get(doctor))
         .route("/m/v1/engine/docs", get(engine_docs))
         .route("/m/v1/engine/docs/{*path}", get(engine_doc))
-        .route("/m/v1/models", get(models_list))
-        .route("/m/v1/models/files", get(model_files))
+        .route("/m/v1/models", get(model_routes::models_list))
+        .route("/m/v1/models/files", get(model_routes::model_files))
         .route("/m/v1/models/fit", post(crate::fit::route))
         .route("/m/v1/models/download", post(download_start))
         .route("/m/v1/models/download/{id}", delete(download_pause))
@@ -633,35 +634,6 @@ pub(crate) async fn catalog(app: &App) -> Value {
     source::catalog(&app.http, &repo, active_dir(app).as_deref())
         .await
         .unwrap_or_else(|e| json!({"models": [], "error": e}))
-}
-
-async fn models_list(State(app): S) -> R {
-    let mut cat = catalog(&app).await;
-    for m in cat["models"].as_array_mut().into_iter().flatten() {
-        if let Some(repo) = m["pack"].as_str().and_then(models::repo_of) {
-            m["repo"] = json!(repo);
-        }
-    }
-    let dirs = app.settings.read().unwrap().model_dirs.clone();
-    let partials = models::writable_dir(&dirs).map(|d| models::partials(&d.path)).unwrap_or_default();
-    let mut local = models::local_found(&dirs, &cat);
-    let config = store(&app).path;
-    let text = std::fs::read_to_string(&config).unwrap_or_default();
-    let configured = models::add_configured(&text, config.parent().unwrap_or(&app.paths.root), &cat, &mut local);
-    Ok(Json(json!({
-        "dirs": dirs, "local": local, "catalog": cat, "configured":configured,
-        "downloading": app.downloads.running(),
-        "paused": partials.into_iter().map(|(f, n)| json!({"file": f, "done": n})).collect::<Vec<_>>(),
-    })))
-}
-
-#[derive(Deserialize)]
-struct RepoQ {
-    repo: String,
-}
-
-async fn model_files(State(app): S, Query(q): Query<RepoQ>) -> R {
-    Ok(Json(json!(models::remote_files(&app.http, &q.repo).await.map_err(fail)?)))
 }
 
 #[derive(Deserialize)]

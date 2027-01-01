@@ -493,7 +493,7 @@ fn why(s: &Setup, rest: &[Setup], card: &str, vram: f64, ram: f64, passed: bool)
     };
     let speed = match (s.speed_tps, s.estimated_tps) {
         (Some(t), _) => format!("{fastest}: up to {t} tokens a second, measured in community runs on this card"),
-        (None, Some(t)) => format!("{fastest}: about {t} tokens a second, estimated from the engine's plan (no community runs on this card yet)"),
+        (None, Some(t)) => format!("{fastest}: about {t} tokens a second, estimated from the engine's plan (no matching community measurement)"),
         _ => "the first of the models that fit".to_string(),
     };
     let place = match s.fit.as_str() {

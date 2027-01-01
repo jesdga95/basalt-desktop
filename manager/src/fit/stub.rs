@@ -14,7 +14,7 @@ pub const HEADER: u64 = 65536;
 pub(super) const MAGIC: &[u8] = b"BASALTMF";
 pub(super) const ENTRY: usize = 128;
 /// The extension of a stub: the pack's size and the parts of it a plan reads, one after the other. The engine wants a
-/// file of the pack's size, so `Whole` writes one for the length of a plan. Another name once a stub has to hold more.
+/// file of the pack's size, so `Whole` writes one for the length of a plan. Check the sections against the plan before reuse.
 const STUB: &str = "stub1";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,9 +49,9 @@ pub fn sections(head: &[u8]) -> Result<Vec<Section>, String> {
         .collect()
 }
 
-/// The sections the engine's plan reads: the metadata, both dense indexes, the experts layout and the tokenizer.
+/// The sections the engine's plan reads: the metadata, both dense indexes, the expert and STQ layouts and the tokenizer.
 pub fn planned(s: &Section) -> bool {
-    matches!(s.name.as_str(), "meta" | "dense.index" | "mtp/dense.index" | "experts.layout")
+    matches!(s.name.as_str(), "meta" | "dense.index" | "mtp/dense.index" | "experts.layout" | "stq.layout")
         || s.name.starts_with("tokenizer/")
 }
 
@@ -251,7 +251,17 @@ pub async fn stub(
         return Err(format!("{}: no sha256 to name its stub by", remote.file));
     }
     let path = cache.join(format!("{hash}.{STUB}"));
-    let ready = || path.is_file();
+    // The pack hash identifies the weights, but a cached stub may lack a section the plan needs.
+    let ready = || {
+        let Some(head) = bytes_of(&path, 0, HEADER) else { return false };
+        let Ok(entries) = sections(&head) else { return false };
+        let Ok((size, held)) = std::fs::File::open(&path).and_then(|mut f| index(&mut f)) else { return false };
+        size == remote.size
+            && entries
+                .iter()
+                .filter(|s| planned(s) && s.bytes != 0)
+                .all(|s| held.iter().any(|&(offset, len, _)| offset == s.offset && len == s.bytes))
+    };
     tidy(cache).await;
     if ready() {
         return Ok(path);
@@ -288,7 +298,7 @@ pub async fn stub(
     Ok(path)
 }
 
-fn write_stub(path: &Path, size: u64, parts: &[(u64, &[u8])]) -> std::io::Result<()> {
+pub(super) fn write_stub(path: &Path, size: u64, parts: &[(u64, &[u8])]) -> std::io::Result<()> {
     use std::io::Write;
     // an empty section can share its offset with the next one
     let parts = parts.iter().filter(|(_, bytes)| !bytes.is_empty()).collect::<Vec<_>>();

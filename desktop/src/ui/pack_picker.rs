@@ -9,7 +9,7 @@ use super::{
     *,
 };
 use basalt_desktop::{
-    fit::restart_warning,
+    fit::{context, restart_warning},
     versions::{Action, Row, label as version_label},
 };
 
@@ -18,10 +18,10 @@ const DIM: u32 = 0x84878e;
 const ICON: u32 = 0x6c6f76;
 const CARD2: u32 = 0x1e1f23;
 
-/// A plan in the Models list's words, and where its experts past the cards are.
+/// The verdict and the same KV limit as Fit details. A plan may have measured only the engine's default context.
 fn fit_words(plan: &V) -> (String, u32, Option<String>) {
     let (word, title, color) = fit_description(plan);
-    let word = match color {
+    let mut word = match color {
         GREEN if title.starts_with("Fits across ") => "Across GPUs".to_owned(),
         GREEN => "Fits on GPU".to_owned(),
         WARN if word == GPU_IN_USE => word,
@@ -30,7 +30,42 @@ fn fit_words(plan: &V) -> (String, u32, Option<String>) {
         RED => "Too large".to_owned(),
         _ => word,
     };
-    (word, color, experts_line(plan))
+    let memory = &plan["memory"];
+    if !matches!(text(&memory["verdict"]), "fits" | "ram") {
+        return (word, color, None);
+    }
+    let kv = text(&memory["kv"]);
+    let limits = &memory["largest_context"][kv];
+    let max = number(&limits["starts"]);
+    let fits = number(&limits["fits"]);
+    let mut detail = if max > 0. {
+        if color == GREEN && fits > 0. && fits < max {
+            word.push_str(&format!(" up to {}", context(fits)));
+        }
+        format!("Max context {}", context(max))
+    } else if number(&memory["context"]) > 0. {
+        format!("Planned {}", context(number(&memory["context"])))
+    } else {
+        return (word, color, None);
+    };
+    if !kv.is_empty() {
+        detail.push_str(&format!(" · {kv} KV"));
+    }
+    (word, color, Some(detail))
+}
+
+fn version_detail(model: &V, file: &str, title: &str, tag: &str) -> String {
+    let mut parts = Vec::new();
+    if model["packSources"].is_object() {
+        let repo = basalt_common::packs::source(model, file, text(&model["repo"]));
+        if let Some((owner, _)) = repo.split_once('/') {
+            parts.push(owner);
+        }
+    }
+    if tag != title {
+        parts.push(tag);
+    }
+    parts.join(" · ")
 }
 
 /// The machine the versions are planned on: its cards, their memory, the RAM and the models folder's free space.
@@ -114,6 +149,9 @@ fn button(symbol: Option<&'static str>, title: String, enabled: bool) -> Div {
 impl Desktop {
     pub(super) fn version_picker(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
+        if s.versions.details {
+            return self.fit_dialog(window, cx);
+        }
         let id = s.versions.model.clone();
         let name = s.catalog(&id)["name"].as_str().unwrap_or(&id).to_owned();
         let rows = s.version_rows();
@@ -165,6 +203,7 @@ impl Desktop {
         for (i, r) in rows.iter().enumerate() {
             let on = r.file == s.versions.chosen;
             let (title, tag) = version_label(&r.file, &all);
+            let detail = version_detail(s.catalog(&id), &r.file, &title, &tag);
             let marks = marks(r, recommended.as_deref() == Some(r.file.as_str()));
             let fit = match r.answer {
                 Some(plan) => {
@@ -178,6 +217,7 @@ impl Desktop {
                                 .child(label(word, 13., SOFT).line_height(px(19.5))),
                         )
                         .when_some(sub, |d, sub| d.child(label(sub, 12., DIM).line_height(px(16.))))
+                        .when_some(experts_line(plan), |d, line| d.child(label(line, 12., DIM).line_height(px(16.))))
                 }
                 None if first_open == Some(i) => col().child(
                     row()
@@ -215,8 +255,8 @@ impl Desktop {
                                     d.child(row().gap(px(9.)).children(marks.into_iter().map(|m| mark(i, m, cx))))
                                 }),
                         )
-                        .when(tag != title, |d| {
-                            d.child(label(tag, 12., SOFT).font_family("Geist Mono").line_height(px(19.)).truncate())
+                        .when(!detail.is_empty(), |d| {
+                            d.child(label(detail, 12., SOFT).font_family("Geist Mono").line_height(px(19.)).truncate())
                         }),
                 )
                 .child(fit.w(px(216.)).flex_none())
@@ -257,7 +297,22 @@ impl Desktop {
             .child(columns)
             .child(list)
             .when(!s.error.is_empty(), |d| d.child(label(s.error.clone(), 14., RED).mt(px(10.))))
-            .child(row().flex_none().justify_end().mt(px(16.)).child(footer));
+            .child(
+                row()
+                    .flex_none()
+                    .justify_end()
+                    .gap(px(12.))
+                    .mt(px(16.))
+                    .when(s.versions.answers.get(&s.versions.chosen).is_some_and(|a| a["memory"].is_object()), |d| {
+                        d.child(action(
+                            cx,
+                            "version-fit",
+                            compact_button("Fit details", false).measure("version-fit", cx),
+                            State::show_version_fit,
+                        ))
+                    })
+                    .child(footer),
+            );
         dialog_layer(card)
     }
 }
@@ -283,6 +338,73 @@ mod tests {
         ("UD-Q6_K_XL", 173),
         ("Q8_0", 192),
     ];
+
+    #[test]
+    fn a_version_shows_its_publisher() {
+        let catalog = json!({"repo":"primary/model","packSources":{"stq.basalt":"other/model"}});
+        assert_eq!(super::version_detail(&catalog, "stq.basalt", "STQ", "STQ"), "other");
+        assert_eq!(super::version_detail(&catalog, "main.basalt", "4-bit", "NVFP4"), "primary · NVFP4");
+    }
+
+    #[test]
+    fn the_picker_uses_the_longest_context_for_the_rows_kv_format() {
+        let mut plan = json!({"memory":{"verdict":"fits","context":8192,"kv":"fp16","cards":[{}],
+            "largest_context":{"fp16":{"starts":364544,"fits":364544},"int8":{"starts":702464,"fits":702464}}}});
+        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("Max context 356K · fp16 KV"));
+        plan["memory"]["kv"] = json!("int8");
+        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("Max context 686K · int8 KV"));
+        plan["memory"]["largest_context"]["int8"]["fits"] = json!(65536);
+        let (word, _, detail) = super::fit_words(&plan);
+        assert_eq!(word, "Fits on GPU up to 64K");
+        assert_eq!(detail.as_deref(), Some("Max context 686K · int8 KV"));
+    }
+
+    #[test]
+    fn the_picker_never_calls_the_planned_context_a_limit() {
+        let mut plan = json!({"memory":{"verdict":"fits","context":32768,"kv":"int8","cards":[{}]}});
+        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("Planned 32K · int8 KV"));
+        plan["memory"]["largest_context"] = json!({"int8":{"starts":0},"fp16":{"starts":131072}});
+        assert_eq!(super::fit_words(&plan).2.as_deref(), Some("Planned 32K · int8 KV"));
+        plan["memory"]["verdict"] = json!("no");
+        assert_eq!(super::fit_words(&plan).2, None);
+    }
+
+    #[gpui::test]
+    fn fit_details_follow_the_selected_file_and_return_to_the_picker(cx: &mut TestAppContext) {
+        let (view, win) = window(cx, Page::Models);
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                let s = &mut ui.s;
+                s.models = json!({"catalog":{"models":[{"name":"Fixture","id":"demo","repo":"org/demo",
+                "packs":["a.basalt","b.basalt"],"packSources":{"b.basalt":"other/demo"}}]}});
+                s.versions.model = "demo".into();
+                s.versions.files = json!([{"file":"a.basalt","size":100},{"file":"b.basalt","size":100}]);
+                s.versions.chosen = "b.basalt".into();
+                s.versions.answers.insert(
+                    "b.basalt".into(),
+                    json!({"memory":{"verdict":"fits","context":32768,
+                "kv":"int8","cards":[{"total":32000000000u64,"used":16000000000u64}],
+                "largest_context":{"int8":{"starts":65536,"fits":32768}}}}),
+                );
+                s.modal = Some(basalt_desktop::versions::MODAL.into());
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+        let button = win.debug_bounds("version-fit").unwrap();
+        win.simulate_click(button.center(), Default::default());
+        win.run_until_parked();
+        assert!(win.debug_bounds("fit-kv").is_some());
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert!(!s.versions.details);
+            assert_eq!(s.modal.as_deref(), Some("versions"));
+            assert_eq!(s.versions.chosen, "b.basalt");
+            assert!(s.outbox.is_empty());
+        });
+    }
 
     #[gpui::test]
     fn the_picker_lists_every_version_inside_the_window_and_downloads_the_chosen_one(cx: &mut TestAppContext) {
@@ -312,6 +434,7 @@ mod tests {
                             json!({"error":"","memory":{"verdict":"no","cards":[{"role":"main"}]}})
                         } else {
                             json!({"error":"","memory":{"verdict":"ram","cards":[{"role":"main"}],
+                                "context":8192,"kv":"int8","largest_context":{"int8":{"starts":702464,"fits":0}},
                                 "experts":{"total":gb * 10,"bytes":gb * 1_000_000_000},
                                 "host":{"experts":off,"expert_bytes":off * 100_000_000,"total":0,"available":1}}})
                         };

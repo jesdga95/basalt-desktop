@@ -208,6 +208,18 @@ pub fn versions(model: &Value, files: &[RemoteFile]) -> Vec<RemoteFile> {
     packs::versions(model, files, |f| &f.file).into_iter().cloned().collect()
 }
 
+/// A download is keyed by its local file name, so two matching remote paths would be ambiguous.
+pub fn unique_versions(model: &Value, files: &[RemoteFile]) -> Result<Vec<RemoteFile>, String> {
+    let versions = versions(model, files);
+    for version in &versions {
+        let Some(name) = packs::local_name(&version.file) else { continue };
+        if files.iter().filter(|f| packs::local_name(&f.file) == Some(name)).nth(1).is_some() {
+            return Err(format!("Cannot download {name}. Its repository lists multiple packs with that name."));
+        }
+    }
+    Ok(versions)
+}
+
 pub async fn remote_files(http: &reqwest::Client, repo: &str) -> Result<Vec<RemoteFile>, String> {
     // One answer names main's commit and that commit's files: the hashes of the listing and the bytes of the download
     // must be of the same commit, even if the repo is pushed to while the file comes in.

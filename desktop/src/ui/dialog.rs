@@ -3,6 +3,10 @@ use super::{shell::*, *};
 
 pub(super) fn dismiss_dialog(s: &mut State) {
     match s.modal.take().as_deref() {
+        Some("versions") if s.versions.details => {
+            s.versions.details = false;
+            s.modal = Some("versions".into());
+        }
         Some("remove-setting") => s.removal = None,
         Some("cancel-pack") => {
             s.cache.remove("cancel-pack");

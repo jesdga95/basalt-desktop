@@ -30,6 +30,11 @@ pub fn names(model: &Value) -> Option<Vec<&str>> {
     Some(model.get("packs")?.as_array()?.iter().filter_map(Value::as_str).collect())
 }
 
+/// A named version may come from another Hugging Face repository.
+pub fn source<'a>(model: &'a Value, file: &str, primary: &'a str) -> &'a str {
+    local_name(file).and_then(|n| model["packSources"][n].as_str()).unwrap_or(primary)
+}
+
 /// The catalog entry a pack file belongs to: the model whose `packs` names it. A model without `packs` (an older
 /// engine's catalog) claims the files whose name starts with its id, the longest id first.
 pub fn model_of<'a>(file: &str, catalog: &'a Value) -> Option<&'a Value> {
@@ -382,6 +387,14 @@ mod tests {
         assert_eq!(id("qwen3.8-flash-next-x.basalt").as_deref(), Some("Qwen3.8-Flash-Next"), "the longest id wins");
         let files = ["Qwen4-35B-A3B-MXFP8.basalt", "Qwen4-35B-A3B-NVFP4.basalt"];
         assert_eq!(versions(&cat["models"][0], &files, |f| f), vec![&files[1]]);
+    }
+
+    #[test]
+    fn a_pack_source_overrides_only_the_named_version() {
+        let m = json!({"packs":["a.basalt","b.basalt"],"packSources":{"a.basalt":"owner/other"}});
+        assert_eq!(source(&m, "folder/a.basalt", "owner/main"), "owner/other");
+        assert_eq!(source(&m, "b.basalt", "owner/main"), "owner/main");
+        assert_eq!(source(&json!({}), "a.basalt", "owner/main"), "owner/main");
     }
 
     #[test]

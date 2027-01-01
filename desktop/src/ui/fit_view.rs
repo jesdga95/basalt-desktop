@@ -543,23 +543,32 @@ impl Desktop {
     }
     pub(super) fn fit_dialog(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
-        let id = text(s.data("fit-model"));
-        let a = s.plans.answers.get(id).unwrap_or(&V::Null);
+        let version = s.modal.as_deref() == Some(basalt_desktop::versions::MODAL);
+        let (id, plan) = if version {
+            (s.versions.model.as_str(), s.versions.answers.get(&s.versions.chosen))
+        } else {
+            let id = text(s.data("fit-model"));
+            (id, s.plans.answers.get(id))
+        };
+        let a = plan.unwrap_or(&V::Null);
         let m = &a["memory"];
-        let title = s.catalog(id)["name"].as_str().unwrap_or(id).to_owned();
-        let head = dialog_header(title, "fit-close", |s| s.modal = None, cx).measure("fit-heading", cx);
+        let mut title = s.catalog(id)["name"].as_str().unwrap_or(id).to_owned();
+        if version {
+            title.push_str(&format!(" · {}", s.version_name(id, &s.versions.chosen)));
+        }
+        let head = dialog_header(title, "fit-close", dismiss_dialog, cx).measure("fit-heading", cx);
         let card = dialog_card()
             .w(px(720.))
             .gap(px(16.))
             .max_h(window.viewport_size().height * 0.9)
             .measure("fit-dialog", cx)
             .on_mouse_down_out(cx.listener(|ui, _, w, cx| {
-                ui.s.modal = None;
+                dismiss_dialog(&mut ui.s);
                 ui.sync(w, cx)
             }))
             .child(head);
         let content = scroll("fit-details-scroll").flex_initial().gap(px(16.));
-        let running = s.is_running(id);
+        let running = !version && s.is_running(id);
         let content = content.when(running, |d| {
             d.child(word(live_summary(&s.frame), 15., GREEN).measure("fit-running", cx)).child(live_usage(&s.frame, cx))
         });
@@ -593,10 +602,12 @@ impl Desktop {
         if freed > 0. {
             split = split.child(note(format!("Counts the {} the running model frees on restart.", memory_size(freed))));
         }
-        let own = s.local_pack(id).is_some_and(|p| {
-            basalt_desktop::entry::config(text(&s.config["text"]))
-                .is_ok_and(|cfg| list(&cfg["models"]).iter().any(|entry| s.inventory_path(entry) == p["path"].as_str()))
-        });
+        let own = !version
+            && s.local_pack(id).is_some_and(|p| {
+                basalt_desktop::entry::config(text(&s.config["text"])).is_ok_and(|cfg| {
+                    list(&cfg["models"]).iter().any(|entry| s.inventory_path(entry) == p["path"].as_str())
+                })
+            });
         let mut how = vec![if own {
             "this model's settings".into()
         } else if a["setup"] == true {
