@@ -9,6 +9,8 @@ pub const LONGEST: &[(u64, &str)] =
 pub const ASIDE: &[(u64, &str)] =
     &[(10, "10 s"), (30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"), (0, "Never")];
 pub const OUTPUTS: &[(u64, &str)] = &[(4, "4 KB"), (16, "16 KB"), (64, "64 KB"), (256, "256 KB")];
+/// How many files a search opens at once.
+pub const SEARCHES: &[(u64, &str)] = &[(1, "1"), (4, "4"), (8, "8"), (16, "16"), (32, "32"), (64, "64")];
 const ROUTE: &str = "/a/v1/settings";
 
 impl State {
@@ -94,6 +96,7 @@ impl State {
             "command_timeout_max_s" => LONGEST.iter().any(|(n, _)| value == *n),
             "background_after_s" => ASIDE.iter().any(|(n, _)| value == *n),
             "command_output_kb" => OUTPUTS.iter().any(|(n, _)| value == *n),
+            "search_files" => SEARCHES.iter().any(|(n, _)| value == *n),
             "read_agents_md" | "subagents" | "subagents_edit" => value.is_boolean(),
             _ => false,
         };
@@ -200,6 +203,7 @@ mod tests {
     fn unsupported_choices_never_change_settings() {
         let mut s = settings();
         s.patch_agent("command_output_kb", json!(8));
+        s.patch_agent("search_files", json!(0));
         s.patch_agent("command_timeout_s", json!(-1));
         s.patch_agent("background_after_s", json!(31));
         s.patch_agent("anything", json!(true));

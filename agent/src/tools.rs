@@ -160,7 +160,7 @@ fn output(
     } else {
         let query = args["query"].as_str().ok_or("search needs \"query\"")?;
         let file = vec![file.to_path_buf()];
-        json!(fs::search_in(file, &|_| name.to_string(), query, args["literal"] == true, &|_, _| true)?)
+        json!(fs::search_in(file, &|_| name.to_string(), query, args["literal"] == true, 1, &|_, _| true)?)
     };
     let (text, note) = describe(tool, &result, max);
     turns.edit(t, |x| x["note"] = json!(note));
@@ -203,7 +203,7 @@ async fn search(
     let look = move || {
         let t0 = Instant::now();
         let shown = Mutex::new(None::<Instant>);
-        c.app.work.search(&id, &a, &|looked, of| {
+        c.app.work.search(&id, &a, c.settings.search_files as usize, &|looked, of| {
             let mut last = shown.lock().unwrap();
             if of > 0 && last.is_none_or(|at| at.elapsed() >= SEARCH_SHOW_EVERY) {
                 *last = Some(Instant::now());

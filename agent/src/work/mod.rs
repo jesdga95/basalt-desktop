@@ -200,12 +200,13 @@ impl Work {
         self.folders.lock().unwrap().iter().find(|f| f.id == id).cloned().ok_or_else(|| format!("no folder {id}"))
     }
 
-    /// The `search` tool in a folder. It can take long, so `go_on` hears how far it is and may end it.
-    pub fn search(&self, folder: &str, args: &Value, go_on: fs::GoOn) -> Result<Value, String> {
+    /// The `search` tool in a folder, `at_once` files at a time. It can take long, so `go_on` hears how far it is and may
+    /// end it.
+    pub fn search(&self, folder: &str, args: &Value, at_once: usize, go_on: fs::GoOn) -> Result<Value, String> {
         let f = self.folder(folder)?;
         let query = args["query"].as_str().ok_or("search needs \"query\"")?;
         let path = args["path"].as_str().unwrap_or("");
-        fs::search(&f.path, path, query, args["literal"] == true, go_on).map(|found| json!(found))
+        fs::search(&f.path, path, query, args["literal"] == true, at_once, go_on).map(|found| json!(found))
     }
 
     /// One tool call in a folder, besides `search`. read and list answer now. write, edit and run wait for approval,

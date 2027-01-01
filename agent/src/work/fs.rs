@@ -19,9 +19,6 @@ const LINE_MAX: usize = 2000;
 const SEARCH_MAX_HITS: usize = 200;
 /// `search` looks into files up to this size, and names the text files it passed over.
 const SEARCHED_MAX_BYTES: u64 = 32 << 20;
-/// How many files a search has open at once. Opening one can take far longer than reading it: a virus scanner looks
-/// into it first.
-const SEARCH_AT_ONCE: usize = 32;
 /// How often a search that waits for a file asks whether to go on.
 const SEARCH_ASKS_EVERY: Duration = Duration::from_millis(50);
 const BOM: &str = "\u{feff}";
@@ -297,20 +294,29 @@ pub struct Found {
 pub type GoOn<'a> = &'a dyn Fn(usize, usize) -> bool;
 
 /// Lines matching the regular expression `query`, or holding it as it stands when `literal` (case-insensitive), in text files under `rel`; at most SEARCH_MAX_HITS.
-pub fn search(root: &Path, rel_dir: &str, query: &str, literal: bool, go_on: GoOn) -> Result<Found, String> {
+pub fn search(
+    root: &Path,
+    rel_dir: &str,
+    query: &str,
+    literal: bool,
+    at_once: usize,
+    go_on: GoOn,
+) -> Result<Found, String> {
     let mut files = Vec::new();
     collect_files(&resolve(root, rel_dir)?, &mut files, go_on);
     files.sort();
-    search_in(files, &|f| rel(root, f), query, literal, go_on)
+    search_in(files, &|f| rel(root, f), query, literal, at_once, go_on)
 }
 
-/// `search` in these files, each with its `name` in the answer. They are looked into SEARCH_AT_ONCE at a time; the
+/// `search` in these files, each with its `name` in the answer. They are looked into `at_once` at a time, since
+/// opening one can take far longer than reading it (a virus scanner looks into it first); the
 /// answer has them in their order.
 pub fn search_in(
     files: Vec<PathBuf>,
     name: &dyn Fn(&Path) -> String,
     query: &str,
     literal: bool,
+    at_once: usize,
     go_on: GoOn,
 ) -> Result<Found, String> {
     if query.trim().is_empty() {
@@ -326,7 +332,7 @@ pub fn search_in(
     let files: Arc<[PathBuf]> = files.into();
     let (next, over) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
     let (tx, rx) = mpsc::channel();
-    for _ in 0..SEARCH_AT_ONCE.min(files.len()) {
+    for _ in 0..at_once.min(files.len()) {
         // a regex of its own: threads that share one wait for each other
         let (tx, q, files, next, over) = (tx.clone(), q.clone(), files.clone(), next.clone(), over.clone());
         std::thread::spawn(move || {
@@ -610,7 +616,7 @@ mod tests {
     const MAX: usize = 64 << 10;
 
     fn search(root: &Path, rel_dir: &str, query: &str, literal: bool) -> Result<Found, String> {
-        super::search(root, rel_dir, query, literal, &|_, _| true)
+        super::search(root, rel_dir, query, literal, 8, &|_, _| true)
     }
 
     fn folder() -> tempfile::TempDir {
@@ -748,7 +754,7 @@ mod tests {
             asked.borrow_mut().push((looked, of));
             looked < 2
         };
-        let f = super::search(d.path(), "", "legend", false, &two).unwrap();
+        let f = super::search(d.path(), "", "legend", false, 8, &two).unwrap();
         assert_eq!(f.hits.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), ["a.txt", "b.txt"]);
         assert_eq!(f.ended, Some((2, 3)));
         // while it waits for a file it asks again with the same numbers
@@ -767,11 +773,13 @@ mod tests {
             let before = "nothing here\n".repeat(if i < 8 { 20_000 } else { 0 });
             std::fs::write(d.path().join(name(i)), before + "legend\n").unwrap();
         }
-        let f = search(d.path(), "", "legend", false).unwrap();
+        let f = super::search(d.path(), "", "legend", false, 32, &|_, _| true).unwrap();
         let paths: Vec<_> = f.hits.iter().map(|h| h.path.clone()).collect();
         assert_eq!(paths, (0..SEARCH_MAX_HITS).map(name).collect::<Vec<_>>());
         assert!(f.more && f.ended.is_none());
         assert_eq!((f.hits[0].line, f.hits[8].line), (20_001, 1));
+        let one = super::search(d.path(), "", "legend", false, 1, &|_, _| true).unwrap();
+        assert_eq!(one, f, "one file at a time finds the same");
     }
 
     #[test]

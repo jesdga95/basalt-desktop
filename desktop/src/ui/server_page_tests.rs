@@ -103,6 +103,15 @@ fn replay_server_pages(cx: &mut TestAppContext) {
             assert!(s.data("field-menu").is_null());
             assert_eq!(s.outbox.last().unwrap()["args"], json!(["PATCH","/a/v1/settings",{"command_output_kb":64}]));
         });
+        load(win, "agent-dialog");
+        click(win, "agent-dialog", "agent-search");
+        let choice = win.debug_bounds("agent-search-choice-4").expect("32 files").center();
+        win.simulate_click(choice, Default::default());
+        win.run_until_parked();
+        win.update(|_, app| {
+            let s = &view.read(app).s;
+            assert_eq!(s.outbox.last().unwrap()["args"], json!(["PATCH","/a/v1/settings",{"search_files":32}]));
+        });
         for (scene, name, dialog) in [
             ("engine-starting", "engine-cancel", "engine-confirm"),
             ("engine-versions", "engine-switch-2", "switch"),
