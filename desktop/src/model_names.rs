@@ -2,6 +2,11 @@
 use crate::{entry::config, state::*};
 use std::sync::LazyLock;
 
+/// What tells a pack from the others of its model: its file name, out of a path as either system writes one.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
 impl State {
     /// The pack file behind a model: the path the caller knows, else the one the engine launched under that alias, else
     /// the one the config gives it.
@@ -40,7 +45,7 @@ impl State {
     /// file name without the pack suffix.
     pub fn pack_name(&self, id: &str, file: &str) -> String {
         let file = self.pack_file(id, file);
-        let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
+        let name = file_name(&file);
         let catalog = |id: &str| {
             list(&self.models["catalog"]["models"]).iter().find(|m| m["id"] == id).and_then(|m| m["name"].as_str())
         };
@@ -66,5 +71,20 @@ impl State {
         let base = if name.is_empty() { id } else { name };
         let base = base.strip_suffix(".basalt").unwrap_or(base);
         PACK.replace(base, "").split(['-', '_']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_name;
+
+    #[test]
+    fn a_file_name_comes_out_of_either_systems_path() {
+        for path in
+            ["/m/A-NVFP4.basalt", r"C:\Users\me\models\A-NVFP4.basalt", r"\\box\m/A-NVFP4.basalt", "A-NVFP4.basalt"]
+        {
+            assert_eq!(file_name(path), "A-NVFP4.basalt", "{path}");
+        }
+        assert_eq!(file_name(""), "");
     }
 }

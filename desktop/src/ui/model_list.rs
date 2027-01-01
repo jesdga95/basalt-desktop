@@ -629,10 +629,6 @@ impl Desktop {
         } else {
             r.details(s.name(), size)
         };
-        let detail = match &r.entry {
-            Some(e) if !e.alias.is_empty() && e.alias != r.name() => format!("{} · {detail}", e.alias),
-            _ => detail,
-        };
         let info = col()
             .measure(format!("model-info-{i}"), cx)
             .min_w_0()
@@ -669,7 +665,22 @@ impl Desktop {
                             .child(label(" · ", 13., SOFT))
                             .measure(format!("model-state-{i}"), cx)
                     }))
-                    .child(ellipsized(detail, "Geist", 13., SOFT)),
+                    .map(|d| match &r.entry {
+                        // a model that is here is told by its pack; what it can do was the question when it was picked
+                        Some(e) => d
+                            .when(!e.alias.is_empty() && e.alias != r.name(), |d| {
+                                d.child(label(format!("{} · ", e.alias), 13., SOFT).flex_none())
+                            })
+                            .child(
+                                pages::pack_line(
+                                    ("model-file", i),
+                                    &e.path,
+                                    if r.catalog.is_some() { &detail } else { "" },
+                                )
+                                .measure(format!("model-file-{i}"), cx),
+                            ),
+                        None => d.child(ellipsized(detail, "Geist", 13., SOFT)),
+                    }),
             )
             .children(r.entry.as_ref().and_then(|e| yours::message(s, e)).map(|why| {
                 label(why, 13., SOFT).line_height(px(20.15)).min_w_0().measure(format!("model-message-{i}"), cx)

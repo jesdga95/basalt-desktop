@@ -1,4 +1,5 @@
 use super::{shell::*, *};
+use basalt_desktop::model_names::file_name;
 
 const RAISED: u32 = 0x1e1f23;
 /// The corner radius of `card()`. `overflow_hidden` clips to the rectangle, not the rounded corners, so a child
@@ -34,6 +35,18 @@ pub(super) fn line_text(name: impl Into<SharedString>, detail: impl Into<SharedS
 }
 pub(super) fn line_detail(detail: impl Into<SharedString>) -> Div {
     label(detail, 13., SOFT).line_height(px(20.15)).truncate()
+}
+/// The file of the pack at `path`, as a row's secondary line. A long one gives way in the middle: the end is often what
+/// tells two packs of a model apart. Hovered, it is whole, with `more` after it.
+pub(super) fn pack_line(id: impl Into<ElementId>, path: &str, more: &str) -> Stateful<Div> {
+    let file = file_name(path).to_owned();
+    let whole = SharedString::from(if more.is_empty() { file.clone() } else { format!("{file} · {more}") });
+    row()
+        .id(id)
+        .min_w_0()
+        .flex_1()
+        .child(ellipsized_middle(file, "Geist", 13., SOFT))
+        .tooltip(move |_, cx| cx.new(|_| Tip(whole.clone())).into())
 }
 pub(crate) fn line(name: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
     line_card().child(line_text(name, detail))

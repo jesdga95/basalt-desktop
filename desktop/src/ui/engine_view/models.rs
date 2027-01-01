@@ -188,6 +188,10 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
                         .child(pages::line_name(name.clone()).min_w_0())
                         .children(alias.map(|a| label(a, 13., SOFT).flex_none())),
                 )
+                .child(
+                    pages::pack_line(("engine-model-file", i), &entry.path, "")
+                        .measure(format!("engine-model-file-{i}"), cx),
+                )
                 .children(model_list::message(s, &entry).map(|why| {
                     label(why, 13., SOFT).line_height(px(20.15)).min_w_0().measure(format!("engine-message-{i}"), cx)
                 }));

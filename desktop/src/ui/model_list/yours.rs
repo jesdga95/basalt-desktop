@@ -340,4 +340,38 @@ mod tests {
             assert_eq!(s.chat.picked, "fast");
         });
     }
+
+    #[gpui::test]
+    fn two_packs_of_one_model_are_told_apart_by_their_files(cx: &mut gpui::TestAppContext) {
+        let (view, win) = super::super::super::window_tests::window(cx, Page::Models);
+        for width in [1440., 1000.] {
+            win.simulate_resize(gpui::size(px(width), px(900.)));
+            for page in [Page::Models, Page::Engine] {
+                win.update(|w, app| {
+                    view.update(app, |ui, cx| {
+                        listed(&mut ui.s);
+                        ui.s.config = json!({"text":r#"{"models":[
+                            {"alias":"qwen4","model":"/m/Qwen4-NVFP4.basalt"},
+                            {"alias":"other","model":"/m/Qwen4-Uncensored-NVFP4.basalt"}]}"#});
+                        ui.s.models["local"] = json!([
+                            {"path":"/m/Qwen4-NVFP4.basalt","file":"Qwen4-NVFP4.basalt","model":"qwen"},
+                            {"path":"/m/Qwen4-Uncensored-NVFP4.basalt","file":"Qwen4-Uncensored-NVFP4.basalt","model":"qwen"}]);
+                        ui.s.go(page);
+                        ui.sync(w, cx)
+                    })
+                });
+                win.run_until_parked();
+                let (row, file) = match page {
+                    Page::Models => ("model-info", "model-file"),
+                    _ => ("engine-model", "engine-model-file"),
+                };
+                for i in 0..2 {
+                    let row = win.debug_bounds(format!("{row}-{i}").leak()).unwrap();
+                    let file = win.debug_bounds(format!("{file}-{i}").leak()).unwrap();
+                    assert!(file.size.width > px(150.) && file.right() <= row.right() + px(0.5), "{width}: {file:?}");
+                    assert!(file.top() > row.top() && file.bottom() <= row.bottom() + px(0.5), "{width}");
+                }
+            }
+        }
+    }
 }

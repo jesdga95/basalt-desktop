@@ -233,12 +233,16 @@ impl Desktop {
             .measure("ms-head", cx)
             .child(
                 col()
+                    .flex_1()
+                    .min_w_0()
                     .gap(px(4.))
                     .child(dialog_heading(title))
+                    .child(pages::pack_line("ms-file", text(&e.original["model"]), "").measure("ms-file", cx))
                     .child(word("basalt_config.json", 12.5, SOFT).font_family("Geist Mono").line_height(px(20.15))),
             )
             .child(
                 row()
+                    .flex_none()
                     .pt(px(2.))
                     .gap(px(7.))
                     .child(steps::status_hexagon(if e.running && !s.nothing_loaded() { GREEN } else { 0x6c6f76 }))
