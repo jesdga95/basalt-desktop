@@ -98,6 +98,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/a/v1/chats/{id}/output/{name}", get(output))
         .route("/a/v1/chats/{id}/answer_now", post(answer_now))
         .route("/a/v1/chats/{id}/decide", post(decide))
+        .route("/a/v1/chats/{id}/browser/{browser}", post(browser_preview))
         .route("/a/v1/chats/{id}/title", post(title))
         .route("/a/v1/settings", get(settings).patch(change_settings))
         .merge(crate::folders::routes())
@@ -198,6 +199,7 @@ fn register(app: &App, id: String, rec: Record, ephemeral: bool) -> Arc<Sess> {
         named: rec.named.into(),
         ephemeral,
         running: None.into(),
+        parked: Default::default(),
         mode: Mode::of(&rec.mode).into(),
     });
     if !rec.queue.is_empty() {
@@ -271,6 +273,13 @@ async fn create(State(app): S, Json(mut b): Json<New>) -> R {
 async fn open(State(app): S, Path(id): Path<String>) -> R {
     let s = session(&app, &id)?;
     let mut v = view(&app, &s);
+    let running = s.running.lock().unwrap().clone();
+    if let Some(ctx) = running {
+        let browser = ctx.browser.lock().await;
+        if browser.tab.is_some() {
+            v["browser"] = json!({"id":browser.id,"manual":browser.manual});
+        }
+    }
     if !s.ephemeral {
         v["draft"] = app.chats.draft(&id)?;
     }
@@ -362,6 +371,8 @@ struct Send {
     /// Whether the model's row lists image input; None when it is not known. With it the coding agent gets view_image,
     /// and a model without it is sent no images.
     vision: Option<bool>,
+    #[serde(default)]
+    browser: bool,
     #[serde(default)]
     tz_min: i32,
     /// What runs without asking.
@@ -527,7 +538,10 @@ fn reply(
     let folder = if b.agent == "work" { projects::work_folder(app, &saved)? } else { None };
     let agent: Option<Agent> = match (b.agent.as_str(), folder) {
         ("salty", _) => Some(agents::salty()),
-        ("work", Some(f)) => Some(agents::work(&f, &app.name, b.vision == Some(true), &settings)),
+        ("work", Some(f)) => {
+            let agent = agents::work(&f, &app.name, b.vision == Some(true), &settings);
+            Some(if b.browser { agents::with_browser(agent) } else { agent })
+        }
         _ => None,
     };
     if let Some(n) = b.from {
@@ -554,6 +568,11 @@ fn reply(
         tz_min: b.tz_min,
     };
     let ctx = Ctx::new(app.clone(), model, settings);
+    if b.browser && b.agent == "work" && agent.is_some() {
+        if let Some(parked) = s.parked.lock().unwrap().take() {
+            *ctx.browser.try_lock().expect("new run") = parked;
+        }
+    }
     s.turns.status(true, false, || *s.running.lock().unwrap() = Some(ctx.clone()));
     if !salty {
         app.set_mode(s, mode);
@@ -589,12 +608,19 @@ fn reply(
                 failed: matches!(out, Outcome::Stopped | Outcome::Capped),
                 stopped,
             };
-            if s2.turns.finish(end, more, || *s2.running.lock().unwrap() = None) {
+            let mut browser = ctx.browser.lock().await;
+            if s2.turns.finish(end, more, || {
+                if out == Outcome::Done && !ctx.cancel.is_cancelled() {
+                    browser.park(&s2);
+                }
+                *s2.running.lock().unwrap() = None;
+            }) {
                 break;
             }
             // a message came at the last moment: it goes on
             keeper = Keeper::start(&a, &s2);
         }
+        ctx.browser.lock().await.shutdown().await;
         if answered {
             tokio::spawn(async move { name_chat(&a, &s2, &ep, &b.model).await });
         }
@@ -720,6 +746,46 @@ struct Decide {
     prefix: Option<String>,
     #[serde(default)]
     reason: String,
+}
+
+async fn browser_preview(
+    State(app): S,
+    Path((id, browser)): Path<(String, String)>,
+    Json(input): Json<crate::browser::Input>,
+) -> Result<Response, Bad> {
+    let s = session(&app, &id)?;
+    let ctx = s.running.lock().unwrap().clone().ok_or("No running browser.".to_string())?;
+    let frame = matches!(input, crate::browser::Input::Frame { .. });
+    let mut result = browser_control(&ctx, &browser, input).await?;
+    if !frame {
+        return Ok(Json(result).into_response());
+    }
+    // One line of metadata followed by optional binary JPEG. Never send pixels through chat events.
+    use base64::Engine;
+    let image = result["image"].take();
+    let mut bytes = serde_json::to_vec(&result).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    if let Some(data) = image.as_str() {
+        base64::engine::general_purpose::STANDARD.decode_vec(data, &mut bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(([("cache-control", "no-store")], bytes).into_response())
+}
+
+pub(crate) async fn browser_control(ctx: &Ctx, browser: &str, input: crate::browser::Input) -> Result<Value, String> {
+    let mut session = ctx.browser.lock().await;
+    if session.id != browser || ctx.cancel.is_cancelled() {
+        return Err("This browser session has ended.".into());
+    }
+    let was_manual = session.manual;
+    let result = tokio::time::timeout(std::time::Duration::from_secs(3), session.control(input))
+        .await
+        .map_err(|_| "Browser timed out.".to_string())??;
+    if was_manual && !session.manual {
+        // Never replay an approval after manual interaction.
+        ctx.decide(&session.pending, Decision::no());
+        ctx.resumed.notify_waiters();
+    }
+    Ok(result)
 }
 
 async fn decide(State(app): S, Path(id): Path<String>, Json(b): Json<Decide>) -> R {

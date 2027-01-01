@@ -11,7 +11,9 @@ impl Desktop {
         let always = id.clone();
         let edit = p["kind"] == "edit";
         let title = |v: &V| {
-            if v["background"] == true {
+            if v["kind"] == "browser" {
+                "Wants to use the browser"
+            } else if v["background"] == true {
                 "Wants to start a command in the background"
             } else if v["kind"] != "edit" {
                 "Wants to run a command"
@@ -35,6 +37,18 @@ impl Desktop {
                     .child(div().flex_1())
                     .child(label("Waiting for you", 13., 0xd9a35a).debug_selector(|| "approval-waiting".into())),
             )
+            .when(p["kind"] == "browser" && !salty, |d| {
+                d.child(label("Page text goes to the model and chat history.", 13., SOFT)).when(
+                    p["preview"] == true && self.s.panel != Panel::Browser,
+                    |d| {
+                        d.child(row().child(button(cx, "View browser", |s| {
+                            if s.panel != Panel::Browser {
+                                s.show_panel(Panel::Browser)
+                            }
+                        })))
+                    },
+                )
+            })
             .when(edit, |d| {
                 d.child(
                     row()
@@ -55,6 +69,12 @@ impl Desktop {
                     code::command(text(&p["command"]))
                 },
             ));
+        if p["kind"] == "browser" && self.s.chat.browser.manual {
+            if self.s.panel == Panel::Browser {
+                return body.child(label("Paused while you control the browser", 14., SOFT));
+            }
+            return body.child(button(cx, "Return control to model", |s| s.browser_input(json!({"action":"resume"}))));
+        }
         if a.sending {
             body = body.child(label("Sending decision", 14., SOFT));
         } else {

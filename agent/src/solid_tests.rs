@@ -329,6 +329,7 @@ fn chat(r: &Rig, turns: Vec<Value>) -> (String, std::sync::Arc<crate::app::Sess>
         named: true.into(),
         ephemeral: false,
         running: None.into(),
+        parked: Default::default(),
         saved: 0.into(),
         mode: Default::default(),
     });

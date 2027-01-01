@@ -76,6 +76,7 @@ async fn rig(replies: Vec<Vec<String>>, mode: Mode, settings: Settings) -> Rig {
         named: Default::default(),
         ephemeral: false,
         running: Default::default(),
+        parked: Default::default(),
         saved: Default::default(),
         mode: Default::default(),
     });

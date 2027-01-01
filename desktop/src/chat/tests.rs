@@ -287,10 +287,12 @@ fn a_chat_that_is_due_gets_its_reply_also_in_the_background() {
     let mut s = State::default();
     ready(&mut s);
     s.chat.id = "b".into();
+    s.panel = crate::state::Panel::Browser;
     s.agent_event(&queue("a", 3, &["next"], json!("gone")));
     let sent = s.outbox.pop().unwrap();
     assert_eq!(sent["args"][1], "/a/v1/chats/a/send");
     let body = &sent["args"][2];
+    assert_ne!(body["browser"], true);
     assert_eq!((&body["resume"], &body["model"], &sent["args"][3]), (&json!(true), &json!("ready"), &json!(true)));
     // the open one shows its reply at once, and asks only once
     s.agent_event(&queue("b", 1, &["next"], json!("ready")));

@@ -31,6 +31,7 @@ pub struct Sess {
     /// Chats that are not saved: Salty's.
     pub ephemeral: bool,
     pub running: Mutex<Option<Arc<Ctx>>>,
+    pub parked: Mutex<Option<crate::browser::Session>>,
     /// The time its file was last saved (`updated` in the file); 0 before the first time.
     pub saved: AtomicU64,
     /// The mode the user put it in; None in a chat from before there was one to keep.
@@ -98,6 +99,9 @@ impl App {
             tokio::join!(self.jobs.close(), async { while replies.join_next().await.is_some() {} })
         })
         .await;
+        let parked: Vec<_> =
+            self.sessions.lock().unwrap().values().filter_map(|s| s.parked.lock().unwrap().take()).collect();
+        futures_util::future::join_all(parked.into_iter().map(|mut b| async move { b.shutdown().await })).await;
     }
 
     /// Put a chat in `mode`, and the reply that runs in it.

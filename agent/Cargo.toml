@@ -28,6 +28,7 @@ tokio-util = "0.7.20"
 ignore = "0.4.33"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 resvg = { version = "0.51.0", default-features = false }
+tokio-tungstenite = "0.29.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -68,6 +68,9 @@ fn delete(app: &Arc<App>, id: &str) -> Result<(), String> {
             app.chats.remove(id)?;
         }
         app.sessions.lock().unwrap().remove(id);
+        if let Some(mut idle) = s.parked.lock().unwrap().take() {
+            tokio::spawn(async move { idle.shutdown().await });
+        }
     } else {
         app.chats.remove(id)?;
     }

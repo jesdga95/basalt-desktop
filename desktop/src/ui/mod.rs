@@ -2,6 +2,7 @@ mod agent_view;
 mod ask_cards;
 mod attachments;
 mod bench_view;
+mod browser;
 mod buddy;
 mod caption;
 mod card_view;
@@ -108,6 +109,10 @@ pub(crate) struct Desktop {
     card: card_view::Card,
     preview_timer: Option<(std::time::Instant, Task<()>)>,
     bench_clock: Option<Task<()>>,
+    browser_clock: Option<Task<()>>,
+    browser_focus: FocusHandle,
+    browser_image: Option<Arc<RenderImage>>,
+    browser_source: Option<(String, String, bool)>,
     recheck: Option<Task<()>>,
     settings_clock: Option<Task<()>>,
     notifications: overlays::Notifications,
@@ -495,6 +500,10 @@ impl Desktop {
             card: Default::default(),
             preview_timer: None,
             bench_clock: None,
+            browser_clock: None,
+            browser_focus: cx.focus_handle(),
+            browser_image: None,
+            browser_source: None,
             recheck: None,
             settings_clock: None,
             focus,
@@ -593,6 +602,7 @@ impl Desktop {
         } else {
             self.preview_timer = None;
         }
+        self.sync_browser(w, cx);
         if self.s.bench.started.is_none() {
             self.bench_clock = None;
         } else if self.bench_clock.is_none() {
@@ -679,6 +689,9 @@ impl Desktop {
     }
     /// The panel opens in a moment: what is typed until then goes to its field.
     fn type_ahead(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.browser_key(e, w, cx) {
+            return;
+        }
         let m = e.keystroke.modifiers;
         if !self.s.buddy.opening || m.control || m.platform || e.keystroke.key == "escape" {
             return;

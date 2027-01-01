@@ -42,6 +42,7 @@ pub async fn exec(
         return Ok(format!("Error: {why}"));
     }
     match name {
+        "browser" => browser(ctx, &args, turns, t, max).await,
         "task" => Ok(task(ctx, folder, &args, turns, t, max).await),
         "read" | "search" => {
             let kept = args["path"].as_str().and_then(|p| Some((p, ctx.app.outputs.find(&turns.chat(), p)?)));
@@ -165,7 +166,7 @@ fn output(
 async fn hold(ctx: &Arc<Ctx>, turns: &Arc<Turns>, t: usize, pending: Value) -> Result<Decision, String> {
     let id = pending["id"].as_str().unwrap_or("").to_string();
     let (tx, rx) = oneshot::channel();
-    let edit = pending["kind"] == "edit";
+    let edit = pending["kind"] == "edit" || pending["kind"] == "browser";
     ctx.waiting.lock().unwrap().insert(id.clone(), Held { edit, tx });
     if ctx.cancel.is_cancelled() {
         ctx.decide(&id, Decision::no());
@@ -180,6 +181,45 @@ async fn hold(ctx: &Arc<Ctx>, turns: &Arc<Turns>, t: usize, pending: Value) -> R
     turns.flush();
     turns.checkpoint(&ctx.app).map_err(|e| format!("Could not save the decision. Nothing was run. {e}"))?;
     Ok(d)
+}
+
+async fn browser(ctx: &Arc<Ctx>, args: &Value, turns: &Arc<Turns>, t: usize, max: usize) -> Result<String, String> {
+    let action = crate::browser::Action::parse(args)?;
+    let id = basalt_common::util::random_token();
+    let pending = {
+        let mut session = ctx.browser.lock().await;
+        if std::mem::take(&mut session.interrupted) && !matches!(action, crate::browser::Action::Read) {
+            return Ok("The user returned control. Read the page again before acting.".into());
+        }
+        if session.id.is_empty() {
+            session.id = basalt_common::util::random_token();
+        }
+        let command = action.describe(session.tab.as_ref())?;
+        session.target = match &action {
+            crate::browser::Action::Click { target } | crate::browser::Action::Fill { target, .. } => Some(*target),
+            _ => None,
+        };
+        session.pending = id.clone();
+        json!({"kind":"browser","id":id,"command":command,"browser":session.id,"preview":session.tab.is_some()})
+    };
+    let decision = hold(ctx, turns, t, pending).await;
+    ctx.wait_for_browser().await;
+    let mut session = ctx.browser.lock().await;
+    session.pending.clear();
+    session.target = None;
+    let d = decision?;
+    if std::mem::take(&mut session.interrupted) {
+        turns.edit(t, |x| x["decided"] = json!("taken_over"));
+        return Ok("The user took control. The requested action was discarded. Request read to see the current page before proceeding.".into());
+    }
+    if !d.yes || ctx.mode() == Mode::Plan || ctx.cancel.is_cancelled() {
+        return Ok(format!("Browser action denied. {}", d.reason));
+    }
+    tokio::select! {
+        _=ctx.cancel.cancelled()=>Err("Browser stopped.".into()),
+        result=tokio::time::timeout(std::time::Duration::from_secs(25),session.run(&action,max))=>
+            result.map_err(|_|"Browser timed out. Reopen the page.")?
+    }
 }
 
 /// A tool of the folder: done at once, or once the user approved it.

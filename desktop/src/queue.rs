@@ -101,6 +101,9 @@ impl State {
             body["think"] = think;
         }
         body["max_context"] = json!(self.frame["engine"]["max_context"].as_u64().unwrap_or_default());
+        if !salty && self.panel == crate::state::Panel::Browser {
+            body["browser"] = json!(true);
+        }
         body["vision"] = json!(self.model_images(&model));
         body["model"] = json!(model);
     }
@@ -254,6 +257,10 @@ impl State {
     fn resume(&mut self, salty: bool, id: String, model: String) {
         let mut body = json!({"resume":true});
         self.ask_of(salty, model, &mut body);
+        // A background chat cannot inherit the active chat's open browser.
+        if !salty && self.chat.id != id && body["browser"] == true {
+            body["browser"] = json!(false);
+        }
         let args = json!(["POST", format!("/a/v1/chats/{id}/send"), body, true]);
         self.request("agent:request", args, move |s, r| match r {
             Ok(v) => {

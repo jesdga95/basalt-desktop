@@ -2,6 +2,68 @@ use super::{Page, Panel, V, json, parity_scenes, window_tests::window};
 use gpui::{ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
 
 #[gpui::test]
+fn browser_panel_expands_takes_control_and_requests_handback(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Chat);
+    win.simulate_resize(size(px(1200.), px(720.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.chat.id = "chat".into();
+            ui.s.chat.browser.id = "tab".into();
+            ui.s.chat.streaming = true;
+            ui.s.panel = Panel::Browser;
+            ui.sync(w, cx);
+        })
+    });
+    win.run_until_parked();
+    let click = |win: &mut gpui::VisualTestContext, key: &'static str| {
+        let point = win.debug_bounds(key).unwrap().center();
+        win.simulate_click(point, Default::default());
+        win.run_until_parked();
+    };
+    let width = win.debug_bounds("browser-viewport").unwrap().size.width;
+    click(win, "browser-size");
+    assert!(win.debug_bounds("browser-viewport").unwrap().size.width > width);
+    click(win, "browser-viewport");
+    win.update(|_, app| {
+        let s = &view.read(app).s;
+        assert!(s.chat.browser.manual);
+        assert_eq!(s.outbox.last().unwrap()["args"][2]["action"], "take");
+    });
+    click(win, "browser-size");
+    assert_eq!(win.debug_bounds("browser-viewport").unwrap().size.width, width);
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            let id = ui.s.outbox.last().unwrap()["id"].clone();
+            ui.s.receive(json!({"id":id,"reply":{"ok":true,"value":{"manual":true}}}));
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    for (icon, command) in [
+        ("browser-back", "back"),
+        ("browser-forward", "forward"),
+        ("browser-reload", "reload"),
+        ("browser-bookmark", "bookmark"),
+        ("browser-duplicate", "new"),
+        ("browser-keep", "keep"),
+    ] {
+        click(win, icon);
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                let req = ui.s.outbox.last().unwrap();
+                assert_eq!(req["args"][2]["action"], command);
+                let id = req["id"].clone();
+                ui.s.receive(json!({"id":id,"reply":{"ok":true,"value":{"manual":true}}}));
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+    }
+    click(win, "browser-resume");
+    win.update(|_, app| assert_eq!(view.read(app).s.outbox.last().unwrap()["args"][2]["action"], "resume"));
+}
+
+#[gpui::test]
 fn source_selects_copies_saves_and_attaches_without_editing(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Chat);
     let content = "First line\nA second line\n";

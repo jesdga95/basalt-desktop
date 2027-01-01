@@ -437,7 +437,75 @@ pub struct Session {
     thread: Option<std::thread::JoinHandle<()>>,
     stopped: Arc<std::sync::atomic::AtomicBool>,
 }
+pub struct BrowserFrame {
+    pub metadata: V,
+    pub pixels: Option<image::RgbaImage>,
+}
+
+fn decode_frame(data: &[u8]) -> Result<BrowserFrame> {
+    let split = data.iter().position(|b| *b == b'\n').context("Missing browser frame metadata")?;
+    let metadata = serde_json::from_slice(&data[..split])?;
+    let jpeg = &data[split + 1..];
+    let pixels = if jpeg.is_empty() {
+        None
+    } else {
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg);
+        let (w, h) = reader.into_dimensions()?;
+        ensure!(w <= 4096 && h <= 4096, "Invalid browser frame size");
+        let mut pixels = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)?.into_rgba8();
+        for p in pixels.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        Some(pixels)
+    };
+    Ok(BrowserFrame { metadata, pixels })
+}
+
 impl Session {
+    /// Bound the queue and decode off the UI thread. Dropping the panel ends the subscription.
+    pub fn browser_frames(
+        &self,
+        chat: &str,
+        id: &str,
+        expanded: bool,
+    ) -> async_channel::Receiver<Result<BrowserFrame>> {
+        use crate::state::encode;
+        let path = format!("/a/v1/chats/{}/browser/{}", encode(chat), encode(id));
+        let host = self.host.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        self.handle.spawn(async move {
+            let mut since = 0;
+            while !tx.is_closed() {
+                let start = tokio::time::Instant::now();
+                let result = async {
+                    let response = host.agent("POST", &path, &json!({"action":"frame","since":since})).await?;
+                    if !response.status().is_success() {
+                        let error = response.json::<V>().await?;
+                        bail!("{}", text(&error["error"]));
+                    }
+                    let data = response.bytes().await?;
+                    tokio::task::spawn_blocking(move || decode_frame(&data)).await?
+                }
+                .await;
+                let delay = match &result {
+                    Ok(f) => {
+                        since = f.metadata["sequence"].as_u64().unwrap_or(0);
+                        if expanded { 17 } else { 33 }
+                    }
+                    Err(_) => {
+                        since = 0;
+                        250
+                    }
+                };
+                if tx.send(result).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep_until(start + Duration::from_millis(delay)).await;
+            }
+        });
+        rx
+    }
+
     pub fn start(profile: PathBuf, vault: Box<dyn Vault>) -> Result<Self> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();

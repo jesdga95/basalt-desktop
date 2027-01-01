@@ -194,7 +194,7 @@ pub(crate) async fn rig(replies: Vec<&str>) -> Rig {
     Rig { app, ctx, turns, dir, script, _data: data }
 }
 
-fn work_agent(r: &Rig) -> agents::Agent {
+pub(crate) fn work_agent(r: &Rig) -> agents::Agent {
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
     agents::work(&f, "box", false, &Settings::default())
 }
@@ -305,6 +305,31 @@ fn each_thinking_level_sends_its_fields() {
     }
     assert_eq!(body(Some(Think::On)), json!({"chat_template_kwargs": {"enable_thinking": true}}));
     assert_eq!(body(None), json!({}), "before a pick, and Salty: the template's default");
+}
+
+#[tokio::test]
+async fn browser_waits_in_auto_mode_and_plan_revokes_the_request() {
+    let open = call_reply(&[("b", "browser", r#"{"action":"open","url":"https://example.org"}"#)]);
+    let r = rig(vec![&open, &text_reply("done")]).await;
+    r.ctx.set_mode(Mode::Auto);
+    let agent = agents::with_browser(work_agent(&r));
+    let (ctx, turns) = (r.ctx.clone(), r.turns.clone());
+    let task = tokio::spawn(async move { run(&ctx, &turns, Some(&agent), true).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if r.turns.snapshot().iter().any(|t| t["pending"]["kind"] == "browser") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(r.ctx.browser.lock().await.tab.is_none());
+    r.ctx.set_mode(Mode::Plan);
+    task.await.unwrap();
+    assert_eq!(r.turns.snapshot()[2]["decided"], "denied");
+    assert!(r.ctx.browser.lock().await.tab.is_none());
 }
 
 #[tokio::test]

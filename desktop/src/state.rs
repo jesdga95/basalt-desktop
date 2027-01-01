@@ -63,6 +63,7 @@ impl Page {
 pub enum Panel {
     #[default]
     Closed,
+    Browser,
     Files,
     Changes,
     Salty,

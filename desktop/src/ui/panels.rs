@@ -12,6 +12,7 @@ const PANEL_DEFAULT: f32 = 400.;
 /// truncate, so they add nothing. Tool buttons are 36 wide, glyphs 28.
 pub fn panel_min_width(s: &State) -> f32 {
     match s.panel {
+        Panel::Browser => 275.,
         Panel::Salty => 16. + 10. + 36.,
         Panel::Files if !s.data("viewer").is_null() => 8. + 10. + 36. + 8. + 4. * 36. + 3. * 2.,
         Panel::Files => 16. + 10. + 16. + 8. + 16. + 8.,
@@ -102,6 +103,7 @@ impl Desktop {
             .gap(px(8.))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move());
         let (header, body) = match s.panel {
+            Panel::Browser => self.browser_panel(header, cx),
             Panel::Salty => (
                 header.justify_end().when(!s.salty.turns.is_empty(), |d| {
                     d.child(panel_button(cx, "new-salty", "plus", "New conversation", false, State::reset_salty))
@@ -132,14 +134,15 @@ impl Desktop {
         col()
             .measure("panel", cx)
             .relative()
-            .w(px(width))
+            .when(!(s.panel == Panel::Browser && s.chat.browser.expanded), |d| d.w(px(width)))
+            .when(s.panel == Panel::Browser && s.chat.browser.expanded, |d| d.w_full())
             .h_full()
             .min_h_0()
             .flex_none()
             .bg(rgb(SIDE))
             .child(header)
             .child(body)
-            .child(self.panel_resize_handle(cx))
+            .when(!(s.panel == Panel::Browser && s.chat.browser.expanded), |d| d.child(self.panel_resize_handle(cx)))
     }
     /// Drag strip on the panel's inner edge; moves and release are handled
     /// on the root, so the drag keeps working outside the strip.

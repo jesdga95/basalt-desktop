@@ -8,6 +8,7 @@ mod ask;
 mod asking_tests;
 mod attached;
 mod browse;
+mod browser;
 mod chats;
 mod compact;
 mod docs;

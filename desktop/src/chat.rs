@@ -25,6 +25,7 @@ pub struct Conversation {
     pub reading_files: usize,
     pub edit: Option<usize>,
     pub approval: crate::approvals::Approval,
+    pub browser: crate::approvals::BrowserView,
     pub mode: crate::asking::Mode,
     /// The mode it had before plan mode: a plan is carried out in it.
     pub before_plan: crate::asking::Mode,
@@ -223,6 +224,13 @@ impl State {
             s.chat.writing = Writing::from(&v["writing"]);
             s.chat.replying = v["streaming"] == true;
             s.chat.streaming = s.chat.replying;
+            if let Some(id) = v["browser"]["id"].as_str().filter(|id| !id.is_empty()) {
+                s.chat.browser.id = id.into();
+                s.chat.browser.manual = v["browser"]["manual"] == true;
+                if s.chat.browser.manual && s.panel != Panel::Browser {
+                    s.show_panel(Panel::Browser);
+                }
+            }
             s.chat.seq = v["seq"].as_u64().unwrap_or_default();
             match crate::asking::Mode::of(&v["mode"]) {
                 Some(mode) if fresh => s.chat.mode = mode,
@@ -527,6 +535,7 @@ impl State {
                 c.streaming = c.replying;
                 if was && !c.streaming {
                     c.answering = false;
+                    self.sync_approval(salty);
                     self.load_chats();
                     self.project.named.borrow_mut().look_again();
                     if self.panel != Panel::Salty {

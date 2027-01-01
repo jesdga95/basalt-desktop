@@ -110,7 +110,7 @@ pub struct Agent {
     client: reqwest::Client,
 }
 impl Host {
-    async fn agent(&self, method: &str, path: &str, body: &V) -> Result<reqwest::Response> {
+    pub(super) async fn agent(&self, method: &str, path: &str, body: &V) -> Result<reqwest::Response> {
         ensure!(path.starts_with("/a/v1/"), "Invalid Agent route.");
         ensure!(!self.removing(), "Basalt is being removed.");
         let request = {

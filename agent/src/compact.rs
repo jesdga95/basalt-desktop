@@ -672,6 +672,7 @@ mod tests {
             named: true.into(),
             ephemeral: false,
             running: None.into(),
+            parked: Default::default(),
             saved: 0.into(),
         };
         let sess = Arc::new(sess);

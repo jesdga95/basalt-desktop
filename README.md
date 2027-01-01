@@ -17,6 +17,22 @@ computer or on a GPU box elsewhere.
 - **Chat** streams as it is written, with the model's thought folded and a short title per chat. You can edit and
   resend, regenerate, branch from any reply, drop files and images in, and type ahead while a reply streams or the model
   loads. Ctrl+K searches every chat. Ctrl with +, - and 0 zooms the window (Cmd on a Mac). Enter and Escape answer an approval, and Escape stops a reply.
+- **Browser** in a folder chat lets the model open HTTP(S) pages, read visible text, click numbered controls,
+  fill ordinary text or search fields, and scroll. Open **Browser** in the chat toolbar and ask it to visit a URL
+  in Ask or Auto mode. A blue pointer marks the proposed click or fill target. Each action needs approval,
+  even in Auto. You can review up to four reads and scrolls together. Clicks and fills always need individual
+  approval. Desktop uses an installed Chrome, Chromium or Edge in a temporary profile private to the chat.
+  Page text and model tool arguments can appear in chat history and go to the selected model.
+  Keep credentials out of the chat. Only visit sites you trust.
+  Hover over an icon for its label. Use the corner arrows to expand or restore the panel. The first click
+  on the page takes control without activating a link. Then click, type, scroll, navigate history, duplicate
+  or switch tabs, and toggle temporary bookmarks. **Resume model** discards the pending browser action
+  so the model can request a fresh read. Hiding the panel keeps manual control. Reopen it from the chat
+  toolbar or stop the reply to end the session.
+  Select the clock icon to keep tabs, bookmarks and site logins for five minutes after a successful reply.
+  Reopen Browser in the same chat before sending the next request to reuse the session. Sites can continue
+  running during that time. Select the highlighted clock again to restore automatic cleanup.
+  Some sites require verification or decline automated browsers.
 - **Engine versions** sit side by side. The Engine page lists every release, and one click plus a confirm switches to
   one. A switch checks the config first, and rolls back by itself if the new version does not report healthy. The
   previous version stays one click away.

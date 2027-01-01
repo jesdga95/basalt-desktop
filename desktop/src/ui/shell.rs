@@ -215,12 +215,17 @@ impl Desktop {
             .child(
                 row().flex_none().gap(px(2.)).measure("chat-tools", cx).children(
                     [
+                        (Panel::Browser, "browser", "Browser"),
                         (Panel::Files, "folder", "Files"),
                         (Panel::Changes, "branch", "Changes"),
                         (Panel::Salty, "hex", "Salty"),
                     ]
                     .into_iter()
-                    .filter(|(p, _, _)| *p == Panel::Salty || s.page == Chat)
+                    .filter(|(p, _, _)| {
+                        *p == Panel::Salty
+                            || s.page == Chat
+                                && (*p != Panel::Browser || s.chat.folder.is_object() || !s.chat.browser.id.is_empty())
+                    })
                     .map(|(p, i, t)| {
                         let count = if p == Panel::Changes { basalt_desktop::changes::count(s.data("git")) } else { 0 };
                         counted_panel_tool(
@@ -238,18 +243,19 @@ impl Desktop {
             .when(cfg!(windows) || linux_csd(window), |d| {
                 d.child(caption::divider()).child(caption::buttons(window.is_maximized(), 52.))
             });
+        let expanded = s.panel == Panel::Browser && s.chat.browser.expanded;
         let body = if s.page == Chat { self.conversation(false, window, cx) } else { self.server_page(window, cx) };
         let mut root = row()
             .size_full()
             .relative()
             .bg(rgb(0x0f1011))
-            .when(!s.side_off, |d| d.child(self.sidebar(window, cx)))
+            .when(!s.side_off && !expanded, |d| d.child(self.sidebar(window, cx)))
             .child(
                 col().size_full().min_w_0().child(bar).child(
                     row()
                         .flex_1()
                         .min_h_0()
-                        .child(body)
+                        .when(!expanded, |d| d.child(body))
                         .when(s.panel != Panel::Closed, |d| d.child(self.panel(window, cx))),
                 ),
             );

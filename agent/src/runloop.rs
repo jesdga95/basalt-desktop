@@ -102,6 +102,8 @@ pub struct Ctx {
     pub settings: Settings,
     mode: Mutex<Mode>,
     pub cancel: CancellationToken,
+    pub browser: tokio::sync::Mutex<crate::browser::Session>,
+    pub resumed: tokio::sync::Notify,
     pub waiting: Mutex<std::collections::HashMap<String, Held>>,
     /// When the question that is being answered was asked.
     asked: Mutex<Instant>,
@@ -119,11 +121,26 @@ impl Ctx {
             settings,
             mode: Default::default(),
             cancel: CancellationToken::new(),
+            browser: Default::default(),
+            resumed: Default::default(),
             waiting: Default::default(),
             asked: Mutex::new(Instant::now()),
             cut: Default::default(),
             request: Default::default(),
         })
+    }
+
+    pub async fn wait_for_browser(&self) {
+        loop {
+            let resumed = self.resumed.notified();
+            if !self.browser.lock().await.manual {
+                break;
+            }
+            tokio::select! {
+                _ = resumed => {},
+                _ = self.cancel.cancelled() => break,
+            }
+        }
     }
 
     pub fn mode(&self) -> Mode {
@@ -306,6 +323,9 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
             if short {
                 continue;
             }
+            if main {
+                ctx.wait_for_browser().await;
+            }
             let (Some(agent), None) = (agent, &ended) else { return ended.unwrap_or(Outcome::Done) };
             room.fits();
             let max = crate::size::per_result(room.context, calls.len());
@@ -368,6 +388,7 @@ async fn call_tools(
 ) -> Result<(), String> {
     let mut i = 0;
     while i < calls.len() {
+        ctx.wait_for_browser().await;
         let mut j = i + 1;
         if agent.parallel(&calls[i]) {
             while j < calls.len() && agent.parallel(&calls[j]) {
