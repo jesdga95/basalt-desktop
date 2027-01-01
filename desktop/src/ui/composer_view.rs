@@ -165,8 +165,8 @@ impl Desktop {
                     Thinking::Efforts { selected, .. } => Some(effort_copy(selected).0),
                 };
                 let project = (empty && !c.streaming && !c.folder.is_null()).then(|| text(&c.folder["name"]));
-                // The model stands beside the send button, where there is one to choose. When the row is too short for
-                // every word, it keeps its name and the buttons at the left their icons.
+                // At the right stand the model, where there is one to choose, how full its context is, and send. When the
+                // row is too short for every word, the model keeps its name and the buttons at the left their icons.
                 let models = self.menu_models();
                 let model = (models.len() > 1).then(|| {
                     models.iter().find(|m| m.id == s.chat_model()).map_or("Pick a model", |m| m.name.as_str())
@@ -202,11 +202,11 @@ impl Desktop {
                 let right = row()
                     .gap(px(8.))
                     .when(model.is_some(), |d| d.flex_1().min_w_0().justify_end())
-                    .when_some(usage, |d, usage| d.child(context_ring(usage, false)))
                     .when_some(model, |d, model| {
                         let cut = (brief || name > MODEL_NAME).then(|| model.to_owned());
                         d.child(self.composer_menu("model", composer_trigger("", model), cut, cx).min_w_0())
                     })
+                    .when_some(usage, |d, usage| d.child(context_ring(usage, false)))
                     .child(composer_submit(cx, false, ready, c.streaming));
                 d.when(c.folder.is_null() && !empty, |d| d.child(self.recent_folders(cx))).child(
                     col()
@@ -521,8 +521,11 @@ fn context_ring(usage: Usage, salty: bool) -> impl IntoElement {
     )
     .size(px(16.))
     .flex_none();
+    let id = if salty { "salty-context" } else { "chat-context" };
     row()
-        .id(if salty { "salty-context" } else { "chat-context" })
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_none()
         .gap(px(4.))
         .mr(px(8.))
         .child(ring)

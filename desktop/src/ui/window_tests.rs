@@ -1174,12 +1174,14 @@ fn beside_the_model_the_row_never_wraps_or_overlaps(cx: &mut TestAppContext) {
             cx.run_until_parked();
             let at = format!("window {width}, {id}, empty {empty}");
             let field = cx.debug_bounds("chat-composer").unwrap();
-            let mut row = ["menu-plus", "menu-project-menu", "menu-mode", "menu-think", "menu-model", "send"]
-                .into_iter()
-                .filter_map(|name| cx.debug_bounds(name))
-                .collect::<Vec<_>>();
-            assert_eq!(row.len(), if empty { 6 } else { 5 }, "{at}");
-            assert!(row[row.len() - 2].size.width >= gpui::px(50.), "{at}: the model's name has no room: {row:?}");
+            let mut row =
+                ["menu-plus", "menu-project-menu", "menu-mode", "menu-think", "menu-model", "chat-context", "send"]
+                    .into_iter()
+                    .filter_map(|name| cx.debug_bounds(name))
+                    .collect::<Vec<_>>();
+            assert_eq!(row.len(), 6, "{at}: a new chat has its project, one with a reply how full its context is");
+            let model = cx.debug_bounds("menu-model").unwrap();
+            assert!(model.size.width >= gpui::px(50.), "{at}: the model's name has no room: {row:?}");
             row.windows(2).for_each(|pair| {
                 assert!(pair[0].right() <= pair[1].left(), "{at}: {row:?}");
                 assert_eq!(pair[0].center().y, pair[1].center().y, "{at}: {row:?}");
