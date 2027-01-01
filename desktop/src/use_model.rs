@@ -140,12 +140,15 @@ impl State {
         }
         self.start_model_now(alias, name);
     }
-    pub(crate) fn start_model_now(&mut self, alias: &str, name: &str) {
+    pub(crate) fn want_model(&mut self, alias: &str) {
         self.choose_model(alias);
         self.cache.insert(WANT.into(), json!(alias));
         self.cache.remove(STAY);
         self.cache.remove("want-sent");
         self.cache.remove("want-started");
+    }
+    pub(crate) fn start_model_now(&mut self, alias: &str, name: &str) {
+        self.want_model(alias);
         if self.server["state"] == "running"
             && let Some(models) = self.frame["models"].as_array()
             && !models.is_empty()

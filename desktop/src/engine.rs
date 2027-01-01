@@ -214,6 +214,11 @@ impl State {
         let op = text(&target["op"]);
         let id = target["target"].as_str();
         let valid = match id {
+            None if op == "restart" && target["version"].is_object() => {
+                target["pid"] == self.server["pid"]
+                    && target["revision"] == self.config["revision"]
+                    && self.data("engine-busy") != true
+            }
             Some(id) if op == "load" => {
                 self.model_action_available(op, id)
                     && self.data("engine-busy") != true
@@ -233,6 +238,8 @@ impl State {
             } else {
                 self.load_now(text(&target["target"]));
             }
+        } else if op == "restart" && target["version"].is_object() {
+            self.replace_version(&target["version"], &target["plan"]);
         } else if op == "restart" {
             self.restart_for_model();
         } else {

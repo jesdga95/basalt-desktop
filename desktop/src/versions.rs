@@ -281,19 +281,57 @@ impl State {
         if self.plans.adding.contains(&path) {
             return;
         }
+        // A previous edit may have saved the new path while the engine still knows only the old one.
+        if self.server["state"] == "running"
+            && let Some(alias) = self.alias_for_pack(&path)
+            && let Some(launched) = self.server["launched_packs"][alias.to_ascii_lowercase()].as_str()
+            && launched != path
+        {
+            self.ask_version_restart(pack, &V::Null);
+            return;
+        }
         let Some(mut entry) = self.sibling_entry(pack) else { return self.use_pack(pack) };
+        let revision = self.config["revision"].clone();
         entry["model"] = json!(path);
         let body = json!({"model":pack["model"],"pack":path,"entry":entry});
         self.plans.adding.insert(path.clone());
         let pack = pack.clone();
         self.request("manager:request", json!(["POST", "/m/v1/models/fit", body]), move |s, r| {
             s.plans.adding.remove(&path);
-            s.replace_version(&pack, &r.unwrap_or_default());
+            if s.config["revision"] != revision || s.sibling_entry(&pack).is_none() {
+                s.notice = "The settings changed. Select the version again.".into();
+                return;
+            }
+            let plan = r.unwrap_or_default();
+            if s.server["state"] == "running" {
+                s.ask_version_restart(&pack, &plan);
+            } else {
+                s.replace_version(&pack, &plan);
+            }
         });
     }
+    /// The engine resolves each alias at startup. Loading it again would use the old file.
+    fn ask_version_restart(&mut self, pack: &V, plan: &V) {
+        let name =
+            format!("{} · {}", text(&pack["name"]), self.version_name(text(&pack["model"]), text(&pack["file"])));
+        let request = json!({"op":"restart","name":name,"model":self.model(),"state":self.server["state"],
+            "pid":self.server["pid"],"revision":self.config["revision"],"version":pack,"plan":plan});
+        self.cache.insert("engine-confirm".into(), request);
+        self.modal = Some("engine-confirm".into());
+    }
     /// Point the entry, as it is in the config by now, at the pack. `plan` is of the entry with the pack.
-    fn replace_version(&mut self, pack: &V, plan: &V) {
-        let Some(entry) = self.sibling_entry(pack) else { return self.use_pack(pack) };
+    pub(crate) fn replace_version(&mut self, pack: &V, plan: &V) {
+        if self.server["state"] == "running"
+            && let Some(alias) = self.alias_for_pack(text(&pack["path"]))
+        {
+            self.want_model(&alias);
+            self.restart_for_model();
+            return;
+        }
+        let Some(entry) = self.sibling_entry(pack) else {
+            self.notice = "The settings changed. Select the version again.".into();
+            return;
+        };
         let alias = text(&entry["alias"]).to_owned();
         let name = text(&pack["name"]).to_owned();
         let mut change = json!({"alias": alias, "model": pack["path"]});
@@ -326,6 +364,8 @@ impl State {
             std::rc::Rc::new(move |_: &State, source: &str| crate::entry::apply_entry(source, &change))
         };
         let revision = self.config["revision"].clone();
+        let server = self.server["pid"].clone();
+        let restart = self.server["state"] == "running";
         self.put_change(revision, draft, make, move |s, draft, reply| {
             s.config_written(draft, reply);
             s.refresh_config();
@@ -333,7 +373,19 @@ impl State {
             if !notice.is_empty() {
                 s.notice = notice;
             }
-            s.start_model(&alias, &name);
+            if restart
+                && s.server["state"] == "running"
+                && s.server["pid"] == server
+                && !s.switching()
+                && s.data("engine-busy") != true
+            {
+                s.want_model(&alias);
+                s.restart_for_model();
+            } else if !restart && s.server["state"] != "running" {
+                s.start_model(&alias, &name);
+            } else {
+                s.notice = "Version saved. The engine changed. Restart it to use the new file.".into();
+            }
         });
     }
     /// The entry that loads another version of the pack's model; None too when an entry loads the pack itself.
@@ -470,6 +522,85 @@ mod tests {
     fn write_ok(s: &mut State) {
         let id = s.outbox.iter().rev().find(|q| q["args"][0] == "PUT").unwrap()["id"].clone();
         s.receive(json!({"id":id,"reply":{"ok":true,"value":{}}}));
+    }
+
+    #[test]
+    fn replacing_the_pack_of_a_running_alias_requires_a_confirmed_restart() {
+        for status in ["loaded", "unloaded"] {
+            let mut s = installed();
+            s.server = json!({"state":"running","pid":1,"launched_packs":{"qwen3":format!("/m/{}",FN[1])}});
+            s.frame = json!({"models":[{"id":"qwen3","status":{"value":status}}]});
+            s.choose_version(FN[2]);
+            s.act_on_version(None);
+            answer(&mut s, plan("fits", 0));
+            assert_eq!(s.data("engine-confirm")["op"], "restart");
+            assert!(puts(&s).is_empty());
+            s.drive_model();
+            assert!(s.data("want-model").is_null());
+            s.confirm_engine();
+            assert_eq!(puts(&s), [json!([by_hand(FN[2], 1048576)])]);
+            write_ok(&mut s);
+            assert_eq!(s.outbox.last().unwrap()["args"], json!(["POST", "/m/v1/server/stop"]));
+            assert_eq!(s.data("want-model"), "qwen3");
+            assert!(!s.outbox.iter().any(|q| q["args"][1] == "/v1/load"));
+            let id = s.outbox.last().unwrap()["id"].clone();
+            s.receive(json!({"id":id,"reply":{"ok":true,"value":{"state":"stopped"}}}));
+            assert!(s.outbox.iter().any(|q| q["args"][1] == "/m/v1/server/start"));
+        }
+    }
+
+    #[test]
+    fn a_saved_version_that_differs_from_the_launched_file_restarts_without_rewriting() {
+        let mut s = installed();
+        s.server = json!({"state":"running","pid":1,"launched_packs":{"qwen3":format!("/m/{}",FN[2])}});
+        s.frame = json!({"models":[{"id":"qwen3","status":{"value":"loaded"}}]});
+        s.choose_version(FN[1]);
+        s.act_on_version(None);
+        assert_eq!(s.data("engine-confirm")["op"], "restart");
+        assert!(s.data("want-model").is_null());
+        s.confirm_engine();
+        assert!(puts(&s).is_empty());
+        assert_eq!(s.outbox.last().unwrap()["args"], json!(["POST", "/m/v1/server/stop"]));
+        assert_eq!(s.data("want-model"), "qwen3");
+    }
+
+    #[test]
+    fn changed_settings_invalidate_the_version_plan() {
+        let mut s = installed();
+        s.choose_version(FN[2]);
+        s.act_on_version(None);
+        s.config["revision"] = json!("changed");
+        answer(&mut s, plan("fits", 0));
+        assert!(puts(&s).is_empty());
+        assert!(s.notice.contains("settings changed"));
+    }
+
+    #[test]
+    fn a_changed_server_invalidates_the_version_restart() {
+        let mut s = installed();
+        s.server = json!({"state":"running","pid":1});
+        s.choose_version(FN[2]);
+        s.act_on_version(None);
+        answer(&mut s, plan("fits", 0));
+        s.server["pid"] = json!(2);
+        s.confirm_engine();
+        assert!(puts(&s).is_empty());
+        assert!(s.data("want-model").is_null());
+    }
+
+    #[test]
+    fn a_new_engine_is_not_stopped_when_the_version_write_finishes() {
+        let mut s = installed();
+        s.server = json!({"state":"running","pid":1});
+        s.choose_version(FN[2]);
+        s.act_on_version(None);
+        answer(&mut s, plan("fits", 0));
+        s.confirm_engine();
+        s.server["pid"] = json!(2);
+        write_ok(&mut s);
+        assert!(s.notice.contains("Restart"));
+        assert!(!s.outbox.iter().any(|q| q["args"][1] == "/m/v1/server/stop" || q["args"][1] == "/v1/load"));
+        assert!(s.data("want-model").is_null());
     }
 
     #[test]
