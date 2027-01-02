@@ -379,3 +379,77 @@ async fn a_message_takes_the_mode_of_the_reply_it_joins() {
         v["turns"].as_array().unwrap().iter().filter(|t| t["role"] == "user").map(|t| &t["mode"]).collect();
     assert_eq!(modes, ["ask", "auto"]);
 }
+
+/// Keeps a chat's file from being replaced until the result is dropped, as a program that has it open does.
+#[cfg(windows)]
+fn hold(chat: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(chat).unwrap()
+}
+
+/// Keeps a chat's file from being replaced until the result is dropped: its folder takes no new file.
+#[cfg(unix)]
+fn hold(chat: &std::path::Path) -> ReadOnlyFolder {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = chat.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    ReadOnlyFolder(dir)
+}
+
+#[cfg(unix)]
+struct ReadOnlyFolder(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for ReadOnlyFolder {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+/// A file that stays held costs nothing: the old chat stays whole, the reply stays in the open chat with the reason
+/// under it, the Agent keeps answering meanwhile, and the next save writes everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_whose_chat_cannot_be_saved_says_so_and_is_written_with_the_next_save() {
+    let r = Rig::new().await;
+    r.say("go").await;
+    r.replying(1).await;
+    r.model.send(text_reply("done")).unwrap();
+    r.until("the first end", |v| v["streaming"] == false).await;
+    let file = r.data.path().join("chats").join(format!("{}.json", r.id));
+    let saved = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+    // the chat gets its title after its first reply, which saves it once more
+    r.until("the title", |v| v["title"] == "Title").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    r.say("two").await;
+    r.replying(2).await;
+    let before = std::fs::read(&file).unwrap();
+    let held = hold(&file);
+    r.model.send(text_reply("second")).unwrap();
+    let mut slowest = Duration::ZERO;
+    let v = loop {
+        let asked = std::time::Instant::now();
+        let v = r.view().await;
+        slowest = slowest.max(asked.elapsed());
+        if v["streaming"] == false {
+            break v;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(slowest < Duration::from_millis(400), "the Agent did not answer for {slowest:?}");
+    let last = v["turns"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["content"], "Half second");
+    assert!(last["error"].as_str().is_some_and(|e| e.starts_with("Could not save this chat.")), "{last}");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the old file is whole");
+
+    drop(held);
+    r.say("three").await;
+    r.replying(3).await;
+    r.model.send(text_reply("third")).unwrap();
+    r.until("the last end", |v| v["streaming"] == false).await;
+    let turns = saved()["turns"].as_array().unwrap().clone();
+    let said: Vec<_> = turns.iter().map(|t| t["content"].as_str().unwrap()).collect();
+    assert_eq!(said, ["go", "Half done", "two", "Half second", "three", "Half third"]);
+}

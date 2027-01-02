@@ -13,7 +13,7 @@ fn main() {
     let dir = std::path::PathBuf::from(std::env::var_os("PARITY_DIR").unwrap());
     let [scene, width, height]: [String; 3] = std::env::args().skip(1).collect::<Vec<_>>().try_into().unwrap();
     let fixture = scenes::fixture(&dir);
-    desktop::launch(size(px(width.parse().unwrap()), px(height.parse().unwrap())), false, move |w, cx| {
+    desktop::launch::launch(size(px(width.parse().unwrap()), px(height.parse().unwrap())), false, move |w, cx| {
         #[cfg(debug_assertions)]
         cx.set_global(desktop::LayoutObserver(|name, b| {
             #[cfg(target_os = "macos")]

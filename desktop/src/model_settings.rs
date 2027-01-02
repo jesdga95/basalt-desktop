@@ -10,8 +10,6 @@ use serde_json::{Value as V, json};
 pub enum Then {
     /// It goes on as it is, and reads the settings when it next starts.
     Nothing,
-    /// It starts again with the model that is loaded now.
-    StartLoaded,
     /// It starts again with the model whose settings were saved.
     StartEdited,
 }
@@ -38,6 +36,11 @@ pub struct Editor {
     fill: bool,
 }
 impl Editor {
+    /// GLM and ERNIE have a single slot and reject the flag. Imported packs have no catalog family.
+    pub fn supports_concurrency(&self) -> bool {
+        let family = self.id.split('-').next().unwrap_or_default();
+        !family.is_empty() && !family.eq_ignore_ascii_case("glm") && !family.eq_ignore_ascii_case("ernie")
+    }
     pub(crate) fn invalidate_preview(&mut self) {
         self.plan = V::Null;
         self.pending_since = None;
@@ -373,6 +376,15 @@ impl State {
             "max-context" => {
                 self.fields.insert("model-context", value.into());
             }
+            "max-running" if self.editor.supports_concurrency() => {
+                self.editor.draft[key] = match value {
+                    "" => V::Null,
+                    "1" => json!(1),
+                    "2" => json!(2),
+                    "4" => json!(4),
+                    _ => return,
+                };
+            }
             "kv-pool" if value.is_empty() && self.editor.original[key] != "full" => {
                 self.editor.draft[key] = self.editor.original[key].clone()
             }
@@ -514,7 +526,6 @@ impl State {
                     Then::Nothing => {
                         s.notice = "Saved. The engine uses these settings after its next restart.".into();
                     }
-                    Then::StartLoaded => s.restart_engine(""),
                     Then::StartEdited => {
                         if !same {
                             // the open chat goes along: asking the model before it would load that one again
@@ -542,6 +553,27 @@ mod tests {
             json!({"text":json!({"models":[{"model":"/tiny","alias":"custom","kv":"fp16","kv-pool":42}]}).to_string()});
         s.open_model("tiny");
         s
+    }
+    #[test]
+    fn concurrent_requests_are_numbers_in_the_plan_and_the_saved_entry() {
+        let mut s = editor();
+        assert!(s.editor.draft.get("max-running").is_none());
+        for value in [1, 2, 4] {
+            s.choose_setting("max-running", &value.to_string());
+            let plan = &s.outbox.last().unwrap()["args"][2]["entry"];
+            assert_eq!(plan["max-running"], value);
+            let saved = s.editor.merge(text(&s.config["text"])).unwrap();
+            assert_eq!(config(&saved).unwrap()["models"][0]["max-running"], value);
+        }
+        s.choose_setting("max-running", "");
+        let saved = s.editor.merge(text(&s.config["text"])).unwrap();
+        assert!(config(&saved).unwrap()["models"][0].get("max-running").is_none());
+        for id in ["GLM-5.3-Flash", "ERNIE-5.5-Flash", ""] {
+            s.editor.id = id.into();
+            assert!(!s.editor.supports_concurrency());
+            s.choose_setting("max-running", "2");
+            assert!(s.editor.draft["max-running"].is_null());
+        }
     }
     fn reply(s: &mut State, value: V) {
         let id = s.outbox.last().unwrap()["id"].clone();
@@ -724,12 +756,8 @@ mod tests {
         assert_eq!(s.outbox.last().unwrap()["args"][1], "/m/v1/server/start");
     }
     #[test]
-    fn a_running_engine_goes_on_or_starts_again_with_either_model() {
-        for (then, wanted, picked) in [
-            (Then::Nothing, None, "other"),
-            (Then::StartLoaded, Some("other"), "other"),
-            (Then::StartEdited, Some("custom"), ""),
-        ] {
+    fn a_running_engine_goes_on_or_starts_again_with_the_edited_model() {
+        for (then, wanted, picked) in [(Then::Nothing, None, "other"), (Then::StartEdited, Some("custom"), "")] {
             let mut s = editor();
             s.close_model();
             let mut cfg = config(text(&s.config["text"])).unwrap();

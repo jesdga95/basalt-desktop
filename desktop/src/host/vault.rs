@@ -460,12 +460,14 @@ impl Store {
         Ok(m)
     }
     /// Take every saved device token out of the OS keychain (Remove Basalt). The machine list file goes with the
-    /// app's data folder.
+    /// app's data folder, and the list in memory now: a connection that still asks for its token would mark its machine
+    /// as needing pairing, and write the deleted file again.
     pub fn forget_all(&mut self) -> Result<()> {
         self.read.clear();
         for m in list(&self.doc["machines"]).iter().filter(|m| m["needsPairing"] != true) {
             self.vault.remove(text(&m["id"]))?;
         }
+        self.doc = json!({"machines": [], "current": null});
         Ok(())
     }
     pub fn change(&mut self, id: &str, remove: bool) -> Result<()> {
@@ -692,6 +694,19 @@ mod tests {
         assert_eq!(s.token(&id).unwrap_err().to_string(), PAIR_AGAIN);
         // the next start reads it again
         assert!(Store::new(dir.path(), Box::new(vault.clone())).unwrap().read.is_empty());
+    }
+    #[test]
+    fn a_connection_that_asks_after_the_removal_brings_no_file_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = std::sync::Arc::new(Tokens::default());
+        let mut s = Store::new(dir.path(), Box::new(vault.clone())).unwrap();
+        let m = s.add(json!({"token":"a","fingerprint":"a".repeat(64),"kind":"local"})).unwrap();
+        s.forget_all().unwrap();
+        assert!(vault.tokens.lock().unwrap().is_empty());
+        fs::remove_file(&s.file).unwrap();
+        assert!(s.token(text(&m["id"])).is_err());
+        s.refused(text(&m["id"]));
+        assert!(!s.file.exists());
     }
     #[test]
     fn locked_keychain_never_stores_plaintext() {

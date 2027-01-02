@@ -179,6 +179,16 @@ impl Desktop {
         !salty && self.writing.hold.is_none() && self.writing.file.is_some() && !calls(&self.s.chat).is_empty()
     }
 
+    /// What the reply does with the file it writes, and which that is.
+    pub(super) fn written(&self) -> Option<(&'static str, String)> {
+        let call = calls(&self.s.chat).last()?;
+        Some((if edits(call) { "Editing" } else { "Writing" }, text(&call["path"]).to_owned()))
+    }
+    /// Whether it only changes files that are there, and writes no new one.
+    pub(super) fn writes_change(&self) -> bool {
+        calls(&self.s.chat).iter().all(edits)
+    }
+
     /// What the height of the files on screen depends on.
     pub(super) fn writing_mark(&self, salty: bool) -> u64 {
         if !self.writes(salty) {

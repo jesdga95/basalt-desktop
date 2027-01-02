@@ -622,11 +622,17 @@ impl Live {
 
     async fn plan(&self, id: &str, file: &str, entry: &Value) -> Result<Planned, String> {
         let (path, file, bytes) = self.pack(id, file).await?;
+        let whole = crate::fit::Whole::of(&path)?;
         let started = std::time::Instant::now();
         let mut argv = self.wrap.clone();
         argv.push(self.bin.clone());
         let mut cmd = std::process::Command::new(&argv[0]);
-        cmd.args(&argv[1..]).arg("--model").arg(&path).arg("--serve").args(crate::fit::flags(entry)).arg("--gpu-plan");
+        cmd.args(&argv[1..])
+            .arg("--model")
+            .arg(&whole.path)
+            .arg("--serve")
+            .args(crate::fit::flags(entry))
+            .arg("--gpu-plan");
         if let Some(r) = &self.reclaim {
             cmd.arg("--plan-reclaim-mib").arg(r);
         }

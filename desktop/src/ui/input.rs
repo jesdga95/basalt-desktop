@@ -2,6 +2,7 @@
 mod buffer;
 mod layout;
 
+use super::zoom::px;
 use basalt_desktop::highlight::Lexer;
 use buffer::Buffer;
 use gpui::{prelude::*, *};
@@ -86,13 +87,14 @@ pub struct Input {
     replace_on_paste: bool,
     /// A list of choices for the text at the caret is open.
     menu: bool,
+    edit_menu: Option<Point<Pixels>>,
     recall: Recall,
     long_paste: Option<usize>,
     /// The text's revision when a long paste went elsewhere: Undo takes that back first.
     pasted: Option<u64>,
     font_size: f32,
     row_limits: (usize, usize),
-    line_height: Pixels,
+    line_height: f32,
     layout: Option<Layout>,
     display: Option<Rc<DisplayText>>,
     dragging: bool,
@@ -126,12 +128,13 @@ impl Input {
             mono: false,
             replace_on_paste: false,
             menu: false,
+            edit_menu: None,
             recall: Recall::Off,
             long_paste: None,
             pasted: None,
             font_size: 15.,
             row_limits: (2, 8),
-            line_height: px(24.),
+            line_height: 24.,
             layout: None,
             display: None,
             dragging: false,
@@ -149,7 +152,7 @@ impl Input {
         input.read_only = true;
         input.mono = true;
         input.font_size = 12.5;
-        input.line_height = px(21.25);
+        input.line_height = 21.25;
         input
     }
     pub fn text(&self) -> &str {
@@ -263,7 +266,7 @@ impl Input {
         self.jump = true;
     }
     pub fn set_row_limits(&mut self, min: usize, max: usize, height: f32) {
-        self.line_height = px(height);
+        self.line_height = height;
         self.row_limits = (min, max)
     }
     pub fn set_multiline(&mut self, enabled: bool) {
@@ -345,6 +348,63 @@ impl Input {
         self.text().floor_char_boundary(offset.min(self.text().len()))
     }
 
+    pub(super) fn message_box(field: Div, input: &Entity<Self>) -> Div {
+        let input = input.clone();
+        field.child(input.clone()).on_mouse_down(MouseButton::Right, move |event, w, cx| {
+            input.update(cx, |input, cx| {
+                input.focus.focus(w, cx);
+                if input.buffer.selection().is_empty() {
+                    input.buffer.move_to(input.hit(event.position), false);
+                    input.reveal(cx);
+                    input.moved(cx);
+                }
+                input.edit_menu = Some(event.position);
+                cx.notify();
+                cx.stop_propagation();
+            });
+        })
+    }
+
+    fn edit_options(&self, at: Point<Pixels>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = !self.buffer.selection().is_empty();
+        let options: [(&str, &str, Box<dyn Action>, bool); 4] = [
+            ("cut", "Cut", Box::new(Cut), selected),
+            ("copy", "Copy", Box::new(Copy), selected),
+            ("paste", "Paste", Box::new(Paste), true),
+            ("stack", "Select all", Box::new(SelectAll), !self.text().is_empty()),
+        ];
+        let mut menu = super::overlays::popover_face().w(px(180.)).gap(px(1.)).on_mouse_down_out(cx.listener(
+            |input, _, _, cx| {
+                input.edit_menu = None;
+                cx.notify();
+            },
+        ));
+        for (symbol, title, action, enabled) in options {
+            let face = if enabled { super::sidebar::menu_row(symbol) } else { super::sidebar::menu_line(symbol) };
+            let item = face
+                .w_full()
+                .debug_selector(move || format!("edit-{title}"))
+                .child(super::label(title, 14., super::FG).flex_1());
+            menu = if enabled {
+                menu.child(
+                    item.id(title)
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |input, _, w, cx| {
+                            input.edit_menu = None;
+                            input.focus.focus(w, cx);
+                            w.dispatch_action(action.boxed_clone(), cx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        })),
+                )
+            } else {
+                menu.child(item.opacity(0.45))
+            };
+        }
+        deferred(anchored().position(at).snap_to_window_with_margin(Edges::all(px(8.))).child(menu))
+    }
+
     fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(w, cx);
         let index = self.hit(e.position);
@@ -379,7 +439,7 @@ impl Input {
 
     fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(l) = &mut self.layout
-            && l.scroll_by(e.delta.pixel_delta(self.line_height))
+            && l.scroll_by(e.delta.pixel_delta(px(self.line_height)))
         {
             self.follow = false;
             cx.stop_propagation();
@@ -395,6 +455,13 @@ impl Input {
         let k = &e.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
+        if self.edit_menu.take().is_some() {
+            cx.notify();
+            if key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.read_only && matches!(key, "enter" | "backspace" | "delete" | "tab" | "escape") {
             return;
         }
@@ -483,13 +550,16 @@ impl Input {
 
 impl Render for Input {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.is_focused(window) {
+            self.edit_menu = None;
+        }
         if !self.read_only {
             self.blink(window, cx);
         }
         div()
             .w_full()
             .min_w_0()
-            .min_h(self.line_height)
+            .min_h(px(self.line_height))
             .overflow_hidden()
             .cursor_text()
             .font_family(if self.mono { "Geist Mono" } else { "Geist" })
@@ -547,6 +617,7 @@ impl Render for Input {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|input, _, _, _| input.dragging = false))
             .on_scroll(cx.listener(Self::scroll))
             .child(Field(cx.entity()))
+            .when_some(self.edit_menu, |d, at| d.child(self.edit_options(at, cx)))
     }
 }
 

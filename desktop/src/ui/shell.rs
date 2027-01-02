@@ -207,8 +207,8 @@ impl Desktop {
             .pr(px(if cfg!(windows) || linux_csd(window) { 0. } else { 12. }))
             .gap(px(12.))
             .when(s.side_off, |d| {
-                d.pl(px(if cfg!(target_os = "macos") && !window.is_fullscreen() { 92. } else { 12. }))
-                    .child(self.side_toggle(true, cx))
+                let buttons = cfg!(target_os = "macos") && !window.is_fullscreen();
+                d.pl(if buttons { zoom::beside_buttons(92.) } else { px(12.) }).child(self.side_toggle(true, cx))
             })
             // Full bar height: an empty heading (pages without a title) would otherwise collapse to nothing.
             .child(heading.when(cfg!(windows), |d| d.h_full().occlude().window_control_area(WindowControlArea::Drag)))
@@ -282,7 +282,7 @@ impl Desktop {
                 let view = window.viewport_size();
                 let mut cover = row().absolute().inset_0().occlude().bg(rgb(0x070708)).justify_center();
                 if let Some(Ok(image)) = &self.file_image.result {
-                    let fitted = image.fitted(f32::from(view.width) * 0.9, f32::from(view.height) * 0.86, 1.);
+                    let fitted = image.fitted(length(view.width) * 0.9, length(view.height) * 0.86, 1.);
                     cover =
                         cover.child(image.display(fitted).rounded(px(10.)).overflow_hidden().measure("zoom-image", cx));
                 }
@@ -411,7 +411,7 @@ impl Render for Tip {
         // width before GPUI decides which side of the pointer it will fit on.
         let view = window.viewport_size();
         let limit = (view.width - px(24.)).clamp(px(24.), px(380.));
-        let lines = ((f32::from(view.height) - 34.) / 19.5).floor().max(1.) as usize;
+        let lines = ((length(view.height) - 34.) / 19.5).floor().max(1.) as usize;
         label(self.0.clone(), 13., FG)
             .font_family("Geist")
             .max_w(limit)
@@ -447,13 +447,68 @@ pub fn icon_button(
     .tooltip(move |_, cx| cx.new(|_| Tip(title.clone())).into())
 }
 
-pub(super) fn workspace_width(s: &State, window: &Window) -> f32 {
-    let side = if s.side_off { 0. } else { f32::from(sidebar::sidebar_width(s, window)) };
-    let panel = if s.panel == Panel::Closed { 0. } else { panels::panel_width(compact_panel(s, window)) };
-    f32::from(window.viewport_size().width) - side - panel
+/// Clamp a requested sidebar/panel width between its content minimum and the
+/// room left by the other sidebar and the composer. When the room is smaller
+/// than the minimum, the room wins: the composer is never squeezed, and the
+/// sidebar's own text truncates instead. No pixel limit is hardcoded here;
+/// both bounds are derived by the callers from live layout metrics.
+pub(super) fn resolve_width(requested: f32, minimum: f32, maximum: f32) -> f32 {
+    let maximum = maximum.max(0.);
+    if maximum <= minimum || !requested.is_finite() || requested <= 0. {
+        return maximum;
+    }
+    requested.clamp(minimum, maximum)
 }
-pub(super) fn compact_panel(s: &State, window: &Window) -> bool {
-    s.panel != Panel::Closed && window.viewport_size().width <= px(1100.)
+/// The centre column the chat composer needs to keep its controls inside its
+/// box; zero off the chat page, where the composer is not shown.
+pub(super) fn composer_reserve(s: &State, cx: &Cx) -> f32 {
+    if s.page == Page::Chat { super::composer_view::composer_min_width(s, cx) } else { 0. }
+}
+pub(super) fn workspace_width(s: &State, window: &Window, cx: &Cx) -> f32 {
+    let side = if s.side_off { 0. } else { sidebar::sidebar_width_for(s, window, cx, s.sidebar_width) };
+    let panel = if s.panel == Panel::Closed { 0. } else { panels::panel_width_for(s, window, cx, s.panel_width) };
+    length(window.viewport_size().width) - side - panel
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResizeSide {
+    Left,
+    Right,
+}
+#[derive(Clone, Copy)]
+pub(super) struct ResizeDrag {
+    pub side: ResizeSide,
+    pub start_x: Pixels,
+    pub start_width: f32,
+}
+impl Desktop {
+    /// Dragging the inner edge of a sidebar: the width follows the pointer
+    /// through the same resolver as rendering, so a drag can never push the
+    /// composer out of its box. The root receives the moves, so the drag
+    /// continues outside the thin handle.
+    pub(super) fn resize_drag_move(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Cx) {
+        let Some(drag) = self.resize_drag else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let delta = length(e.position.x - drag.start_x);
+        match drag.side {
+            ResizeSide::Left => {
+                self.s.sidebar_width = Some(sidebar::sidebar_width_for(&self.s, w, cx, Some(drag.start_width + delta)))
+            }
+            ResizeSide::Right => {
+                self.s.panel_width = Some(panels::panel_width_for(&self.s, w, cx, Some(drag.start_width - delta)))
+            }
+        }
+        cx.notify();
+    }
+    pub(super) fn resize_drag_up(&mut self, _e: &MouseUpEvent, _w: &mut Window, cx: &mut Cx) {
+        let Some(drag) = self.resize_drag.take() else { return };
+        match drag.side {
+            ResizeSide::Left => self.s.save_sidebar_width(),
+            ResizeSide::Right => self.s.save_panel_width(),
+        }
+        cx.notify();
+    }
 }
 pub fn panel_button(
     cx: &Cx,
@@ -520,6 +575,27 @@ fn counted_panel_tool(
 
 pub(super) use basalt_desktop::fit::grouped;
 
+#[cfg(test)]
+mod resolve_width_tests {
+    use super::resolve_width;
+    #[test]
+    fn within_bounds_is_kept_and_outside_is_clamped() {
+        assert_eq!(resolve_width(300., 140., 500.), 300.);
+        assert_eq!(resolve_width(100., 140., 500.), 140.);
+        assert_eq!(resolve_width(900., 140., 500.), 500.);
+    }
+    #[test]
+    fn room_smaller_than_the_minimum_lets_the_room_win() {
+        // The composer reserve is what shrinks the room; the sidebar gives way.
+        assert_eq!(resolve_width(300., 140., 90.), 90.);
+        assert_eq!(resolve_width(300., 140., -10.), 0.);
+    }
+    #[test]
+    fn invalid_requests_fall_back_to_the_room() {
+        assert_eq!(resolve_width(f32::NAN, 140., 500.), 500.);
+        assert_eq!(resolve_width(0., 140., 500.), 500.);
+    }
+}
 #[cfg(test)]
 mod one_line_tests {
     #[test]

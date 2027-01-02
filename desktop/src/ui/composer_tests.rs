@@ -47,6 +47,35 @@ fn found(view: &Entity<Desktop>, win: &mut VisualTestContext, files: &[&str]) {
 }
 
 #[gpui::test]
+fn right_click_edits_the_message_and_escape_dismisses_the_menu(cx: &mut TestAppContext) {
+    let (view, win) = chat(cx);
+    let open = |win: &mut VisualTestContext| {
+        let at = win.debug_bounds("chat-input").unwrap().center();
+        win.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        win.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        win.run_until_parked();
+        assert!(win.debug_bounds("edit-Paste").is_some());
+    };
+    win.simulate_input("sample");
+    open(win);
+    click(win, "edit-Select all");
+    open(win);
+    click(win, "edit-Copy");
+    win.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "sample"));
+    open(win);
+    click(win, "edit-Cut");
+    assert_eq!(message(&view, win), "");
+    open(win);
+    click(win, "edit-Paste");
+    assert_eq!(message(&view, win), "sample");
+    open(win);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(win.debug_bounds("edit-Paste").is_none());
+    assert_eq!(message(&view, win), "sample");
+}
+
+#[gpui::test]
 fn an_at_offers_files_that_keys_and_clicks_choose(cx: &mut TestAppContext) {
     let (view, win) = chat(cx);
     win.simulate_input("look at @qu");

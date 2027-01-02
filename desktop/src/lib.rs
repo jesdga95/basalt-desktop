@@ -47,6 +47,8 @@ pub mod use_model;
 pub mod versions;
 #[cfg(target_os = "macos")]
 pub mod web_preview;
+pub mod work;
+pub mod zoom;
 
 pub mod bundle;
 pub mod card;

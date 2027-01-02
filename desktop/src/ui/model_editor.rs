@@ -69,6 +69,20 @@ fn fields(s: &State, gap: Pixels, cx: &Cx) -> Div {
         }
         out = out.child(select(s, cx, "kv", "ms-kv", "KV cache", items));
     }
+    if e.supports_concurrency() {
+        let n = e.draft["max-running"].as_u64().unwrap_or_default();
+        let mut items = vec![Choice::new("", "Default", "One request", n == 0)];
+        for count in [1, 2, 4] {
+            let hint = if count == 1 { "One request" } else { "Uses more memory" };
+            items.push(Choice::new(count.to_string(), count.to_string(), hint, n == count));
+        }
+        if !items.iter().any(|item| item.picked) {
+            let mut custom = Choice::new(n.to_string(), n.to_string(), "From config", true);
+            custom.disabled = true;
+            items.push(custom);
+        }
+        out = out.child(select(s, cx, "max-running", "ms-running", "Requests at once", items));
+    }
     let vision = &e.draft["vision"];
     if list(&s.catalog(&e.id)["input"]).iter().any(|v| v == "image" || v == "video") || !vision.is_null() {
         let enabled = !vision.is_null() && vision != "off";
@@ -253,10 +267,9 @@ impl Desktop {
         let body = div().flex().flex_row().w_full().gap(px(22.)).flex_none().child(form).child(plan);
         let body = col().id("ms-scroll").min_h_0().overflow_y_scroll().px(px(24.)).py(gap).child(body);
         let invalid = !e.valid;
-        let same = s.edits_loaded_model();
         let save = if !e.running {
             "Save".into()
-        } else if same {
+        } else if s.edits_loaded_model() {
             "Save and restart".into()
         } else {
             restart_with(s, text(&e.original["alias"]), text(&e.original["model"]))
@@ -270,10 +283,6 @@ impl Desktop {
             .when(ready && e.running, |d| {
                 let only = dialog_cancel_style("Save only").measure("ms-save-only", cx);
                 d.child(action(cx, "ms-save-only", only, |s| s.save_model_then(Then::Nothing)))
-            })
-            .when(ready && e.running && !same && !s.model().is_empty(), |d| {
-                let back = dialog_cancel_style(restart_with(s, s.model(), "")).measure("ms-save-back", cx);
-                d.child(action(cx, "ms-save-back", back, |s| s.save_model_then(Then::StartLoaded)))
             })
             .when(!ready, |d| d.child(dialog_disabled(if e.saving { "Saving…".into() } else { save.clone() })))
             .when(ready, |d| d.child(self.dialog_action(cx, "ms-save", dialog_accept(save), true, State::save_model)));
@@ -299,15 +308,33 @@ mod tests {
     use gpui::{TestAppContext, px, size};
 
     #[gpui::test]
+    fn concurrent_requests_can_be_selected_in_the_dialog(cx: &mut TestAppContext) {
+        let (view, win) = window(cx, Page::Models);
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.models = json!({"local":[{"model":"tiny","path":"/tiny"}],"catalog":{"models":[{"id":"tiny"}]}});
+                ui.s.config = json!({"text":"{}"});
+                ui.s.open_model("tiny");
+                ui.sync(w, cx)
+            })
+        });
+        for key in ["ms-running", "ms-running-choice-2"] {
+            win.run_until_parked();
+            let at = win.debug_bounds(key).unwrap().center();
+            win.simulate_click(at, Default::default());
+        }
+        win.update(|_, app| assert_eq!(view.read(app).s.editor.draft["max-running"], 2));
+    }
+    #[gpui::test]
     fn the_buttons_say_what_a_save_does_to_the_engine(cx: &mut TestAppContext) {
         let (view, win) = window(cx, Page::Models);
         win.simulate_resize(size(px(960.), px(640.)));
         let name = "A model with a name as long as they come";
-        for (state, loaded, only, back, says) in [
-            ("stopped", "", false, false, "Stopped"),
-            ("running", "edited", true, false, "Running"),
-            ("running", "other", true, true, "other is running"),
-            ("running", "", true, false, "No model loaded"),
+        for (state, loaded, only, says) in [
+            ("stopped", "", false, "Stopped"),
+            ("running", "edited", true, "Running"),
+            ("running", "other", true, "other is running"),
+            ("running", "", true, "No model loaded"),
         ] {
             win.update(|w, app| {
                 view.update(app, |ui, cx| {
@@ -330,7 +357,6 @@ mod tests {
             win.run_until_parked();
             let at = format!("{state}, {loaded:?} loaded");
             assert_eq!(win.debug_bounds("ms-save-only").is_some(), only, "{at}");
-            assert_eq!(win.debug_bounds("ms-save-back").is_some(), back, "{at}");
             let (dialog, save) = (win.debug_bounds("ms-dialog").unwrap(), win.debug_bounds("ms-save").unwrap());
             let cancel = win.debug_bounds("ms-cancel").unwrap();
             assert!(cancel.left() > dialog.left() && save.right() < dialog.right(), "{at}");

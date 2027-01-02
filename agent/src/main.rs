@@ -12,6 +12,9 @@ mod chats;
 mod compact;
 mod docs;
 mod folders;
+mod images;
+#[cfg(test)]
+mod images_tests;
 mod interrupted;
 mod jobs;
 #[cfg(test)]

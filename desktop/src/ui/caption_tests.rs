@@ -3,7 +3,7 @@ use gpui::{Context, IntoElement, Render, TestAppContext, Window, px};
 
 #[test]
 fn main_window_titlebar_is_transparent_and_basalt_draws_the_caption_buttons() {
-    let titlebar = super::main_titlebar();
+    let titlebar = super::launch::main_titlebar();
     assert_eq!(titlebar.title.as_ref().map(|title| title.as_str()), Some("Basalt"));
     // Windows: the strip below replaces the hidden native caption. Mac and Linux keep the transparent bar.
     assert!(titlebar.appears_transparent);

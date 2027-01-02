@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct Press {
     /// Where the button went down on him.
     down: Option<Point<f32>>,
-    /// He is in the hand or falls out of it.
+    /// He is in the hand or falls out of it, until he touches the ground.
     pub held: bool,
     /// The turns of a pointer that strokes him: where, when, and which way it went.
     pub strokes: Vec<(f32, Instant, f32)>,
@@ -40,12 +40,12 @@ const HEAVY: f32 = 4300.;
 impl Buddy {
     /// The part of the window that is him.
     pub(super) fn touchable(&self, window: &mut Window, cx: &App) -> Option<Hitbox> {
-        let tall = (TALL as f32 - self.sink) * self.k as f32 / window.scale_factor();
+        let tall = (TALL as f32 - self.sink) * self.k as f32 / zoom::density(window);
         // a file that is dropped on him is meant for the chat
         if cx.has_active_drag() || self.covered || !self.there() || self.at == At::Slip || tall < 12. {
             return None;
         }
-        let scale = window.scale_factor();
+        let scale = zoom::density(window);
         let wide = (40. * self.k as f32 / scale).max(40.);
         let origin = point(px(self.x / scale - wide / 2.), px(self.y / scale - tall));
         Some(
@@ -53,7 +53,7 @@ impl Buddy {
         )
     }
     pub(super) fn shake(&mut self, now: Instant, window: &Window, cx: &mut Context<Self>) {
-        let scale = window.scale_factor();
+        let scale = zoom::density(window);
         let push = self.shake.as_ref().and_then(|s| Some((s.place, px((s.down(now)? * scale).round() / scale))));
         if push.is_none() {
             self.shake = None;
@@ -131,7 +131,6 @@ impl Buddy {
     fn let_go(&mut self, scale: f32, cx: &mut Context<Self>) {
         self.press.down = None;
         let Some(ledge) = self.ledge.filter(|_| self.moves()) else {
-            self.press.held = false;
             self.stop();
             return self.live(cx);
         };
@@ -176,7 +175,6 @@ impl Buddy {
                 cx.background_executor().timer(Duration::from_secs_f32(1. / fps)).await;
             }
             let _ = him.update(cx, |him, cx| {
-                him.press.held = false;
                 him.next = (hard > 0.7).then_some("dizzy");
                 him.live(cx);
             });
@@ -184,6 +182,7 @@ impl Buddy {
     }
     fn land(&mut self, beside: bool, hard: f32, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
+        self.press.held = false;
         self.lava.thud(self.x as i32, self.y as i32, self.k, hard);
         if beside {
             (self.at, self.lounge) = (At::Beside, Some(now + Duration::from_secs(25)));
@@ -201,8 +200,8 @@ impl Buddy {
 
 /// Listens to the pointer until the next frame.
 pub(super) fn listen(buddy: &Entity<Buddy>, hitbox: Option<Hitbox>, window: &mut Window, cx: &mut App) {
-    let scale = window.scale_factor();
-    let at = move |p: Point<Pixels>| point(f32::from(p.x) * scale, f32::from(p.y) * scale);
+    let scale = zoom::density(window);
+    let at = move |p: Point<Pixels>| point(length(p.x) * scale, length(p.y) * scale);
     if let Some(hitbox) = &hitbox {
         let held = buddy.read(cx).press.held;
         window.set_cursor_style(if held { CursorStyle::ClosedHand } else { CursorStyle::PointingHand }, hitbox);

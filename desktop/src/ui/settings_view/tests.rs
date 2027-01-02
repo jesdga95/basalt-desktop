@@ -1,6 +1,7 @@
 use super::super::window_tests::window;
-use super::{Page, ServerTab, cut};
-use gpui::{Focusable, px, size};
+use super::diagnostics::tests::fine;
+use super::{Desktop, Page, ServerTab, State, cut};
+use gpui::{Bounds, Entity, Focusable, Pixels, px, size};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 
@@ -155,6 +156,25 @@ fn storage_opens_the_server_folder_picker(cx: &mut TestAppContext) {
     win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("server-folder")));
 }
 #[gpui::test]
+fn diagnostics_reads_versions_and_displays_the_report(cx: &mut TestAppContext) {
+    let (view, win) = window(cx, Page::Settings);
+    // The window fixture drops startup requests. Finish the Connections storage read too.
+    win.update(|_, app| {
+        view.update(app, |ui, _| {
+            ui.s.cache.remove("reading-storage");
+        })
+    });
+    click(win, "tab-Diagnostics");
+    win.update(|_, app| {
+        let s = &view.read(app).s;
+        assert_eq!(s.tab(), ServerTab::Diagnostics);
+        for route in ["/m/v1/hello", "/a/v1/hello", "/m/v1/machine", "/m/v1/storage", "/m/v1/engine/doctor"] {
+            assert!(s.outbox.iter().any(|v| v["args"][1] == route), "{route}");
+        }
+    });
+}
+
+#[gpui::test]
 fn about_opens_remove_basalt_and_storage_does_not_list_it(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Models);
     click(win, "tab-Storage");
@@ -206,4 +226,129 @@ fn about_offers_one_update_action_per_state(cx: &mut TestAppContext) {
     assert_eq!(show(json!({"state":"ready","version":"0.1.1"})), [false, true, true]);
     assert_eq!(show(json!({"state":"restarting","version":"0.1.1"})), [false, false, true]);
     assert_eq!(show(json!({"state":"unpackaged"})), [false, false, false]);
+}
+
+/// The Diagnostics tab of a window this wide, showing `state`.
+fn diagnostics(cx: &mut TestAppContext, width: f32, state: State) -> (Entity<Desktop>, &mut VisualTestContext) {
+    let (view, win) = window(cx, Page::Settings);
+    win.simulate_resize(size(px(width), px(800.)));
+    win.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.connected = state.connected;
+            ui.s.engine = state.engine;
+            ui.s.server = state.server;
+            ui.s.models = state.models;
+            ui.s.hardware = state.hardware;
+            ui.s.cache = state.cache;
+            ui.s.server_tab = ServerTab::Diagnostics;
+            ui.sync(w, cx)
+        })
+    });
+    win.run_until_parked();
+    (view, win)
+}
+
+fn bounds(win: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+    win.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"))
+}
+
+const BLOCKS: [&str; 5] =
+    ["diagnostic-status", "diagnostic-gpu-0", "diagnostic-gpu-1", "diagnostic-software", "diagnostic-storage"];
+
+fn apart(win: &mut VisualTestContext) {
+    let blocks = BLOCKS.map(|id| bounds(win, id));
+    for (i, a) in blocks.iter().enumerate() {
+        for b in &blocks[i + 1..] {
+            assert!(
+                a.right() <= b.left() || b.right() <= a.left() || a.bottom() <= b.top() || b.bottom() <= a.top(),
+                "{a:?} overlaps {b:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn diagnostics_columns_are_equal_when_wide(cx: &mut TestAppContext) {
+    let (_, win) = diagnostics(cx, 1280., fine());
+    apart(win);
+    let full = bounds(win, "diagnostic-status").size.width;
+    for (left, right) in [("diagnostic-gpu-0", "diagnostic-gpu-1"), ("diagnostic-software", "diagnostic-storage")] {
+        let (a, b) = (bounds(win, left), bounds(win, right));
+        assert_eq!(a.top(), b.top());
+        assert_eq!(a.size.width, b.size.width);
+        assert_eq!(a.size.width * 2. + px(40.), full);
+    }
+    assert!(bounds(win, "diagnostic-engine").right() <= bounds(win, "diagnostic-status").right() - px(20.));
+    assert!(bounds(win, "copy-report").bottom() < bounds(win, "diagnostic-status").top());
+}
+
+#[gpui::test]
+fn diagnostics_columns_stack_when_narrow(cx: &mut TestAppContext) {
+    let mut state = fine();
+    state.connected = false;
+    let (_, win) = diagnostics(cx, 960., state);
+    apart(win);
+    let full = bounds(win, "diagnostic-status");
+    for id in BLOCKS {
+        assert_eq!(bounds(win, id).size.width, full.size.width, "{id}");
+    }
+    for id in ["diagnostic-manager", "diagnostic-engine", "diagnostic-fix", "diagnostic-detail"] {
+        assert!(bounds(win, id).right() <= full.right(), "{id}");
+        assert!(bounds(win, id).bottom() <= full.bottom(), "{id}");
+    }
+}
+
+#[gpui::test]
+fn diagnostics_gives_one_card_the_row_and_wraps_three(cx: &mut TestAppContext) {
+    let mut one = fine();
+    one.hardware["gpus"].as_array_mut().unwrap().truncate(1);
+    let (_, win) = diagnostics(cx, 1280., one);
+    assert_eq!(bounds(win, "diagnostic-gpu-0").size.width, bounds(win, "diagnostic-status").size.width);
+    assert!(win.debug_bounds("diagnostic-gpu-1").is_none());
+    let mut three = fine();
+    let cards = three.hardware["gpus"].as_array_mut().unwrap();
+    cards.push(cards[0].clone());
+    let (_, win) = diagnostics(cx, 1280., three);
+    let [a, b, c] = ["diagnostic-gpu-0", "diagnostic-gpu-1", "diagnostic-gpu-2"].map(|id| bounds(win, id));
+    assert_eq!(a.top(), b.top());
+    assert_eq!((c.left(), c.size.width), (a.left(), a.size.width));
+    assert!(c.top() >= a.bottom());
+}
+
+#[gpui::test]
+fn diagnostics_links_lead_where_they_say(cx: &mut TestAppContext) {
+    for (id, tab) in [
+        ("diagnostic-hardware", ServerTab::Hardware),
+        ("diagnostic-log", ServerTab::Log),
+        ("diagnostic-downloads", ServerTab::Downloads),
+    ] {
+        let (view, win) = diagnostics(cx, 1280., fine());
+        click(win, id);
+        win.update(|_, app| assert_eq!(view.read(app).s.tab(), tab, "{id}"));
+    }
+    let mut away = fine();
+    away.connected = false;
+    let mut failed = fine();
+    failed.server = json!({"state":"failed"});
+    for (state, tab) in [(away, ServerTab::Connections), (failed, ServerTab::Log)] {
+        let (view, win) = diagnostics(cx, 1280., state);
+        click(win, "diagnostic-fix");
+        win.update(|_, app| assert_eq!(view.read(app).s.tab(), tab));
+    }
+    let mut checks = fine();
+    checks.cache.insert("/m/v1/engine/doctor".into(), json!({"lines":[{"level":"warn","what":"driver"}]}));
+    let (view, win) = diagnostics(cx, 1280., checks);
+    click(win, "diagnostic-fix");
+    win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("engine-checks")));
+    assert!(win.debug_bounds("checks-dialog").is_some());
+}
+
+#[gpui::test]
+fn diagnostics_copies_the_report(cx: &mut TestAppContext) {
+    let (_, win) = diagnostics(cx, 1280., fine());
+    assert!(win.debug_bounds("diagnostic-fix").is_none());
+    click(win, "copy-report");
+    let copied = win.read_from_clipboard().and_then(|v| v.text()).unwrap();
+    assert!(copied.contains("System memory  121 GB\n"), "{copied}");
+    assert!(!copied.contains("RTX"), "{copied}");
 }

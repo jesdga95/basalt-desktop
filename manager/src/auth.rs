@@ -13,12 +13,21 @@ pub struct Identity {
     pub fingerprint: String,
 }
 
+// Certificate DNS names are ASCII. Keep the original computer name for display and discovery.
+fn certificate_names(host: String) -> Vec<String> {
+    let mut names = vec!["localhost".to_owned()];
+    if host.is_ascii() && !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        names.push(host);
+    }
+    names
+}
+
 /// Load the certificate, or make a self-signed one on first run. Nothing about it comes from a certificate authority:
 /// devices pin its fingerprint.
 pub fn identity(paths: &Paths) -> Result<Identity, String> {
     let (cp, kp) = (paths.cert(), paths.cert_key());
     if !cp.exists() || !kp.exists() {
-        let names = vec!["localhost".to_string(), crate::settings::hostname()];
+        let names = certificate_names(crate::settings::hostname());
         let ck = rcgen::generate_simple_self_signed(names).map_err(|e| e.to_string())?;
         write_atomic(&cp, ck.cert.der())?;
         write_private(&kp, &ck.signing_key.serialize_der())?;
@@ -156,6 +165,16 @@ mod tests {
         assert!(reloaded.remove(&id).unwrap());
         assert!(!reloaded.check(&token));
         assert!(reloaded.is_owner("owner") && !reloaded.is_owner("owneR"));
+    }
+
+    #[test]
+    fn a_non_ascii_computer_name_does_not_block_first_start() {
+        for host in ["电脑", "café", "localhost", ""] {
+            let names = certificate_names(host.into());
+            assert_eq!(names, ["localhost"]);
+            rcgen::generate_simple_self_signed(names).unwrap();
+        }
+        assert_eq!(certificate_names("build-box".into()), ["localhost", "build-box"]);
     }
 
     #[test]

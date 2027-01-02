@@ -1,5 +1,5 @@
-use super::super::{Desktop, Page, Panel, frames, input};
-use super::{Buddy, Mood, Place, Root};
+use super::super::{Desktop, Page, Panel, State, frames, input};
+use super::{At, Buddy, Mood, Place, Root};
 use gpui::{
     AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
     point, px, size,
@@ -186,4 +186,164 @@ fn he_survives_a_tiny_window_a_new_page_and_a_button_let_go_elsewhere(cx: &mut T
         pass(cx, 100);
     }
     assert!((him(&buddy, cx).y - from.y).abs() < px(3.));
+}
+/// Changes the state as a click does.
+fn change(desktop: &Entity<Desktop>, cx: &mut VisualTestContext, change: impl FnOnce(&mut State)) {
+    cx.update(|w, app| {
+        desktop.update(app, |ui, cx| {
+            change(&mut ui.s);
+            ui.sync(w, cx);
+        })
+    });
+}
+/// A chat that is longer than the window, which has room beside the text field.
+fn fill(desktop: &Entity<Desktop>, cx: &mut VisualTestContext) {
+    change(desktop, cx, |s| {
+        s.folders = json!([{"id":"demo","path":"/work/demo","name":"demo"}]);
+        s.chat.id = "c".into();
+        s.chat.turns = (0..20)
+            .flat_map(|_| {
+                [json!({"role":"user","content":"Next"}), json!({"role":"assistant","content":"One\n\nTwo\n\nThree"})]
+            })
+            .collect();
+    });
+    scroll(desktop, cx, true);
+}
+fn scroll(desktop: &Entity<Desktop>, cx: &mut VisualTestContext, end: bool) {
+    cx.update(|_, app| {
+        desktop.update(app, |ui, cx| {
+            let handle = &ui.transcripts[0];
+            if end {
+                handle.scroll_to_bottom()
+            } else {
+                handle.set_offset(point(px(0.), px(0.)))
+            }
+            cx.notify();
+        })
+    });
+    pass(cx, 10);
+}
+/// Presses him where he is and pulls: he has to come along.
+fn grab(buddy: &Entity<Buddy>, cx: &mut VisualTestContext) {
+    let from = him(buddy, cx);
+    let to = from - point(px(50.), px(150.));
+    cx.simulate_mouse_move(from, None, Modifiers::none());
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    pass(cx, 100);
+    let at = him(buddy, cx);
+    assert!((at.x - to.x).abs() < px(3.) && (at.y - to.y).abs() < px(30.), "he is at {at:?}, the pointer at {to:?}");
+}
+fn at(buddy: &Entity<Buddy>, cx: &mut VisualTestContext) -> At {
+    cx.update(|_, app| buddy.read(app).at)
+}
+/// Waits until he is `there` on his way.
+fn until(buddy: &Entity<Buddy>, cx: &mut VisualTestContext, there: At) {
+    for _ in 0..800 {
+        if at(buddy, cx) == there {
+            return;
+        }
+        pass(cx, 10);
+    }
+    panic!("he is never at {there:?}");
+}
+#[gpui::test]
+fn a_new_chat_while_he_walks_out_from_behind_the_field_leaves_him_in_reach(cx: &mut TestAppContext) {
+    let (desktop, buddy, cx) = window(cx);
+    cx.simulate_resize(size(px(1500.), px(800.)));
+    for walked in [0, 600, 2000] {
+        fill(&desktop, cx);
+        pass(cx, 5000);
+        scroll(&desktop, cx, false);
+        until(&buddy, cx, At::Slip);
+        pass(cx, walked);
+        assert_eq!(at(&buddy, cx), At::Slip);
+        change(&desktop, cx, |s| s.new_chat_in("demo"));
+        pass(cx, 6000);
+        assert_eq!(at(&buddy, cx), At::Edge, "after {walked} ms");
+        grab(&buddy, cx);
+        cx.simulate_mouse_up(point(px(5.), px(5.)), MouseButton::Left, Modifiers::none());
+        pass(cx, 4000);
+    }
+    // the other way round: he walks back in and the text comes again
+    fill(&desktop, cx);
+    pass(cx, 5000);
+    scroll(&desktop, cx, false);
+    until(&buddy, cx, At::Beside);
+    scroll(&desktop, cx, true);
+    until(&buddy, cx, At::Slip);
+    scroll(&desktop, cx, false);
+    pass(cx, 6000);
+    assert_eq!(at(&buddy, cx), At::Beside);
+    grab(&buddy, cx);
+}
+#[gpui::test]
+fn text_that_scrolls_while_he_hops_does_not_leave_him_in_the_air(cx: &mut TestAppContext) {
+    let (desktop, buddy, cx) = window(cx);
+    cx.simulate_resize(size(px(1500.), px(800.)));
+    fill(&desktop, cx);
+    pass(cx, 5000);
+    cx.update(|_, app| buddy.update(app, |buddy, cx| buddy.play("hop", cx)));
+    until(&buddy, cx, At::Air);
+    pass(cx, 700);
+    scroll(&desktop, cx, false);
+    pass(cx, 3000);
+    assert_eq!(at(&buddy, cx), At::Beside);
+}
+#[gpui::test]
+fn a_long_draft_in_a_new_chat_does_not_push_him_behind_the_field(cx: &mut TestAppContext) {
+    let (desktop, buddy, cx) = window(cx);
+    cx.simulate_resize(size(px(960.), px(640.)));
+    change(&desktop, cx, |s| {
+        s.chat.folder = json!(null);
+        s.folders = json!([]);
+        s.fields.insert("message", "line\n".repeat(12));
+    });
+    pass(cx, 3000);
+    assert!(cx.update(|_, app| desktop.read(app).transcripts[0].max_offset().y) > px(20.));
+    grab(&buddy, cx);
+}
+#[gpui::test]
+fn he_can_be_picked_up_again_as_soon_as_he_has_landed(cx: &mut TestAppContext) {
+    let (_, buddy, cx) = window(cx);
+    grab(&buddy, cx);
+    let hand = him(&buddy, cx);
+    cx.simulate_mouse_up(hand, MouseButton::Left, Modifiers::none());
+    until(&buddy, cx, At::Edge);
+    grab(&buddy, cx);
+    // the window goes behind another one while he falls
+    let hand = him(&buddy, cx);
+    cx.simulate_mouse_up(hand, MouseButton::Left, Modifiers::none());
+    pass(cx, 50);
+    assert_eq!(at(&buddy, cx), At::Air);
+    cx.deactivate_window();
+    cx.update(|w, _| w.activate_window());
+    pass(cx, 100);
+    grab(&buddy, cx);
+}
+#[gpui::test]
+fn zoomed_in_he_is_larger_and_stands_on_the_same_spot(cx: &mut TestAppContext) {
+    let (desktop, buddy, cx) = window(cx);
+    let (from, small) = (him(&buddy, cx), cx.update(|_, app| buddy.read(app).k));
+    let zoom = |cx: &mut VisualTestContext, percent: u32| {
+        cx.update(|w, app| {
+            desktop.update(app, |ui, cx| {
+                ui.s.zoom = basalt_desktop::zoom::Zoom(percent);
+                ui.sync(w, cx);
+            })
+        });
+        pass(cx, 100);
+    };
+    let window = cx.update(|w, _| w.viewport_size());
+    cx.simulate_resize(size(window.width * 2., window.height * 2.));
+    zoom(cx, 200);
+    let to = him(&buddy, cx);
+    assert_eq!(cx.update(|_, app| buddy.read(app).k), small * 2);
+    assert!((to.x - from.x * 2.).abs() < px(4.) && (to.y - from.y * 2.).abs() < px(4.), "{from:?} {to:?}");
+    // he is where the pointer finds him
+    cx.simulate_click(to, Modifiers::none());
+    pass(cx, 1500);
+    cx.update(|_, app| assert_eq!(desktop.read(app).s.panel, Panel::Salty));
+    zoom(cx, 100);
 }

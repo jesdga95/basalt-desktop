@@ -15,7 +15,9 @@ pub(super) struct Stream {
     turn: Option<usize>,
     hold: Option<Task<()>>,
     epoch: u64,
-    layout: Cell<(Size<Pixels>, bool, usize)>,
+    layout: Cell<((f32, f32), bool, usize)>,
+    /// The scroll position in which the reader was last at the end of the chat, as long as he has not left it.
+    end: Cell<Option<Pixels>>,
     len: usize,
     pub(super) replies: RefCell<HashMap<usize, markdown::Parsed>>,
     pub(super) read: kept::Kept<conversation::Read>,
@@ -33,6 +35,7 @@ impl Stream {
             self.generation = chat.generation;
             self.turn = None;
             self.hold = None;
+            self.end.set(None);
             self.replies.get_mut().clear();
             self.boxes.get_mut().clear();
             selecting.clear();
@@ -78,13 +81,16 @@ impl Stream {
         });
     }
 
-    pub(super) fn follow(&self, handle: &ScrollHandle, viewport: Size<Pixels>, live: bool) {
+    /// Keep a chat that is read to its end there. `viewport` is in the app's units, so a new zoom changes it too.
+    pub(super) fn follow(&self, handle: &ScrollHandle, viewport: (f32, f32), live: bool) {
         let (old, was_live, turns) = self.layout.replace((viewport, live, self.len));
         // Respect the reader's scroll position. A composer edit by itself should
-        // leave a finished conversation in place.
-        if (old != viewport || turns != self.len || live || was_live)
-            && handle.max_offset().y + handle.offset().y <= px(1.)
-        {
+        // leave a finished conversation in place. It can move the end away, as a card
+        // over the composer does: who has not scrolled since is still at the end.
+        let top = handle.offset().y;
+        let at_end = handle.max_offset().y + top <= px(1.) || self.end.get() == Some(top);
+        self.end.set(at_end.then_some(top));
+        if (old != viewport || turns != self.len || live || was_live) && at_end {
             handle.scroll_to_bottom();
         }
     }

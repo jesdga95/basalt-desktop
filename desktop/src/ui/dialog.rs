@@ -72,7 +72,7 @@ pub(super) fn dialog_accept(title: impl Into<SharedString>) -> Div {
 pub(super) fn dialog_cancel() -> Div {
     dialog_cancel_style("Cancel")
 }
-pub(super) fn dialog_cancel_style(word: impl Into<SharedString>) -> Div {
+pub(super) fn dialog_cancel_style(word: &'static str) -> Div {
     page_button(word, 0xe9eaec).hover(|d| d.border_color(rgb(0x404146)))
 }
 
