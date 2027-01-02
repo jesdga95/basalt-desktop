@@ -59,6 +59,9 @@ pub fn sent(files: &[V], key: &str, cx: &Cx) -> Div {
             return picture(format!("image-{key}-{i}"), f, cx);
         }
         let mut detail = size(number(&f["size"]));
+        if f["image_file"].is_string() {
+            detail.push_str(" · image missing")
+        }
         if !text(&f["text"]).is_empty() {
             detail.push_str(&format!(" · {} lines", text(&f["text"]).split('\n').count()))
         }
