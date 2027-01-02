@@ -11,6 +11,12 @@ const STAY: &str = "want-stay";
 /// The engine was started without loading its first entry, as its command line says.
 pub(crate) const STARTED_EMPTY: &str = "started-empty";
 
+pub(crate) struct Recovery {
+    pub target: String,
+    previous: String,
+    started: std::time::Instant,
+}
+
 /// The alias of the model a list of models holds, whatever its case.
 fn find<'a>(models: &'a [V], alias: &str) -> Option<&'a V> {
     models.iter().find(|m| text(&m["id"]).eq_ignore_ascii_case(alias))
@@ -46,6 +52,35 @@ impl State {
     }
     /// A load asked from the models list: the row says "Loading" at once, not when the engine's next report comes.
     pub fn load_model(&mut self, alias: &str) {
+        if !self.ask_switch(alias, false) {
+            self.load_now(alias);
+        }
+    }
+    pub(crate) fn loaded_aliases(&self) -> Vec<&str> {
+        list(&self.frame["models"])
+            .iter()
+            .filter(|m| m["status"]["value"] == "loaded")
+            .map(|m| text(&m["id"]))
+            .collect()
+    }
+    /// Ask before changing the choice or starting the load. A cancelled request must not
+    /// be resumed by drive_model when the next engine report arrives.
+    fn ask_switch(&mut self, alias: &str, chat: bool) -> bool {
+        let Some(target) = find(list(&self.frame["models"]), alias) else { return false };
+        let id = text(&target["id"]);
+        if !self.model_action_available("load", id) {
+            return false;
+        }
+        let loaded = self.loaded_aliases();
+        if loaded.is_empty() {
+            return false;
+        }
+        let request = json!({"op":"load", "target":id, "loaded":loaded, "chat":chat, "state":self.server["state"]});
+        self.cache.insert("engine-confirm".into(), request);
+        self.modal = Some("engine-confirm".into());
+        true
+    }
+    pub(crate) fn load_now(&mut self, alias: &str) {
         self.choose_model(alias);
         if self.model_action_available("load", alias) {
             self.cache.insert(LOADING.into(), json!(alias));
@@ -100,9 +135,12 @@ impl State {
     /// Make `alias` the model that runs: start the engine with it, or load it into the running engine, or restart
     /// the engine when it was started before this model was in its config.
     pub fn start_model(&mut self, alias: &str, name: &str) {
-        if self.switching() {
+        if self.switching() || self.ask_switch(alias, true) {
             return;
         }
+        self.start_model_now(alias, name);
+    }
+    pub(crate) fn start_model_now(&mut self, alias: &str, name: &str) {
         self.choose_model(alias);
         self.cache.insert(WANT.into(), json!(alias));
         self.cache.remove(STAY);
@@ -140,6 +178,62 @@ impl State {
         self.cache.insert("want-started".into(), json!(true));
         self.cache.remove("want-sent");
     }
+    pub(crate) fn remember_previous(&mut self, request: &V) {
+        self.recovery = None;
+        let [previous] = list(&request["loaded"]) else { return };
+        let previous = text(previous);
+        let target = text(&request["target"]);
+        if previous.is_empty()
+            || previous.eq_ignore_ascii_case(target)
+            || find(list(&self.frame["models"]), previous).is_none_or(|m| m["asleep"] == true)
+        {
+            return;
+        }
+        self.recovery =
+            Some(Recovery { previous: previous.into(), target: target.into(), started: std::time::Instant::now() });
+    }
+
+    /// Only a confirmed switch that left the same engine empty can restore a model. Consume the attempt first.
+    fn recover_failed_switch(&mut self) {
+        let Some(r) = self.recovery.take() else { return };
+        if self.server["state"] != "running"
+            || self.stream_failed
+            || self.switching()
+            || self.answering()
+            || r.started.elapsed().as_secs() > 300
+            || text(self.data(CHOSEN)) != r.target
+        {
+            return;
+        }
+        let models = list(&self.frame["models"]);
+        let Some(target) = find(models, &r.target) else { return };
+        let Some(old) = find(models, &r.previous) else { return };
+        if models.iter().any(|m| {
+            m["id"] != r.previous && m["id"] != r.target && matches!(text(&m["status"]["value"]), "loaded" | "loading")
+        }) {
+            return;
+        }
+        if target["status"]["value"] == "loaded" {
+            return;
+        }
+        if self.data("engine-busy") == true
+            || target["status"]["value"] != "failed"
+            || old["status"]["value"] == "loaded"
+        {
+            self.recovery = Some(r);
+            return;
+        }
+        if old["status"]["value"] != "unloaded"
+            || !models.iter().all(|m| matches!(text(&m["status"]["value"]), "failed" | "unloaded"))
+        {
+            return;
+        }
+        self.cache.remove(WANT);
+        self.cache.remove(LOADING);
+        self.error = format!("{} Trying to restore {}.", crate::server::load_failed(&r.target), r.previous);
+        self.load_now(&r.previous);
+    }
+
     /// Whether to start the engine without a model: the wanted one is not the first entry, the one the engine loads by
     /// itself, so loading that first would only fill the cards to empty them again.
     pub(crate) fn starts_empty(&self) -> bool {
@@ -156,6 +250,7 @@ impl State {
     }
     /// Move the chosen model along, one step per engine report: start the engine, load the model, then open a chat.
     pub fn drive_model(&mut self) {
+        self.recover_failed_switch();
         let loading = self.loading_model().to_owned();
         if !loading.is_empty()
             && find(list(&self.frame["models"]), &loading)
@@ -199,6 +294,10 @@ impl State {
                         if self.cache.remove(STAY).is_some() {
                             return;
                         }
+                        // someone who opened a chat meanwhile stays in it: it may be what waits for the engine
+                        if self.page == Page::Chat && !self.chat.id.is_empty() {
+                            return;
+                        }
                         self.open_chat(String::new());
                         self.chat.picked = id;
                     }
@@ -237,6 +336,67 @@ mod tests {
     }
 
     #[test]
+    fn failed_switch_restores_only_once_and_never_over_another_load() {
+        for blocked in ["", "busy", "other", "disconnected", "timeout", "transport"] {
+            let mut s = state(json!([
+                {"id":"qwen4","status":{"value":"loaded"}},
+                {"id":"qwen3","status":{"value":"unloaded"}}]));
+            s.load_model("qwen3");
+            s.confirm_engine();
+            let id = s.outbox.remove(0)["id"].clone();
+            s.frame["models"][0]["status"]["value"] = json!("unloaded");
+            s.frame["models"][1]["status"]["value"] = json!("failed");
+            match blocked {
+                "busy" => s.frame["slots"] = json!([{"is_processing":true}]),
+                "other" => {
+                    s.frame["models"].as_array_mut().unwrap().push(json!({"id":"other","status":{"value":"loading"}}))
+                }
+                "disconnected" => s.stream_failed = true,
+                "timeout" => s.recovery.as_mut().unwrap().started -= std::time::Duration::from_secs(301),
+                _ => {}
+            }
+            s.drive_model();
+            assert!(s.outbox.is_empty());
+            let error = if blocked == "transport" { "connection lost" } else { "qwen3 did not load: memory" };
+            s.receive(json!({"id":id,"reply":{"ok":false,"error":error}}));
+            s.drive_model();
+            let loads: Vec<_> = posts(&s).into_iter().filter(|a| a[1] == "/v1/load").collect();
+            if blocked.is_empty() {
+                assert_eq!(loads, [json!(["POST","/v1/load",{"model":"qwen4"}])]);
+                assert_eq!(s.chosen_model(), Some("qwen4"));
+            } else {
+                assert!(loads.is_empty(), "{blocked}");
+            }
+            assert!(s.recovery.is_none());
+        }
+    }
+
+    #[test]
+    fn a_cancelled_or_stale_switch_never_unloads_the_running_model() {
+        let mut s = state(json!([
+            {"id":"qwen4","status":{"value":"loaded"}},
+            {"id":"qwen3","status":{"value":"failed"}}]));
+        s.choose_model("qwen4");
+        s.load_model("qwen3");
+        assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
+        s.modal = None;
+        s.drive_model();
+        assert_eq!(s.chosen_model(), Some("qwen4"));
+        assert!(s.loading_model().is_empty() && s.outbox.is_empty());
+        s.load_model("qwen3");
+        s.frame["models"][0]["id"] = json!("other");
+        s.confirm_engine();
+        assert!(s.outbox.is_empty());
+        s.load_model("qwen3");
+        s.frame["slots"] = json!([{"is_processing":true}]);
+        s.confirm_engine();
+        assert!(s.confirm_held() && s.outbox.is_empty());
+        s.frame["slots"] = json!([]);
+        s.confirm_engine();
+        assert_eq!(posts(&s), [json!(["POST", "/v1/load", {"model":"qwen3"}])]);
+        assert_eq!(s.loading_model(), "qwen3");
+    }
+    #[test]
     fn a_pack_in_the_config_is_loaded_into_the_running_engine_and_opens_a_chat() {
         let mut s = state(json!([
             {"id":"qwen4","status":{"value":"loaded"}},
@@ -244,6 +404,9 @@ mod tests {
         s.page = Page::Models;
         s.chat.id = "previous".into();
         s.use_pack(&json!({"path":"/m/Qwen3.basalt","name":"Qwen3.8 27B"}));
+        assert!(s.outbox.is_empty());
+        assert!(s.data(WANT).is_null());
+        s.confirm_engine();
         assert_eq!(posts(&s), [json!(["POST", "/v1/load", {"model":"qwen3"}])]);
         assert_eq!(s.loading_model(), "qwen3");
         // the engine says it is loading, then loaded
@@ -315,6 +478,24 @@ mod tests {
         s.ask_engine("start");
         assert!(s.data("want-model").is_null());
         assert_eq!(posts(&s), [json!(["POST", "/m/v1/server/start"])]);
+    }
+    #[test]
+    fn a_chat_opened_while_the_engine_starts_stays_open() {
+        for (page, stays) in [(Page::Chat, true), (Page::Engine, false)] {
+            let mut s = state(json!([]));
+            s.server = json!({"state":"stopped"});
+            s.frame = V::Null;
+            s.chat.id = "waits".into();
+            s.choose_model("qwen3");
+            s.ask_engine("start");
+            s.cache.remove("engine-busy");
+            s.page = page;
+            s.server = json!({"state":"running"});
+            s.frame = json!({"models":[{"id":"qwen3","status":{"value":"loaded"}}]});
+            s.drive_model();
+            assert_eq!(s.chat.id == "waits", stays, "{page:?}");
+            assert!(s.data("want-model").is_null());
+        }
     }
     #[test]
     fn an_engine_started_for_another_model_than_the_first_never_loads_the_first() {

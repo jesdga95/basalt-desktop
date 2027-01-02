@@ -21,6 +21,7 @@ mod frames;
 mod input;
 mod jobs_view;
 mod kept;
+pub(crate) mod launch;
 #[cfg(target_os = "linux")]
 mod linux_frame;
 mod markdown;
@@ -48,8 +49,10 @@ mod streaming;
 mod transcript;
 mod uninstall_view;
 mod welcome;
+mod work_view;
 mod wrapped;
 mod writing_view;
+mod zoom;
 use basalt_desktop::{
     onboarding::{ASK, CODES},
     picker::PickerRow,
@@ -59,7 +62,8 @@ use dialog::*;
 use gpui::{prelude::*, *};
 use input::{Input, InputEvent};
 use serde_json::{Value as V, json};
-use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
+use std::{collections::HashMap, rc::Rc, sync::Arc, time::Instant};
+use zoom::{length, px};
 type Cx<'a> = Context<'a, Desktop>;
 pub(crate) struct Desktop {
     #[cfg(target_os = "macos")]
@@ -89,6 +93,7 @@ pub(crate) struct Desktop {
     /// Where a press on a chat surface landed, by pane; a release that stays
     /// put focuses that pane's composer, one that travelled selects text.
     chat_press: [Option<Point<Pixels>>; 2],
+    resize_drag: Option<shell::ResizeDrag>,
     /// The files an `@` offers.
     mentions: ScrollHandle,
     selecting: [select::Selecting; 2],
@@ -340,7 +345,7 @@ impl Desktop {
                             }
                             if let Some(buddy) = ui.buddy.as_ref().filter(|_| matches!(key, "message" | "salty")) {
                                 let caret = field.read(cx).caret_x();
-                                buddy.update(cx, |b, cx| b.typed(key == "salty", caret, w.scale_factor(), cx));
+                                buddy.update(cx, |b, cx| b.typed(key == "salty", caret, zoom::density(w), cx));
                             }
                             if key == "filter" {
                                 ui.s.reset_filter_cursor();
@@ -496,6 +501,7 @@ impl Desktop {
             ask_focus,
             focused_modal: None,
             chat_press: [None, None],
+            resize_drag: None,
             mentions: Default::default(),
             selecting,
             select_scrolls: false,
@@ -519,11 +525,13 @@ impl Desktop {
         self.frame_pending = false;
         self.changes += 1;
         self.observe_streams(cx);
+        self.begin_work();
         for (index, clock) in self.thought_clocks.iter_mut().enumerate() {
             clock.observe(&mut self.s, index == 1);
         }
-        self.sync_file(w.scale_factor(), cx);
-        self.sync_writing(w.scale_factor(), cx);
+        self.sync_zoom(w);
+        self.sync_file(zoom::density(w), w, cx);
+        self.sync_writing(zoom::density(w), cx);
         self.sync_toast(cx);
         self.inputs["commit"].update(cx, |i, cx| i.placeholder(self.s.commit_hint(), cx));
         self.inputs["message"].update(cx, |i, cx| {
@@ -691,7 +699,18 @@ impl Desktop {
             && !m.alt
             && self.s.page.shell()
             && matches!(self.s.modal.as_deref(), None | Some("chat-options" | "project-options"));
+        // the other key belongs to the system: Windows opens its Magnifier with it
+        let zoom = m.secondary(cx) && m.platform != m.control && !m.alt;
         match e.keystroke.key.as_str() {
+            key @ ("=" | "+" | "-" | "_" | "0") if zoom => {
+                match key {
+                    "=" | "+" => self.s.zoom_in(),
+                    "0" => self.s.reset_zoom(),
+                    _ => self.s.zoom_out(),
+                }
+                // macOS sends an unhandled Command-= a second time, as Command-+
+                cx.stop_propagation();
+            }
             "q" if quits(&m) => {
                 if self.s.may_quit() {
                     cx.quit()
@@ -730,6 +749,8 @@ impl Render for Desktop {
         #[cfg(any(test, debug_assertions))]
         let started = Instant::now();
         tally("draws", 1);
+        // a resized window can have room for another zoom
+        self.sync_zoom(w);
         #[cfg(target_os = "macos")]
         self.reconcile_preview();
         if self.s.modal.is_some() && self.s.picks.opening.is_some_and(|t| t.elapsed().as_millis() < 200) {
@@ -754,6 +775,9 @@ impl Render for Desktop {
             .capture_key_up(cx.listener(Self::sidebar_key_up))
             .capture_key_down(cx.listener(Self::type_ahead))
             .on_key_down(cx.listener(Self::keyboard))
+            // Sidebar drags continue outside their thin handles.
+            .on_mouse_move(cx.listener(Self::resize_drag_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::resize_drag_up))
             .on_action(cx.listener(|ui, _: &input::Copy, _, cx| ui.copy_selected(false, cx)))
             .on_action(cx.listener(|ui, _: &select::CopyMarkdown, _, cx| ui.copy_selected(true, cx)))
             .child(body)
@@ -838,136 +862,8 @@ fn label(s: impl Into<SharedString>, size: f32, c: u32) -> Div {
 fn card() -> Div {
     row().w_full().justify_between().bg(rgba(0x151a1fd1)).rounded(px(8.)).border_1().border_color(rgb(LINE))
 }
-pub(crate) fn default_window_size() -> Size<Pixels> {
-    size(px(1280.), px(800.))
-}
-fn main_titlebar() -> TitlebarOptions {
-    TitlebarOptions {
-        title: Some("Basalt".into()),
-        // On Windows the transparent title bar also hides the native caption buttons: `caption` draws them.
-        appears_transparent: true,
-        traffic_light_position: Some(point(px(18.), px(20.))),
-    }
-}
-pub(crate) fn run(raises: Option<async_channel::Receiver<basalt_desktop::host::Raise>>) {
-    #[cfg(target_os = "linux")]
-    basalt_desktop::launcher::check_at_startup();
-    launch(default_window_size(), true, move |window, cx| {
-        // a second start of Basalt asks for this window
-        if let Some(raises) = raises {
-            cx.spawn_in(window, async move |_, cx| {
-                while let Ok(raise) = raises.recv().await {
-                    let shown = cx.update(|window, cx| {
-                        cx.activate(true);
-                        window.activate_window();
-                    });
-                    if shown.is_err() {
-                        return;
-                    }
-                    raise.done();
-                }
-            })
-            .detach();
-        }
-        Desktop::new(window, cx)
-    })
-}
-/// The window of a start that found another Basalt open which does not answer. It starts no session.
-pub(crate) fn still_open() {
-    launch(default_window_size(), true, |window, cx| {
-        let mut ui = Desktop::build(window, cx);
-        ui.s.page = Page::StillOpen;
-        ui
-    })
-}
-pub(crate) fn launch(
-    dimensions: Size<Pixels>,
-    activate: bool,
-    build: impl FnOnce(&mut Window, &mut Cx) -> Desktop + 'static,
-) {
-    gpui_platform::application().with_assets(Icons).run(move |cx: &mut App| {
-        input::bindings(cx);
-        select::bindings(cx);
-        cx.set_cursor_hide_mode(CursorHideMode::Never);
-        // Colour-fringed (subpixel) text is the default on Windows and Linux; Basalt is drawn in greyscale everywhere.
-        cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
-
-        cx.text_system()
-            .add_fonts(vec![
-                Cow::Borrowed(include_bytes!("../../assets/geist.ttf")),
-                Cow::Borrowed(include_bytes!("../../assets/geist-mono.ttf")),
-                Cow::Borrowed(include_bytes!("../../assets/display.ttf")),
-                Cow::Borrowed(include_bytes!("../../assets/medium.ttf")),
-                Cow::Borrowed(include_bytes!("../../assets/semibold.ttf")),
-            ])
-            .expect("Embedded Geist fonts");
-
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit()
-            }
-        })
-        .detach();
-        let bounds = Bounds::centered(None, dimensions, cx);
-        let window = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(960.), px(640.))),
-                titlebar: Some(main_titlebar()),
-                // Battery saving modes would otherwise halve the frame rate; the display's own rate is the limit.
-                low_power_frame_interval: None,
-                // Compositors draw the frame where they can; GPUI reports a client frame where they cannot (GNOME).
-                #[cfg(target_os = "linux")]
-                window_decorations: Some(WindowDecorations::Server),
-                // The Wayland app_id and X11 WM_CLASS, which docks match to com.basaltllm.desktop.desktop for the
-                // name and icon. It is the macOS bundle identifier too.
-                #[cfg(target_os = "linux")]
-                app_id: Some("com.basaltllm.desktop".into()),
-                ..Default::default()
-            },
-            |window, cx| {
-                let desktop = cx.new(|cx| build(window, cx));
-                cx.new(|cx| buddy::Root::new(desktop, window, cx))
-            },
-        );
-        cx.spawn(async move |cx| {
-            if let Err(e) = window.await {
-                eprintln!("{}", no_window(&e.to_string()));
-                std::process::exit(1);
-            }
-            if activate {
-                cx.update(|cx| cx.activate(true));
-            }
-        })
-        .detach();
-    });
-}
-/// What the person reads when Basalt cannot open its window, which is nearly always a session without a screen
-/// (SSH without a display, a service, a container). The cause follows in brackets.
-fn no_window(cause: &str) -> String {
-    format!(
-        "Basalt needs a graphical desktop to open its window, and this session has none. Start it from the \
-         desktop of the computer, not from a remote shell or a service. ({cause})"
-    )
-}
-struct Icons;
-impl AssetSource for Icons {
-    fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(vec![])
-    }
-    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        let data: Option<&'static str> = include!(concat!(env!("OUT_DIR"), "/icons.rs"));
-        Ok(data.map(|s| Cow::Borrowed(s.as_bytes())))
-    }
-}
 #[cfg(test)]
-mod no_window_tests {
-    #[test]
-    fn a_missing_screen_is_explained_and_keeps_the_cause() {
-        let text = super::no_window("cannot open windows while headless");
-        assert!(text.starts_with("Basalt needs a graphical desktop"), "{text}");
-        assert!(text.ends_with("(cannot open windows while headless)"), "{text}");
-    }
+mod quit_tests {
     #[test]
     fn ctrl_q_quits_on_linux_and_cmd_q_on_a_mac() {
         use gpui::Modifiers;
@@ -1002,4 +898,8 @@ mod stream_tests;
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]
+mod work_tests;
+#[cfg(test)]
 mod writing_tests;
+#[cfg(test)]
+mod zoom_tests;

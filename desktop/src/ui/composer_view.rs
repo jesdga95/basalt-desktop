@@ -116,6 +116,7 @@ impl Desktop {
             .flex_none()
             .w_full()
             .max_w(px(760.))
+            .when(!salty, |d| d.min_w(px(composer_min_width(s, cx))))
             .px(px(if salty { 12. } else { 28. }))
             .pb(px(if salty { 12. } else { 22. }))
             .gap(px(8.))
@@ -143,7 +144,7 @@ impl Desktop {
                                         .min_w_0()
                                         .flex_1()
                                         .py(px(4.))
-                                        .child(self.inputs["salty"].clone()),
+                                        .map(|d| Input::message_box(d, &self.inputs["salty"])),
                                 )
                                 .child(composer_submit(cx, true, ready, c.streaming)),
                         ),
@@ -164,8 +165,8 @@ impl Desktop {
                     Thinking::Efforts { selected, .. } => Some(effort_copy(selected).0),
                 };
                 let project = (empty && !c.streaming && !c.folder.is_null()).then(|| text(&c.folder["name"]));
-                // The model stands beside the send button, where there is one to choose. When the row is too short for
-                // every word, it keeps its name and the buttons at the left their icons.
+                // At the right stand the model, where there is one to choose, how full its context is, and send. When the
+                // row is too short for every word, the model keeps its name and the buttons at the left their icons.
                 let models = self.menu_models();
                 let model = (models.len() > 1).then(|| {
                     models.iter().find(|m| m.id == s.chat_model()).map_or("Pick a model", |m| m.name.as_str())
@@ -201,11 +202,11 @@ impl Desktop {
                 let right = row()
                     .gap(px(8.))
                     .when(model.is_some(), |d| d.flex_1().min_w_0().justify_end())
-                    .when_some(usage, |d, usage| d.child(context_ring(usage, false)))
                     .when_some(model, |d, model| {
                         let cut = (brief || name > MODEL_NAME).then(|| model.to_owned());
                         d.child(self.composer_menu("model", composer_trigger("", model), cut, cx).min_w_0())
                     })
+                    .when_some(usage, |d, usage| d.child(context_ring(usage, false)))
                     .child(composer_submit(cx, false, ready, c.streaming));
                 d.when(c.folder.is_null() && !empty, |d| d.child(self.recent_folders(cx))).child(
                     col()
@@ -233,6 +234,7 @@ impl Desktop {
                             col()
                                 .px(px(2.))
                                 .py(px(2.))
+                                .min_w_0()
                                 .min_h(px(46.))
                                 .max_h(px(206.5))
                                 .measure("chat-input", cx)
@@ -243,7 +245,7 @@ impl Desktop {
                                         0x84878e,
                                     ))
                                 })
-                                .when(!blocked, |d| d.child(self.inputs[key].clone())),
+                                .when(!blocked, |d| Input::message_box(d, &self.inputs[key])),
                         )
                         .child(row().mt(px(4.)).gap(px(8.)).child(controls).child(right)),
                 )
@@ -411,10 +413,41 @@ fn plus_row(cx: &Cx, key: &str, mark: Svg, name: impl IntoElement) -> Div {
 const MODEL_MENU: (f32, f32) = (270., 340.);
 /// Everything in the model menu's width but a name: popover and row insets, icon, gaps, the state's column.
 const MODEL_ROW_CHROME: f32 = 6. * 2. + 9. * 2. + 17. + 9. + 9. + 17.;
-fn text_width(cx: &Cx, value: &str, size: f32) -> f32 {
+pub(super) fn text_width(cx: &Cx, value: &str, size: f32) -> f32 {
     let system = cx.text_system();
     let id = system.resolve_font(&font("Geist"));
-    value.chars().filter_map(|c| system.advance(id, px(size), c).ok()).map(|a| f32::from(a.width)).sum()
+    value.chars().filter_map(|c| system.advance(id, px(size), c).ok()).map(|a| length(a.width)).sum()
+}
+/// A composer trigger as drawn by `composer_trigger`: icon-only triggers pad
+/// 8 on each side, labelled ones pad 10, then icon, gap, label, and any
+/// trailing control such as the thinking toggle.
+fn trigger_width(cx: &Cx, label: Option<&str>, extra: f32) -> f32 {
+    let width = match label {
+        None => 2. * 8. + 16.,
+        Some(label) => 2. * 10. + 16. + 6. + text_width(cx, label, 13.).min(WORD),
+    };
+    (width + extra).max(32.)
+}
+/// The smallest outer width at which the chat composer's bottom row — plus,
+/// mode, thinking, context ring, send — still fits inside the box. Derived
+/// from the live labels, so it grows when a model names a longer effort.
+/// The sidebars reserve this before they are allowed to grow.
+pub(super) fn composer_min_width(s: &State, cx: &Cx) -> f32 {
+    let mut controls = trigger_width(cx, None, 0.);
+    let (_, mode, _) = mode_copy(s.chat.mode);
+    controls += 2. + trigger_width(cx, Some(mode), 0.);
+    match s.thinking() {
+        basalt_desktop::composer::Thinking::Hidden => {}
+        basalt_desktop::composer::Thinking::Switch { .. } => {
+            controls += 2. + trigger_width(cx, Some("Thinking"), 6. + 34.);
+        }
+        basalt_desktop::composer::Thinking::Efforts { selected, .. } => {
+            controls += 2. + trigger_width(cx, Some(&effort_copy(selected).0), 0.);
+        }
+    }
+    let context = 8. + 16. + 4. + text_width(cx, "100%", 12.);
+    // Outer row gaps (controls/context/send), box padding, outer inset.
+    2. * 28. + 16. + 10. + controls + 2. * 8. + context + 36.
 }
 pub(super) struct MenuModel {
     pub(super) id: String,
@@ -488,8 +521,11 @@ fn context_ring(usage: Usage, salty: bool) -> impl IntoElement {
     )
     .size(px(16.))
     .flex_none();
+    let id = if salty { "salty-context" } else { "chat-context" };
     row()
-        .id(if salty { "salty-context" } else { "chat-context" })
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_none()
         .gap(px(4.))
         .mr(px(8.))
         .child(ring)

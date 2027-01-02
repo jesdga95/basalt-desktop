@@ -26,9 +26,8 @@ pub(super) struct SvgTarget {
     pub room: Option<Size<f32>>,
 }
 impl SvgTarget {
-    fn panel(density: f32, zoom: bool) -> Self {
-        // The panel can grow from compact to regular without reopening the file.
-        Self { density, room: (!zoom).then(|| size(panels::preview_width(false), f32::INFINITY)) }
+    fn panel(density: f32, zoom: bool, width: f32) -> Self {
+        Self { density, room: (!zoom).then(|| size(panels::preview_width(width), f32::INFINITY)) }
     }
     fn scale(self, width: f32, height: f32) -> f32 {
         let fit = self.room.map_or(1., |room| (room.width / width).min(room.height / height).min(2.));
@@ -160,6 +159,8 @@ pub struct Slot {
     /// The answer an open output was drawn from.
     answer: u64,
     zoomed: bool,
+    /// The density the shown image was asked for.
+    density: f32,
     loading: Option<Task<()>>,
     pub result: Option<Result<Picture, String>>,
 }
@@ -186,7 +187,7 @@ impl Desktop {
         cx.notify();
     }
 
-    pub fn sync_file(&mut self, density: f32, cx: &mut Cx) {
+    pub fn sync_file(&mut self, density: f32, window: &Window, cx: &mut Cx) {
         let v = self.s.data("viewer");
         let generation = self.s.project.viewer_generation;
         if v.is_null() {
@@ -209,7 +210,8 @@ impl Desktop {
             return;
         }
         let zoom = self.s.modal.as_deref() == Some("file-zoom");
-        let svg = panels::svg_file(&self.s).then(|| SvgTarget::panel(density, zoom));
+        let panel_width = panels::panel_width(&self.s, window, cx);
+        let svg = panels::svg_file(&self.s).then(|| SvgTarget::panel(density, zoom, panel_width));
         if self.file_image.generation != Some(generation) {
             // a file that is read again stays in view until the new one is ready
             let again = self.file_image.generation.is_some();
@@ -231,17 +233,18 @@ impl Desktop {
                     input.jump_to_line(line, cx);
                 }
             });
-        } else {
+        } else if svg.is_none() || density <= self.file_image.density {
             // Keep the panel image on screen while rendering the larger zoom texture.
             if !zoom || self.file_image.zoomed || svg.is_none() {
                 return;
             }
             let Some(Ok(preview)) = &self.file_image.result else { return };
-            if preview.width as f32 <= panels::preview_width(false) {
+            if preview.width as f32 <= panels::preview_width(panel_width) {
                 return;
             }
         }
         self.file_image.zoomed = zoom;
+        self.file_image.density = density;
         let Some(encoded) = v["base64"].as_str() else { return };
         // Retain one panel texture in memory. A path alone cannot identify an edited file.
         let key = svg
@@ -293,8 +296,8 @@ pub fn checks() -> impl IntoElement {
         |_, _, _| (),
         |bounds, _, w, _| {
             w.paint_quad(fill(bounds, rgb(0x151618)));
-            for i in 0..(f32::from(bounds.size.height) / 8.).ceil() as i32 {
-                for j in (1 - i % 2..(f32::from(bounds.size.width) / 8.).ceil() as i32).step_by(2) {
+            for i in 0..(length(bounds.size.height) / 8.).ceil() as i32 {
+                for j in (1 - i % 2..(length(bounds.size.width) / 8.).ceil() as i32).step_by(2) {
                     let origin = bounds.origin + point(px(8. * j as f32), px(8. * i as f32));
                     w.paint_quad(fill(Bounds::new(origin, size(px(8.), px(8.))), rgb(0x1b1c1f)));
                 }
@@ -322,7 +325,7 @@ mod tests {
             <rect x="16" y="16" width="20" height="20" filter="url(#shift)"/>
         </svg>"##;
         for density in [1, 2] {
-            let target = SvgTarget::panel(density as f32, true);
+            let target = SvgTarget::panel(density as f32, true, 400.);
             let (image, _, _) = vector(svg, target).unwrap();
             let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
             let first = pixels.iter().position(|pixel| pixel[3] > 128).unwrap();
@@ -337,17 +340,17 @@ mod tests {
         let svg =
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"><rect width="800" height="600"/></svg>"#;
         for (target, expected) in [
-            (SvgTarget::panel(2., false), (712, 534)),
-            (SvgTarget::panel(2., true), (1600, 1200)),
-            (SvgTarget::panel(1., false), (356, 267)),
+            (SvgTarget::panel(2., false, 400.), (712, 534)),
+            (SvgTarget::panel(2., true, 400.), (1600, 1200)),
+            (SvgTarget::panel(1., false, 400.), (356, 267)),
             (SvgTarget { density: 1., room: Some(size(600., 300.)) }, (400, 300)),
         ] {
             let (image, w, h) = vector(svg, target).unwrap();
             assert_eq!((w, h), (800, 600));
             assert_eq!(image.as_bytes(0).unwrap().len(), expected.0 * expected.1 * 4);
         }
-        assert_eq!(SvgTarget::panel(2., false).scale(32., 32.), 4.);
-        assert_eq!(SvgTarget::panel(2., false).scale(1., 8192.), 0.5);
+        assert_eq!(SvgTarget::panel(2., false, 400.).scale(32., 32.), 4.);
+        assert_eq!(SvgTarget::panel(2., false, 400.).scale(1., 8192.), 0.5);
     }
     #[gpui::test]
     fn reopen_reuses_only_matching_panel_pixels_and_zoom_keeps_them_visible(cx: &mut gpui::TestAppContext) {
@@ -388,6 +391,26 @@ mod tests {
             assert!(zoom.image.as_bytes(0).unwrap().len() > first.as_bytes(0).unwrap().len());
         });
         assert!(Arc::ptr_eq(&first, &open(win, "red")));
+        // an open drawing stays on screen and is drawn again when the app is zoomed in
+        let shown = |win: &mut gpui::VisualTestContext| {
+            win.update(|_, app| view.read(app).file_image.result.as_ref().unwrap().as_ref().unwrap().image.clone())
+        };
+        win.simulate_resize(size(gpui::px(2560.), gpui::px(1600.)));
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.zoom = basalt_desktop::zoom::Zoom(150);
+                ui.sync(w, cx);
+            })
+        });
+        assert!(Arc::ptr_eq(&first, &shown(win)));
+        win.run_until_parked();
+        assert!(shown(win).as_bytes(0).unwrap().len() > first.as_bytes(0).unwrap().len());
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.zoom = Default::default();
+                ui.sync(w, cx);
+            })
+        });
         assert!(!Arc::ptr_eq(&first, &open(win, "blue")));
     }
 
@@ -409,7 +432,7 @@ mod tests {
             let text = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="data:{data}"/></svg>"#
             );
-            vector(&text, SvgTarget::panel(1., true)).unwrap().0.as_bytes(0).unwrap()[4 * 36 + 3]
+            vector(&text, SvgTarget::panel(1., true, 400.)).unwrap().0.as_bytes(0).unwrap()[4 * 36 + 3]
         };
         assert_eq!(red(format!("image/png;base64,{}", png(4))), 255);
         assert_eq!(red(format!("image/svg+xml;base64,{inner}")), 255);
@@ -422,7 +445,7 @@ mod tests {
         let caption = r##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="60">
             <text x="300" y="42" text-anchor="middle" font-family="Georgia, serif" font-size="22" fill="#4a6b3f">A pelican riding a bicycle 🚲</text>
             </svg>"##;
-        let (image, _, _) = vector(caption, SvgTarget::panel(4., true)).unwrap();
+        let (image, _, _) = vector(caption, SvgTarget::panel(4., true, 400.)).unwrap();
         let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
         let mut ink = [false; 600];
         let mut color = false;
@@ -437,7 +460,7 @@ mod tests {
     }
     #[test]
     fn svg_preserves_color_alpha_text_and_dimensions() {
-        let (image,width,height)=vector(r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="32"><rect width="8" height="8" fill="#ff3300" fill-opacity=".5"/><text x="12" y="21" font-family="sans-serif" font-size="14">Text</text></svg>"##, SvgTarget::panel(2., false)).unwrap();
+        let (image,width,height)=vector(r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="32"><rect width="8" height="8" fill="#ff3300" fill-opacity=".5"/><text x="12" y="21" font-family="sans-serif" font-size="14">Text</text></svg>"##, SvgTarget::panel(2., false, 400.)).unwrap();
         assert_eq!((width, height), (80, 32));
         let bytes = image.as_bytes(0).unwrap();
         assert_eq!(bytes[0], 0);

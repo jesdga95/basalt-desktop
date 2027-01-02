@@ -432,3 +432,22 @@ fn the_name_of_a_file_the_project_has_opens_it_at_its_line(cx: &mut TestAppConte
     assert!(scrolled > px(280. * 21.25) && scrolled < px(299. * 21.25), "{scrolled}");
     assert_eq!(win.opened_url(), None);
 }
+
+#[gpui::test]
+fn a_drag_selects_the_same_text_at_every_zoom(cx: &mut TestAppContext) {
+    let (view, win) = chat(cx, asked(REPLY));
+    win.simulate_resize(size(px(2560.), px(1600.)));
+    for percent in [80, 125, 200, 100] {
+        win.update(|w, app| {
+            view.update(app, |ui, cx| {
+                ui.s.zoom = basalt_desktop::zoom::Zoom(percent);
+                ui.sync(w, cx);
+            })
+        });
+        win.run_until_parked();
+        let (from, to) = (place(&view, win, "bold").0, place(&view, win, "run();").1);
+        drag(win, from, to);
+        let text = selected(&view, win, false);
+        assert!(text.starts_with("bold words and a link here.") && text.ends_with("run();"), "{percent}: {text}");
+    }
+}

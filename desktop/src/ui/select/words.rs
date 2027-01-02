@@ -73,7 +73,7 @@ pub(super) fn index_at(layout: &TextLayout, at: Point<Pixels>) -> usize {
 }
 
 /// A line break in a selection shows as a little more of its row.
-const BREAK: Pixels = px(5.);
+const BREAK: f32 = 5.;
 
 fn boxes(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixels>> {
     let (bounds, height) = (layout.bounds(), layout.line_height());
@@ -88,7 +88,7 @@ fn boxes(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixels>> {
             let (from, to) = (range.start.max(row.start), range.end.min(row.end));
             if from < to || broken && from <= to {
                 let at = |index: usize| line.unwrapped_layout.x_for_index(index - start) - x;
-                let wide = at(to) - at(from) + if broken { BREAK } else { px(0.) };
+                let wide = at(to) - at(from) + if broken { px(BREAK) } else { px(0.) };
                 out.push(Bounds::new(point(bounds.left() + at(from), top), size(wide, height)));
             }
             top += height;

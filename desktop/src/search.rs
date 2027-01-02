@@ -6,6 +6,7 @@ pub struct Search {
     pub hits: Vec<Value>,
     pub selected: usize,
     generation: u64,
+    pending: bool,
 }
 impl Search {
     pub fn step(&mut self, down: bool) {
@@ -21,6 +22,9 @@ impl State {
         self.find_chats()
     }
     pub fn find_chats(&mut self) {
+        self.search.pending = true;
+        self.search.hits.clear();
+        self.search.selected = 0;
         self.search.generation += 1;
         let generation = self.search.generation;
         let q = self.field("query");
@@ -29,6 +33,7 @@ impl State {
             if s.search.generation != generation || s.modal.as_deref() != Some("switcher") {
                 return;
             }
+            s.search.pending = false;
             match result {
                 Ok(v) => {
                     s.search.hits = list(&v["chats"]).to_vec();
@@ -44,6 +49,9 @@ impl State {
         });
     }
     pub fn open_result(&mut self, index: usize) {
+        if self.search.pending && (index != 0 || !self.field("query").trim().is_empty()) {
+            return;
+        }
         let id = if index == 0 {
             String::new()
         } else if let Some(hit) = self.search.hits.get(index - 1) {
@@ -57,6 +65,19 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enter_during_a_new_query_never_opens_an_old_result_or_a_blank_chat() {
+        let mut s = State::default();
+        s.switcher();
+        s.receive(json!({"id":1,"reply":{"ok":true,"value":{"chats":[{"id":"a"}]}}}));
+        s.fields.insert("query", "other".into());
+        s.find_chats();
+        assert!(s.search.hits.is_empty());
+        s.open_result(1);
+        s.open_result(s.search.selected);
+        assert_eq!(s.modal.as_deref(), Some("switcher"));
+        assert_eq!(s.outbox.len(), 2);
+    }
     #[test]
     fn latest_query_wins_and_selection_wraps() {
         let mut s = State::default();

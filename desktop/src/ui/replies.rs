@@ -43,7 +43,8 @@ pub(super) fn groups(turns: &[V]) -> impl Iterator<Item = Range<usize>> + '_ {
 
 pub(super) enum Item<'a> {
     Thought(&'a str, usize, bool),
-    Note(&'a str),
+    /// What the model said on the way, and the turn it said it on.
+    Note(&'a str, usize),
     Step(&'a V, &'a V),
     /// A command in the background ended.
     Notice(&'a V),
@@ -54,11 +55,11 @@ impl Item<'_> {
     }
 }
 #[derive(Default)]
-struct Reply<'a> {
+pub(super) struct Reply<'a> {
     fold: Vec<Item<'a>>,
     waiting: Vec<Item<'a>>,
     answer: Option<usize>,
-    thinking: bool,
+    pub(super) thinking: bool,
     tools: usize,
 }
 fn plan(group: &[V], live: bool) -> Reply<'_> {
@@ -84,7 +85,7 @@ fn plan(group: &[V], live: bool) -> Reply<'_> {
         if i + 1 == group.len() && calls.is_empty() || asks || t["error"].is_string() || t["stopped"] == true {
             reply.answer = Some(i);
         } else if !body.trim().is_empty() {
-            reply.fold.push(Item::Note(body));
+            reply.fold.push(Item::Note(body, i));
         }
         for call in calls {
             reply.tools += 1;
@@ -100,8 +101,6 @@ fn plan(group: &[V], live: bool) -> Reply<'_> {
     reply
 }
 const ASKING: u32 = 0xd9a35a;
-/// Seconds after which a command the reply waits for shows its time and can be moved aside or stopped.
-const COMMAND_TOOLS: u64 = 3;
 /// The turn is held for the person's decision: it must not look idle, so it says who it waits for.
 fn waiting_label() -> Div {
     row()
@@ -121,7 +120,7 @@ fn retry_line(retry: &V) -> Option<Div> {
         .child(label(why.to_owned(), 13., SOFT).line_height(px(20.15)));
     (!why.is_empty()).then_some(line)
 }
-fn thought_text(at: &At, thought: &str, nested: bool, stream: &streaming::Stream) -> Stateful<Div> {
+pub(super) fn thought_text(at: &At, thought: &str, nested: bool, stream: &streaming::Stream) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("{}/thought", at.key)))
         .max_h(px(240.))
@@ -165,10 +164,10 @@ impl ThoughtClock {
     }
 }
 
-fn count(n: usize, word: &str) -> String {
+pub(super) fn count(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
-fn duration(t: f64) -> String {
+pub(super) fn duration(t: f64) -> String {
     if t > 0. { format!(" for {:.0} s", t.round().max(1.)) } else { String::new() }
 }
 impl Desktop {
@@ -178,7 +177,7 @@ impl Desktop {
         let first_kind = |test: fn(&Item) -> bool| !a.items[..i].iter().any(test);
         match &a.items[i] {
             Item::Step(call, r) => self.tool_row(call, r, at, a, first_kind(|x| matches!(x, Item::Step(..))), cx),
-            Item::Note(note) => markdown::message(note, &key, at.place, true, cx).pt(px(4.)).pb(px(6.)),
+            Item::Note(note, _) => markdown::message(note, &key, at.place, true, cx).pt(px(4.)).pb(px(6.)),
             Item::Notice(t) => self.notice(t, at, a.salty, cx),
             Item::Thought(thought, turn, thinking) => {
                 let open = self.s.data(&key) == true;
@@ -215,13 +214,13 @@ impl Desktop {
             let at = At { key: a.at.key.clone(), place: a.at.place.at(0) };
             return body.child(thought_text(&at, thought, false, &self.streams[usize::from(a.salty)]));
         }
-        let grouped = a.items.iter().any(|x| matches!(x, Item::Note(_)));
+        let grouped = a.items.iter().any(|x| matches!(x, Item::Note(..)));
         let mut i = 0;
         while i < a.items.len() {
             let start = i;
             i += 1;
-            if grouped && !matches!(a.items[start], Item::Note(_)) {
-                while i < a.items.len() && !matches!(a.items[i], Item::Note(_)) {
+            if grouped && !matches!(a.items[start], Item::Note(..)) {
+                while i < a.items.len() && !matches!(a.items[i], Item::Note(..)) {
                     i += 1
                 }
             }
@@ -314,30 +313,32 @@ impl Desktop {
         }
         let key = format!("work/{salty}/{}/{first}", c.id);
         let at = At { key: key.clone(), place: place.at(0) };
-        let activity = Activity { at, first, salty, live, items: &reply.fold };
-        let mut d = col().w_full().min_w_0().flex_none().gap(px(20.));
+        // words that lead up to a file stand above it, as they will once the call is there
+        if writes && let Some(i) = reply.answer.take() {
+            reply.fold.push(Item::Note(markdown::split(text(&group[i]["reasoning"]), text(&group[i]["content"])).1, i));
+        }
+        let activity = Activity { at, first, salty, live, items: &reply.fold, shows: !salty };
+        let mut d = col().w_full().min_w_0().flex_none().gap(px(if salty { 20. } else { 12. }));
         // the line above the steps says so already
         let mut told = false;
-        if !reply.fold.is_empty() {
+        let active = live
+            && !waits
+            && reply.waiting.is_empty()
+            && reply
+                .answer
+                .is_none_or(|i| markdown::split(text(&group[i]["reasoning"]), text(&group[i]["content"])).1.is_empty());
+        if !salty && (active || !reply.fold.is_empty()) {
+            // a reply that went on after an answer took both times
+            let took = group.iter().filter_map(|t| t["took"].as_f64()).sum();
+            let standing = work_view::Standing { active, writes: self.written().filter(|_| writes) };
+            told = active;
+            d = d.child(self.work_view(&activity, &reply, took, &standing, width, cx));
+        } else if !reply.fold.is_empty() {
             let open = self.s.data(&key) == true;
-            let steps = reply.fold.iter().filter(|x| !matches!(x, Item::Note(_) | Item::Notice(_))).count();
-            let active = live
-                && !waits
-                && reply.waiting.is_empty()
-                && reply.answer.is_none_or(|i| {
-                    markdown::split(text(&group[i]["reasoning"]), text(&group[i]["content"])).1.is_empty()
-                });
+            let steps = reply.fold.iter().filter(|x| !matches!(x, Item::Note(..) | Item::Notice(_))).count();
             let running = reply.fold.iter().rev().find_map(|x| match x {
                 Item::Step(call, r) if active && text(&r["content"]).is_empty() => {
                     Some(description(call, r, true, salty, text(&self.s.chat.folder["name"])))
-                }
-                _ => None,
-            });
-            // the command it waits for, once that takes a while: how long it has run, and what the user can do about it
-            let command = reply.fold.iter().rev().find_map(|x| match x {
-                Item::Step(call, r) if active && r["started"].is_u64() => {
-                    let ran = basalt_desktop::jobs::now().saturating_sub(r["started"].as_u64()?) / 1000;
-                    (ran >= COMMAND_TOOLS).then(|| (text(&call["id"]).to_owned(), basalt_desktop::jobs::clock(ran)))
                 }
                 _ => None,
             });
@@ -358,13 +359,10 @@ impl Desktop {
                     .child(if let Some(step) = running {
                         title_line(step.verb, step.target, 13.).flex_1()
                     } else {
-                        told = writes;
-                        let does = if writes { "Writing" } else { "Working" };
-                        label(if reply.thinking { "Thinking" } else { does }, 13., SOFT)
+                        label(if reply.thinking { "Thinking" } else { "Working" }, 13., SOFT)
                             .line_height(px(20.15))
                             .group_hover("activity", |d| d.text_color(rgb(0xe9eaec)))
                     })
-                    .when_some(command.as_ref(), |d, (_, ran)| d.child(label(ran.clone(), 13., 0x84878e).flex_none()))
                     .when(!only, |d| d.child(label(count(steps, "step"), 13., 0x84878e).flex_none()))
                     .child(arrow(open));
             } else {
@@ -392,32 +390,16 @@ impl Desktop {
                         .group_hover("activity", |d| d.text_color(rgb(0xe9eaec))),
                 );
             }
-            let header = row()
-                .gap(px(16.))
-                .child(toggle(cx, key.clone(), line, open).when(command.is_some(), |d| d.flex_1().min_w_0()))
-                .when_some(command, |d, (call, _)| d.child(self.command_tools(&call, cx)))
-                .when(reply.thinking && !salty, |d| {
-                    let link = div().py(px(2.)).flex_none().measure("answer-now", cx).child(underlined_label(
-                        "Answer now",
-                        13.,
-                        SOFT,
-                    ));
-                    if c.answering {
-                        d.child(link.opacity(0.5))
-                    } else {
-                        d.child(action(cx, "answer-now", link, State::answer_now))
-                    }
-                });
             d = d.child(
                 col()
                     .w_full()
                     .flex_none()
                     .min_w_0()
-                    .child(header)
+                    .child(row().child(toggle(cx, key.clone(), line, open)))
                     .when(open, |d| d.child(self.activity_list(&activity, cx))),
             );
         }
-        if live && !reply.waiting.is_empty() && reply.fold.is_empty() {
+        if live && !reply.waiting.is_empty() && (!salty || reply.fold.is_empty()) {
             d = d.child(waiting_label());
         }
         for (i, item) in reply.waiting.iter().enumerate() {
@@ -468,13 +450,33 @@ impl Desktop {
                 })
                 .when(salty && first == 1, |d| d.measure("salty-answer", cx));
             d = d.child(answer);
-        } else if live && !waits && reply.fold.is_empty() && reply.waiting.is_empty() && !writes {
+        } else if salty && live && !waits && reply.fold.is_empty() && reply.waiting.is_empty() && !writes {
             d = d.child(label("Working", 13., SOFT));
         }
-        if writes {
+        // a small change is told in the line above; a new file is worth watching
+        if writes && (self.s.data(&key) == true || !self.writes_change()) {
             d = d.child(self.writing_view(width, told || waits, cx));
         }
         d.children(under)
+    }
+    /// Ends the thinking of the reply that runs.
+    pub(super) fn answer_now(&self, cx: &Cx) -> Div {
+        let link =
+            div().py(px(2.)).flex_none().measure("answer-now", cx).child(underlined_label("Answer now", 13., SOFT));
+        if self.s.chat.answering {
+            div().child(link.opacity(0.5))
+        } else {
+            div().child(action(cx, "answer-now", link, State::answer_now))
+        }
+    }
+    /// The reply that starts shows as much of its work as the last choice was.
+    pub(super) fn begin_work(&mut self) {
+        let c = &self.s.chat;
+        let Some(reply) = groups(&c.turns).last().filter(|_| c.streaming) else { return };
+        if c.turns[reply.start]["role"] == "assistant" {
+            let key = format!("work/false/{}/{}", c.id, reply.start);
+            self.s.begin_work(&key);
+        }
     }
     /// A question is sent and nothing of its reply is here yet.
     pub(super) fn working_row(&self) -> Div {

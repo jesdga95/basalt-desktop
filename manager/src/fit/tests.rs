@@ -25,18 +25,13 @@ fn requested_pack_must_match_inventory_and_catalog_id() {
 #[cfg(windows)]
 #[test]
 fn windows_fit_stubs_are_sparse_before_writing_distant_sections() {
-    use super::stub::reusable_stub;
     use std::io::{Read, Seek, SeekFrom};
     use std::os::windows::fs::MetadataExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.basalt");
-    std::fs::write(&path, [1, 2]).unwrap();
-    assert!(!reusable_stub(&path, 2));
     let size = 64 * 1024 * 1024;
     write_sparse(&path, size, &[(0, &[1]), (size - 1, &[2])]).unwrap();
     let mut file = std::fs::File::open(&path).unwrap();
-    assert!(reusable_stub(&path, size));
-    assert!(!reusable_stub(&path, size - 1));
     let meta = file.metadata().unwrap();
     assert_eq!(meta.len(), size);
     const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
@@ -139,8 +134,10 @@ async fn a_stub_holds_the_planned_sections_and_holes_for_the_weights_and_is_made
     let cache = tempfile::tempdir().unwrap();
     let path = stub(&fetch::client(), &url, &remote(&body), cache.path(), Urgency::Now).await.unwrap();
     assert!(path.starts_with(cache.path()));
-    let got = std::fs::read(&path).unwrap();
-    assert_eq!(got.len() as u64, size, "the stub has the pack's size");
+    assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20, "no more than what is planned from");
+    let whole = Whole::of(&path).unwrap();
+    let got = std::fs::read(&whole.path).unwrap();
+    assert_eq!(got.len() as u64, size, "the engine sees the pack's size");
     let mut want = vec![(0u64, 65536u64)];
     for (name, off, n) in sections {
         let (a, b) = (off as usize, (off + n) as usize);
@@ -156,8 +153,11 @@ async fn a_stub_holds_the_planned_sections_and_holes_for_the_weights_and_is_made
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        assert!(std::fs::metadata(&path).unwrap().blocks() * 512 < size / 2, "the weights take no disk");
+        assert!(std::fs::metadata(&whole.path).unwrap().blocks() * 512 < size / 2, "the weights take no disk");
     }
+    let full = whole.path.clone();
+    drop(whole);
+    assert!(!full.exists(), "gone with the plan");
     // asked again: the stub is there, nothing is fetched
     let again = stub(&fetch::client(), &url, &remote(&body), cache.path(), Urgency::Now).await.unwrap();
     assert_eq!(again, path);
@@ -171,14 +171,15 @@ async fn rebuilds_a_cached_stub_missing_the_mtp_index_without_fetching_draft_wei
     let body = pack(&parts, SIZE);
     let file = remote(&body);
     let cache = tempfile::tempdir().unwrap();
-    let path = cache.path().join(format!("{}.basalt", file.sha256));
-    write_sparse(&path, SIZE, &[(0, &body[..HEADER as usize])]).unwrap();
-    std::fs::write(cache.path().join(format!("{}.ready2", file.sha256)), b"").unwrap();
+    let path = cache.path().join(format!("{}.stub1", file.sha256));
+    let old = path.with_extension("basalt");
+    write_sparse(&old, SIZE, &[(0, &body[..HEADER as usize])]).unwrap();
+    std::fs::write(path.with_extension("ready3"), b"").unwrap();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let url = serve(body.clone(), asked.clone(), None).await;
     let http = fetch::client();
     assert_eq!(stub(&http, &url, &file, cache.path(), Urgency::Now).await.unwrap(), path);
-    let got = std::fs::read(&path).unwrap();
+    let got = std::fs::read(&Whole::of(&path).unwrap().path).unwrap();
     let (_, off, len) = parts[1];
     let index = off as usize..(off + len) as usize;
     assert_eq!(got[index.clone()], body[index]);
@@ -214,12 +215,79 @@ async fn versions_share_the_sections_they_have_in_common() {
     assert_eq!(asked[0].lock().unwrap().len() + asked[1].lock().unwrap().len(), 2 + 2 + 3, "headers, metas, the rest");
     assert_eq!(asked[2].lock().unwrap().len(), 2, "the header and its own metadata");
     for (path, (_, _, body)) in [(b.unwrap(), &stubs[1]), (c, &stubs[2])] {
-        let got = std::fs::read(path).unwrap();
+        let got = std::fs::read(&Whole::of(&path).unwrap().path).unwrap();
         for (name, off, n) in sections(body).unwrap().into_iter().filter(planned).map(|s| (s.name, s.offset, s.bytes)) {
             let at = off as usize..(off + n) as usize;
             assert_eq!(got[at.clone()], body[at], "{name}");
         }
     }
+}
+
+/// What an earlier Basalt kept at the pack's size becomes a stub without a request, and nothing of that size stays.
+#[tokio::test]
+async fn files_of_a_packs_size_from_before_are_made_small_and_deleted() {
+    let mut secs = secs();
+    secs.push(("dspark/gguf", 6 << 20, 1 << 20));
+    let mut body = pack(&secs, SIZE);
+    let g = gguf(3);
+    body[6 << 20..(6 << 20) + g.len()].copy_from_slice(&g);
+    let file = remote(&body);
+    let cache = tempfile::tempdir().unwrap();
+    let at = |name: &str| cache.path().join(name);
+    let parts = secs.iter().filter(|s| s.0 != "dense" && s.0 != "experts").map(|&(name, off, n)| {
+        let n = if name == "dspark/gguf" { g.len() as u64 } else { n };
+        (off, &body[off as usize..(off + n) as usize])
+    });
+    let parts = std::iter::once((0, &body[..HEADER as usize])).chain(parts).collect::<Vec<_>>();
+    write_sparse(&at(&format!("{}.basalt", file.sha256)), SIZE, &parts).unwrap();
+    std::fs::write(at(&format!("{}.ready3", file.sha256)), b"").unwrap();
+    // a plan that was killed, a download that was, and one of an older kind
+    for left in ["a.basalt", "b.basalt.tmp", "c.basalt"] {
+        write_sparse(&at(left), SIZE, &[]).unwrap();
+    }
+    std::fs::write(at("c.ready2"), b"").unwrap();
+    clean(cache.path()).await;
+    let names = || std::fs::read_dir(cache.path()).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+    let stubbed = format!("{}.stub1", file.sha256);
+    assert_eq!(names(), [stubbed.as_str()]);
+    let path = stub(&fetch::client(), "http://127.0.0.1:9/none", &file, cache.path(), Urgency::Now).await.unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20);
+    {
+        let whole = Whole::of(&path).unwrap();
+        let got = std::fs::read(&whole.path).unwrap();
+        assert_eq!(got.len(), body.len());
+        for (off, bytes) in &parts {
+            assert_eq!(got[*off as usize..][..bytes.len()], **bytes);
+        }
+        // the one a killed plan left makes room for the next
+        std::mem::forget(whole);
+    }
+    write_sparse(&at("left.basalt"), SIZE, &[]).unwrap();
+    drop(Whole::of(&path).unwrap());
+    assert_eq!(names(), [stubbed.as_str()]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_file_of_a_packs_size_is_there_only_while_the_engine_plans() {
+    use std::os::unix::fs::PermissionsExt;
+    let body = pack(&secs(), SIZE);
+    let url = serve(body.clone(), Arc::new(Mutex::new(Vec::new())), None).await;
+    let d = tempfile::tempdir().unwrap();
+    let (bin, cache, log) = (d.path().join("bin/basalt"), d.path().join("fit"), d.path().join("seen"));
+    let path = stub(&fetch::client(), &url, &remote(&body), &cache, Urgency::Now).await.unwrap();
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    let script = format!("#!/bin/sh\nwc -c < \"$2\" >> {}\necho '{{\"memory\": {{}}}}'\n", log.display());
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cards = Cards::default();
+    for kv in ["int8", "fp8"] {
+        let entry = json!({"kv": kv});
+        plan(&bin, None, &path, &entry, &cards, Urgency::Now, |_| async { Ok(Cards::default()) }).await.unwrap();
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1, "only the stub");
+    }
+    let seen = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(seen.split_whitespace().collect::<Vec<_>>(), [SIZE.to_string(), SIZE.to_string()]);
 }
 
 /// Only a pack's first range goes through the repository's redirect.
@@ -347,7 +415,7 @@ async fn a_stub_holds_a_drafters_gguf_head_and_not_its_weights() {
     let url = serve(body.clone(), Arc::new(Mutex::new(Vec::new())), None).await;
     let cache = tempfile::tempdir().unwrap();
     let path = stub(&fetch::client(), &url, &remote(&body), cache.path(), Urgency::Now).await.unwrap();
-    let got = std::fs::read(&path).unwrap();
+    let got = std::fs::read(&Whole::of(&path).unwrap().path).unwrap();
     let at = 6usize << 20;
     assert_eq!(got[at..at + g.len()], g[..], "the head is the pack's bytes");
     assert!(got[at + g.len()..at + (1 << 20)].iter().all(|&x| x == 0), "the weights are a hole");

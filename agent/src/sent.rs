@@ -18,6 +18,9 @@ pub fn user_content(t: &Value, reads: bool) -> Value {
     for f in files.iter().filter(|f| f["text"].is_string()) {
         text.push_str(&format!("\n\n{}", crate::attached::sent(f, reads)));
     }
+    for f in files.iter().filter(|f| f["image_file"].is_string()) {
+        text.push_str(&format!("\n\n[the image {} is missing]", s(f, "name")));
+    }
     let images: Vec<&Value> = files.iter().filter(|f| f["image"].as_str().is_some_and(|i| !i.is_empty())).collect();
     if images.is_empty() {
         return json!(text);
@@ -98,7 +101,9 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
                 let id = s(m, "tool_call_id");
                 if allowed.as_mut().is_some_and(|a| a.remove(id)) {
                     // a picture goes in the result itself: in a user message the model takes it for one the user sent
-                    let content = if s(m, "image").is_empty() || m["compacted"] == true {
+                    let content = if m["image_file"].is_string() && m["compacted"] != true {
+                        json!(format!("{}\n[the image is missing]", s(m, "content")))
+                    } else if s(m, "image").is_empty() || m["compacted"] == true {
                         json!(s(m, "content"))
                     } else {
                         json!([{"type": "text", "text": s(m, "content")},
@@ -113,9 +118,26 @@ pub fn messages(turns: &[Value], agent: Option<&Agent>) -> Vec<Value> {
     out
 }
 
-/// What the next request carries: the conversation, and for Salty the live state after his system prompt.
-pub fn outgoing(turns: &[Value], agent: Option<&Agent>, state: Option<&str>) -> Vec<Value> {
+/// What a model that reads no images gets in the place of one: the engine refuses a request with an image for it.
+const UNSEEN: &str = "[An image was here. You cannot see it: this model does not read images.]";
+
+/// Put words in the place of the images of `sent`. The chat keeps them for a model that reads them.
+fn without_images(sent: &mut [Value]) {
+    for content in sent.iter_mut().map(|m| &mut m["content"]) {
+        let Some(parts) = content.as_array() else { continue };
+        let words: Vec<&str> =
+            parts.iter().map(|p| if p["type"] == "image_url" { UNSEEN } else { s(p, "text") }).collect();
+        *content = json!(words.join("\n\n"));
+    }
+}
+
+/// What the next request carries: the conversation, and for Salty the live state after his system prompt. `images` when
+/// the model may be sent them.
+pub fn outgoing(turns: &[Value], agent: Option<&Agent>, state: Option<&str>, images: bool) -> Vec<Value> {
     let mut sent = messages(turns, agent);
+    if !images {
+        without_images(&mut sent);
+    }
     if let (Some(st), Some(sys)) = (state, sent.first_mut()) {
         sys["content"] = json!(format!("{}\n\n{st}", s(sys, "content")));
     }

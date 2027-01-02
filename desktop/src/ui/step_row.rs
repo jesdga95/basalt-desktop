@@ -97,6 +97,23 @@ fn in_background(result: &V) -> bool {
     result["job"].is_string() && result["note"] == "in the background"
 }
 
+/// Whether a step did not do what it was for.
+pub(super) fn went_wrong(result: &V) -> bool {
+    let note = text(&result["note"]);
+    text(&result["content"]).starts_with("Error")
+        || note.strip_prefix("exit ").is_some_and(|code| code != "0")
+        || note == "stopped at the time limit"
+}
+/// Among open steps, those show what they did that changed a little, ran, or went wrong. The others are a line.
+fn shows(call: &V, result: &V) -> bool {
+    const LINES: u64 = 40;
+    let edit = &result["edit"];
+    let changed = |key: &str| edit[key].as_u64().unwrap_or_default();
+    went_wrong(result)
+        || text(&call["function"]["name"]) == "run"
+        || edit.is_object() && changed("added") + changed("removed") <= LINES
+}
+
 pub(super) fn toggle(cx: &Cx, key: String, body: Div, open: bool) -> Stateful<Div> {
     action(cx, SharedString::from(key.clone()), body, move |s| {
         s.cache.insert(key.clone(), json!(!open));
@@ -178,6 +195,8 @@ pub(super) struct Activity<'a> {
     pub(super) salty: bool,
     pub(super) live: bool,
     pub(super) items: &'a [Item<'a>],
+    /// Open steps show what they did, without a click on each.
+    pub(super) shows: bool,
 }
 impl Desktop {
     /// The end of a command in the background, or what became of them all, as a line that opens.
@@ -228,12 +247,15 @@ impl Desktop {
         let running = step.running;
         let auto = running && (!nested.is_empty() || r["output"].is_string());
         let can = (!running || !nested.is_empty())
-            && (!result.is_empty()
+            // the line says already that nothing was found
+            && (!(result.is_empty() || result == "No matches.")
                 || r["edit"]["diff"].is_string()
                 || r["output"].is_string()
                 || r["image"].is_string()
+                || r["image_file"].is_string()
                 || !nested.is_empty());
-        let open = auto || can && self.s.data(&key) == true;
+        let shows = activity.shows && shows(call, r);
+        let open = auto || can && self.s.data(&key).as_bool().unwrap_or(shows);
         let line = row_label(step, salty, open, can).when(first, |d| d.measure("activity-step", cx));
         let d = col().min_w_0().flex_none();
         let d = if can { d.child(toggle(cx, key.clone(), line, open)) } else { d.child(line) };
@@ -244,12 +266,13 @@ impl Desktop {
         }
         let mut block = col().min_w_0();
         if !nested.is_empty() {
+            let inside = Activity { at: activity.at.clone(), shows: false, ..*activity };
             block = block.child(
                 col().pl(px(14.)).children(
                     nested
                         .iter()
                         .enumerate()
-                        .map(|(i, s)| self.tool_row(&s["call"], &s["res"], at.at(i), activity, false, cx)),
+                        .map(|(i, s)| self.tool_row(&s["call"], &s["res"], at.at(i), &inside, false, cx)),
                 ),
             );
         }
@@ -265,6 +288,10 @@ impl Desktop {
         let path = text(&args["path"]);
         if r["image"].is_string() {
             return Some(attachments::picture(format!("{key}-image"), r, cx).into_any_element());
+        }
+        if r["image_file"].is_string() {
+            let gone = label("The image of this step is missing.", 13., SOFT).debug_selector(|| "image-missing".into());
+            return Some(gone.into_any_element());
         }
         if let Some(diff) = r["edit"]["diff"].as_str() {
             let mark = kept::fingerprint(&r["edit"]["diff"]);

@@ -134,7 +134,7 @@ impl Paths {
     pub fn downloaded(&self) -> PathBuf {
         self.root.join("downloads.json")
     }
-    /// The packs' headers, metadata and small sections the fit preview plans from, one sparse file per pack hash.
+    /// The packs' headers, metadata and small sections the fit preview plans from, one file per pack hash.
     pub fn fit_cache(&self) -> PathBuf {
         self.root.join("cache").join("fit")
     }

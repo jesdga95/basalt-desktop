@@ -120,7 +120,7 @@ fn short_tool_preamble_never_appears_as_an_answer_and_final_status_flushes(cx: &
         let ui = view.read(app);
         assert_eq!(ui.s.chat.turns[3]["content"], "Done.");
         assert!(!ui.streams[0].waiting(3));
-        assert!(!ui.streams[0].replies.borrow().contains_key(&1));
+        assert!(ui.streams[0].replies.borrow().contains_key(&1), "what it said on the way stays");
     });
 }
 

@@ -635,10 +635,13 @@ fn spinner_is_centered_in_its_row(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
-    // Collapsed: only the header spinner is drawn, centered in its row.
-    let spinner = cx.debug_bounds("spinner").unwrap();
-    let header = cx.debug_bounds("activity-header").unwrap();
-    assert!((spinner.center().y - header.center().y).abs() < px(0.5), "{spinner:?} vs {header:?}");
+    // Only the line that tells what it does has a spinner, closed and open.
+    let centered = |cx: &mut gpui::VisualTestContext| {
+        let spinner = cx.debug_bounds("spinner").unwrap();
+        let line = cx.debug_bounds("work-status").unwrap();
+        assert!((spinner.center().y - line.center().y).abs() < px(0.5), "{spinner:?} vs {line:?}");
+    };
+    centered(cx);
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.cache.insert("work/false/c/1".into(), json!(true));
@@ -646,10 +649,7 @@ fn spinner_is_centered_in_its_row(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
-    // Open: the tool row's spinner is drawn last and must center in its row.
-    let spinner = cx.debug_bounds("spinner").unwrap();
-    let step = cx.debug_bounds("activity-step").unwrap();
-    assert!((spinner.center().y - step.center().y).abs() < px(0.5), "{spinner:?} vs {step:?}");
+    centered(cx);
 }
 
 #[gpui::test]
@@ -1174,12 +1174,14 @@ fn beside_the_model_the_row_never_wraps_or_overlaps(cx: &mut TestAppContext) {
             cx.run_until_parked();
             let at = format!("window {width}, {id}, empty {empty}");
             let field = cx.debug_bounds("chat-composer").unwrap();
-            let mut row = ["menu-plus", "menu-project-menu", "menu-mode", "menu-think", "menu-model", "send"]
-                .into_iter()
-                .filter_map(|name| cx.debug_bounds(name))
-                .collect::<Vec<_>>();
-            assert_eq!(row.len(), if empty { 6 } else { 5 }, "{at}");
-            assert!(row[row.len() - 2].size.width >= gpui::px(50.), "{at}: the model's name has no room: {row:?}");
+            let mut row =
+                ["menu-plus", "menu-project-menu", "menu-mode", "menu-think", "menu-model", "chat-context", "send"]
+                    .into_iter()
+                    .filter_map(|name| cx.debug_bounds(name))
+                    .collect::<Vec<_>>();
+            assert_eq!(row.len(), 6, "{at}: a new chat has its project, one with a reply how full its context is");
+            let model = cx.debug_bounds("menu-model").unwrap();
+            assert!(model.size.width >= gpui::px(50.), "{at}: the model's name has no room: {row:?}");
             row.windows(2).for_each(|pair| {
                 assert!(pair[0].right() <= pair[1].left(), "{at}: {row:?}");
                 assert_eq!(pair[0].center().y, pair[1].center().y, "{at}: {row:?}");
@@ -1558,9 +1560,7 @@ fn salty_reply_preserves_composer_and_reset(cx: &mut TestAppContext) {
     use super::Panel;
     use gpui::{px, size};
     let (view, cx) = window(cx, Page::Chat);
-    for (width, height, panel_width) in
-        [(1360., 860., 400.), (1280., 800., 400.), (1180., 740., 400.), (1000., 680., 360.), (960., 640., 360.)]
-    {
+    for (width, height) in [(1360., 860.), (1280., 800.), (1180., 740.), (1000., 680.), (960., 640.)] {
         cx.update(|w, app| {
             view.update(app, |ui, cx| {
                 ui.s.fields.remove("salty");
@@ -1573,7 +1573,7 @@ fn salty_reply_preserves_composer_and_reset(cx: &mut TestAppContext) {
         cx.simulate_click(toggle.center(), Default::default());
         cx.run_until_parked();
         let composer = cx.debug_bounds("salty-composer").unwrap();
-        assert_eq!(composer.size.width, px(panel_width - 24.));
+        assert_eq!(composer.size.width, cx.debug_bounds("panel").unwrap().size.width - px(24.));
         assert_eq!(composer.bottom(), px(height - 12.));
         cx.update(|_, app| assert!(view.read(app).s.salty.turns.is_empty()));
         cx.update(|w, app| {
@@ -1610,6 +1610,51 @@ fn salty_reply_preserves_composer_and_reset(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("escape");
         cx.update(|_, app| assert!(view.read(app).s.panel == Panel::Closed));
     }
+}
+
+#[gpui::test]
+fn dragging_the_sidebars_resizes_and_keeps_the_composer_inside_its_box(cx: &mut TestAppContext) {
+    use super::Panel;
+    use gpui::{Modifiers, MouseButton, point, px, size};
+    let (view, cx) = window(cx, Page::Chat);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    cx.run_until_parked();
+    let before = cx.debug_bounds("sidebar").unwrap().size.width;
+    let handle = cx.debug_bounds("sidebar-resize").unwrap();
+    cx.simulate_mouse_down(handle.center(), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(handle.center() + point(px(80.), px(0.)), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(handle.center() + point(px(80.), px(0.)), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!((cx.debug_bounds("sidebar").unwrap().size.width - before - px(80.)).abs() <= px(1.));
+    cx.update(|_, app| assert!(view.read(app).s.sidebar_width.is_some()));
+    // Widening the right panel must not push the composer controls outside
+    // the composer box, and the box must stay at least its minimum width.
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.panel = Panel::Salty;
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    let panel_before = cx.debug_bounds("panel").unwrap().size.width;
+    let handle = cx.debug_bounds("panel-resize").unwrap();
+    cx.simulate_mouse_down(handle.center(), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(handle.center() + point(px(-160.), px(0.)), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(handle.center() + point(px(-160.), px(0.)), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("panel").unwrap().size.width > panel_before);
+    cx.update(|_, app| assert!(view.read(app).s.panel_width.is_some()));
+    let composer = cx.debug_bounds("chat-composer").unwrap();
+    let send = cx.debug_bounds("send").unwrap();
+    assert!(send.left() >= composer.left() && send.right() <= composer.right(), "send {send:?} outside {composer:?}");
+    assert!(send.top() >= composer.top() && send.bottom() <= composer.bottom());
+    let minimum = cx.update(|_, app| view.update(app, |ui, cx| super::composer_view::composer_min_width(&ui.s, cx)));
+    // The measured box is the inner one, inside the composer's 28px insets.
+    assert!(
+        composer.size.width >= px(minimum - 2. * 28.),
+        "composer {} below its minimum {minimum}",
+        composer.size.width
+    );
 }
 
 #[gpui::test]

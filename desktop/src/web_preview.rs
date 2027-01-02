@@ -1,6 +1,6 @@
 // Only the outer document belongs to the view. Project scripts run in an opaque, script-only frame. A page without a
 // background is white, as in a browser, but only once it is there: before that, white would flash in a dark window.
-use wry::{NewWindowResponse, WebViewBuilder};
+use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder, raw_window_handle::HasWindowHandle};
 const POLICY: &str = "default-src 'none'; frame-src about:; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; media-src data: blob:";
 pub fn document(source: &str) -> String {
     let escaped = source.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
@@ -11,7 +11,51 @@ pub fn document(source: &str) -> String {
 fn allowed(url: String) -> bool {
     matches!(url.as_str(), "about:blank" | "about:srcdoc")
 }
-pub fn builder(source: &str) -> WebViewBuilder<'static> {
+/// The page on screen.
+#[derive(Default)]
+pub struct Preview {
+    pub view: Option<WebView>,
+    pub key: Option<u64>,
+    /// The zoom the page is shown at.
+    zoom: f32,
+}
+impl Preview {
+    /// Shows the page at `bounds`, which are the window's pixels. A `page` is one to load, with its key; an edited one
+    /// loads in the view that is there.
+    pub fn show(
+        &mut self,
+        window: &impl HasWindowHandle,
+        page: Option<(u64, &str)>,
+        bounds: Rect,
+        zoom: f32,
+    ) -> wry::Result<()> {
+        match (&self.view, page) {
+            (Some(view), page) => {
+                if let Some((_, body)) = page {
+                    // the page before it stays in view until the new one draws
+                    view.load_html(&document(body))?;
+                }
+                view.set_bounds(bounds)?;
+            }
+            (None, Some((_, body))) => {
+                self.view = Some(builder(body).with_bounds(bounds).build_as_child(window)?);
+            }
+            (None, None) => return Ok(()),
+        }
+        if let Some((key, _)) = page {
+            self.key = Some(key);
+        }
+        // the page is a system view and does not follow the app's own lengths
+        if let Some(view) = &self.view
+            && self.zoom != zoom
+        {
+            view.zoom(f64::from(zoom))?;
+            self.zoom = zoom;
+        }
+        Ok(())
+    }
+}
+fn builder(source: &str) -> WebViewBuilder<'static> {
     WebViewBuilder::new()
         .with_incognito(true)
         .with_devtools(false)

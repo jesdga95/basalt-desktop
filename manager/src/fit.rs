@@ -1,7 +1,8 @@
 //! What fits: the engine's own plan of a start (`basalt --gpu-plan`, its `memory` section) for a pack and a model entry.
 //! A pack that is not here is planned from a stub: its header, metadata and small sections fetched by HTTP Range into a
-//! sparse file of the pack's size in the Manager's cache folder, one per pack hash, each section checked against the
-//! hash the header gives it, and the head of each GGUF section the plan reads (its tensor list). A stub never lives in a models folder, so it is never taken for a model.
+//! small file in the Manager's cache folder, one per pack hash, each section checked against the hash the header gives
+//! it, and the head of each GGUF section the plan reads (its tensor list). The engine plans from a file of the pack's
+//! size with holes, which is there only while it plans (`stub::Whole`).
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -23,9 +24,10 @@ mod plans;
 mod stub;
 pub(crate) use plans::Urgency;
 use plans::{key, plans, Cards, GATE};
-use stub::alone;
 #[cfg(test)]
 pub(crate) use stub::write_sparse;
+pub(crate) use stub::Whole;
+use stub::{alone, bytes_of, sections_of};
 pub(crate) use stub::{sections, stub, HEADER};
 
 /// The entry keys that change a plan, as the engine's flags.
@@ -59,6 +61,13 @@ pub fn flags(entry: &Value) -> Vec<String> {
         out.push(v);
     }
     out
+}
+
+/// At the start: no file of a pack's size stays in the fit cache, whatever was left there.
+pub async fn clean(cache: &Path) {
+    stub::tidy(cache).await;
+    let _turn = GATE.turn(Urgency::Now).await;
+    stub::sweep(cache);
 }
 
 /// The answer the app reads from the engine's plan: the memory section and the cards it names, the engine's error for
@@ -141,8 +150,10 @@ where
         return Ok(v);
     }
     let reclaim = cards.reclaim_flag();
+    // before the command, so that it is also deleted after one that is given up
+    let whole = Whole::of(pack)?;
     let mut cmd = crate::engine::command(bin);
-    cmd.arg("--model").arg(pack).arg("--serve").args(&args);
+    cmd.arg("--model").arg(&whole.path).arg("--serve").args(&args);
     if let Some(r) = &reclaim {
         cmd.arg("--plan-reclaim-mib").arg(r);
     }
@@ -158,6 +169,7 @@ where
         .await
         .map_err(|_| "the engine's plan took longer than two minutes".to_string())?
         .map_err(|e| format!("{}: {e}", bin.display()))?;
+    drop(whole);
     cards.check_session(&sample(false).await?)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("");
@@ -305,17 +317,11 @@ pub fn experts_read(path: &Path) -> Experts {
     if let Some(v) = kept.lock().unwrap().get(&key) {
         return *v;
     }
-    use std::io::{Read, Seek, SeekFrom};
     let read = || -> Option<(Option<f64>, Option<u64>)> {
-        let mut f = std::fs::File::open(path).ok()?;
-        let mut head = Vec::new();
-        f.by_ref().take(HEADER).read_to_end(&mut head).ok()?;
-        let all = sections(&head).ok()?;
+        let all = sections_of(path)?;
         let experts = all.iter().find(|s| s.name == "experts").map(|s| s.bytes);
         let meta = all.into_iter().find(|s| s.name == "meta")?;
-        f.seek(SeekFrom::Start(meta.offset)).ok()?;
-        let mut bytes = Vec::new();
-        f.take(meta.bytes).read_to_end(&mut bytes).ok()?;
+        let bytes = bytes_of(path, meta.offset, meta.bytes)?;
         let number = |key: &[u8]| -> Option<f64> {
             let at = bytes.windows(key.len()).position(|w| w == key)? + key.len();
             let digits: String = bytes[at..].iter().take_while(|b| b.is_ascii_digit()).map(|&b| b as char).collect();

@@ -13,8 +13,12 @@ enum Mark {
 }
 
 pub(crate) fn stroke(window: &mut Window, points: &[Point<Pixels>], width: f32, color: Rgba, closed: bool) {
-    let style =
-        StrokeOptions { line_width: width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+    let style = StrokeOptions {
+        line_width: f32::from(px(width)),
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
     let mut path = PathBuilder::default().with_style(PathStyle::Stroke(style));
     path.move_to(points[0]);
     for &p in &points[1..] {

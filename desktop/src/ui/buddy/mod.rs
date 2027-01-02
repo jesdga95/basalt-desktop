@@ -3,7 +3,7 @@
 use super::*;
 use basalt_desktop::buddy::{
     Mind, Mood, Place,
-    trip::{Event, Phase, Site, Trip},
+    trip::{self, Event, Phase, Site, Trip},
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -75,6 +75,8 @@ pub(super) struct Buddy {
     /// A dialog lies over the window.
     covered: bool,
     active: bool,
+    /// The open chat has no messages, so none can take his room.
+    empty: bool,
     ledge: Option<Ledge>,
     at: At,
     /// Where he rests on the open chat's field and on the panel's, from its left end to its right.
@@ -126,6 +128,7 @@ impl Buddy {
             stays: false,
             covered: false,
             active: window.is_window_active(),
+            empty: true,
             ledge: None,
             at: At::Edge,
             rests: [0.86, 0.9],
@@ -179,6 +182,7 @@ impl Buddy {
     pub fn observe(&mut self, s: &State, cx: &mut Context<Self>) {
         self.mind.observe(s);
         self.stays = s.buddy.still;
+        self.empty = s.chat.turns.is_empty();
         self.covered = s.modal.as_deref().is_some_and(|m| !shell::is_menu(m));
         let shown_again = std::mem::replace(&mut self.hidden, s.buddy.hidden) && !self.hidden;
         let (there, new) = (self.there(), s.buddy_place());
@@ -189,7 +193,6 @@ impl Buddy {
         }
         if !self.moves() || self.press.held {
             if old != new {
-                self.press = Press::default();
                 self.stop();
                 self.live(cx);
             }
@@ -240,7 +243,7 @@ impl Buddy {
     /// Whatever moves ends here, and he is simply in his place.
     fn stop(&mut self) {
         (self.life, self.trip, self.shake, self.next, self.lounge) = (None, None, None, None, None);
-        (self.at, self.sink, self.landing) = (At::Edge, 0., false);
+        (self.at, self.sink, self.landing, self.press) = (At::Edge, 0., false, Press::default());
         self.lava.clear();
         self.hush();
     }
@@ -268,7 +271,7 @@ impl Buddy {
             return;
         }
         let now = cx.background_executor().now();
-        self.caret = x.map(|x| (f32::from(x) * scale, now));
+        self.caret = x.map(|x| (length(x) * scale, now));
         self.mind.typed(salty);
         self.mind.wake(now);
         self.feel(cx);
@@ -293,16 +296,16 @@ impl Buddy {
     /// How far the text has come down into his room, in picture pixels; more than 0 pushes him down.
     fn pushed(&self, scale: f32) -> f32 {
         let scroll = match self.place {
-            Some(Place::Main) => &self.scrolls[0],
+            Some(Place::Main) if !self.empty => &self.scrolls[0],
             Some(Place::Field) => &self.scrolls[1],
             _ => return -1.,
         };
-        let hidden = f32::from(scroll.max_offset().y + scroll.offset().y);
+        let hidden = length(scroll.max_offset().y + scroll.offset().y);
         hidden * scale / self.k as f32 - (ROOM - TALL) as f32
     }
     /// Puts him where he belongs in the window that was just laid out, and moves what moves by itself.
     fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (scale, now) = (window.scale_factor(), cx.background_executor().now());
+        let (scale, now) = (zoom::density(window), cx.background_executor().now());
         let dt = self.last.map_or(1. / 60., |last| (now - last).as_secs_f32().min(0.05));
         self.ledge = self.place.and_then(|place| self.stage.ledge(place, scale));
         if let Some(ledge) = self.ledge.filter(|_| self.trip.is_none()) {
@@ -317,6 +320,7 @@ impl Buddy {
                         (self.x, self.y) = (ledge.at(rest), ledge.top as f32);
                     }
                 },
+                At::Slip if ledge.beside.is_none() => (self.at, self.sink) = (At::Edge, trip::DEEP),
                 At::Slip | At::Air => {}
             }
         }
@@ -456,7 +460,9 @@ impl Buddy {
     /// only beside it. `height` is where his feet are, in picture pixels above the ground.
     fn stamp(&self, frame: usize, brush: &Brush, height: i32, hexagon: bool, window: &mut Window) {
         let from = match self.ledge {
-            Some(ledge) if self.at == At::Slip => (ledge.right - brush.at.0 + brush.k - 1).div_euclid(brush.k),
+            Some(ledge) if self.at == At::Slip && self.trip.is_none() => {
+                (ledge.right - brush.at.0 + brush.k - 1).div_euclid(brush.k)
+            }
             _ => -FEET.0,
         };
         for b in self.art.frame(frame) {
@@ -479,9 +485,9 @@ impl Buddy {
 
 impl Render for Buddy {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (scale, k) = (window.scale_factor(), self.k as f32);
+        let (scale, k) = (zoom::density(window), self.k as f32);
         let bubble = self.says.as_ref().filter(|_| self.there() && !self.covered && !self.big()).map(|(words, _)| {
-            let right = f32::from(window.viewport_size().width) - (self.x - 26. * k) / scale;
+            let right = length(window.viewport_size().width) - (self.x - 26. * k) / scale;
             label(*words, 13., FG)
                 .absolute()
                 .right(px(right))

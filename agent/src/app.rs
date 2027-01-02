@@ -203,6 +203,10 @@ impl App {
         if s.ephemeral {
             return Ok(());
         }
+        basalt_common::util::when_held(|| self.save_once(s))
+    }
+
+    fn save_once(&self, s: &Sess) -> Result<(), basalt_common::util::Unwritten> {
         let _guard = self.chat_io.lock().unwrap();
         let ((turns, queue), _) = s.turns.observe(|t| (t.to_vec(), s.turns.queued(Queue::saved)));
         let named = *s.named.lock().unwrap();
@@ -227,9 +231,9 @@ impl App {
         }
         // nothing was asked yet, or the only message was taken back before it was
         if rec.turns.is_empty() && rec.queue.is_empty() {
-            return self.chats.remove(&s.id);
+            return Ok(self.chats.remove(&s.id)?);
         }
-        s.saved.store(self.chats.put(rec)?.updated, Ordering::SeqCst);
+        s.saved.store(self.chats.put(rec)?, Ordering::SeqCst);
         Ok(())
     }
 }

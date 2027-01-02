@@ -13,9 +13,9 @@ use basalt_common::fetch;
 pub const HEADER: u64 = 65536;
 pub(super) const MAGIC: &[u8] = b"BASALTMF";
 pub(super) const ENTRY: usize = 128;
-/// The extension of the mark beside a finished stub. Another name once a stub has to hold more: this one is of the GGUF
-/// heads and the MTP dense index.
-const READY: &str = "ready3";
+/// The extension of a stub: the pack's size and the parts of it a plan reads, one after the other. The engine wants a
+/// file of the pack's size, so `Whole` writes one for the length of a plan. Another name once a stub has to hold more.
+const STUB: &str = "stub1";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
@@ -141,20 +141,56 @@ pub(super) async fn alone(key: String) -> tokio::sync::OwnedMutexGuard<()> {
     lock.lock_owned().await
 }
 
+/// What a stub holds, by offset in the pack: `(offset, bytes, where in the stub)`, and the pack's size.
+type Index = (u64, Vec<(u64, u64, u64)>);
+
+fn index(f: &mut std::fs::File) -> std::io::Result<Index> {
+    use std::io::Read;
+    let mut word = || -> std::io::Result<u64> {
+        let mut b = [0; 8];
+        f.read_exact(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    };
+    let (size, n) = (word()?, word()?);
+    let mut at = 16 + n * 16;
+    let mut parts = Vec::new();
+    for _ in 0..n {
+        let (offset, bytes) = (word()?, word()?);
+        parts.push((offset, bytes, at));
+        at += bytes;
+    }
+    Ok((size, parts))
+}
+
+/// Up to `n` bytes at `offset` of the pack at `path`, or of the pack a stub at `path` is of; None when the stub has no
+/// part from there.
+pub(super) fn bytes_of(path: &Path, offset: u64, n: u64) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let (mut at, mut n) = (offset, n);
+    if path.extension().is_some_and(|e| e == STUB) {
+        let (_, len, held) = index(&mut f).ok()?.1.into_iter().find(|p| p.0 == offset)?;
+        (at, n) = (held, n.min(len));
+    }
+    f.seek(SeekFrom::Start(at)).ok()?;
+    let mut bytes = Vec::new();
+    f.take(n).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// The sections of the pack at `path`, or of the pack a stub at `path` is of.
+pub(super) fn sections_of(path: &Path) -> Option<Vec<Section>> {
+    sections(&bytes_of(path, 0, HEADER)?).ok()
+}
+
 /// The bytes of section `s` in a stub already in `cache`: the versions of a model share their tokenizer.
 fn held(cache: &Path, s: &Section) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let read = |ready: PathBuf| -> Option<Vec<u8>> {
-        if ready.extension()? != READY {
+    let read = |stub: PathBuf| -> Option<Vec<u8>> {
+        if stub.extension()? != STUB {
             return None;
         }
-        let mut f = std::fs::File::open(ready.with_extension("basalt")).ok()?;
-        let mut head = Vec::new();
-        f.by_ref().take(HEADER).read_to_end(&mut head).ok()?;
-        let same = sections(&head).ok()?.into_iter().find(|x| x.sha256 == s.sha256 && x.bytes == s.bytes)?;
-        f.seek(SeekFrom::Start(same.offset)).ok()?;
-        let mut bytes = Vec::new();
-        f.take(same.bytes).read_to_end(&mut bytes).ok()?;
+        let same = sections_of(&stub)?.into_iter().find(|x| x.sha256 == s.sha256 && x.bytes == s.bytes)?;
+        let bytes = bytes_of(&stub, same.offset, same.bytes)?;
         (hex::encode(Sha256::digest(&bytes)) == s.sha256).then_some(bytes)
     };
     std::fs::read_dir(cache).ok()?.flatten().find_map(|e| read(e.path()))
@@ -214,9 +250,9 @@ pub async fn stub(
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("{}: no sha256 to name its stub by", remote.file));
     }
-    let path = cache.join(format!("{hash}.basalt"));
-    let done = cache.join(format!("{hash}.{READY}"));
-    let ready = || done.exists() && reusable_stub(&path, remote.size);
+    let path = cache.join(format!("{hash}.{STUB}"));
+    let ready = || path.is_file();
+    tidy(cache).await;
     if ready() {
         return Ok(path);
     }
@@ -246,25 +282,114 @@ pub async fn stub(
     let shared = stream::iter(ranges).buffered(RANGES).try_collect::<Vec<_>>().await?;
     let mut parts = vec![(0u64, head.as_slice())];
     parts.extend(shared.iter().filter_map(|(at, b)| Some((*at, b.get()?.as_slice()))));
-    let tmp = cache.join(format!("{hash}.basalt.tmp"));
-    write_sparse(&tmp, remote.size, &parts)?;
+    let tmp = cache.join(format!("{hash}.tmp"));
+    write_stub(&tmp, remote.size, &parts).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::write(&done, b"").map_err(|e| format!("{}: {e}", done.display()))?;
     Ok(path)
 }
 
-pub(super) fn reusable_stub(path: &Path, size: u64) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else { return false };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        // Rebuild older fully allocated stubs on use, preserving them until replacement succeeds.
-        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
-        if meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE == 0 {
-            return false;
+fn write_stub(path: &Path, size: u64, parts: &[(u64, &[u8])]) -> std::io::Result<()> {
+    use std::io::Write;
+    // an empty section can share its offset with the next one
+    let parts = parts.iter().filter(|(_, bytes)| !bytes.is_empty()).collect::<Vec<_>>();
+    let mut head = vec![size, parts.len() as u64];
+    head.extend(parts.iter().flat_map(|(offset, bytes)| [*offset, bytes.len() as u64]));
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(&head.into_iter().flat_map(u64::to_le_bytes).collect::<Vec<_>>())?;
+    for (_, bytes) in parts {
+        f.write_all(bytes)?;
+    }
+    f.sync_all()
+}
+
+/// The file a plan is made from: a pack as it is, or for a stub a file of the pack's size with holes for the weights. That
+/// one goes with this value: a virus scanner that copies it, into its quarantine say, writes out the whole size.
+pub(crate) struct Whole {
+    pub path: PathBuf,
+    ours: bool,
+}
+
+impl Whole {
+    /// For the one plan that runs (`GATE`): what a plan cut off before left in the cache is deleted first.
+    pub fn of(pack: &Path) -> Result<Whole, String> {
+        if pack.extension().is_none_or(|e| e != STUB) {
+            return Ok(Whole { path: pack.to_path_buf(), ours: false });
+        }
+        if let Some(cache) = pack.parent() {
+            sweep(cache);
+        }
+        let err = |e: std::io::Error| format!("{}: {e}", pack.display());
+        let (size, held) = index(&mut std::fs::File::open(pack).map_err(err)?).map_err(err)?;
+        let part = |(at, n, _): &(u64, u64, u64)| {
+            let bytes = bytes_of(pack, *at, *n).filter(|b| b.len() as u64 == *n);
+            bytes.map(|b| (*at, b)).ok_or(format!("{}: cut short", pack.display()))
+        };
+        let parts = held.iter().map(part).collect::<Result<Vec<_>, _>>()?;
+        let parts = parts.iter().map(|(at, b)| (*at, b.as_slice())).collect::<Vec<_>>();
+        // made first, so a file only half written is deleted too
+        let whole = Whole { path: pack.with_extension("basalt"), ours: true };
+        write_sparse(&whole.path, size, &parts)?;
+        Ok(whole)
+    }
+}
+
+impl Drop for Whole {
+    fn drop(&mut self) {
+        if self.ours {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
-    meta.is_file() && meta.len() == size
+}
+
+/// The mark an earlier Basalt left beside a stub that was a file of the pack's size with holes.
+const OLD: &str = "ready3";
+
+/// Makes stubs of the ones an earlier Basalt kept at their pack's size, so nothing is fetched again, and deletes those.
+pub(crate) async fn tidy(cache: &Path) {
+    let _alone = alone(format!("tidy {}", cache.display())).await;
+    let cache = cache.to_path_buf();
+    let work = move || {
+        for mark in std::fs::read_dir(&cache).into_iter().flatten().flatten().map(|e| e.path()) {
+            if mark.extension().is_some_and(|e| e == OLD) {
+                let old = mark.with_extension("basalt");
+                // one that cannot be read is fetched again when it is needed
+                let _ = keep_parts(&old);
+                let _ = std::fs::remove_file(&old);
+                let _ = std::fs::remove_file(&mark);
+            }
+        }
+    };
+    let _ = tokio::task::spawn_blocking(work).await;
+}
+
+/// Writes the stub of what the file `old`, of its pack's size, holds.
+fn keep_parts(old: &Path) -> Option<()> {
+    let size = std::fs::metadata(old).ok()?.len();
+    let mut parts = vec![(0, bytes_of(old, 0, HEADER)?)];
+    for s in sections(&parts[0].1).ok()? {
+        if planned(&s) {
+            let bytes = bytes_of(old, s.offset, s.bytes)?;
+            parts.push((s.offset, (hex::encode(Sha256::digest(&bytes)) == s.sha256).then_some(bytes)?));
+        } else if gguf_head(&s) {
+            let mut bytes = bytes_of(old, s.offset, s.bytes.min(fetch::RANGE_MAX))?;
+            bytes.truncate(gguf_head_len(&bytes)?);
+            parts.push((s.offset, bytes));
+        }
+    }
+    let parts = parts.iter().map(|(at, b)| (*at, b.as_slice())).collect::<Vec<_>>();
+    let tmp = old.with_extension("tmp");
+    write_stub(&tmp, size, &parts).ok()?;
+    std::fs::rename(&tmp, old.with_extension(STUB)).ok()
+}
+
+/// Deletes the files of a pack's size in the fit cache: a plan that was killed, or an earlier Basalt, left them.
+pub(super) fn sweep(cache: &Path) {
+    for path in std::fs::read_dir(cache).into_iter().flatten().flatten().map(|e| e.path()) {
+        let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        if ext == "basalt" || ext.starts_with("ready") || path.to_string_lossy().ends_with(".basalt.tmp") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// A file of `size` bytes that holds `parts` at their offsets and holes everywhere else.
@@ -301,5 +426,5 @@ pub(crate) fn write_sparse(path: &Path, size: u64, parts: &[(u64, &[u8])]) -> Re
         f.seek(SeekFrom::Start(*at)).map_err(err)?;
         f.write_all(bytes).map_err(err)?;
     }
-    f.sync_all().map_err(err)
+    Ok(())
 }

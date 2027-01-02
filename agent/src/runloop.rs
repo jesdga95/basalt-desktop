@@ -31,6 +31,8 @@ pub struct Model {
     /// template's default.
     pub think: Option<Think>,
     pub max_context: u64,
+    /// Images are sent to it. Not when it is known to read none.
+    pub images: bool,
     /// Minutes the user's clock is behind UTC, for the time Salty tells.
     pub tz_min: i32,
 }
@@ -229,7 +231,7 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
             let mut m = turns.push(json!({"role": "assistant", "content": "", "reasoning": ""}));
             turns.flush();
             let last = agent.is_some_and(|a| a.max_rounds > 0 && round >= a.max_rounds);
-            let mut sent = turns.read(|t| outgoing(&t[..m], head.agent, head.state));
+            let mut sent = turns.read(|t| outgoing(&t[..m], head.agent, head.state, ctx.model.images));
             if let (Some(a), true) = (agent, last) {
                 sent.push(json!({"role": "system", "content": a.last_round}));
             }
@@ -324,6 +326,16 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
 pub fn unsaved(turns: &Arc<Turns>, e: &str) -> Outcome {
     turns.push(json!({"role": "assistant", "content": "", "error": format!("Could not save this chat. {e}")}));
     Outcome::Stopped
+}
+
+/// The end of a reply could not be saved: its last line says why, unless it has an error already. The reply stays in the
+/// open chat, and the next save writes it.
+pub fn not_saved(turns: &Arc<Turns>, e: &str) {
+    let last = |t: &[Value]| t.last().filter(|t| t["role"] == "assistant" && t["error"].is_null()).map(|_| t.len() - 1);
+    if let Some(i) = turns.read(last) {
+        turns.edit(i, |t| t["error"] = json!(format!("Could not save this chat. {e}")));
+        turns.flush();
+    }
 }
 
 /// The prompt a reply came after, when the reply `t` filled the context to its end and the prompt had most of it: with a

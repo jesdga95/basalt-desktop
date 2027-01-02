@@ -178,9 +178,11 @@ fn header(s: &State, width: f32, cx: &Cx) -> Div {
             (
                 "Settings".into(),
                 meta,
-                row().when(s.tab() == ServerTab::Connections, |d| {
-                    d.child(action(cx, "settings-add", tool("Add server", Some("plus")), State::add_server))
-                }),
+                row()
+                    .when(s.tab() == ServerTab::Connections, |d| {
+                        d.child(action(cx, "settings-add", tool("Add server", Some("plus")), State::add_server))
+                    })
+                    .when(s.tab() == ServerTab::Diagnostics, |d| d.child(settings_view::copy_report(s, cx))),
             )
         }
     };
@@ -209,8 +211,8 @@ fn header(s: &State, width: f32, cx: &Cx) -> Div {
 impl Desktop {
     pub fn server_page(&self, window: &Window, cx: &Cx) -> Div {
         let s = &self.s;
-        let pad = if workspace_width(s, window) < 680. { 16. } else { 32. };
-        let width = (workspace_width(s, window) - 2. * pad).clamp(1., 936.);
+        let pad = if workspace_width(s, window, cx) < 680. { 16. } else { 32. };
+        let width = (workspace_width(s, window, cx) - 2. * pad).clamp(1., 936.);
         let body = match s.page {
             Page::Models => self.models(width, cx),
             Page::Engine => self.engine(width, window, cx),

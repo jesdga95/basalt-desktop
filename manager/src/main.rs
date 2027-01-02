@@ -225,6 +225,8 @@ async fn serve(paths: settings::Paths, port: Option<u16>) -> Result<(), String> 
         removal: remove::Removal::service(),
     });
     sample::spawn(app.clone());
+    let stubs = paths.fit_cache();
+    tokio::spawn(async move { fit::clean(&stubs).await });
     // the community speeds the welcome shows come from the network on a machine with no engine yet: fetch them now,
     // while the install and the pairing still run, so the first screen after them does not wait for GitHub
     tokio::spawn({

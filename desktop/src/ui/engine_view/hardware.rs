@@ -7,7 +7,7 @@ pub(super) fn column_width(width: f32) -> f32 {
 fn ratio(used: &V, total: &V) -> f64 {
     if number(total) > 0. { number(used) / number(total) } else { 0. }
 }
-fn memory(used: &V, total: &V) -> String {
+pub(in super::super) fn memory(used: &V, total: &V) -> String {
     match (used.as_f64(), total.as_f64()) {
         (Some(a), Some(b)) if b > 0. => format!("{:.1} / {:.0} GB", a / 1024., b / 1024.),
         _ => "—".into(),
@@ -19,14 +19,21 @@ fn reading(n: &V, unit: &str) -> String {
 fn small(value: impl Into<SharedString>) -> Div {
     label(value, 13., SOFT).truncate()
 }
+/// A card's name beside its memory, and the bar under them.
+pub(in super::super) fn vram(g: &V) -> (Div, Div) {
+    let used = &g["used_mib"];
+    let total = &g["vram_mib"];
+    let active = number(&g["engine_mib"]) > 0. || number(&g["util"]) > 0.;
+    let name = fact(card_name(g).to_owned(), INK).font_family("BasaltMedium").flex_1().min_w_0();
+    (
+        row().gap(px(10.)).child(name).child(small(memory(used, total))),
+        pages::meter(ratio(used, total), if active { ACCENT } else { 0x676970 }),
+    )
+}
 fn gpu(g: &V, i: usize, compact: bool, cx: &Cx) -> Div {
     let used = &g["used_mib"];
     let total = &g["vram_mib"];
     let active = number(&g["engine_mib"]) > 0.;
-    let name = fact(card_name(g).to_owned(), INK).font_family("BasaltMedium").flex_1().min_w_0();
-    let title = row().gap(px(10.)).child(name);
-    let amount = small(memory(used, total));
-    let meter = pages::meter(ratio(used, total), if active || number(&g["util"]) > 0. { ACCENT } else { 0x676970 });
     let body = col().gap(px(10.)).flex_none().measure(format!("engine-hardware-{i}"), cx);
     let id = format!("GPU {}", g["index"].as_u64().unwrap_or(i as u64));
     let util = reading(&g["util"], "%");
@@ -40,18 +47,10 @@ fn gpu(g: &V, i: usize, compact: bool, cx: &Cx) -> Div {
         } else {
             "Utilization unavailable".into()
         };
-        return body
-            .py(px(12.))
-            .border_b_1()
-            .border_color(rgba(0xffffff0d))
-            .child(title.child(amount))
-            .child(meter)
-            .child(
-                row()
-                    .justify_between()
-                    .child(small(format!("{id} · {busy}")))
-                    .child(small(format!("{power}  ·  {temp}"))),
-            );
+        let (name, meter) = vram(g);
+        return body.py(px(12.)).border_b_1().border_color(rgba(0xffffff0d)).child(name).child(meter).child(
+            row().justify_between().child(small(format!("{id} · {busy}"))).child(small(format!("{power}  ·  {temp}"))),
+        );
     }
     let color = if active { GREEN } else { MUTED };
     let stats = row().justify_between().mt(px(8.)).children(
@@ -59,8 +58,10 @@ fn gpu(g: &V, i: usize, compact: bool, cx: &Cx) -> Div {
             col().gap(px(4.)).child(small(key)).child(label(value, 19., FG).font_family("BasaltMedium"))
         }),
     );
-    body.child(title.child(steps::status_hexagon(color)).child(label(id, 13., color)))
-        .child(row().justify_between().child(small("VRAM")).child(amount))
+    let name = fact(card_name(g).to_owned(), INK).font_family("BasaltMedium").flex_1().min_w_0();
+    let meter = vram(g).1;
+    body.child(row().gap(px(10.)).child(name).child(steps::status_hexagon(color)).child(label(id, 13., color)))
+        .child(row().justify_between().child(small("VRAM")).child(small(memory(used, total))))
         .child(meter)
         .child(stats)
         .child(label(

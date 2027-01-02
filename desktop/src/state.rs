@@ -77,6 +77,12 @@ pub struct State {
     pub parked: Panel,
     pub buddy: crate::buddy::Setup,
     pub side_off: bool,
+    /// User-dragged widths; None until the first drag, then clamped on every render.
+    pub sidebar_width: Option<f32>,
+    pub panel_width: Option<f32>,
+    pub zoom: crate::zoom::Zoom,
+    /// The largest zoom in percent that fits the window.
+    pub zoom_room: Option<u32>,
     pub menu: bool,
     selecting: bool,
     pub machines: V,
@@ -138,6 +144,7 @@ pub struct State {
     pub(crate) returned: HashMap<String, Vec<V>>,
     /// The commands in the background of every chat.
     pub(crate) jobs: crate::jobs::Jobs,
+    pub(crate) recovery: Option<crate::use_model::Recovery>,
     pub(crate) drafts: HashMap<String, crate::drafts::Kept>,
     pub(crate) draft_typed: u64,
     /// The chat being read from the Agent.
@@ -270,6 +277,10 @@ impl State {
                 if self.connected && std::mem::take(&mut self.awaited) {
                     self.select(self.machine.clone());
                 }
+                // what the tab asked for while the Manager was away never came
+                if self.connected && self.page == Page::Settings && self.tab() == ServerTab::Diagnostics {
+                    self.refresh_diagnostics();
+                }
                 if self.connected && self.plans.waiting_frame && self.page == Page::Models {
                     self.refresh_models();
                 }
@@ -316,6 +327,7 @@ impl State {
                 let changed = self.server["state"] != v["state"] || self.server["pid"] != v["pid"];
                 self.server = v.clone();
                 if v["state"] != "running" || changed {
+                    self.recovery = None;
                     if self.modal.as_deref() == Some("engine-model-menu") {
                         self.modal = None;
                     }
@@ -480,6 +492,7 @@ impl State {
         self.engine = V::Null;
         self.config = V::Null;
         self.models = V::Null;
+        self.recovery = None;
         self.cache.clear();
         self.server_tab = ServerTab::default();
         self.fields.remove("settings-draft");

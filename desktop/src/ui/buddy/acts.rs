@@ -45,9 +45,13 @@ struct Act {
 impl Buddy {
     /// Starts what he does now, from the beginning.
     pub(super) fn live(&mut self, cx: &mut Context<Self>) {
+        // the hand has him, or he falls out of it: that ends by itself
+        if self.press.held {
+            return;
+        }
         self.life = None;
         cx.notify();
-        let Some(place) = self.place.filter(|_| self.trip.is_none() && !self.press.held) else { return };
+        let Some(place) = self.place.filter(|_| self.trip.is_none()) else { return };
         if self.unseen && self.moves() {
             self.trip = Some(Trip::arrive(self.site(place)));
             return;
@@ -268,9 +272,14 @@ impl Act {
             }
             return self.panel().await;
         }
+        // what he did last may have been cut short anywhere on the way
+        if at == At::Air {
+            self.fall().await?;
+        }
+        let at = self.with(|him, _| him.at)?;
         let mood = self.with(|him, _| him.mind.mood())?;
         if away {
-            if at == At::Edge {
+            if at != At::Beside {
                 self.go_beside().await?;
             }
             if self.with(|him, _| him.at)? == At::Edge {
@@ -280,7 +289,7 @@ impl Act {
                     self.check()?;
                 }
             }
-        } else if sink > 0. {
+        } else if sink > 0. || at == At::Slip {
             self.climb().await?;
         } else if at == At::Beside {
             let calm = matches!(mood, Mood::Idle | Mood::Typing | Mood::Sleep | Mood::Done | Mood::Hello);
@@ -474,14 +483,19 @@ impl Act {
         }
         Ok(())
     }
-    /// Down behind the text field and out next to it, where there is room.
+    /// Down behind the text field and out next to it, where there is room. On his way already, he goes on.
     async fn go_beside(&self) -> Go {
         self.with(|him, _| him.hush())?;
         self.stand_still()?;
-        self.sink_to(DEEP, 4).await?;
+        if self.with(|him, _| him.at)? == At::Edge {
+            self.sink_to(DEEP, 4).await?;
+        }
         let to = self.with(|him, _| {
             let ledge = him.ledge?;
             let to = ledge.beside? as f32;
+            if him.at == At::Slip {
+                return Some(to);
+            }
             let k = 9. * ledge.k as f32;
             let steps = ((to - ledge.right as f32 + 26. * ledge.k as f32) / k).round().max(1.);
             (him.at, him.sink, him.x, him.y) = (At::Slip, 0., to - steps * k, ledge.ground as f32);
@@ -496,10 +510,11 @@ impl Act {
     /// Back up to the edge, from beside the text field or from behind it.
     async fn climb(&self) -> Go {
         let behind = self.with(|him, _| {
-            him.at == At::Beside && {
+            let behind = matches!(him.at, At::Beside | At::Slip);
+            if behind {
                 him.at = At::Slip;
-                true
             }
+            behind
         })?;
         if behind {
             let to = self.with(|him, _| him.ledge.map_or(him.x, |l| (l.right - 28 * l.k) as f32))?;
@@ -546,11 +561,17 @@ impl Act {
             self.show(frame)?;
             self.frame(leap.fps).await?;
         }
+        self.with(|him, _| him.y -= 6. * ledge.k as f32)?;
+        self.fall().await?;
+        self.play("land", Once).await
+    }
+    /// Out of the air down beside the text field, or back onto it where there is no room.
+    async fn fall(&self) -> Go {
+        let Some((ledge, to)) = self.with(|him, _| him.ledge.and_then(|l| Some((l, l.beside? as f32))))? else {
+            return self.with(|him, _| him.at = At::Edge);
+        };
         let (fall, k) = (self.art.clip("fall"), ledge.k as f32);
-        let (from, top) = self.with(|him, _| {
-            him.y -= 6. * k;
-            (him.x, him.y)
-        })?;
+        let (from, top) = self.with(|him, _| (him.x, him.y))?;
         let high = ledge.ground as f32 - top;
         let frames = (high / k / 1.1).sqrt().round().max(2.) as usize;
         for i in 1..=frames {
@@ -563,8 +584,7 @@ impl Act {
             self.frame(24.).await?;
         }
         let end = self.now() + Duration::from_secs(25);
-        self.with(|him, _| (him.at, him.lounge) = (At::Beside, Some(end)))?;
-        self.play("land", Once).await
+        self.with(|him, _| (him.at, him.lounge) = (At::Beside, Some(end)))
     }
 }
 

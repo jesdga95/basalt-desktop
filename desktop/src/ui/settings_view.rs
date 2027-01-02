@@ -2,8 +2,10 @@ use super::{pages::line, panels::file_size, shell::*, *};
 use basalt_desktop::preferences::Removal;
 use chrono::{Local, TimeZone};
 
+mod diagnostics;
 mod editor;
 mod numbers;
+pub(super) use diagnostics::copy_button as copy_report;
 pub(super) use numbers::is_number;
 
 const INK: u32 = 0xe9eaec;
@@ -88,9 +90,13 @@ impl Desktop {
     pub fn settings(&self, width: f32, cx: &Cx) -> Div {
         match self.s.tab() {
             ServerTab::Api => self.share_section(cx),
-            ServerTab::About => {
-                col().gap(px(30.)).child(self.version_card(cx)).child(support(cx)).child(self.uninstall_entry(cx))
-            }
+            ServerTab::Diagnostics => diagnostics::page(&self.s, width, cx),
+            ServerTab::About => col()
+                .gap(px(30.))
+                .child(self.version_card(cx))
+                .child(self.zoom_card(cx))
+                .child(support(cx))
+                .child(self.uninstall_entry(cx)),
             _ => self.server_details(width, cx),
         }
     }
@@ -176,6 +182,25 @@ impl Desktop {
                 ))
             })
             .child(self.buddy_setting(cx))
+    }
+    fn zoom_card(&self, cx: &Cx) -> Div {
+        let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let step = |id: &'static str, title: &'static str, f: fn(&mut State)| {
+            action(cx, id, face(title).w(px(32.)).px(px(0.)).justify_center().measure(id, cx), f)
+        };
+        pages::card().child(
+            row()
+                .gap(px(8.))
+                .px(px(20.))
+                .py(px(12.))
+                .child(pages::line_text(
+                    "Zoom",
+                    format!("{key} with + or - on any page, {key} with 0 for the normal size"),
+                ))
+                .child(step("zoom-out", "-", State::zoom_out))
+                .child(label(format!("{}%", self.s.shown_zoom().0), 14., INK).w(px(48.)).text_center().flex_none())
+                .child(step("zoom-in", "+", State::zoom_in)),
+        )
     }
     pub(super) fn storage_page(&self, cx: &Cx) -> Div {
         let s = &self.s;
@@ -525,6 +550,17 @@ fn drives(storage: &V, cx: &Cx) -> Div {
         .child(heading("Drives").measure("settings-hardware", cx))
         .child(entries.measure("settings-hardware-rows", cx))
 }
+/// A name and its value at the two ends of a line. The whole value is in the tooltip.
+fn fact(key: &'static str, value: String) -> Stateful<Div> {
+    let tip = SharedString::from(value.clone());
+    row()
+        .py(px(6.))
+        .gap(px(10.))
+        .id(key)
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .child(label(key, 14., SOFT).flex_none())
+        .child(label(value, 14., INK).flex_1().min_w_0().text_right().truncate())
+}
 fn facts(s: &State) -> Div {
     let settings = s.data("/m/v1/settings");
     let m = s.data("/m/v1/machine");
@@ -543,16 +579,6 @@ fn facts(s: &State) -> Div {
                 col().min_w_0().child(pages::line_name(s.name().to_owned())).child(label(system, 13., SOFT).truncate()),
             ),
     );
-    let fact = |key: &'static str, value: String| {
-        let tip = SharedString::from(value.clone());
-        row()
-            .py(px(6.))
-            .gap(px(10.))
-            .id(key)
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
-            .child(label(key, 14., SOFT).flex_none())
-            .child(label(value, 14., INK).flex_1().min_w_0().text_right().truncate())
-    };
     body = body.child(fact(
         "Transport",
         match text(&machine["kind"]) {
