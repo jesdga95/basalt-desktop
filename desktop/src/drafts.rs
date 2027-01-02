@@ -3,6 +3,7 @@
 use crate::state::*;
 use serde_json::{Value as V, json};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// The place of the chat that has not begun.
 const NEW: &str = "new";
@@ -19,6 +20,17 @@ pub(crate) struct Kept {
     saved: Draft,
     /// The Agent is being given a change. The next one waits for its answer, so an older one never arrives last.
     saving: bool,
+    failures: u8,
+    retry: Option<Instant>,
+    uncertain_text: bool,
+    uncertain_files: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AfterSave {
+    Quit,
+    ConfirmedQuit,
+    Restart,
 }
 
 impl State {
@@ -27,6 +39,7 @@ impl State {
     }
     /// The message changed: it is kept once the typing pauses (`keep_draft_if` with the number this answers).
     pub fn draft_typed(&mut self) -> u64 {
+        self.closing_drafts = None;
         self.draft_typed += 1;
         self.draft_typed
     }
@@ -49,14 +62,17 @@ impl State {
             _ => Rc::new(attached.clone()),
         };
         let now = Draft { text: message.to_owned(), files };
-        self.drafts.entry(key.clone()).or_default().now = now;
+        let k = self.drafts.entry(key.clone()).or_default();
+        k.now = now;
+        k.failures = 0;
         self.save_draft(key);
     }
     /// Give the Agent what changed. The files are sent only when they did: they can take megabytes.
     fn save_draft(&mut self, key: String) {
         let at_rest = key != NEW && key != self.chat.id && self.opening.as_ref().is_none_or(|o| o.id() != key);
         let Some(k) = self.drafts.get_mut(&key).filter(|k| !k.saving) else { return };
-        if k.now == k.saved {
+        k.retry = None;
+        if k.now == k.saved && !k.uncertain_text && !k.uncertain_files {
             // the chat's own answer brings it when it is opened again
             if at_rest {
                 self.drafts.remove(&key);
@@ -64,12 +80,14 @@ impl State {
             return;
         }
         let mut change = json!({});
-        if k.now.text != k.saved.text {
+        if k.uncertain_text || k.now.text != k.saved.text {
             change["text"] = json!(k.now.text);
         }
-        if k.now.files != k.saved.files {
+        if k.uncertain_files || k.now.files != k.saved.files {
             change["files"] = json!(*k.now.files);
         }
+        k.uncertain_text = change.get("text").is_some();
+        k.uncertain_files = change.get("files").is_some();
         k.saving = true;
         let given = k.now.clone();
         let args = json!(["PUT", format!("/a/v1/chats/{}/draft", encode(&key)), change]);
@@ -79,13 +97,69 @@ impl State {
             k.saving = false;
             match r {
                 Ok(_) => {
+                    k.failures = 0;
+                    k.uncertain_text = false;
+                    k.uncertain_files = false;
                     k.saved = given;
                     s.save_draft(key);
+                    if !s.unsaved_draft() {
+                        if s.error.starts_with("What you typed could not be saved.") {
+                            s.error.clear();
+                        }
+                        if s.modal.as_deref() == Some("unsaved-draft") {
+                            s.modal = None;
+                        }
+                    }
                 }
-                Err(e) => s.error = format!("What you typed could not be saved. {e}"),
+                Err(e) => {
+                    k.failures = k.failures.saturating_add(1);
+                    if k.failures <= 3 {
+                        k.retry = Some(Instant::now() + Duration::from_secs(1 << (k.failures - 1)));
+                    }
+                    s.error = format!("What you typed could not be saved. {e}");
+                    if let Some(AfterSave::Quit | AfterSave::ConfirmedQuit) = s.closing_drafts.take() {
+                        if !s.page.shell() {
+                            s.go(Page::Chat);
+                        }
+                        s.modal = Some("unsaved-draft".into());
+                    }
+                }
+            }
+            match s.closing_drafts.take() {
+                Some(AfterSave::Restart) => s.restart_updated(),
+                // A confirmed interruption (such as a download) can still be active after the save.
+                Some(AfterSave::ConfirmedQuit) => s.quit = s.resume_confirmed_quit(),
+                Some(AfterSave::Quit) => s.quit = s.may_quit(),
+                None => {}
             }
         });
     }
+    pub fn unsaved_draft(&self) -> bool {
+        self.drafts.values().any(|k| k.failures > 0 || k.retry.is_some())
+    }
+
+    pub fn next_draft_retry(&self) -> Option<Instant> {
+        self.drafts.values().filter_map(|k| k.retry).min()
+    }
+
+    pub fn retry_drafts(&mut self, now: Instant) {
+        let keys: Vec<_> =
+            self.drafts.iter().filter(|(_, k)| k.retry.is_some_and(|t| t <= now)).map(|(key, _)| key.clone()).collect();
+        for key in keys {
+            self.save_draft(key);
+        }
+    }
+
+    pub(crate) fn flush_drafts(&mut self, after: AfterSave) -> bool {
+        self.keep_draft();
+        for key in self.drafts.keys().cloned().collect::<Vec<_>>() {
+            self.save_draft(key);
+        }
+        let waiting = self.drafts.values().any(|k| k.saving);
+        self.closing_drafts = waiting.then_some(after);
+        !waiting
+    }
+
     /// Put the draft of the chat that was just opened in its composer: the one held here, which is never older, else
     /// `read`, the Agent's.
     pub(crate) fn show_draft(&mut self, read: &V) {
@@ -95,7 +169,7 @@ impl State {
             if now == Draft::default() {
                 return;
             }
-            self.drafts.insert(key.clone(), Kept { saved: now.clone(), now, saving: false });
+            self.drafts.insert(key.clone(), Kept { saved: now.clone(), now, ..Default::default() });
         }
         let now = self.drafts[&key].now.clone();
         self.fields.insert("message", now.text);
@@ -116,7 +190,11 @@ impl State {
     }
     /// The answers to what is being saved will not come: save it again with the next change.
     pub(crate) fn forget_saving(&mut self) {
-        self.drafts.values_mut().for_each(|k| k.saving = false);
+        self.closing_drafts = None;
+        for k in self.drafts.values_mut().filter(|k| k.saving) {
+            k.saving = false;
+            k.retry = Some(Instant::now());
+        }
     }
     /// The chat that had not begun has: what was typed since its first message is its own.
     pub(crate) fn draft_begun(&mut self) {
@@ -228,6 +306,57 @@ mod tests {
         typed(&mut s, "more words");
         assert_eq!(asked(&s), [("/a/v1/chats/a/draft".into(), json!({"text":"more words"}))]);
     }
+    #[test]
+    fn quitting_flushes_the_last_keystroke_and_waits_for_the_agent() {
+        let mut s = State::default();
+        typed(&mut s, "first");
+        s.fields.insert("message", "last".into());
+        assert!(!s.may_quit());
+        answer(&mut s, "/a/v1/chats/new/draft", OK());
+        assert!(!s.quit);
+        assert_eq!(asked(&s)[0].1["text"], "last");
+        answer(&mut s, "/a/v1/chats/new/draft", OK());
+        assert!(s.quit);
+    }
+
+    #[test]
+    fn confirmed_quit_waits_for_every_draft_without_asking_again() {
+        let mut s = State::default();
+        s.page = Page::Chat;
+        s.set_jobs("a", &json!([{"id":"run"}]));
+        typed(&mut s, "first");
+        s.fields.insert("message", "last".into());
+        assert!(!s.may_quit());
+        s.quit_with_jobs();
+        assert!(!s.quit && s.modal.is_none());
+        answer(&mut s, "/a/v1/chats/new/draft", OK());
+        assert!(matches!(s.closing_drafts, Some(AfterSave::ConfirmedQuit)));
+        answer(&mut s, "/a/v1/chats/new/draft", OK());
+        assert!(s.quit && s.modal.is_none());
+    }
+
+    #[test]
+    fn failed_close_offers_discard_and_retries_are_bounded() {
+        let mut s = State::default();
+        s.page = Page::Chat;
+        s.fields.insert("message", "last".into());
+        assert!(!s.may_quit());
+        for n in 0..4 {
+            answer(&mut s, "/a/v1/chats/new/draft", json!({"ok":false,"error":"offline"}));
+            assert!(!s.quit && s.unsaved_draft());
+            assert_eq!(s.modal.as_deref(), Some("unsaved-draft"));
+            if n < 3 {
+                let at = s.next_draft_retry().unwrap();
+                s.retry_drafts(at);
+            }
+        }
+        assert!(s.next_draft_retry().is_none());
+        typed(&mut s, "");
+        assert_eq!(asked(&s)[0].1["text"], "");
+        answer(&mut s, "/a/v1/chats/new/draft", OK());
+        assert!(!s.unsaved_draft() && !s.quit);
+    }
+
     #[test]
     fn a_sent_message_is_no_draft_any_more() {
         let mut s = State::default();

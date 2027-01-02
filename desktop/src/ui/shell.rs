@@ -269,6 +269,18 @@ impl Desktop {
             if matches!(mode, "rename-chat" | "delete-chat") {
                 return root.child(self.history_dialog(mode, cx));
             }
+            if mode == "unsaved-draft" {
+                return root.child(
+                    dialog::DialogPrompt::new(
+                        "A draft could not be saved",
+                        "Cancel to keep working. Quitting now could lose unsaved text or attachments.",
+                        "Quit anyway",
+                        |s| s.quit = true,
+                    )
+                    .destructive()
+                    .show(s, cx),
+                );
+            }
             if mode == basalt_desktop::jobs::QUIT {
                 return root.child(self.quit_dialog(cx));
             }

@@ -1,5 +1,6 @@
 //! Commands that go on in the background of a chat: what the Agent says of them, what the user does with them, reading
 //! what they print, and the question before quitting ends them.
+use crate::drafts::AfterSave;
 use crate::state::*;
 use serde_json::{Value as V, json};
 use std::collections::HashMap;
@@ -174,7 +175,7 @@ impl State {
     /// Whether the app may end now. With commands in the background it asks first, once.
     pub fn may_quit(&mut self) -> bool {
         if self.jobs.chats.is_empty() {
-            return true;
+            return self.flush_drafts(AfterSave::Quit);
         }
         if !self.page.shell() {
             self.go(Page::Chat);
@@ -186,9 +187,17 @@ impl State {
 
     /// The same question before the restart that installs an update. True when there is nothing to ask.
     pub(crate) fn may_restart(&mut self) -> bool {
+        if self.jobs.chats.is_empty() {
+            return self.flush_drafts(AfterSave::Restart);
+        }
         let free = self.may_quit();
         self.jobs.restart = !free;
         free
+    }
+
+    /// New commands may have started while the confirmed quit waited on a save.
+    pub(crate) fn resume_confirmed_quit(&mut self) -> bool {
+        if self.jobs.chats.is_empty() { self.flush_drafts(AfterSave::ConfirmedQuit) } else { self.may_quit() }
     }
 
     pub fn restarts_after_jobs(&self) -> bool {
@@ -201,7 +210,7 @@ impl State {
         self.jobs.chats.clear();
         if std::mem::take(&mut self.jobs.restart) {
             self.restart_updated();
-        } else {
+        } else if self.flush_drafts(AfterSave::ConfirmedQuit) {
             self.quit = true;
         }
     }

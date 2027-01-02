@@ -120,6 +120,9 @@ impl Desktop {
             .px(px(if salty { 12. } else { 28. }))
             .pb(px(if salty { 12. } else { 22. }))
             .gap(px(8.))
+            .when(!salty && s.unsaved_draft(), |d| {
+                d.child(label("Some draft changes are unsaved", 13., super::shell::WARN))
+            })
             .children(if salty { None } else { self.jobs_strip(cx) })
             .when(!pending.is_empty(), |d| d.child(self.approval(pending, salty, cx)))
             .when(!salty, |d| d.children(self.asking_card(cx)))

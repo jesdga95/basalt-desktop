@@ -109,6 +109,7 @@ pub(crate) struct Desktop {
     preview_timer: Option<(std::time::Instant, Task<()>)>,
     bench_clock: Option<Task<()>>,
     recheck: Option<Task<()>>,
+    draft_retry: Option<(std::time::Instant, Task<()>)>,
     settings_clock: Option<Task<()>>,
     notifications: overlays::Notifications,
     /// Salty on the text fields, and where they are.
@@ -496,6 +497,7 @@ impl Desktop {
             preview_timer: None,
             bench_clock: None,
             recheck: None,
+            draft_retry: None,
             settings_clock: None,
             focus,
             ask_focus,
@@ -604,6 +606,22 @@ impl Desktop {
                     }
                 }
             }));
+        }
+        let retry = self.s.next_draft_retry();
+        if self.draft_retry.as_ref().map(|(at, _)| *at) != retry {
+            self.draft_retry = retry.map(|at| {
+                (
+                    at,
+                    cx.spawn_in(w, async move |this, cx| {
+                        cx.background_executor().timer(at.saturating_duration_since(std::time::Instant::now())).await;
+                        let _ = this.update_in(cx, |ui, w, cx| {
+                            ui.draft_retry = None;
+                            ui.s.retry_drafts(std::time::Instant::now());
+                            ui.sync(w, cx)
+                        });
+                    }),
+                )
+            });
         }
         if !self.s.needs_recheck() {
             self.recheck = None;
