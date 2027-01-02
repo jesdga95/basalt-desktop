@@ -6,7 +6,7 @@ use serde_json::{Value as V, json};
 const WANT: &str = "want-model";
 const CHOSEN: &str = "chosen-model";
 const LOADING: &str = "loading-model";
-/// Restoring the chosen model on engine start leaves the current page and chat alone.
+/// The wanted model only comes back after a restart: the person stays on the page they are on.
 const STAY: &str = "want-stay";
 /// The engine was started without loading its first entry, as its command line says.
 pub(crate) const STARTED_EMPTY: &str = "started-empty";
@@ -166,7 +166,7 @@ impl State {
         self.cache.insert("want-started".into(), json!(false));
         self.server_op_for("stop", None);
     }
-    /// The engine is about to start: load `alias` once it runs.
+    /// The engine is about to start again: load `alias` once it runs.
     pub(crate) fn keep_model(&mut self, alias: &str) {
         // what the engine reported before it stopped says nothing about the next start
         self.frame = V::Null;
