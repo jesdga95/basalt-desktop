@@ -106,6 +106,9 @@ impl State {
         if self.data("engine-busy") == true {
             return;
         }
+        if op != "load" || self.recovery.as_ref().is_some_and(|r| Some(r.target.as_str()) != model) {
+            self.recovery = None;
+        }
         let route = format!("/m/v1/server/{op}");
         let args = match (op, model) {
             ("stop" | "start", None) => {
@@ -135,6 +138,9 @@ impl State {
         self.request("manager:request", args, move |s, r| {
             s.cache.remove("engine-busy");
             let power = s.cache.remove("engine-power");
+            if r.as_ref().is_err_and(|e| !e.contains(" did not load: ")) {
+                s.recovery = None;
+            }
             if r.is_err() {
                 s.cache.remove("want-model");
                 s.cache.remove("loading-model");

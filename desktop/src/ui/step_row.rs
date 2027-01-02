@@ -252,6 +252,7 @@ impl Desktop {
                 || r["edit"]["diff"].is_string()
                 || r["output"].is_string()
                 || r["image"].is_string()
+                || r["image_file"].is_string()
                 || !nested.is_empty());
         let shows = activity.shows && shows(call, r);
         let open = auto || can && self.s.data(&key).as_bool().unwrap_or(shows);
@@ -287,6 +288,10 @@ impl Desktop {
         let path = text(&args["path"]);
         if r["image"].is_string() {
             return Some(attachments::picture(format!("{key}-image"), r, cx).into_any_element());
+        }
+        if r["image_file"].is_string() {
+            let gone = label("The image of this step is missing.", 13., SOFT).debug_selector(|| "image-missing".into());
+            return Some(gone.into_any_element());
         }
         if let Some(diff) = r["edit"]["diff"].as_str() {
             let mark = kept::fingerprint(&r["edit"]["diff"]);

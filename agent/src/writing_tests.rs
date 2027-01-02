@@ -80,7 +80,7 @@ async fn rig(replies: Vec<Vec<String>>, mode: Mode, settings: Settings) -> Rig {
         mode: Default::default(),
     });
     app.sessions.lock().unwrap().insert(id, session.clone());
-    let model = Model { ep, name: "m".into(), think: None, max_context: 100_000, tz_min: 0 };
+    let model = Model { ep, name: "m".into(), think: None, max_context: 100_000, images: true, tz_min: 0 };
     let folder = app.work.add(dir.path().to_str().unwrap()).unwrap();
     let agent = agents::work(&folder, "box", false, &settings);
     let ctx = Ctx::new(app.clone(), model, settings);

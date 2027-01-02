@@ -4,7 +4,7 @@ const SIZE: f32 = 44.;
 const OFF: u32 = 0x676a70;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Power {
+pub(in super::super) enum Power {
     Stopped,
     Starting,
     Running,

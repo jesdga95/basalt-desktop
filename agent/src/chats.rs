@@ -1,14 +1,16 @@
 //! Conversations kept on this computer: one JSON file per chat, listed newest first. The files keep the shape the app
-//! has always written: id, title, folder, updated (ms), named, and the turns.
+//! has always written: id, title, folder, updated (ms), named, and the turns. Their pictures lie beside it (`images`).
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use basalt_common::util::{write_atomic, write_once, Unwritten};
+use basalt_common::util::{sync_dir, sync_file, write_atomic, write_once, Unwritten};
+
+use crate::images;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Record {
@@ -52,6 +54,7 @@ struct Cached {
     mtime: u128,
     summary: Summary,
     text: String,
+    lowercase: OnceLock<String>,
 }
 
 /// The draft of a chat that has not begun.
@@ -59,6 +62,13 @@ pub const NEW: &str = "new";
 /// A draft lies beside the chat's file, under the same name: what is typed, and the attached files as a JSON list.
 const TYPED: &str = "draft";
 const ATTACHED: &str = "draft-files";
+const PENDING: &str = "draft-pending";
+
+#[derive(Deserialize, Serialize)]
+struct Pending {
+    text: String,
+    files: Vec<Value>,
+}
 
 fn delete(f: &std::path::Path) -> Result<(), String> {
     match std::fs::remove_file(f) {
@@ -68,8 +78,10 @@ fn delete(f: &std::path::Path) -> Result<(), String> {
 }
 
 pub struct ChatStore {
+    draft_io: Mutex<()>,
     dir: PathBuf,
-    cache: Mutex<HashMap<String, Cached>>,
+    cache: Mutex<HashMap<String, Arc<Cached>>>,
+    pub stored: images::Stored,
 }
 
 /// `c_` and a UUID-shaped id, as the files are named.
@@ -93,7 +105,9 @@ pub fn title_of<'a>(turns: impl IntoIterator<Item = &'a Value>) -> String {
 impl ChatStore {
     pub fn new(dir: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        Ok(ChatStore { dir, cache: Mutex::new(HashMap::new()) })
+        remove_left_pictures(&dir);
+        let stored = images::Stored::default();
+        Ok(ChatStore { dir, draft_io: Mutex::new(()), cache: Mutex::new(HashMap::new()), stored })
     }
 
     /// The chat's file, which may not exist.
@@ -105,7 +119,7 @@ impl ChatStore {
     }
 
     /// The chats on the disk; a file is parsed again only when its time changed.
-    fn read(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cached>> {
+    fn read(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Cached>>> {
         let mut cache = self.cache.lock().unwrap();
         let mut seen = HashSet::new();
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
@@ -138,10 +152,30 @@ impl ChatStore {
             let waiting = crate::turns::waiting(&rec.turns, false);
             let Record { id, title, folder, updated, named, .. } = rec;
             let summary = Summary { id, title, folder, updated, named, waiting };
-            cache.insert(name, Cached { mtime, summary, text: text.join("\n") });
+            cache.insert(name, Arc::new(Cached { mtime, summary, text: text.join("\n"), lowercase: OnceLock::new() }));
         }
         cache.retain(|k, _| seen.contains(k));
         cache
+    }
+
+    /// Deletion needs a complete inventory. Open sessions already supply their current folder.
+    pub fn closed_folders(&self, open: &std::collections::BTreeSet<&str>) -> Result<Vec<(String, Value)>, String> {
+        let failure = |e| format!("Could not list {}: {e}", self.dir.display());
+        let mut folders = Vec::new();
+        for entry in std::fs::read_dir(&self.dir).map_err(failure)? {
+            let entry = entry.map_err(failure)?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
+            if open.contains(id) {
+                continue;
+            }
+            let chat = self.parse(id)?;
+            if chat.id != id {
+                return Err(format!("Chat id does not match {}", entry.path().display()));
+            }
+            folders.push((chat.id, chat.folder));
+        }
+        Ok(folders)
     }
 
     /// Every chat, newest first.
@@ -156,11 +190,12 @@ impl ChatStore {
     pub fn search(&self, q: &str, limit: usize) -> Vec<Hit> {
         let words: Vec<String> = q.to_lowercase().split_whitespace().map(String::from).collect();
         let mut out = Vec::new();
-        let read = self.read();
-        let mut chats: Vec<_> = read.values().collect();
+        // Hold the lock only while taking a snapshot. Fold each record on its first nonempty search.
+        let mut chats: Vec<_> = self.read().values().cloned().collect();
         chats.sort_by_key(|c| std::cmp::Reverse(c.summary.updated));
-        for Cached { summary, text, .. } in chats {
-            let low = text.to_lowercase();
+        for chat in chats {
+            let Cached { summary, text, lowercase, .. } = chat.as_ref();
+            let low = if words.is_empty() { text } else { lowercase.get_or_init(|| text.to_lowercase()) };
             if !words.iter().all(|w| low.contains(w.as_str())) {
                 continue;
             }
@@ -182,25 +217,60 @@ impl ChatStore {
         out
     }
 
+    /// The chat with its pictures. Like `put`, called with `App::chat_io` held.
     pub fn get(&self, id: &str) -> Result<Record, String> {
+        let mut rec = self.parse(id)?;
+        let dir = images::dir(&self.path(id)?);
+        images::restore(&dir, rec.turns.iter_mut().chain(rec.queue.iter_mut().map(|w| &mut w.turn)));
+        Ok(rec)
+    }
+
+    /// The chat as its file has it.
+    fn parse(&self, id: &str) -> Result<Record, String> {
         let f = self.path(id)?;
         let t = std::fs::read_to_string(&f).map_err(|e| format!("{id}: {e}"))?;
         serde_json::from_str(&t).map_err(|e| format!("{}: {e}", f.display()))
     }
 
-    /// Save a chat, stamping it now. One try: `App::save` tries again.
-    pub fn put(&self, mut rec: Record) -> Result<Record, Unwritten> {
+    /// Save a chat, stamping it now with the time it answers. Its new pictures are written first, and those it no
+    /// longer names are deleted last. One try: `App::save` tries again.
+    pub fn put(&self, mut rec: Record) -> Result<u64, Unwritten> {
         rec.updated = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let f = self.path(&rec.id)?;
+        let dir = images::dir(&f);
+        let turns = rec.turns.iter_mut().chain(rec.queue.iter_mut().map(|w| &mut w.turn));
+        images::store(&dir, turns, &self.stored)?;
         write_once(&f, serde_json::to_string(&rec).map_err(|e| e.to_string())?.as_bytes())?;
-        Ok(rec)
+        if dir.is_dir() {
+            // what a running reply keeps beside the chat names pictures too; unread, nothing is deleted
+            if let Ok(mut used) = crate::interrupted::pictures(&f) {
+                rec.turns.iter_mut().for_each(|t| images::named(t, &mut used));
+                rec.queue.iter_mut().for_each(|w| images::named(&mut w.turn, &mut used));
+                self.stored.keep(&dir, &used);
+                let sync = || sync_file(&f).and_then(|()| sync_dir(&self.dir));
+                images::delete(&dir, images::unused(&dir, &used), false, sync);
+            }
+        }
+        Ok(rec.updated)
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let chat = self.path(id)?;
-        for f in [&self.draft_file(id, TYPED)?, &self.draft_file(id, ATTACHED)?, &chat] {
+        let _io = self.draft_io.lock().unwrap();
+        for f in [&self.draft_file(id, TYPED)?, &self.draft_file(id, ATTACHED)?, &self.draft_file(id, PENDING)?] {
             delete(f)?;
         }
+        // the pictures first: cut short here, the chat is still listed and can be deleted again
+        let dir = images::dir(&chat);
+        self.stored.forget(&dir);
+        if dir.is_dir() {
+            // another chat may name one of them; when that cannot be told, a later start deletes the folder
+            match images::release(&dir, images::unused(&dir, &HashSet::new()), true) {
+                Ok(_) => std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?,
+                Err(e) => eprintln!("basalt-agent: pictures are kept: {e}"),
+            }
+        }
+        delete(&chat)?;
         crate::interrupted::remove(&chat);
         Ok(())
     }
@@ -218,6 +288,10 @@ impl ChatStore {
 
     /// What is typed (`text`) and attached (`files`) in a chat and not sent; empty when there is nothing.
     pub fn draft(&self, id: &str) -> Result<Value, String> {
+        let _io = self.draft_io.lock().unwrap();
+        if let Some(pending) = self.pending(id)? {
+            return Ok(json!(pending));
+        }
         let read = |part| match std::fs::read_to_string(self.draft_file(id, part)?) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
             r => r.map_err(|e| format!("{id}: {e}")),
@@ -232,6 +306,30 @@ impl ChatStore {
     /// Keep the text or the files of a chat's draft, each only when given: the files can take megabytes, and the text
     /// changes with every pause in the typing. Neither touches the chat itself nor its place in the list.
     pub fn keep_draft(&self, id: &str, text: Option<&str>, files: Option<&[Value]>) -> Result<(), String> {
+        let _io = self.draft_io.lock().unwrap();
+        let path = self.draft_file(id, PENDING)?;
+        if let (Some(text), Some(files)) = (text, files) {
+            // Readers use this complete pair until both individual files have been replaced.
+            write_atomic(&path, &serde_json::to_vec(&json!({"text":text,"files":files})).map_err(|e| e.to_string())?)?;
+            self.write_parts(id, Some(text), Some(files))?;
+            return delete(&path);
+        }
+        if let Some(pending) = self.pending(id)? {
+            self.write_parts(id, Some(&pending.text), Some(&pending.files))?;
+            delete(&path)?;
+        }
+        self.write_parts(id, text, files)
+    }
+
+    fn pending(&self, id: &str) -> Result<Option<Pending>, String> {
+        match std::fs::read(self.draft_file(id, PENDING)?) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{id}: {e}")),
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{id}: {e}")),
+        }
+    }
+
+    fn write_parts(&self, id: &str, text: Option<&str>, files: Option<&[Value]>) -> Result<(), String> {
         let keep = |part, content: Option<String>| -> Result<(), String> {
             let Some(content) = content else { return Ok(()) };
             let f = self.draft_file(id, part)?;
@@ -244,6 +342,17 @@ impl ChatStore {
         let list = files.map(|f| if f.is_empty() { String::new() } else { json!(f).to_string() });
         keep(TYPED, text.map(String::from))?;
         keep(ATTACHED, list)
+    }
+}
+
+/// Delete the pictures of chats that are gone: deleted by a version that did not know of them, never saved, or deleted
+/// while another chat could not be read.
+fn remove_left_pictures(chats: &std::path::Path) {
+    let gone = |d: &PathBuf| {
+        d.file_stem().and_then(|s| s.to_str()).is_some_and(valid_id) && !d.with_extension("json").exists()
+    };
+    for dir in images::folders(chats).filter(gone) {
+        images::delete(&dir, images::unused(&dir, &HashSet::new()), true, || sync_dir(chats));
     }
 }
 
@@ -265,6 +374,26 @@ mod tests {
             turns: vec![json!({"role":"user","content":q})],
             ..Record::default()
         }
+    }
+
+    #[test]
+    fn a_partial_pair_recovers_before_the_next_text_edit() {
+        let d = tempfile::tempdir().unwrap();
+        let open = || ChatStore::new(d.path().to_path_buf()).unwrap();
+        let s = open();
+        let id = new_id();
+        let blocked = s.draft_file(&id, ATTACHED).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        let files = [json!({"name":"new"})];
+        assert!(s.keep_draft(&id, Some("pair"), Some(&files)).is_err());
+        let later = open();
+        assert_eq!(later.draft(&id).unwrap(), json!({"text":"pair","files":files}));
+        std::fs::remove_dir(blocked).unwrap();
+        later.keep_draft(&id, Some("edit"), None).unwrap();
+        assert_eq!(later.draft(&id).unwrap(), json!({"text":"edit","files":files}));
+        assert!(!later.draft_file(&id, PENDING).unwrap().exists());
+        later.remove(&id).unwrap();
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -296,6 +425,21 @@ mod tests {
         later.remove(&a).unwrap();
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "only the second chat's file");
         assert!(later.keep_draft("../x", Some("y"), None).is_err());
+    }
+
+    #[test]
+    fn search_folds_only_on_demand_and_drops_deleted_hits() {
+        let d = tempfile::tempdir().unwrap();
+        let s = ChatStore::new(d.path().to_path_buf()).unwrap();
+        let id = new_id();
+        s.put(rec(&id, "Title", "Grüße")).unwrap();
+        assert_eq!(s.search("", 30).len(), 1);
+        let snapshot = s.read().values().next().unwrap().clone();
+        assert!(snapshot.lowercase.get().is_none());
+        assert_eq!(s.search("GRÜßE", 30).len(), 1);
+        assert!(snapshot.lowercase.get().is_some());
+        s.remove(&id).unwrap();
+        assert!(s.search("grüße", 30).is_empty());
     }
 
     #[test]

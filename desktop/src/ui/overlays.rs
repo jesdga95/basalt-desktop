@@ -112,10 +112,9 @@ pub fn menu_trigger(
     let id = id.into();
     if open { body.measure(id.clone(), cx).id(id).cursor_pointer() } else { action(cx, id, body, show) }
 }
-pub fn popover(content: Div, cx: &Cx) -> Div {
+/// The surface of every small menu.
+pub fn popover_face() -> Div {
     col()
-        .w(px(300.))
-        .max_w_full()
         .bg(rgb(0x1e1f23))
         .rounded(px(10.))
         .shadow(vec![BoxShadow {
@@ -127,6 +126,11 @@ pub fn popover(content: Div, cx: &Cx) -> Div {
         }])
         .p(px(6.))
         .occlude()
+}
+pub fn popover(content: Div, cx: &Cx) -> Div {
+    popover_face()
+        .w(px(300.))
+        .max_w_full()
         .debug_selector(|| "popover".into())
         .on_mouse_down_out(cx.listener(|ui, _, w, cx| {
             ui.s.modal = None;

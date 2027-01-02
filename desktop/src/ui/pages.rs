@@ -178,9 +178,11 @@ fn header(s: &State, width: f32, cx: &Cx) -> Div {
             (
                 "Settings".into(),
                 meta,
-                row().when(s.tab() == ServerTab::Connections, |d| {
-                    d.child(action(cx, "settings-add", tool("Add server", Some("plus")), State::add_server))
-                }),
+                row()
+                    .when(s.tab() == ServerTab::Connections, |d| {
+                        d.child(action(cx, "settings-add", tool("Add server", Some("plus")), State::add_server))
+                    })
+                    .when(s.tab() == ServerTab::Diagnostics, |d| d.child(settings_view::copy_report(s, cx))),
             )
         }
     };

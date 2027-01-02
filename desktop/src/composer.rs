@@ -129,9 +129,10 @@ impl State {
         let title = m.split([' ', '_', '-']).next().filter(|n| !n.is_empty()).unwrap_or(m);
         format!("Message {title}")
     }
+    /// Whether model `id` reads images; None while the engine has not said, as when it starts.
     pub fn model_images(&self, id: &str) -> Option<bool> {
         let row = list(&self.frame["models"]).iter().find(|m| m["id"] == id)?;
-        Some(list(&row["architecture"]["input_modalities"]).iter().any(|v| v == "image"))
+        Some(row["architecture"]["input_modalities"].as_array()?.iter().any(|v| v == "image"))
     }
     /// Why model `id` takes no picture: its Vision is off in the config, or it cannot read one.
     pub(crate) fn no_images(&self, id: &str) -> String {
@@ -295,7 +296,7 @@ mod tests {
         for (id, off) in [("never", true), ("Off", true), ("on", false), ("text", false), ("gone", false)] {
             assert_eq!(s.no_images(id).contains("Vision is switched off"), off, "{id}");
         }
-        s.frame = json!({"models":[{"id":"off"}]});
+        s.frame = json!({"models":[{"id":"off","architecture":{"input_modalities":["text"]}}]});
         s.chat.picked = "off".into();
         s.paste_image(b"abc");
         assert!(s.error.contains("Models page"), "{}", s.error);
@@ -312,6 +313,9 @@ mod tests {
         assert_eq!(body["model"], "qwen4");
         assert_eq!(body["think"], json!({"effort":"high"}));
         assert_eq!(body["vision"], true);
+        let mut s = ready();
+        s.frame["models"][0].as_object_mut().unwrap().remove("architecture");
+        assert!(send(&mut s)["vision"].is_null(), "not known is not a no");
         let mut s = ready();
         s.choose_composer("think", "none");
         assert_eq!(send(&mut s)["think"], json!({"effort":"none"}));
