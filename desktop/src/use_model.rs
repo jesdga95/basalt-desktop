@@ -401,6 +401,8 @@ mod tests {
         let mut s = state(json!([
             {"id":"qwen4","status":{"value":"loaded"}},
             {"id":"qwen3","status":{"value":"unloaded"}}]));
+        s.page = Page::Models;
+        s.chat.id = "previous".into();
         s.use_pack(&json!({"path":"/m/Qwen3.basalt","name":"Qwen3.8 27B"}));
         assert!(s.outbox.is_empty());
         assert!(s.data(WANT).is_null());
@@ -420,9 +422,33 @@ mod tests {
             {"id":"qwen3","status":{"value":"loaded"}}]});
         s.drive_model();
         assert_eq!(s.loading_model(), "");
+        assert!(s.page == Page::Chat);
+        assert!(s.chat.id.is_empty());
         assert_eq!(s.chat.picked, "qwen3");
         assert_eq!(s.chosen_model(), Some("qwen3"));
         assert!(s.data("want-model").is_null());
+    }
+    #[test]
+    fn starting_the_engine_keeps_the_chat_opened_while_the_model_loads() {
+        let mut s = state(json!([]));
+        s.page = Page::Engine;
+        s.server = json!({"state":"stopped"});
+        s.choose_model("qwen3");
+        s.ask_engine("start");
+        let id = s.outbox[0]["id"].clone();
+        s.receive(
+            json!({"id":id,"reply":{"ok":true,"value":{"state":"starting","command":["basalt","serve","--lazy"]}}}),
+        );
+        s.chat.id = "waiting".into();
+        s.open_chat("waiting".into());
+        s.fields.insert("message", "continue here".into());
+        s.server = json!({"state":"running"});
+        s.frame = json!({"models":[{"id":"qwen3","status":{"value":"loaded"}}]});
+        s.drive_model();
+        assert!(s.data(WANT).is_null());
+        assert!(s.page == Page::Chat);
+        assert_eq!(s.chat.id, "waiting");
+        assert_eq!(s.field("message"), "continue here");
     }
     #[test]
     fn a_stopped_engine_starts_and_then_loads_the_chosen_model_not_the_first_entry() {
