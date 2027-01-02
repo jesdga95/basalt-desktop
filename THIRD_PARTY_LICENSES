@@ -10,7 +10,7 @@ licensed (full text at the end of this file).
 
 The Rust crates below are grouped by license text.
 
-MIT License (MIT): 678 crates
+MIT License (MIT): 683 crates
 Apache License 2.0 (Apache-2.0): 39 crates
 ISC License (ISC): 26 crates
 Unicode License v3 (Unicode-3.0): 23 crates
@@ -11147,13 +11147,13 @@ MIT License
 ================================================================================
 
 Used by:
-  - basalt-agent 0.1.2 (https://github.com/jesdga95/basalt-desktop)
-  - basalt-common 0.1.2 (https://github.com/jesdga95/basalt-desktop)
-  - basalt-desktop 0.1.2 (https://github.com/jesdga95/basalt-desktop)
-  - basalt-manager 0.1.2 (https://github.com/jesdga95/basalt-desktop)
-  - basalt-fake-engine 0.1.2 (https://github.com/jesdga95/basalt-desktop)
-  - basalt-sign 0.1.2 (https://github.com/jesdga95/basalt-desktop)
-  - xtask 0.1.2 (https://github.com/jesdga95/basalt-desktop)
+  - basalt-agent 0.2.0 (https://github.com/jesdga95/basalt-desktop)
+  - basalt-common 0.2.0 (https://github.com/jesdga95/basalt-desktop)
+  - basalt-desktop 0.2.0 (https://github.com/jesdga95/basalt-desktop)
+  - basalt-manager 0.2.0 (https://github.com/jesdga95/basalt-desktop)
+  - basalt-fake-engine 0.2.0 (https://github.com/jesdga95/basalt-desktop)
+  - basalt-sign 0.2.0 (https://github.com/jesdga95/basalt-desktop)
+  - xtask 0.2.0 (https://github.com/jesdga95/basalt-desktop)
   - accesskit 0.24.1 (https://github.com/AccessKit/accesskit)
   - accesskit_atspi_common 0.19.1 (https://github.com/AccessKit/accesskit)
   - accesskit_consumer 0.38.0 (https://github.com/AccessKit/accesskit)
@@ -11228,12 +11228,17 @@ Used by:
   - windows-strings 0.4.2 (https://github.com/microsoft/windows-rs)
   - windows-strings 0.5.1 (https://github.com/microsoft/windows-rs)
   - windows-sys 0.101.0 (https://github.com/microsoft/windows-rs)
+  - windows-sys 0.52.0 (https://github.com/microsoft/windows-rs)
   - windows-sys 0.61.2 (https://github.com/microsoft/windows-rs)
+  - windows-targets 0.52.6 (https://github.com/microsoft/windows-rs)
   - windows-threading 0.1.0 (https://github.com/microsoft/windows-rs)
   - windows-threading 0.2.1 (https://github.com/microsoft/windows-rs)
   - windows-version 0.1.7 (https://github.com/microsoft/windows-rs)
   - windows 0.61.3 (https://github.com/microsoft/windows-rs)
   - windows 0.62.2 (https://github.com/microsoft/windows-rs)
+  - windows_aarch64_msvc 0.52.6 (https://github.com/microsoft/windows-rs)
+  - windows_x86_64_gnu 0.52.6 (https://github.com/microsoft/windows-rs)
+  - windows_x86_64_msvc 0.52.6 (https://github.com/microsoft/windows-rs)
   - zed-xim-ctext 0.3.0 (https://github.com/Riey/xim-rs)
   - zed-xim-parser 0.3.0 (https://github.com/Riey/xim-rs)
   - zune-inflate 0.2.54

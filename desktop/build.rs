@@ -71,7 +71,7 @@ fn bundle() {
     };
     let local = format!("{os}-{arch}");
     let mut targets = vec!["linux-x64", "macos-arm64", "macos-x64"];
-    for t in ["windows-x64", "linux-arm64"] {
+    for t in ["windows-x64", "windows-arm64", "linux-arm64"] {
         if t == local || root.join(t).exists() {
             targets.push(t);
         }
@@ -91,13 +91,13 @@ fn bundle() {
                 bytes.starts_with(b"\x7fELF\x02\x01")
                     && bytes.get(18..20) == Some(&[if target == "linux-x64" { 62 } else { 183 }, 0])
             }
-            "windows-x64" => {
+            "windows-x64" | "windows-arm64" => {
                 bytes.starts_with(b"MZ")
                     && bytes
                         .get(60..64)
                         .map(|offset| u32::from_le_bytes(offset.try_into().unwrap()) as usize)
                         .and_then(|pos| bytes.get(pos..pos + 6))
-                        == Some(b"PE\0\0\x64\x86")
+                        == Some(if target == "windows-x64" { b"PE\0\0\x64\x86" } else { b"PE\0\0\x64\xaa" })
             }
             _ => false,
         };

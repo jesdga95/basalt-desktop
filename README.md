@@ -46,11 +46,12 @@ Ways to reach a machine:
 
 ## Requirements
 
-- **The app:** macOS on Apple silicon, Windows 10 or later on x64, or Linux on x86_64 (Ubuntu 24.04, or a distribution as
-  recent). There are no builds for Intel Macs, Windows on Arm or Linux on Arm. The app needs no GPU of its own.
-- **The computer that runs the models:** Linux or Windows on x64, with an NVIDIA Blackwell GPU (RTX 50 series or a
-  workstation or data center Blackwell card) and an NVIDIA driver of the R580 branch or newer. It can be the same
-  computer as the app, or another one that the app reaches over SSH or the network.
+- **The app:** macOS on Apple silicon, Windows 10 or later on x64 or Arm64, or Linux on x86_64 (Ubuntu 24.04, or a
+  distribution as recent). There are no builds for Intel Macs or Linux on Arm. The app needs no GPU of its own.
+- **The computer that runs the models:** Linux on x64, or Windows on x64 or Arm64, with an NVIDIA Blackwell GPU (RTX
+  50 series, a workstation or data center Blackwell card, or the integrated GPU of Windows on Arm such as RTX Spark)
+  and an NVIDIA driver of the R580 branch or newer (R616 on Windows on Arm). It can be the same computer as the app,
+  or another one that the app reaches over SSH or the network.
 
 ## Install
 
@@ -60,9 +61,9 @@ The builds are not code signed for the operating system. The Mac app carries onl
 notarization. The Windows installer has no publisher certificate. The Linux AppImage has no signature. Each system
 warns once on the first launch. Basalt never turns off a system security check for you.
 
-- **Windows:** run `Basalt-windows-x64-Setup.exe`. Microsoft Defender SmartScreen shows "Windows protected your PC"
-  and "Microsoft Defender SmartScreen prevented an unrecognized app from starting". Select **More info**, then
-  **Run anyway**. It installs for your user, with no administrator prompt.
+- **Windows:** run `Basalt-windows-x64-Setup.exe` or `Basalt-windows-arm64-Setup.exe`. Microsoft Defender SmartScreen
+  shows "Windows protected your PC" and "Microsoft Defender SmartScreen prevented an unrecognized app from starting".
+  Select **More info**, then **Run anyway**. It installs for your user, with no administrator prompt.
 - **macOS (Apple silicon):** open `Basalt-macos-arm64.dmg` and drag Basalt to Applications. The first launch shows
   "Basalt Not Opened" with only **Done** and **Move to Trash**, because Apple cannot check the app. Select **Done**,
   open System Settings, Privacy & Security, scroll to Security, select **Open Anyway** next to Basalt and confirm

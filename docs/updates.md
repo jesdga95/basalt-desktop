@@ -100,7 +100,7 @@ Releases are not code signed for the operating system, so the manifest signature
    ```sh
    sha256sum Basalt-linux-x64.AppImage          # Linux
    shasum -a 256 Basalt-macos-arm64.dmg         # macOS
-   Get-FileHash Basalt-windows-x64-Setup.exe    # Windows PowerShell
+   Get-FileHash Basalt-windows-x64-Setup.exe    # Windows PowerShell (or -arm64-Setup.exe)
    ```
 
    The two values must be identical. `basalt-sign verify` from the repository does the same signature check for
@@ -118,12 +118,12 @@ Releases are not code signed for the operating system, so the manifest signature
    new one.
 3. Protect main, version tags and the GitHub `release` environment. Limit deployments to release tags, require
    review, and store the complete unencrypted private key as the secret `BASALT_SIGN_KEY`. Never put
-   this key in a build job, fork or artifact. Enable both workflows and check all three platforms on main first.
+   this key in a build job, fork or artifact. Enable both workflows and check every platform on main first.
 4. Push a stable tag `vX.Y.Z` that points at a commit on main and matches the version of all three workspace
-   packages. The release workflow runs the CI builds, then checks that the three installers and three full update
+   packages. The release workflow runs the CI builds, then checks that the four installers and four full update
    packages are present and nothing else. It builds `release.json`, signs it and verifies `release.json.minisig`
    against `keys/release.pub`. A missing or mismatched secret fails the job. The release is created as a draft with
-   the six files, `release.json` and `release.json.minisig`.
+   the eight files, `release.json` and `release.json.minisig`.
 5. Test clean installation and an upgrade on each OS, including a Windows SSH scheduled task. Confirm pairing,
    busy deferral, a failed restart and recovery. Verify the draft manifest locally with
    `cargo run --locked -p basalt-sign -- verify release.json --public keys/release.pub` and compare installer hashes.

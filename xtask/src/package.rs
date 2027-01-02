@@ -84,6 +84,9 @@ pub fn verify(target: &Path, root: &Path, all: bool, launch: bool) -> Result<()>
     if all || root.join("windows-x64").exists() || local == "windows-x64" {
         required.push("windows-x64");
     }
+    if all || root.join("windows-arm64").exists() || local == "windows-arm64" {
+        required.push("windows-arm64");
+    }
     if local == "linux-arm64" || root.join("linux-arm64").exists() {
         required.push("linux-arm64");
     }

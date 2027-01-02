@@ -84,7 +84,8 @@ fn cross(job: &Job, target: &Path) -> Result<PathBuf> {
         );
     }
     run(&mut cmd)?;
-    Ok(target.join(job.triple).join("release").join(format!("basalt-manager{EXE}")))
+    // No cross build targets Windows, so the file has no suffix, whatever the host.
+    Ok(target.join(job.triple).join("release/basalt-manager"))
 }
 
 /// Digest of everything a Manager is built from, as the working tree has it now.

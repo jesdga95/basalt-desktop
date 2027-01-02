@@ -26,6 +26,11 @@ case "$platform" in
         cp target/desktop/basalt-desktop LICENSE THIRD_PARTY_LICENSES "$work/app/"
         args=(-p "$work/app" -e basalt-desktop -i desktop/assets/app-icon/icon.png -r linux-x64)
         ;;
+    MINGW*ARM64*-*|MSYS*ARM64*-*)
+        channel=windows-arm64
+        cp target/desktop/basalt-desktop.exe LICENSE THIRD_PARTY_LICENSES "$work/app/"
+        args=(-p "$work/app" -e basalt-desktop.exe -i desktop/assets/app-icon/icon.ico -r win-arm64)
+        ;;
     MINGW*-x86_64|MSYS*-x86_64)
         channel=windows-x64
         cp target/desktop/basalt-desktop.exe LICENSE THIRD_PARTY_LICENSES "$work/app/"
@@ -50,10 +55,17 @@ case "$channel" in
     linux-x64)
         cp "$work/vpk/"*.AppImage "target/release-assets/Basalt-$channel.AppImage"
         ;;
-    windows-x64)
+    windows-x64|windows-arm64)
         # Verify that the update itself contains the same Desktop and bundled helpers as the checked build.
-        python3 - "$work/vpk/$package" <<'PYTHON'
+        python3 - "$work/vpk/$package" "$channel" <<'PYTHON'
 import hashlib, sys, zipfile
+# The channel comes from the system's name, so check that the executable is built for that processor.
+with open("target/desktop/basalt-desktop.exe", "rb") as built:
+    built.seek(60)
+    built.seek(int.from_bytes(built.read(4), "little") + 4)
+    machine = int.from_bytes(built.read(2), "little")
+if machine != {"windows-x64": 0x8664, "windows-arm64": 0xAA64}[sys.argv[2]]:
+    sys.exit(f"The Desktop executable is not a {sys.argv[2]} build")
 with zipfile.ZipFile(sys.argv[1]) as archive:
     binary, = [name for name in archive.namelist() if name.lower().endswith("/basalt-desktop.exe")]
     with archive.open(binary) as actual, open("target/desktop/basalt-desktop.exe", "rb") as built:

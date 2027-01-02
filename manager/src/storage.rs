@@ -44,7 +44,7 @@ pub fn parse_live(csv: &str) -> Vec<LiveGpu> {
     csv.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split(',').map(str::trim).collect();
-            (f.len() >= 6).then_some(())?;
+            (f.len() >= 6 && f[1] != crate::hw::NPU).then_some(())?;
             Some(LiveGpu {
                 index: f[0].parse().ok()?,
                 name: f[1].trim_start_matches("NVIDIA ").trim_start_matches("GeForce ").to_string(),
