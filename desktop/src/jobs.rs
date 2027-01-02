@@ -173,9 +173,19 @@ impl State {
 
     /// Ask before closing stops background commands or interrupts a local download.
     pub fn may_quit(&mut self) -> bool {
-        if self.quit || self.jobs.chats.is_empty() && !self.local_downloads_running() {
+        if self.quit {
             return true;
         }
+        if self.local_downloads_running() {
+            return self.ask_to_quit();
+        }
+        if self.jobs.chats.is_empty() {
+            return true;
+        }
+        self.ask_to_quit()
+    }
+
+    fn ask_to_quit(&mut self) -> bool {
         if !self.page.shell() {
             self.go(Page::Chat);
         }
