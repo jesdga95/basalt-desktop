@@ -7,6 +7,7 @@ mod caption;
 mod card_view;
 mod cards;
 mod changes_panel;
+mod chat_transfer;
 mod code;
 mod composer_view;
 mod config_view;

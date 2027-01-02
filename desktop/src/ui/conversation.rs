@@ -287,7 +287,8 @@ impl Desktop {
             col()
                 .gap(px(8.))
                 .child(self.field("query"))
-                .child(scroll("results").h(px(310.)).flex_initial().children(rows)),
+                .child(scroll("results").h(px(310.)).flex_initial().children(rows))
+                .child(self.chat_transfer(cx)),
         )
     }
 }

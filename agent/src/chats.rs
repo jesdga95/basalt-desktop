@@ -124,9 +124,7 @@ impl ChatStore {
         let mut seen = HashSet::new();
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".json") {
-                continue;
-            }
+            let Some(id) = name.strip_suffix(".json") else { continue };
             let mtime = e
                 .metadata()
                 .ok()
@@ -137,10 +135,21 @@ impl ChatStore {
             if cache.get(&name).is_some_and(|c| c.mtime == mtime) {
                 continue;
             }
-            let Some(rec) =
-                std::fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str::<Record>(&t).ok())
-            else {
-                continue;
+            // Keep the last summary on an I/O failure so a failed deletion can be retried.
+            let data = match std::fs::read(e.path()) {
+                Ok(data) => data,
+                Err(error) => {
+                    eprintln!("basalt-agent: could not read {name:?}: {error}");
+                    continue;
+                }
+            };
+            let rec = match Self::decode(id, &data) {
+                Ok(rec) => rec,
+                Err(error) => {
+                    cache.remove(&name);
+                    eprintln!("basalt-agent: skipping {name:?}: {error}");
+                    continue;
+                }
             };
             let mut text = vec![rec.title.clone()];
             text.extend(
@@ -170,9 +179,6 @@ impl ChatStore {
                 continue;
             }
             let chat = self.parse(id)?;
-            if chat.id != id {
-                return Err(format!("Chat id does not match {}", entry.path().display()));
-            }
             folders.push((chat.id, chat.folder));
         }
         Ok(folders)
@@ -228,8 +234,30 @@ impl ChatStore {
     /// The chat as its file has it.
     fn parse(&self, id: &str) -> Result<Record, String> {
         let f = self.path(id)?;
-        let t = std::fs::read_to_string(&f).map_err(|e| format!("{id}: {e}"))?;
-        serde_json::from_str(&t).map_err(|e| format!("{}: {e}", f.display()))
+        let data = std::fs::read(&f).map_err(|e| format!("{id}: {e}"))?;
+        Self::decode(id, &data).map_err(|e| format!("{}: {e}", f.display()))
+    }
+
+    fn decode(id: &str, data: &[u8]) -> Result<Record, String> {
+        if !valid_id(id) {
+            return Err("expected c_ followed by a lowercase UUID in the filename".into());
+        }
+        // A serde error can include the offending text. Keep chat contents out of the log.
+        let rec: Record = serde_json::from_slice(data).map_err(|e| {
+            let reason = if !e.is_data() {
+                "invalid JSON"
+            } else if serde_json::from_slice::<Value>(data).is_ok_and(|v| v.get("updated").is_some_and(|u| !u.is_u64()))
+            {
+                "updated must be an unsigned integer in milliseconds"
+            } else {
+                "invalid chat fields"
+            };
+            format!("{reason} at line {}, column {}", e.line(), e.column())
+        })?;
+        if rec.id != id {
+            return Err("Chat id does not match the filename".into());
+        }
+        Ok(rec)
     }
 
     /// Save a chat, stamping it now with the time it answers. Its new pictures are written first, and those it no
@@ -440,6 +468,30 @@ mod tests {
         assert!(snapshot.lowercase.get().is_some());
         s.remove(&id).unwrap();
         assert!(s.search("grüße", 30).is_empty());
+    }
+
+    #[test]
+    fn invalid_chat_files_do_not_hide_valid_chats_or_leave_stale_hits() {
+        let d = tempfile::tempdir().unwrap();
+        let s = ChatStore::new(d.path().to_path_buf()).unwrap();
+        let (a, b) = (new_id(), new_id());
+        s.put(rec(&a, "First", "obsolete")).unwrap();
+        s.put(rec(&b, "Second", "visible")).unwrap();
+        assert_eq!(s.list().len(), 2);
+        let path = s.path(&a).unwrap();
+        let bad = json!({"id":a,"title":"Broken","updated":"private"});
+        std::fs::write(&path, bad.to_string()).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH).unwrap();
+        let error = s.get(&a).unwrap_err();
+        assert!(error.contains("updated") && !error.contains("private"));
+        assert!(s.search("obsolete", 30).is_empty());
+        std::fs::write(&path, json!({"id":b,"title":"Wrong"}).to_string()).unwrap();
+        assert!(s.get(&a).unwrap_err().contains("does not match"));
+        std::fs::write(d.path().join("bad.json"), json!({"id":"bad","title":"Bad"}).to_string()).unwrap();
+        assert_eq!(s.list().len(), 1);
+        assert_eq!(s.list()[0].id, b);
+        s.put(rec(&a, "Fixed", "restored")).unwrap();
+        assert_eq!(s.search("restored", 30).len(), 1);
     }
 
     #[test]
