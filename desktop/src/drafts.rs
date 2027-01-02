@@ -26,6 +26,13 @@ pub(crate) struct Kept {
     uncertain_files: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AfterSave {
+    Quit,
+    ConfirmedQuit,
+    Restart,
+}
+
 impl State {
     fn draft_key(&self) -> String {
         if self.chat.id.is_empty() { NEW.into() } else { self.chat.id.clone() }
@@ -110,7 +117,7 @@ impl State {
                         k.retry = Some(Instant::now() + Duration::from_secs(1 << (k.failures - 1)));
                     }
                     s.error = format!("What you typed could not be saved. {e}");
-                    if s.closing_drafts.take() == Some(false) {
+                    if let Some(AfterSave::Quit | AfterSave::ConfirmedQuit) = s.closing_drafts.take() {
                         if !s.page.shell() {
                             s.go(Page::Chat);
                         }
@@ -118,12 +125,12 @@ impl State {
                     }
                 }
             }
-            if let Some(restart) = s.closing_drafts.take() {
-                if restart {
-                    s.restart_updated();
-                } else if s.may_quit() {
-                    s.quit = true;
-                }
+            match s.closing_drafts.take() {
+                Some(AfterSave::Restart) => s.restart_updated(),
+                // A confirmed interruption (such as a download) can still be active after the save.
+                Some(AfterSave::ConfirmedQuit) => s.quit = s.resume_confirmed_quit(),
+                Some(AfterSave::Quit) => s.quit = s.may_quit(),
+                None => {}
             }
         });
     }
@@ -143,13 +150,13 @@ impl State {
         }
     }
 
-    pub(crate) fn flush_drafts(&mut self, restart: bool) -> bool {
+    pub(crate) fn flush_drafts(&mut self, after: AfterSave) -> bool {
         self.keep_draft();
         for key in self.drafts.keys().cloned().collect::<Vec<_>>() {
             self.save_draft(key);
         }
         let waiting = self.drafts.values().any(|k| k.saving);
-        self.closing_drafts = waiting.then_some(restart);
+        self.closing_drafts = waiting.then_some(after);
         !waiting
     }
 
@@ -310,6 +317,22 @@ mod tests {
         assert_eq!(asked(&s)[0].1["text"], "last");
         answer(&mut s, "/a/v1/chats/new/draft", OK());
         assert!(s.quit);
+    }
+
+    #[test]
+    fn confirmed_quit_waits_for_every_draft_without_asking_again() {
+        let mut s = State::default();
+        s.page = Page::Chat;
+        s.set_jobs("a", &json!([{"id":"run"}]));
+        typed(&mut s, "first");
+        s.fields.insert("message", "last".into());
+        assert!(!s.may_quit());
+        s.quit_with_jobs();
+        assert!(!s.quit && s.modal.is_none());
+        answer(&mut s, "/a/v1/chats/new/draft", OK());
+        assert!(matches!(s.closing_drafts, Some(AfterSave::ConfirmedQuit)));
+        answer(&mut s, "/a/v1/chats/new/draft", OK());
+        assert!(s.quit && s.modal.is_none());
     }
 
     #[test]
