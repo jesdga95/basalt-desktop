@@ -8,8 +8,10 @@ use std::sync::atomic::AtomicBool;
 use crate::settings::Paths;
 use basalt_common::fetch;
 
-/// libcublas 13.1.0.3, as NVIDIA ships it with CUDA 13.0.2 (`redistrib_13.0.2.json`), the CUDA the engine is built with.
-pub const VERSION: &str = "13.1.0.3";
+/// The libcublas of the CUDA this machine's engine is built with: 13.1.0.3 ships with 13.0.2, except for Windows on
+/// Arm, whose engine is built with 13.5.0 (NVIDIA's `redistrib_<release>.json` lists both).
+pub const VERSION: &str = if cfg!(all(windows, target_arch = "aarch64")) { WINDOWS_ARM64_VERSION } else { "13.1.0.3" };
+const WINDOWS_ARM64_VERSION: &str = "13.10.0.20";
 pub const BASE: &str = "https://developer.download.nvidia.com/compute/cuda/redist/";
 
 pub struct Archive {
@@ -33,6 +35,11 @@ const WINDOWS_X64: Archive = Archive {
     size: 403_672_823,
     sha256: "4ac4847bbe4f7709b244956fcfc32197a2954ee70b155cb67eebd9ee26f7e339",
 };
+const WINDOWS_ARM64: Archive = Archive {
+    path: "libcublas/windows-arm64/libcublas-windows-arm64-13.10.0.20-archive.zip",
+    size: 279_913_616,
+    sha256: "346c7a5a18b2b1955b48d8a9daf7b7090eba3175e3b721538b2b41ac61954685",
+};
 
 /// The archive for this machine, or None where NVIDIA ships no cuBLAS 13 the engine can load.
 pub fn archive() -> Option<&'static Archive> {
@@ -40,6 +47,7 @@ pub fn archive() -> Option<&'static Archive> {
         ("linux", "x86_64") => Some(&LINUX_X64),
         ("linux", "aarch64") => Some(&LINUX_ARM64),
         ("windows", "x86_64") => Some(&WINDOWS_X64),
+        ("windows", "aarch64") => Some(&WINDOWS_ARM64),
         _ => None,
     }
 }
@@ -125,13 +133,16 @@ async fn fetch_from(
     Ok(dest)
 }
 
+/// Where a Windows archive keeps its DLLs, beside plain `bin/`.
+const DLLS: &str = if cfg!(target_arch = "aarch64") { "bin/arm64" } else { "bin/x64" };
+
 /// Whether an archive entry is a library the engine loads: the shared objects under `lib/` on Linux (the static
-/// libraries and headers stay out), the DLLs under `bin/` or `bin/x64/` on Windows.
+/// libraries and headers stay out), the DLLs under `bin/` or the processor's folder in it on Windows.
 fn wanted(rel: &Path) -> Option<String> {
     let name = rel.file_name()?.to_str()?;
     let folder = rel.parent()?;
     let keep = (folder.ends_with("lib") && name.contains(".so"))
-        || ((folder.ends_with("bin") || folder.ends_with("bin/x64")) && name.ends_with(".dll"));
+        || ((folder.ends_with("bin") || folder.ends_with(DLLS)) && name.ends_with(".dll"));
     keep.then(|| name.to_string())
 }
 
@@ -186,17 +197,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unpacks_windows_cublas_from_bin_x64() {
+    fn unpacks_windows_cublas_from_bin_arch() {
         use std::io::Write;
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("cublas.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let other = if DLLS == "bin/x64" { "bin/arm64" } else { "bin/x64" };
         for path in [
-            "archive/bin/x64/cublas64_13.dll",
-            "archive/bin/x64/cublasLt64_13.dll",
-            "archive/bin/x64/skip.lib",
-            "archive/bin/arm64/skip.dll",
-            "archive/other/x64/skip.dll",
+            format!("archive/{DLLS}/cublas64_13.dll"),
+            format!("archive/{DLLS}/cublasLt64_13.dll"),
+            format!("archive/{DLLS}/skip.lib"),
+            format!("archive/{other}/skip.dll"),
+            "archive/other/x64/skip.dll".into(),
         ] {
             zip.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
             zip.write_all(b"library").unwrap();
@@ -270,8 +282,10 @@ mod tests {
 
     #[test]
     fn every_platform_the_engine_ships_for_has_an_archive() {
-        for a in [&LINUX_X64, &LINUX_ARM64, &WINDOWS_X64] {
-            assert!(a.path.contains(VERSION) && a.sha256.len() == 64 && a.size > 100 << 20);
+        let older = [&LINUX_X64, &LINUX_ARM64, &WINDOWS_X64].map(|a| (a, "13.1.0.3"));
+        for (a, version) in older.into_iter().chain([(&WINDOWS_ARM64, WINDOWS_ARM64_VERSION)]) {
+            assert!(a.path.contains(version) && a.sha256.len() == 64 && a.size > 100 << 20);
         }
+        assert!(archive().is_none_or(|a| a.path.contains(VERSION)));
     }
 }

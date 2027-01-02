@@ -317,10 +317,10 @@ fn reason(stderr: &str, windows: bool) -> String {
 impl Target<'_> {
     /// Upload the bundled Manager and run its upgrade transaction outside the SSH session. Ok(false): it was busy.
     async fn upgrade(&self, host: &Host, platform: &str, from: &Version) -> Result<bool> {
-        ensure!(matches!(platform, "linux-x64" | "windows-x64"), "Unsupported SSH Manager platform.");
+        ensure!(matches!(platform, "linux-x64" | "windows-x64" | "windows-arm64"), "Unsupported SSH Manager platform.");
         let bin = asset(&host.profile, "manager", platform).await?;
         let sha = crate::bundle::find("manager", platform)?.sha;
-        let win = platform == "windows-x64";
+        let win = platform.starts_with("windows-");
         let id = format!("{:032x}", rand::random::<u128>());
         let name = format!("upgrade-{id}");
         let dir = if win {

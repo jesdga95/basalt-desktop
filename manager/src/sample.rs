@@ -69,7 +69,7 @@ pub fn parse_gpus(csv: &str) -> Vec<(GpuNow, String)> {
     csv.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split(',').map(str::trim).collect();
-            if f.len() < 8 {
+            if f.len() < 8 || f[2] == crate::hw::NPU {
                 return None;
             }
             Some((
@@ -370,6 +370,7 @@ mod tests {
         let g = mark_engine(parse_gpus(GPUS), &apps, &HashSet::new());
         assert!(g.iter().all(|x| x.engine_mib.is_none()));
         assert_eq!(g.len(), 2);
+        assert!(parse_gpus("1, GPU-npu, NVIDIA NPU, [N/A], [N/A], [N/A], [N/A], [N/A]").is_empty());
         assert!(parse_apps("").is_empty());
     }
 }

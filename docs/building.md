@@ -18,6 +18,7 @@ engine in `tools/fake-engine/` runs only during tests.
   `brew install zig cmake && cargo install cargo-zigbuild && rustup target add x86_64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin`
 - Windows requires Visual Studio Build Tools with MSVC, the Windows SDK, CMake and NASM.
   On x64, setting `AWS_LC_SYS_PREBUILT_NASM=1` uses the pinned dependency's prebuilt objects if NASM is absent.
+  On Windows on Arm, install LLVM (clang), which `aws-lc-sys` needs.
 - macOS requires Xcode command line tools. GPUI's build script runs `cargo metadata`, which needs the network once and can
   wait for another Cargo's package lock: if a build stands still at `gpui_platform_apple`, stop it and run it again.
   Interactive HTML previews use the system WebKit
@@ -37,6 +38,7 @@ cargo test --locked --workspace --exclude basalt-desktop
 cargo build --release -p basalt-agent -p basalt-manager                                      # host build
 cargo build --release -p basalt-agent -p basalt-manager --target x86_64-unknown-linux-musl   # static Linux build
 cargo build --release -p basalt-agent -p basalt-manager --target x86_64-pc-windows-msvc      # on Windows
+cargo build --release -p basalt-agent -p basalt-manager --target aarch64-pc-windows-msvc     # on Windows on Arm
 cargo build --release -p basalt-agent -p basalt-manager --target aarch64-apple-darwin       # on a Mac (and x86_64-apple-darwin)
 ```
 
@@ -60,7 +62,7 @@ The error output of the Manager that Desktop starts goes to `manager.log` there.
 ## Desktop
 
 The desktop embeds the helpers staged under `desktop/bundle/`. `cargo xtask stage` fills it from the current tree.
-For a CI build, extract the three `bin-*` artifacts (built from one revision) together into `desktop/bundle/`,
+For a CI build, extract the `bin-*` artifacts (built from one revision) together into `desktop/bundle/`,
 preserving their platform folders, then run `cargo xtask manifest` and `cargo xtask dist --all`, which skips staging.
 Git ignores the staged binaries.
 
@@ -68,11 +70,13 @@ Git ignores the staged binaries.
 |---|---|---|
 | linux-x64 | basalt-manager | basalt-agent |
 | windows-x64 | basalt-manager.exe | basalt-agent.exe |
+| windows-arm64 | basalt-manager.exe | basalt-agent.exe |
 | macos-arm64 | basalt-manager | basalt-agent |
 | macos-x64 | basalt-manager | basalt-agent |
 
-Local builds require the Linux x64 and both Mac Managers. The Windows x64 Manager is required on
-Windows and included whenever staged on other hosts. The build embeds only the host Agent.
+Local builds require the Linux x64 and both Mac Managers. The Windows Manager for the host's architecture (x64 or arm64)
+is required on Windows, and both Windows Managers are included whenever staged on other hosts.
+The build embeds only the host Agent.
 The native build rejects mismatched digests and binary formats.
 
 ```sh
@@ -158,16 +162,17 @@ A release runs **ci** too; the Mac job takes most of the time, so plan about an 
 pushes to `main` only get **lint** (formatting and clippy without the desktop, on Linux): run `scripts/check.sh` before
 opening a pull request.
 
-The helper jobs upload `bin-ubuntu-latest`, `bin-windows-latest` and `bin-macos-15-intel`.
+The helper jobs upload `bin-ubuntu-latest`, `bin-windows-latest`, `bin-windows-11-arm` and `bin-macos-15-intel`.
 The Mac artifact contains both Apple Silicon and Intel helpers. Each desktop job runs
 `cargo xtask dist --all` with the staged binaries, preserving the static Linux build.
-It verifies all four Managers and the host Agent inside the executable, then compares
+It verifies all five Managers and the host Agent inside the executable, then compares
 that executable with the one in the package.
 
 | Desktop | CI artifact | Release file |
 |---|---|---|
 | Linux x64 | `app-ubuntu-24.04` | `Basalt-linux-x64.AppImage` |
 | Windows x64 | `app-windows-latest` | `Basalt-windows-x64-Setup.exe` |
+| Windows arm64 | `app-windows-11-arm` | `Basalt-windows-arm64-Setup.exe` |
 | macOS Apple Silicon | `app-macos-latest` | `Basalt-macos-arm64.dmg` |
 
 Each artifact includes the installer and the matching full Velopack package in `target/release-assets/`.

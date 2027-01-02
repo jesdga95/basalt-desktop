@@ -42,6 +42,10 @@ impl Closed {
     }
 }
 
+/// The cuBLAS folder this host's Manager looks for (`VERSION` in manager/src/engine/cuda.rs).
+const CUBLAS: &str =
+    if cfg!(all(windows, target_arch = "aarch64")) { "data/cuda/13.10.0.20" } else { "data/cuda/13.1.0.3" };
+
 fn fixture(root: &Path, bin: &Path) -> Result<u16> {
     for dir in [
         "profile",
@@ -49,7 +53,7 @@ fn fixture(root: &Path, bin: &Path) -> Result<u16> {
         "data/engines/v9.0.1/bin",
         "data/engines/v9.0.1/docs/models",
         "data/models/Remote packs",
-        "data/cuda/13.1.0.3",
+        CUBLAS,
     ] {
         fs::create_dir_all(root.join(dir))?;
     }
@@ -72,7 +76,7 @@ fn fixture(root: &Path, bin: &Path) -> Result<u16> {
         })
         .to_string(),
     )?;
-    fs::write(data.join("cuda/13.1.0.3/.complete"), "")?;
+    fs::write(root.join(CUBLAS).join(".complete"), "")?;
     fs::write(&model, b"fixture pack")?;
     // Packs in the folder that the config does not name yet. The fake engine cannot load the second.
     fs::write(data.join("models/Second.basalt"), b"fixture pack")?;

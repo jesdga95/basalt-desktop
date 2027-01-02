@@ -85,6 +85,9 @@ pub(crate) fn temperature(s: &str) -> Option<u32> {
     (0.0..=u32::MAX as f64).contains(&c).then(|| c.round() as u32)
 }
 
+/// The name nvidia-smi gives the NPU of a Windows on Arm machine: a row beside the GPU, not a card to use.
+pub(crate) const NPU: &str = "NVIDIA NPU";
+
 /// Rows of `nvidia-smi --query-gpu=index,name,compute_cap,memory.total,memory.used,driver_version`.
 pub fn parse_gpus(csv: &str) -> (Vec<Gpu>, Option<String>) {
     let mut driver = None;
@@ -92,7 +95,7 @@ pub fn parse_gpus(csv: &str) -> (Vec<Gpu>, Option<String>) {
         .lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split(',').map(str::trim).collect();
-            if f.len() < 6 {
+            if f.len() < 6 || f[1] == NPU {
                 return None;
             }
             driver.get_or_insert_with(|| f[5].to_string());
@@ -190,6 +193,16 @@ mod tests {
         for s in ["-1", "NaN", "inf"] {
             assert_eq!(temperature(s), None);
         }
+    }
+
+    #[test]
+    fn windows_on_arm_npu_row_is_not_a_card() {
+        let csv = "0, NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU), 12.1, 16384, 15589, 621.47\n\
+                   1, NVIDIA NPU, [N/A], [N/A], [N/A], 621.47";
+        let (gpus, driver) = parse_gpus(csv);
+        assert_eq!(gpus.len(), 1);
+        assert_eq!(gpus[0].name, "RTX Spark N1X (6144-core Blackwell RTX GPU)");
+        assert_eq!(driver.as_deref(), Some("621.47"));
     }
 
     #[test]
