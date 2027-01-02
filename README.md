@@ -17,7 +17,7 @@ computer or on a GPU box elsewhere.
 - **Chat** streams as it is written, with the model's thought folded and a short title per chat. You can edit and
   resend, regenerate, branch from any reply, drop files and images in, and type ahead while a reply streams or the model
   loads. Ctrl+K searches every chat and lets you duplicate the current chat or export its title and message text to
-  a Basalt JSON file (up to 16 MiB). Import opens a new chat in Ask mode without a project. Attachments, tool activity
+  a [Basalt JSON file](docs/chat-files.md) (up to 16 MiB). Import opens a new chat in Ask mode without a project. Attachments, tool activity
   and thoughts stay out of the file. Review the text before sharing it. Ctrl with +, - and 0 zooms the window (Cmd on a Mac). Enter and Escape answer an approval, and Escape stops a reply.
 - **Engine versions** sit side by side. The Engine page lists every release, and one click plus a confirm switches to
   one. A switch checks the config first, and rolls back by itself if the new version does not report healthy. The
