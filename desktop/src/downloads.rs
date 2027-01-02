@@ -11,6 +11,7 @@ pub struct Transfers {
     cancel_after_pause: HashSet<String>,
     removing: HashSet<String>,
     inventory: u64,
+    seen_inventory: bool,
 }
 pub fn progress(v: &V) -> String {
     if v["state"] == "verifying" {
@@ -46,6 +47,14 @@ impl State {
                         || s.models["catalog"] != v["catalog"]
                         || s.models["configured"] != v["configured"];
                     s.models = v;
+                    if !std::mem::replace(&mut s.transfers.seen_inventory, true) && s.notice.is_empty() {
+                        let paused = s.unfinished().0 - s.transfers.active.len();
+                        if paused > 0 {
+                            let what =
+                                if paused == 1 { "A download is".into() } else { format!("{paused} downloads are") };
+                            s.notice = format!("{what} paused. Resume in Models > Downloads.");
+                        }
+                    }
                     if changed || !s.plans.inventory_ready {
                         if changed {
                             s.invalidate_fit(false);
@@ -60,6 +69,10 @@ impl State {
     }
     pub fn paused(&self, file: &str) -> bool {
         !self.transfers.active.contains_key(file) && list(&self.models["paused"]).iter().any(|p| p["file"] == file)
+    }
+    /// Only the local Manager closes with this app.
+    pub fn local_downloads_running(&self) -> bool {
+        self.machine["kind"] == "local" && !self.transfers.active.is_empty()
     }
     /// The downloads that are not finished: how many, and whether one of them runs. The rest are paused.
     pub fn unfinished(&self) -> (usize, bool) {
@@ -303,6 +316,22 @@ mod tests {
         s.cancel_pack();
         assert_eq!(s.outbox.len(), 2);
         assert_eq!(s.transfers.active.len(), 1);
+    }
+    #[test]
+    fn a_partial_is_announced_once_and_a_resumed_file_is_skipped() {
+        for running in [false, true] {
+            let mut s = State::default();
+            let files = if running { json!(["a.basalt"]) } else { json!([]) };
+            for first in [true, false] {
+                s.inventory();
+                let id = s.outbox.last().unwrap()["id"].clone();
+                s.receive(
+                    json!({"id":id,"reply":{"ok":true,"value":{"downloading":files,"paused":[{"file":"a.basalt"}]}}}),
+                );
+                assert_eq!(s.notice.contains("Resume"), first && !running);
+                s.notice.clear();
+            }
+        }
     }
     #[test]
     fn a_download_stopped_with_the_app_still_counts() {

@@ -226,6 +226,12 @@ impl Desktop {
     /// Quitting ends what runs in the background, so it asks first.
     pub(super) fn quit_dialog(&self, cx: &Cx) -> Div {
         let jobs = self.s.all_jobs();
+        let downloading = self.s.local_downloads_running();
+        let resume = "Quitting interrupts local downloads. Resume them in Models > Downloads.";
+        if jobs.is_empty() {
+            let summary = if downloading { resume } else { "The download is no longer running." };
+            return DialogPrompt::new("Quit Basalt?", summary, "Quit", State::quit_with_jobs).show(&self.s, cx);
+        }
         let one = jobs.len() == 1;
         let title = if one {
             "A command is still running".to_owned()
@@ -252,6 +258,7 @@ impl Desktop {
         }
         let summary = if restart { "They end when Basalt restarts." } else { "They end when Basalt quits." };
         let summary = if one { summary.replace("They end", "It ends") } else { summary.to_owned() };
+        let summary = if downloading { format!("{summary} {resume}") } else { summary };
         DialogPrompt::new(title, summary, confirm, State::quit_with_jobs).child(list).show(&self.s, cx)
     }
 }
